@@ -14,9 +14,21 @@ jest.mock('@/lib/repositories/EmailAutomationRepository', () => ({
   emailSendRepository: { create: (...args: unknown[]) => create(...args) },
 }));
 
-jest.mock('@/lib/logger', () => ({
-  createLogger: () => ({ debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }),
-}));
+/* One shared logger, built inside the factory (which is hoisted above every
+   `const` here) and read back through `jest.requireMock`, so the privacy cases
+   below can inspect what was actually logged. */
+jest.mock('@/lib/logger', () => {
+  const log = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+  return { createLogger: () => log, __log: log };
+});
+
+const log = (jest.requireMock('@/lib/logger') as {
+  __log: Record<'debug' | 'info' | 'warn' | 'error', jest.Mock>;
+}).__log;
+
+/** Every argument of every log call, at every level, as one string. */
+const everythingLogged = (): string =>
+  JSON.stringify([log.debug.mock.calls, log.info.mock.calls, log.warn.mock.calls, log.error.mock.calls]);
 
 /* Only reached for a mail that is about ONE APPOINTMENT — see
    `ABOUT_ONE_APPOINTMENT`. Whether it is called at all is the assertion in the
@@ -48,6 +60,7 @@ beforeEach(() => {
   create.mockResolvedValue({ data: { id: 'row-1' }, error: null });
   listAttempts.mockReset();
   listAttempts.mockResolvedValue({ 'booking-9': [{ id: 'meeting-1' }, { id: 'meeting-2' }] });
+  Object.values(log).forEach((fn) => fn.mockClear());
 });
 
 /**
@@ -257,5 +270,90 @@ describe('when the write itself fails', () => {
     await expect(
       recordEmailSend({ ...base, result: sentOk as never })
     ).resolves.toBeUndefined();
+  });
+});
+
+/**
+ * NOTHING PERSONAL REACHES THE LOGS.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The address is the client's, and the subject is composed for the client — it
+ * carries their name and booking details. Every log line here used to print one
+ * or both. A database error is just as bad: a NOT NULL or CHECK violation puts
+ * "Failing row contains (...)" in `details`, with the whole row in it.
+ *
+ * The row itself still stores both — only the logging changed.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+describe('what it logs', () => {
+  const ADDRESS = 'dana.levi@customer.example';
+  const SUBJECT = 'Dana Levi, your session on Tuesday at 10:00 is confirmed';
+  const personal = { ...base, toEmail: ADDRESS, subject: SUBJECT };
+
+  /* What Postgres sends back for a constraint violation on this table. */
+  const failingRow = {
+    code: '23502',
+    message: 'null value in column "body_html" of relation "email_sends" violates not-null constraint',
+    details: `Failing row contains (row-1, user-1, contact-1, ${SUBJECT}, null, ${ADDRESS}, failed).`,
+    hint: null,
+  };
+
+  const expectNothingPersonal = () => {
+    const logged = everythingLogged();
+    expect(logged).not.toContain(ADDRESS);
+    expect(logged).not.toContain(SUBJECT);
+    expect(logged).not.toContain('Failing row');
+  };
+
+  it('a skipped send (no contact) logs neither the address nor the subject', async () => {
+    await recordEmailSend({ ...personal, contactId: null, kind: 'contact_welcome', result: sentOk as never });
+
+    expect(log.debug).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'contact_welcome', hasRecipient: true }),
+      'Skipping email log - no contact_id'
+    );
+    expectNothingPersonal();
+  });
+
+  it('a recorded send logs neither, and says what it was by kind instead', async () => {
+    await recordEmailSend({ ...personal, kind: 'booking_confirmed', bookingId: 'booking-9', result: sentOk as never });
+
+    expect(log.debug).toHaveBeenCalledWith(
+      expect.objectContaining({ contactId: 'contact-1', kind: 'booking_confirmed', sent: true, provider: 'resend' }),
+      'Email logged to email_sends'
+    );
+    expectNothingPersonal();
+  });
+
+  it('but the row it stores still carries both', async () => {
+    await recordEmailSend({ ...personal, result: sentOk as never });
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ to_email: ADDRESS, subject: SUBJECT }));
+  });
+
+  it('a write the repository reports as failed logs only the code and message', async () => {
+    /* The repository returns its failure rather than throwing. This used to be
+       logged as a success. */
+    create.mockResolvedValue({ data: null, error: failingRow });
+
+    await recordEmailSend({ ...personal, kind: 'booking_confirmed', result: sentOk as never });
+
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ dbError: { code: '23502', message: failingRow.message }, contactId: 'contact-1' }),
+      'Failed to log email to email_sends (non-blocking)'
+    );
+    expect(log.debug).not.toHaveBeenCalledWith(expect.anything(), 'Email logged to email_sends');
+    expectNothingPersonal();
+  });
+
+  it('a thrown error carrying the row logs only the code and message', async () => {
+    create.mockRejectedValue(Object.assign(new Error(failingRow.message), failingRow));
+
+    await expect(recordEmailSend({ ...personal, result: sentOk as never })).resolves.toBeUndefined();
+
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ dbError: { code: '23502', message: failingRow.message } }),
+      'Failed to log email to email_sends (non-blocking)'
+    );
+    expectNothingPersonal();
   });
 });
