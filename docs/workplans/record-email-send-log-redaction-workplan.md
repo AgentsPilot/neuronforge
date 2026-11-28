@@ -149,6 +149,13 @@ tsc --noEmit (full, 8 GB heap): exit 2, 1853 errors, 0 in touched files, no OOM
 
 ## Commit Info
 
+| Field | Value |
+|---|---|
+| Branch | `fix/record-email-send-log-redaction` |
+| Commit | `c0fe0263` fix(email): keep recipient address and subject out of send-log logs |
+| PR | [#708](https://github.com/AgentsPilot/neuronforge/pull/708) |
+| Committed by | RM, 2026-11-29 |
+
 ---
 
 ## Change History
@@ -158,3 +165,4 @@ tsc --noEmit (full, 8 GB heap): exit 2, 1853 errors, 0 in touched files, no OOM
 | 2026-11-28 | Created | Workplan written; code complete |
 | 2026-11-29 | SA F-2, F-3 fixed | Shared `safeDbError` replaces the local copy; warn lines log under `dbError` |
 | 2026-11-29 | QA report | PASS WITH NOTES: no bugs; 9/9 mutations caught; the CRLF guard failures are the same on HEAD |
+| 2026-11-29 | Commit info | Committed as `c0fe0263`; PR #708 opened |
