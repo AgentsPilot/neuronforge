@@ -54,7 +54,7 @@ periodic digest.
 - Any stored record, count, history, digest, cron, table or migration.
 - A global (cross-instance) throttle. Several instances may each send one alert.
 - Setting the allow-list (S3.3b). S3.3b must include at least one admin address, or the alert is not sent (R-5).
-- The existing raw `toEmail`/`subject` log lines in `recordEmailSend.ts` (follow-up).
+- The existing raw `toEmail`/`subject` log lines in `recordEmailSend.ts` (follow-up, picked up in [record-email-send-log-redaction-workplan.md](/docs/workplans/record-email-send-log-redaction-workplan.md)).
 
 ---
 
@@ -64,3 +64,4 @@ periodic digest.
 |---|---|---|
 | 2026-11-27 | Created | Lean shape chosen by Barak, replacing the audit-record + hourly-digest design |
 | 2026-11-27 | SA finding 1 | Contact form uses one source per send, so a refused team inbox is never hidden by a refused confirmation |
+| 2026-11-28 | Follow-up picked up | The raw `toEmail`/`subject` log lines in `recordEmailSend.ts` are handled in [record-email-send-log-redaction-workplan.md](/docs/workplans/record-email-send-log-redaction-workplan.md) |

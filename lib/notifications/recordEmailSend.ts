@@ -35,6 +35,7 @@
 
 import { createLogger } from '@/lib/logger';
 import { emailSendRepository } from '@/lib/repositories/EmailAutomationRepository';
+import { safeDbError } from '@/lib/repositories/BusinessOsInviteRepository';
 import { schedulingBookingRepository } from '@/lib/repositories/SchedulingRepository';
 import type { SendEmailResult } from '@/lib/notifications/emailTransport';
 
@@ -267,12 +268,26 @@ async function resolveMeetingId(
   }
 }
 
+/**
+ * ─────────────────────────────────────────────────────────────────────────────
+ * NO RECIPIENT, NO SUBJECT, NO RAW ERROR IN ANY LOG LINE HERE
+ *
+ * The address is the client's, and the subject is composed FOR the client — it
+ * can carry their name or booking details — so both are personal data and
+ * neither is on the logger's redaction list. A database error is no safer: its
+ * `details` can read "Failing row contains (...)" with every column of the row,
+ * so only its code and message are logged, via `safeDbError`.
+ * Log lines name the send by `contactId`, `bookingId` and `kind` instead.
+ */
 export async function recordEmailSend(params: RecordEmailSendParams): Promise<void> {
   const { userId, contactId, toEmail, subject, bodyHtml, bookingId, meetingId, isResend, kind, result } = params;
 
   // Skip logging if no contact_id (can't associate with a contact)
   if (!contactId) {
-    logger.debug({ toEmail, subject }, 'Skipping email log - no contact_id');
+    logger.debug(
+      { kind: kind ?? null, bookingId: bookingId ?? null, hasRecipient: Boolean(toEmail) },
+      'Skipping email log - no contact_id'
+    );
     return;
   }
 
@@ -292,7 +307,9 @@ export async function recordEmailSend(params: RecordEmailSendParams): Promise<vo
      */
     const provider = result.provider;
 
-    await emailSendRepository.create({
+    /* The repository returns its failure rather than throwing, so it is read
+       here — before, a failed write was logged as "Email logged". */
+    const { error: writeError } = await emailSendRepository.create({
       user_id: userId,
       contact_id: contactId,
       /*
@@ -344,9 +361,20 @@ export async function recordEmailSend(params: RecordEmailSendParams): Promise<vo
       clicked_at: null
     });
 
-    logger.debug({ contactId, subject, sent: result.sent }, 'Email logged to email_sends');
+    if (writeError) {
+      logger.warn(
+        { dbError: safeDbError(writeError), contactId, kind: kind ?? null, bookingId: bookingId ?? null },
+        'Failed to log email to email_sends (non-blocking)'
+      );
+      return;
+    }
+
+    logger.debug({ contactId, kind: kind ?? null, sent: result.sent, provider }, 'Email logged to email_sends');
   } catch (err) {
     // Non-blocking - just log the error
-    logger.warn({ err, contactId, subject }, 'Failed to log email to email_sends (non-blocking)');
+    logger.warn(
+      { dbError: safeDbError(err), contactId, kind: kind ?? null, bookingId: bookingId ?? null },
+      'Failed to log email to email_sends (non-blocking)'
+    );
   }
 }
