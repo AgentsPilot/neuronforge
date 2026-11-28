@@ -477,7 +477,7 @@ Combined run: 63 suites, 2026 passed, 3 failed (all 3 in `publicEndpointsAreThro
 
 ### QA-1 / QA-3 live results (dev DB, read-only)
 
-Script: `C:\Users\Barak\AppData\Local\Temp\claude\a881acd60cb2c56a\873ffa54-d51b-43f8-a0df-4842ce8b7235\scratchpad\qa-live\qa-contact-list.ts`. It loads `.env.local` without printing it (key names checked only), confirms the project ref starts `jgccgk` (it does), builds a service-role client whose `fetch` refuses any non-GET request, and calls `new ContactMessagesRepository(client).listForAdmin(...)` from the worktree.
+Script: `qa-live/qa-contact-list.ts`, a throwaway script in the session scratchpad (not committed). It loads `.env.local` without printing it (key names checked only), confirms the project ref starts `jgccgk` (it does), builds a service-role client whose `fetch` refuses any non-GET request, and calls `new ContactMessagesRepository(client).listForAdmin(...)` from the worktree.
 
 | Call | Result |
 |---|---|
