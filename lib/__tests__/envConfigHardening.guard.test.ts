@@ -21,6 +21,17 @@
  * G-7 every email send site is registered, with its number of sends and its
  *     number of recipient checks pinned, so a new send path or a new send in a
  *     known file cannot skip `checkOutboundRecipients` (PROD-1b, A7).
+ * G-8 one app address, no hardcoded host (PROD-1c, A3 + A4). R1: no deployed
+ *     file reads the app address or a Vercel host variable except the
+ *     resolver (lib/utils/origins.ts) and the deprecated V1 Slack strategy.
+ *     R2: the plugin loader resolves the app-address placeholder through
+ *     `platformOrigin()`, and definitions carry it in `redirect_uri` only. R3:
+ *     no code line carries a scheme-qualified platform-domain, loopback or
+ *     `*.vercel.app` host. R4: no code line interpolates a subdomain onto a
+ *     platform domain. R5: vercel.json has no route rule that matches on a
+ *     host. Scope (SA B-9): deployed source only (lib, app, components,
+ *     hooks, middleware.ts, next.config.js, tests excluded); `scripts/` and
+ *     `tests/` are out.
  * G-9 every test or debug route answers 404 on every deployment to anyone but
  *     an admin (PROD-1c F-2; production only before it): it awaits
  *     `testSurfaceRouteGate` (lib/security/testSurfaceGate.ts) first in every
@@ -45,7 +56,14 @@
  * self-tests run every matcher over LF and CRLF forms of the same text.
  *
  * NO COMMENT STRIPPING (C-8 a). A quoted retired name in a comment is a hit:
- * describe the variable in prose instead of quoting it.
+ * describe the variable in prose instead of quoting it. ONE EXCEPTION (SA D-9,
+ * B-9): G-8 R3 and R4, which look for hardcoded HOSTS, skip a line that starts
+ * as a comment (`*`, `//`, `/*`, `{/*` after trimming). C-8 a protects against
+ * a retired variable name a reader might set again; a host in a history
+ * comment configures nothing. It is a line-start check, not a stripper: a
+ * trailing comment on a code line still counts, and a template-literal line
+ * that starts with `*` is a known, accepted false negative (self-tested).
+ * G-8 R1 is not part of the exception: it reads like every other rule.
  *
  * Names and refs are built from parts so this guard does not match itself.
  */
@@ -253,6 +271,112 @@ const EMAIL_SEND_SITES: Record<string, EmailSendSite> = {
   },
 };
 
+// ── G-8: one app address, no hardcoded host (PROD-1c, A3 + A4) ─────────────
+
+const ORIGINS_MODULE = 'lib/utils/origins.ts';
+const V1_SLACK_STRATEGY = 'lib/plugins/strategies/slackPluginStrategy.ts';
+const PLUGIN_LOADER = 'lib/server/plugin-manager-v2.ts';
+const PLUGIN_DEFINITIONS_DIR = 'lib/plugins/definitions';
+const APP_ADDRESS_NAME = ['NEXT', 'PUBLIC', 'APP', 'URL'].join('_');
+/** The app address and every Vercel host variable, in both forms. */
+const G8_ADDRESS_NAMES = [
+  APP_ADDRESS_NAME,
+  ...['URL', 'BRANCH_URL', 'PROJECT_PRODUCTION_URL'].flatMap((suffix) => [`VERCEL_${suffix}`, `NEXT_PUBLIC_VERCEL_${suffix}`]),
+];
+/** The only files that may read those variables. Each must still read one (self-test). */
+const G8_READERS: Record<string, string> = {
+  [ORIGINS_MODULE]: 'The resolver: the one place an address is decided',
+  [V1_SLACK_STRATEGY]: 'Deprecated V1 strategy, not extended; removed with its system (workplan F-3)',
+};
+
+/** The platform domain family, built from parts so this guard does not match itself. */
+const PLATFORM_DOMAIN = ['agent', 's?', 'pilot', '\\.', '(?:io|ai|com|site)'].join('');
+/** G-8 R3: a scheme-qualified platform-domain, loopback or `*.vercel.app` host. */
+const SCHEME_HOST_PATTERNS: RegExp[] = [
+  new RegExp(`https?://(?:[a-z0-9-]+\\.)*${PLATFORM_DOMAIN}(?![A-Za-z0-9_-])`, 'gi'),
+  /https?:\/\/(?:localhost|127\.0\.0\.1)(?![A-Za-z0-9_-])/gi,
+  /https?:\/\/(?:[a-z0-9-]+\.)+vercel\.app(?![A-Za-z0-9_-])/gi,
+];
+/** G-8 R4: an interpolated subdomain host, `${x}.domain` or JSX `{x}.domain`. */
+const SUBDOMAIN_HOST_PATTERNS: RegExp[] = [new RegExp(`\\}\\.${PLATFORM_DOMAIN}(?![A-Za-z0-9_-])`, 'gi')];
+/** G-8 R3 whole-file exemptions: they hold the constants by design. */
+const G8_HOST_EXEMPT: Record<string, string> = {
+  [ORIGINS_MODULE]: 'The resolver holds the platform, development and marketing constants',
+  [V1_SLACK_STRATEGY]: 'Deprecated V1 strategy: a loopback popup-origin allow-list entry (workplan F-3)',
+};
+/** G-8 R3 line exemptions, pinned by count (equality, so a fix forces the pin down). */
+const G8_HOST_PINNED: Record<string, { count: number; reason: string }> = {
+  'lib/plugins/strategies/chatgptResearchStrategy.ts': {
+    count: 1,
+    reason: 'Outbound User-Agent contact URL on a retired domain (H-6); follow-up F-4 moves it to marketingOrigin()',
+  },
+  'lib/server/chatgpt-research-plugin-executor.ts': {
+    count: 1,
+    reason: 'The same User-Agent string (H-6); follow-up F-4',
+  },
+};
+/**
+ * A line that STARTS as a comment, after trimming. The one departure from
+ * C-8 a, for G-8 R3 and R4 only (SA D-9, B-9): a host quoted in a history
+ * comment configures nothing. A line-start check, not a comment stripper, so a
+ * trailing comment on a code line still counts.
+ */
+const COMMENT_LINE_START = /^(?:\*|\/\/|\/\*|\{\/\*)/;
+/** G-8 prefilter over the latin1 view; every G-8 pattern contains one of these. */
+function g8Prefilter(): RegExp {
+  return new RegExp(
+    [
+      ...G8_ADDRESS_NAMES.map(escapeRegExp),
+      'pilot\\.(?:io|ai|com|site)',
+      ':\\/\\/(?:localhost|127\\.0\\.0\\.1)',
+      '\\.vercel\\.app',
+    ].join('|'),
+    'i'
+  );
+}
+
+/** 1-based lines of every match on a line that does not start as a comment. */
+function codeHitLines(text: string, patterns: readonly RegExp[]): number[] {
+  const hits = hitLines(text, patterns);
+  if (hits.length === 0) return hits;
+  const lines = text.split('\n');
+  return hits.filter((line) => !COMMENT_LINE_START.test(lines[line - 1].trimStart()));
+}
+
+/** G-8 R5: every vercel.json route rule (rewrite, redirect, header) that matches on a host. */
+function vercelHostRules(config: unknown): string[] {
+  const problems: string[] = [];
+  if (!config || typeof config !== 'object') return problems;
+  for (const key of ['rewrites', 'redirects', 'headers']) {
+    const rules = (config as Record<string, unknown>)[key];
+    if (!Array.isArray(rules)) continue;
+    rules.forEach((rule, index) => {
+      const has = (rule as { has?: unknown })?.has;
+      if (Array.isArray(has) && has.some((condition) => (condition as { type?: unknown })?.type === 'host')) {
+        problems.push(`${key}[${index}]`);
+      }
+    });
+  }
+  return problems;
+}
+
+/** G-8 R2: lines carrying the app-address placeholder anywhere but a `redirect_uri`. */
+function placeholderOutsideRedirect(text: string): { carriers: number; outside: number[] } {
+  const placeholder = `\${${APP_ADDRESS_NAME}}`;
+  let carriers = 0;
+  const outside: number[] = [];
+  normalise(text)
+    .split('\n')
+    .forEach((line, index) => {
+      if (!line.includes(placeholder)) return;
+      carriers += 1;
+      if (!/^\s*"redirect_uri"\s*:/.test(line)) outside.push(index + 1);
+    });
+  return { carriers, outside };
+}
+
+const LOADER_IMPORTS_RESOLVER = /import\s*\{[^}]*(?<![A-Za-z0-9_])platformOrigin(?![A-Za-z0-9_])[^}]*\}\s*from\s*['"]@\/lib\/utils\/origins['"]/;
+
 // ── G-9: the test and debug surface (PROD-1c, A6) ──────────────────────────
 
 const GATE_MODULE = '@/lib/security/testSurfaceGate';
@@ -434,6 +558,14 @@ function inDeployedScope(rel: string): boolean {
   return (/^(lib|app|components|hooks)\//.test(rel) || rel === 'middleware.ts') && !isTestFile(rel);
 }
 
+/**
+ * G-8 scope (SA B-9): deployed source only, which is G-6 R2's scope plus
+ * next.config.js. `scripts/` (operator scripts) and `tests/` are out.
+ */
+function inG8Scope(rel: string): boolean {
+  return inDeployedScope(rel) || rel === 'next.config.js';
+}
+
 function countHits(text: string, patterns: readonly RegExp[]): number {
   let total = 0;
   for (const pattern of patterns) {
@@ -501,7 +633,13 @@ interface EmailCounts {
 }
 
 interface ScanResult {
-  counts: { g2: number; g4: number; g5: number; workflows: number; deployed: number };
+  counts: { g2: number; g4: number; g5: number; workflows: number; deployed: number; g8: number };
+  /** G-8 R1: every read of an address variable, exempt files included. */
+  g8Reads: Hit[];
+  /** G-8 R3: every scheme-qualified host on a code line, exempt files included. */
+  g8Hosts: Hit[];
+  /** G-8 R4: every interpolated subdomain host on a code line. */
+  g8Subdomains: Hit[];
   g2: string[];
   g4: Hit[];
   g5: Hit[];
@@ -528,13 +666,19 @@ function scanRepository(): ScanResult {
   const cronPatterns = readPatterns(CRON_SECRET_NAME);
   const cronNeedle = Buffer.from(CRON_SECRET_NAME);
 
+  const g8ReadPatterns = G8_ADDRESS_NAMES.flatMap(readPatterns);
+  const g8Filter = g8Prefilter();
+
   const result: ScanResult = {
-    counts: { g2: 0, g4: 0, g5: 0, workflows: workflows.length, deployed: 0 },
+    counts: { g2: 0, g4: 0, g5: 0, workflows: workflows.length, deployed: 0, g8: 0 },
     g2: [],
     g4: [],
     g5: [],
     cronReads: [],
     email: {},
+    g8Reads: [],
+    g8Hosts: [],
+    g8Subdomains: [],
   };
 
   for (const full of files) {
@@ -548,14 +692,19 @@ function scanRepository(): ScanResult {
 
     const deployed = inDeployedScope(rel);
     if (deployed) result.counts.deployed += 1;
+    const g8 = inG8Scope(rel);
+    if (g8) result.counts.g8 += 1;
 
     const bytes = fs.readFileSync(full);
+    // One latin1 view per deployed file, shared by the G-7 and G-8 prefilters.
+    const latin = deployed || g8 ? bytes.toString('latin1') : '';
     const wantG2 = g2 && bytes.includes(slackNeedle);
     const wantG4 = g4 && !G4_EXEMPT.has(rel) && bytes.includes(retiredNeedle);
     const wantG5 = !G5_EXEMPT.has(rel) && refNeedles.some((needle) => bytes.includes(needle));
     const wantCron = deployed && !CRON_SECRET_READERS.has(rel) && bytes.includes(cronNeedle);
-    const wantEmail = deployed && EMAIL_PREFILTER.test(bytes.toString('latin1'));
-    if (!wantG2 && !wantG4 && !wantG5 && !wantCron && !wantEmail) continue;
+    const wantEmail = deployed && EMAIL_PREFILTER.test(latin);
+    const wantG8 = g8 && g8Filter.test(latin);
+    if (!wantG2 && !wantG4 && !wantG5 && !wantCron && !wantEmail && !wantG8) continue;
 
     const text = normalise(bytes.toString('utf8'));
     if (wantG2 && text.includes(OLD_SLACK_NAME)) result.g2.push(rel);
@@ -577,8 +726,20 @@ function scanRepository(): ScanResult {
       };
       if (counts.provider + counts.dispatch + counts.authSenders > 0) result.email[rel] = counts;
     }
+    if (wantG8) {
+      for (const line of hitLines(text, g8ReadPatterns)) result.g8Reads.push({ file: rel, line });
+      for (const line of codeHitLines(text, SCHEME_HOST_PATTERNS)) result.g8Hosts.push({ file: rel, line });
+      for (const line of codeHitLines(text, SUBDOMAIN_HOST_PATTERNS)) result.g8Subdomains.push({ file: rel, line });
+    }
   }
   return result;
+}
+
+/** Hits per file. */
+function countByFile(hits: Hit[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const hit of hits) counts[hit.file] = (counts[hit.file] ?? 0) + 1;
+  return counts;
 }
 
 /** Every cron entry point: the directory, every vercel.json cron path, and the explicit extras. */
@@ -693,6 +854,71 @@ describe('environment configuration hardening guards', () => {
     }
     // A changed count means a send was added or moved: put checkOutboundRecipients before it, then update the pin.
     expect(measured).toEqual(pinned);
+  });
+
+  it('G-8 R1 nothing reads the app address or a Vercel host variable except the resolver (and the V1 Slack strategy)', () => {
+    // Floor, so a broken walk cannot pass vacuously.
+    expect(scan.counts.g8).toBeGreaterThan(1000);
+    // Each offender is file:line. Fix: call platformOrigin() / platformUrl() from @/lib/utils/origins.
+    expect(describeHits(scan.g8Reads.filter((hit) => !G8_READERS[hit.file]))).toEqual([]);
+  });
+
+  it('G-8 R1 every reader exemption still reads (C-8 e)', () => {
+    const reading = countByFile(scan.g8Reads);
+    for (const [rel, reason] of Object.entries(G8_READERS)) {
+      expect(reason.length).toBeGreaterThan(10);
+      expect({ rel, reads: (reading[rel] ?? 0) > 0 }).toEqual({ rel, reads: true });
+    }
+  });
+
+  it('G-8 R2 the plugin loader resolves the placeholder through the resolver, and definitions carry it only in redirect_uri', () => {
+    const loader = stripComments(normalise(fs.readFileSync(path.join(ROOT, PLUGIN_LOADER), 'utf8')));
+    // Fix: import { platformOrigin } from '@/lib/utils/origins' and return it for the app-address placeholder.
+    expect(LOADER_IMPORTS_RESOLVER.test(loader)).toBe(true);
+    expect(loader).toMatch(/return platformOrigin\(\)/);
+
+    const dir = path.join(ROOT, PLUGIN_DEFINITIONS_DIR);
+    let carriers = 0;
+    const outside: string[] = [];
+    for (const name of fs.readdirSync(dir).filter((entry) => entry.endsWith('.json'))) {
+      const result = placeholderOutsideRedirect(fs.readFileSync(path.join(dir, name), 'utf8'));
+      carriers += result.carriers;
+      for (const line of result.outside) outside.push(`${PLUGIN_DEFINITIONS_DIR}/${name}:${line}`);
+    }
+    // Floor: the OAuth plugins really carry it.
+    expect(carriers).toBeGreaterThanOrEqual(20);
+    // Each offender is file:line. Fix: the placeholder belongs in redirect_uri only.
+    expect(outside).toEqual([]);
+  });
+
+  it('G-8 R3 no code line carries a scheme-qualified platform-domain, loopback or *.vercel.app host', () => {
+    // Each offender is file:line. Fix: build the address with platformUrl(), marketingUrl() or publicSiteUrl().
+    const offenders = scan.g8Hosts.filter((hit) => !G8_HOST_EXEMPT[hit.file] && !G8_HOST_PINNED[hit.file]);
+    expect(describeHits(offenders)).toEqual([]);
+
+    const pinnedFound = countByFile(scan.g8Hosts.filter((hit) => G8_HOST_PINNED[hit.file]));
+    const pinned = Object.fromEntries(Object.entries(G8_HOST_PINNED).map(([rel, pin]) => [rel, pin.count]));
+    // A changed count means a pinned host was fixed (lower the pin, or remove it) or a new one added.
+    expect(pinnedFound).toEqual(pinned);
+  });
+
+  it('G-8 R3 every whole-file exemption still carries a host (C-8 e)', () => {
+    const found = countByFile(scan.g8Hosts);
+    for (const [rel, reason] of Object.entries({ ...G8_HOST_EXEMPT, ...Object.fromEntries(Object.entries(G8_HOST_PINNED).map(([r, p]) => [r, p.reason])) })) {
+      expect(reason.length).toBeGreaterThan(10);
+      expect({ rel, carries: (found[rel] ?? 0) > 0 }).toEqual({ rel, carries: true });
+    }
+  });
+
+  it('G-8 R4 no code line interpolates a subdomain onto a platform domain', () => {
+    // Each offender is file:line. Fix: publicSiteDisplayHost(prefix) or publicSiteUrl(prefix).
+    expect(describeHits(scan.g8Subdomains)).toEqual([]);
+  });
+
+  it('G-8 R5 vercel.json has no rewrite, redirect or header rule that matches on a host', () => {
+    const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8')) as unknown;
+    // Fix: middleware routes a business's host from publicSiteHost(); a JSON rule cannot read configuration.
+    expect(vercelHostRules(config)).toEqual([]);
   });
 });
 
@@ -1035,6 +1261,133 @@ describe('G-6 and G-7 matchers (self-tests)', () => {
 
   it('G-7 the prefilter admits every D-7 form', () => {
     for (const [, line] of OTHER_STORAGE_SHARE_FORMS) expect(EMAIL_PREFILTER.test(line)).toBe(true);
+  });
+});
+
+// ── Self-tests for G-8: it can fail ────────────────────────────────────────
+
+describe('G-8 matchers (self-tests)', () => {
+  const crlf = (text: string): string => text.replace(/\n/g, '\r\n');
+  const readForms = G8_ADDRESS_NAMES.flatMap(readPatterns);
+  const domain = (tld: string, s = 's'): string => `agent${s}pilot.${tld}`;
+
+  /** The hit lines of `line` placed on line 2, in LF and CRLF (they must agree). */
+  function onLineTwo(line: string, find: (text: string) => number[]): number[] {
+    const sample = `// first line\n${line}\n// last line`;
+    const lf = find(normalise(sample));
+    expect(find(normalise(crlf(sample)))).toEqual(lf);
+    return lf;
+  }
+
+  it.each(G8_ADDRESS_NAMES.map((name) => [name]))('R1 catches every read form of %s, on its line', (name) => {
+    for (const form of [`const a = process.env.${name};`, `const a = process.env?.${name}!;`, `const a = process.env['${name}'];`, `const { ${name}: a } = process.env;`]) {
+      expect(onLineTwo(form, (text) => hitLines(text, readForms))).toEqual([2]);
+    }
+  });
+
+  it('R1 ignores a name described in prose, a lookalike name, and the catalogue form', () => {
+    for (const line of [
+      '// this used to read the app-address variable directly',
+      `const x = process.env.${APP_ADDRESS_NAME}_BACKUP;`,
+      `config('${APP_ADDRESS_NAME}', 'addresses', 'role', 'url')`,
+      `const placeholder = '${APP_ADDRESS_NAME}';`,
+    ]) {
+      expect(onLineTwo(line, (text) => hitLines(text, readForms))).toEqual([]);
+    }
+  });
+
+  it('R3 catches a scheme-qualified host on a code line, a trailing comment included', () => {
+    for (const line of [
+      `const origin = 'https://app.${domain('ai')}';`,
+      `<p><a href="https://${domain('ai')}">x</a></p>`,
+      `'User-Agent': 'Bot/1.0; +https://${domain('com', '')}'`,
+      "fetch('http://localhost:3000/api/x')",
+      "const u = 'http://127.0.0.1:3000';",
+      "const u = 'https://neuronforge-abc123-scope.vercel.app/x';",
+      `doWork(); // https://${domain('io', '')}`,
+      `const a = 'HTTPS://APP.${domain('ai').toUpperCase()}';`,
+    ]) {
+      expect({ line, hits: onLineTwo(line, (text) => codeHitLines(text, SCHEME_HOST_PATTERNS)) }).toEqual({ line, hits: [2] });
+    }
+  });
+
+  it('R3 ignores comment lines and lookalikes (SA D-9, B-9: a line-start check, not a stripper)', () => {
+    for (const line of [
+      ` * the old fallback was https://${domain('io', '')}, never served`,
+      `// https://${domain('ai')} is the marketing site`,
+      `/* http://localhost:3000 */`,
+      `{/* https://${domain('com')} */}`,
+      'AgentsPilot is the product name',
+      `<a href="mailto:support@${domain('ai')}">`,
+      "const site = marketingUrl('/pricing');",
+      `const label = '${domain('ai')}';`,
+      'const host = window.location.origin;',
+      "const s = 'https://localhostess.example.test';",
+    ]) {
+      expect({ line, hits: onLineTwo(line, (text) => codeHitLines(text, SCHEME_HOST_PATTERNS)) }).toEqual({ line, hits: [] });
+    }
+  });
+
+  it('R3 known false negative, accepted (SA B-9): a template-literal line that starts with *', () => {
+    // Text inside a multi-line template literal is code, but a line of it that
+    // happens to start with `*` reads as a comment line to a line-start check.
+    const sample = `const body = \`\n* visit https://${domain('ai')}\n\`;`;
+    expect(codeHitLines(normalise(sample), SCHEME_HOST_PATTERNS)).toEqual([]);
+    // The same text on a line that does not start with `*` is caught.
+    expect(codeHitLines(normalise(sample.replace('* visit', 'visit')), SCHEME_HOST_PATTERNS)).toEqual([2]);
+  });
+
+  it('R4 catches an interpolated subdomain host, the JSX shape of H-1 included', () => {
+    for (const line of [
+      `{ctx.subdomain || FAKE.domain}.${domain('com')}`,
+      `const host = \`\${prefix}.${domain('ai')}\`;`,
+      `const host = \`\${prefix}.${domain('io', '')}/book\`;`,
+    ]) {
+      expect({ line, hits: onLineTwo(line, (text) => codeHitLines(text, SUBDOMAIN_HOST_PATTERNS)) }).toEqual({ line, hits: [2] });
+    }
+  });
+
+  it('R4 ignores a comment line and the resolver call', () => {
+    for (const line of [` * \`{prefix}.${domain('ai')}\` beside the app`, '{publicSiteDisplayHost(ctx.subdomain || FAKE.domain)}', `const map = { a: 1 }.${'constructor'};`]) {
+      expect({ line, hits: onLineTwo(line, (text) => codeHitLines(text, SUBDOMAIN_HOST_PATTERNS)) }).toEqual({ line, hits: [] });
+    }
+  });
+
+  it('R5 rejects a vercel.json rule that matches on a host, in any of the three lists', () => {
+    const hostRule = { source: '/:path*', has: [{ type: 'host', value: '(?<subdomain>[^.]+)\\.example\\.test' }], destination: '/site/:subdomain/:path*' };
+    expect(vercelHostRules({ crons: [], rewrites: [hostRule] })).toEqual(['rewrites[0]']);
+    expect(vercelHostRules({ redirects: [{ source: '/a', destination: '/b' }, hostRule] })).toEqual(['redirects[1]']);
+    expect(vercelHostRules({ headers: [hostRule] })).toEqual(['headers[0]']);
+  });
+
+  it('R5 accepts crons only, and a rule conditioned on something other than the host', () => {
+    expect(vercelHostRules({ crons: [{ path: '/api/cron/x', schedule: '* * * * *' }] })).toEqual([]);
+    expect(vercelHostRules({ rewrites: [{ source: '/a', has: [{ type: 'header', key: 'x-a' }], destination: '/b' }] })).toEqual([]);
+    expect(vercelHostRules(null)).toEqual([]);
+  });
+
+  it('R2 finds the placeholder outside redirect_uri, in LF and CRLF', () => {
+    const placeholder = `\${${APP_ADDRESS_NAME}}`;
+    const good = `{\n  "redirect_uri": "${placeholder}/oauth/callback/x",\n  "x": 1\n}`;
+    const bad = `{\n  "redirect_uri": "${placeholder}/oauth/callback/x",\n  "docs_url": "${placeholder}/help"\n}`;
+    for (const text of [good, crlf(good)]) expect(placeholderOutsideRedirect(text)).toEqual({ carriers: 1, outside: [] });
+    for (const text of [bad, crlf(bad)]) expect(placeholderOutsideRedirect(text)).toEqual({ carriers: 2, outside: [3] });
+  });
+
+  it('R2 rejects a loader that imports a lookalike or from elsewhere', () => {
+    expect(LOADER_IMPORTS_RESOLVER.test("import { platformOrigin } from '@/lib/utils/origins';")).toBe(true);
+    expect(LOADER_IMPORTS_RESOLVER.test("import { platformOriginLegacy } from '@/lib/utils/origins';")).toBe(false);
+    expect(LOADER_IMPORTS_RESOLVER.test("import { platformOrigin } from './origins';")).toBe(false);
+  });
+
+  it('the G-8 prefilter admits every pattern above, case-insensitively', () => {
+    const filter = g8Prefilter();
+    for (const sample of [...G8_ADDRESS_NAMES, domain('ai'), domain('io', '').toUpperCase(), 'http://localhost:1', 'x.vercel.app']) {
+      expect({ sample, admitted: filter.test(sample) }).toEqual({ sample, admitted: true });
+    }
+    expect(inG8Scope('next.config.js')).toBe(true);
+    expect(inG8Scope('scripts/x.ts')).toBe(false);
+    expect(inG8Scope('lib/__tests__/x.test.ts')).toBe(false);
   });
 });
 

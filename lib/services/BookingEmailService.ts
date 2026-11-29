@@ -63,7 +63,7 @@ const logger = createLogger({ service: 'BookingEmailService' });
  * The platform's own address, for the links a CLIENT receives.
  *
  * ─────────────────────────────────────────────────────────────────────────────
- * Through `platformOrigin()`, not `process.env.NEXT_PUBLIC_APP_URL`.
+ * Through `platformOrigin()`, never a direct read of the app-address variable.
  *
  * That variable is one value per environment, and a deployed build hands out
  * whatever it was set to — including `http://localhost:3000`, which is what it

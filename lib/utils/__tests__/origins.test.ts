@@ -163,6 +163,8 @@ describe('origins', () => {
       delete process.env.VERCEL_URL;
       delete process.env.NEXT_PUBLIC_VERCEL_ENV;
       delete process.env.NEXT_PUBLIC_VERCEL_URL;
+      delete process.env.VERCEL_BRANCH_URL;
+      delete process.env.NEXT_PUBLIC_VERCEL_BRANCH_URL;
       delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
       delete process.env.NEXT_PUBLIC_VERCEL_PROJECT_PRODUCTION_URL;
     });
@@ -175,8 +177,13 @@ describe('origins', () => {
       expect(platformOrigin()).toBe('https://neuronforge-abc123-scope.vercel.app');
     });
 
-    it('addresses a preview by ITS OWN host, not one value shared by every preview', () => {
-      // The reason configuration cannot win here: each deployment differs.
+    it("refuses production's address configured on a preview (Rule 1b), and uses the preview's own host", () => {
+      /*
+       * Pins Rule 1b, not precedence. A configured NON-production host does win
+       * on a preview (the staging case below); this one is production's own
+       * constant, which a preview must never hand out, so it is refused and the
+       * deployment host is used instead (SA B-4).
+       */
       onPreview('neuronforge-second-build.vercel.app');
       process.env.NEXT_PUBLIC_APP_URL = 'https://app.agentspilot.ai';
       const { platformOrigin } = load();
@@ -249,6 +256,174 @@ describe('origins', () => {
 
       // No deployment host exposed, so configuration is all there is.
       expect(platformOrigin()).toBe('https://staging.agentspilot.ai');
+    });
+  });
+
+  /**
+   * The precedence PROD-1c set (SA D-3, B-4): configured beats the preview's own
+   * hosts, except production's address on a preview (Rule 1b); with nothing
+   * usable configured, the branch alias beats the deployment host.
+   */
+  describe('precedence on Vercel (PROD-1c)', () => {
+    const STAGING = 'https://staging.example.test';
+    const BRANCH = 'neuronforge-git-main-scope.vercel.app';
+    const DEPLOYMENT = 'neuronforge-abc123-scope.vercel.app';
+    const PRODUCTION_HOST = 'live.example.test';
+
+    const VERCEL_NAMES = [
+      'VERCEL',
+      'VERCEL_ENV',
+      'NEXT_PUBLIC_VERCEL_ENV',
+      'VERCEL_URL',
+      'NEXT_PUBLIC_VERCEL_URL',
+      'VERCEL_BRANCH_URL',
+      'NEXT_PUBLIC_VERCEL_BRANCH_URL',
+      'VERCEL_PROJECT_PRODUCTION_URL',
+      'NEXT_PUBLIC_VERCEL_PROJECT_PRODUCTION_URL',
+    ];
+
+    const onPreviewWithHosts = () => {
+      process.env.VERCEL = '1';
+      process.env.NEXT_PUBLIC_VERCEL_ENV = 'preview';
+      process.env.NEXT_PUBLIC_VERCEL_BRANCH_URL = BRANCH;
+      process.env.NEXT_PUBLIC_VERCEL_URL = DEPLOYMENT;
+      process.env.NEXT_PUBLIC_VERCEL_PROJECT_PRODUCTION_URL = PRODUCTION_HOST;
+    };
+
+    beforeEach(() => {
+      for (const name of VERCEL_NAMES) delete process.env[name];
+    });
+
+    it('1. staging: a configured non-production host beats both preview hosts', () => {
+      onPreviewWithHosts();
+      process.env.NEXT_PUBLIC_APP_URL = STAGING;
+      const { resolvePlatformOrigin, platformOrigin } = load();
+
+      expect(resolvePlatformOrigin()).toEqual({ origin: STAGING, source: 'configured' });
+      expect(platformOrigin()).toBe(STAGING);
+    });
+
+    it.each([
+      ['the same host', `https://${PRODUCTION_HOST}`],
+      ['upper case and a trailing slash', `https://${PRODUCTION_HOST.toUpperCase()}/`],
+      ['no scheme', PRODUCTION_HOST],
+      ['a port', `https://${PRODUCTION_HOST}:443`],
+      ['a path', `https://${PRODUCTION_HOST}/app`],
+      ['an upper-case scheme', `HTTPS://${PRODUCTION_HOST}`],
+      ['a mixed-case scheme and host', `Https://${PRODUCTION_HOST.toUpperCase()}`],
+      ['a query', `https://${PRODUCTION_HOST}?x=1`],
+      ['a fragment', `https://${PRODUCTION_HOST}#a`],
+      ['a port and a query', `https://${PRODUCTION_HOST}:443?x=1`],
+    ])("2. refuses the project's production host on a preview, written with %s", (_label, value) => {
+      onPreviewWithHosts();
+      process.env.NEXT_PUBLIC_APP_URL = value;
+      const { resolvePlatformOrigin } = load();
+
+      expect(resolvePlatformOrigin()).toEqual({
+        origin: `https://${BRANCH}`,
+        source: 'preview-branch',
+        refused: 'production-host-on-preview',
+      });
+    });
+
+    it('3. refuses the production constant on a preview the same way', () => {
+      onPreviewWithHosts();
+      process.env.NEXT_PUBLIC_APP_URL = 'https://app.agentspilot.ai';
+      const { resolvePlatformOrigin } = load();
+
+      expect(resolvePlatformOrigin()).toEqual({
+        origin: `https://${BRANCH}`,
+        source: 'preview-branch',
+        refused: 'production-host-on-preview',
+      });
+    });
+
+    it('does not refuse a different host that only shares a suffix with production', () => {
+      onPreviewWithHosts();
+      process.env.NEXT_PUBLIC_APP_URL = `https://staging-${PRODUCTION_HOST}`;
+      const { resolvePlatformOrigin } = load();
+
+      expect(resolvePlatformOrigin().source).toBe('configured');
+    });
+
+    it('4. a preview with nothing configured: the branch alias beats the deployment host', () => {
+      onPreviewWithHosts();
+      const { resolvePlatformOrigin } = load();
+
+      expect(resolvePlatformOrigin()).toEqual({ origin: `https://${BRANCH}`, source: 'preview-branch' });
+    });
+
+    it('and the deployment host when there is no branch alias', () => {
+      onPreviewWithHosts();
+      delete process.env.NEXT_PUBLIC_VERCEL_BRANCH_URL;
+      const { resolvePlatformOrigin } = load();
+
+      expect(resolvePlatformOrigin()).toEqual({ origin: `https://${DEPLOYMENT}`, source: 'preview-deployment' });
+    });
+
+    it('5. reads the server-only branch variable when the public copy is absent', () => {
+      process.env.VERCEL = '1';
+      process.env.VERCEL_ENV = 'preview';
+      process.env.VERCEL_BRANCH_URL = BRANCH;
+      process.env.VERCEL_URL = DEPLOYMENT;
+      const { resolvePlatformOrigin } = load();
+
+      expect(resolvePlatformOrigin()).toEqual({ origin: `https://${BRANCH}`, source: 'preview-branch' });
+    });
+
+    it('a loopback on a preview is reported as refused too', () => {
+      onPreviewWithHosts();
+      process.env.NEXT_PUBLIC_APP_URL = 'http://localhost:3000';
+      const { resolvePlatformOrigin } = load();
+
+      expect(resolvePlatformOrigin()).toEqual({
+        origin: `https://${BRANCH}`,
+        source: 'preview-branch',
+        refused: 'loopback-on-vercel',
+      });
+    });
+
+    it('6. production, configured: unchanged, and production may carry its own host', () => {
+      process.env.VERCEL = '1';
+      process.env.NEXT_PUBLIC_VERCEL_ENV = 'production';
+      process.env.NEXT_PUBLIC_VERCEL_BRANCH_URL = BRANCH;
+      process.env.NEXT_PUBLIC_VERCEL_URL = DEPLOYMENT;
+      process.env.NEXT_PUBLIC_VERCEL_PROJECT_PRODUCTION_URL = PRODUCTION_HOST;
+      process.env.NEXT_PUBLIC_APP_URL = `https://${PRODUCTION_HOST}`;
+      const { resolvePlatformOrigin } = load();
+
+      expect(resolvePlatformOrigin()).toEqual({ origin: `https://${PRODUCTION_HOST}`, source: 'configured' });
+    });
+
+    it('7. production, unset: the project production host, then the constant, each reported', () => {
+      process.env.VERCEL = '1';
+      process.env.NEXT_PUBLIC_VERCEL_ENV = 'production';
+      process.env.NEXT_PUBLIC_VERCEL_URL = DEPLOYMENT;
+      process.env.NEXT_PUBLIC_VERCEL_PROJECT_PRODUCTION_URL = PRODUCTION_HOST;
+      expect(load().resolvePlatformOrigin()).toEqual({ origin: `https://${PRODUCTION_HOST}`, source: 'production-host' });
+
+      jest.resetModules();
+      delete process.env.NEXT_PUBLIC_VERCEL_PROJECT_PRODUCTION_URL;
+      expect(load().resolvePlatformOrigin()).toEqual({ origin: 'https://app.agentspilot.ai', source: 'constant' });
+    });
+
+    it('reports where a local answer came from', () => {
+      // `NODE_ENV` is typed read-only; the copy of `process.env` above is ours to change.
+      const env = process.env as Record<string, string | undefined>;
+      env.NODE_ENV = 'development';
+      expect(load().resolvePlatformOrigin()).toEqual({ origin: 'http://localhost:3000', source: 'development' });
+
+      jest.resetModules();
+      env.NODE_ENV = 'test';
+      expect(load().resolvePlatformOrigin()).toEqual({ origin: 'https://app.agentspilot.ai', source: 'constant' });
+    });
+
+    it("platformOrigin() is exactly the resolution's origin", () => {
+      onPreviewWithHosts();
+      process.env.NEXT_PUBLIC_APP_URL = `https://${PRODUCTION_HOST}`;
+      const { resolvePlatformOrigin, platformOrigin } = load();
+
+      expect(platformOrigin()).toBe(resolvePlatformOrigin().origin);
     });
   });
 

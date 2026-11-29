@@ -5051,7 +5051,11 @@ export async function POST(req: NextRequest) {
         const agentRepo = new AgentRepository(runCtx.supabase);
         await agentRepo.setCalibrationStatus(runCtx.agentId, runCtx.userId, passed ? 'passed' : 'failed');
 
-        const base = new URL(req.url).origin || platformOrigin();
+        // The resolver, never the request's own origin: this base goes into an
+        // EMAIL, and a background run reached on a deployment host would mail
+        // that host (PROD-1c, A-2 R-a). The request origin is never empty, so
+        // the old `|| platformOrigin()` never ran.
+        const base = platformOrigin();
 
         // Email only for the background (post-creation) path — the manual sandbox
         // user is watching live and doesn't need an email.
