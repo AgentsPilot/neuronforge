@@ -1,13 +1,13 @@
 # Workplan: PROD-1c, One App Address, a Configured Public-Site Host, and a Gated Test Surface (A3 + A4 + A6)
 
-> **Last Updated**: 2026-11-28
+> **Last Updated**: 2026-11-29
 
 **Developer:** Dev
 **Requirement:** Production build-out, Workstream A, items A3, A4 and A6 (the private environments strategy doc, untracked; the approved scope is quoted in section 1)
 **Branch:** `fix/prod-1c-app-url-and-test-gating` (created by RM from `origin/main` at `259a7e21`; confirmed by Dev with `git branch --show-current` before writing this file)
 **Baseline read:** `origin/main` at `259a7e21`. Every file:line below is from that commit
 **Date:** 2026-11-26
-**Status:** A-1 code complete. B-3 ruled option (c) by SA: the two pages answer HTTP 200 with the not-found screen (`noindex`, no content), and the routes a real 404. FR-1 and FR-2 wording fixes applied; waiting on SA's wording re-check, then QA (FR-3). A-2 and A-2b not started. Nothing committed
+**Status:** A-1 merged. **A-2 code complete (Dev, 2026-11-28), on branch `fix/prod-1c-a2-app-url` from `f2e165fe`; waiting on SA code review.** Warn-only (D-4). Not committed. B-7 answered by DevOps step 0 (section 3.8): the `vercel.json` deletion stays. A-2 still does not merge before DevOps step 1 is verified on Preview (B-6). A-2b not started
 
 ## Overview
 
@@ -209,6 +209,29 @@ All 21 are `"redirect_uri": "${NEXT_PUBLIC_APP_URL}/oauth/callback/<plugin>"`, f
 | Follow-up | F-1, 9 browser share-link sites |
 | Correct as is | 14 browser mechanics, 9 request-origin uses, 18 form fields, every comment |
 | Already compliant | 67 files through `origins.ts` |
+
+### 3.8 Re-count for A-2 (Dev, 2026-11-28, on `origin/main` at `f2e165fe`)
+
+Every query in sections 3 and 4 was rerun unchanged on branch `fix/prod-1c-a2-app-url`, before any code changed. **No new reader, and no change to the scope.**
+
+| Query | `259a7e21` | `f2e165fe` | What moved |
+|---|---|---|---|
+| Q-1 | 12 | 12 | A-3 moved from `app/oauth/callback/[plugin]/route.ts:12` to `:19` (PR #699, the session-identity fix, landed). Its use is now `:73` in `buildPostMessageResponse`. Every other line is where section 3.1 puts it |
+| Q-2 | 21 (21 files) | 21 (21 files) | None; all 21 are on a `"redirect_uri"` line |
+| Q-3 | 14 | 14 | None |
+| Q-4 | 11 | 11 | None (R-a still `:5054`, R-b still `:58`) |
+| Q-5 | 26 | 26 | None |
+| Q-6 | 20 | 20 | None (the two addresses are A-3, now `:19`, and A-4) |
+| Q-7 | 67 | 67 | None |
+| Q-8 | 69 (13 code) | 69 (13 code) | **H-2 changed.** The two lines moved to `app/api/contact/route.ts:149` (HTML link) and `:169` (plain-text sign-off), and they now spell the marketing domain correctly: the missing "s" was fixed on main. They are still a hardcoded host, so H-2 stays in scope as designed (`marketingUrl()`), and G-8 R3 would fail on `:149` without it. The H-4 mailbox at `contact/route.ts:74` moved into `lib/business-os/supportContact.ts:32` (`CONTACT_FORM_INBOX`); it is still a mailbox, not a link host. H-7 moved from `catalog.generated.ts:5248` to `:5256` |
+| Q-9 | 1 rule | 1 rule | None (`vercel.json:106-117`) |
+| Q-10 | 1 | 1 | None (`origins.ts:261`) |
+
+Since `259a7e21`, of the files A-2 touches, only three changed on main: `app/oauth/callback/[plugin]/route.ts` (PR #699), `app/api/contact/route.ts` (the inbox and domain fixes above) and `lib/admin/environment/catalogue.ts` (rows elsewhere in the file; the address rows are still at `:210-213` and `:249-251`).
+
+**B-8 met.** The in-flight OAuth callback change has landed on main, so A-2 edits that file on top of it (A-3 is in A-2).
+
+**B-7 answered by DevOps (step 0, 2026-11-28).** The retired public-site domain family that the `vercel.json` rule names is not attached to any Vercel project in the team, and its DNS does not point at Vercel. The rule can never fire, so deleting it (D-8) changes no live routing. The deletion stays in A-2. DevOps also reported: no app-project variable has a branch scope, and `main` is the production branch today. Whether `NEXT_PUBLIC_APP_URL` is present on Preview or on Production could not be read (the tool output was truncated); the user checks it in the dashboard. Nothing in A-2's code, tests or docs assumes either answer.
 
 ---
 
@@ -600,15 +623,39 @@ Options Dev can see, none built:
 - (b) A middleware 404 for `/test-*` on production. Middleware runs on the edge and cannot run the admin check (Node-only), so it would be anonymous-only, or admin-less.
 - (c) Accept a 200 carrying the not-found UI for the two pages, recorded as such in the admin doc.
 
-PR A-2:
-- [ ] 10. `resolvePlatformOrigin`, Rule 1b, branch URL; tests (existing tests unchanged)
-- [ ] 11. Catalogue rows and expectation; `catalogueDrift` green
-- [ ] 12. Loader placeholder; connect route; OAuth callback (rebased on the in-flight change)
-- [ ] 13. platformBranding (D-7), calibrate R-a, create-portal R-b, contact H-2, tour H-1
-- [ ] 14. `vercel.json` rewrite removed; `vercelCrons` and G-6 still green
-- [ ] 15. Middleware warn-once and its test
-- [ ] 16. G-8 with self-tests and mutation proof; shrink `oneAddressPolicy`
-- [ ] 17. `docs/WEB_ADDRESSES.md`; typecheck on the touched files; `npm run build`
+PR A-2 (branch `fix/prod-1c-a2-app-url`):
+- ✅ 10. `resolvePlatformOrigin`, Rule 1b, branch URL; tests (existing assertions unchanged; the two Rule-1b pins retitled, B-4)
+- ✅ 11. Catalogue rows and expectation; `catalogueDrift` green
+- ✅ 12. Loader placeholder; connect route; OAuth callback (on top of PR #699, B-8)
+- ✅ 13. platformBranding (D-7), calibrate R-a, create-portal R-b, contact H-2, tour H-1
+- ✅ 14. `vercel.json` rewrite removed (D-8; B-7 answered, section 3.8); `vercelCrons` and G-6 still green
+- ✅ 15. Middleware warn-once and its test
+- ✅ 16. G-8 with self-tests and mutation proof; shrink `oneAddressPolicy`
+- ✅ 17. `docs/WEB_ADDRESSES.md`; typecheck on the touched files. `npm run build` not run by Dev (QA's step, as in A-1)
+
+### 13.3 A-2 implementation notes (Dev, 2026-11-28)
+
+| Item | What was done |
+|---|---|
+| Resolver | `lib/utils/origins.ts`: `resolvePlatformOrigin()` returns `{ origin, source, refused? }`; `platformOrigin()` is its `.origin`, so its 63 call lines are unchanged. Refusals are decided first (1: loopback on Vercel; 1b: on a Preview, a host equal to the project's production host or `PROD_PLATFORM_ORIGIN`, lower-cased, scheme, path and trailing slash stripped, compared with and without the port, B-4), then Rule 0 (unchanged), configured, Rule 2 (branch alias, then deployment host), Rule 3, Rule 4. **One source beyond section 7.2: `deployment`**, for a Vercel build that is neither production nor preview (a Vercel `development` build) answered by its own host. The old code did the same thing; it only needed a name. The module header documents the new order and B-5. Still logger-free |
+| Tests (B-4) | `origins.test.ts`: the old "preview outranks configuration" case is retitled and recommented as a Rule-1b pin, assertion unchanged; 7 numbered cases from 14.2 plus: five spellings of the production host (case, slash, no scheme, port, path), a suffix lookalike that is **not** refused, deployment host without a branch alias, a refused loopback reported, local sources, and `platformOrigin() === resolvePlatformOrigin().origin`. `origins.inTheBrowser.test.ts`: the preview case retitled the same way; a staging case; and **B-5 pinned as a KNOWN LIMIT**: with system variables not exposed, the browser emits a configured production value |
+| Loader (D-6) | `plugin-manager-v2.ts`: `${NEXT_PUBLIC_APP_URL}` resolves to `platformOrigin()`; every other placeholder keeps `process.env[varName]` (the single computed read `catalogueDrift` pins) and its keep-the-placeholder warning. `pluginManagerAppOrigin.test.ts`: fixture cases (branch alias, staging host, production host refused on preview, never warned as missing, other placeholders unchanged), a real load of every definition in the `all` profile (each carrier gets `<staging>/oauth/callback/<key>`), and the D-6 source pin that `oauth-handler.ts` and `OAuthTokenService.ts` use `authConfig.redirect_uri` |
+| A-2, A-3 | Connect route fallback is `platformUrl('/oauth/callback/<key>')`; new `connect/__tests__/route.test.ts` (definition URI used, resolver fallback, unset variable gives a real address, 401, 400). OAuth callback: the module-level read is gone, the target origin is `platformOrigin()` per request, comments updated (the empty-origin throw is history; N-7 noted). Two cases added to the existing callback test: the target origin is the configured host, and never empty when unset |
+| D-7 | `platformBranding.ts`: logo only when `source === 'configured'` and https. 3 new cases (preview with no value, staging host, production host refused on preview); the 12 existing cases pass unedited |
+| R-a, R-b | Both are now `platformOrigin()`. R-b has a new case in `stripeAuditEntries.test.ts` (an `Origin` header from elsewhere does not decide Stripe's return URL). R-a (in a 5,000-line route) has no behavioural test; G-8 does not cover it either. Flagged for SA |
+| H-2 | The contact confirmation email's link and sign-off come from `marketingUrl()` (HTML-escaped). New case in `route.allowList.test.ts`. G-7 send counts unchanged (2 / 2). **Note for SA:** in Production the link now shows whatever `NEXT_PUBLIC_MARKETING_URL` holds, or the marketing Vercel deployment host if it is unset (the resolver's own fallback). This is the approved design; whether the variable is set is a DevOps check |
+| H-1 | `Ch1Website.tsx` shows `publicSiteDisplayHost(ctx.subdomain \|\| FAKE.domain)`. `scenes.render.test.tsx` green; no new render assertion (G-8 R4 pins the shape) |
+| D-8 | `vercel.json`: the `rewrites` block deleted, a separate hunk. JSON still parses; `vercelCrons` and G-6 green |
+| Catalogue | Rows for `VERCEL_BRANCH_URL` and `NEXT_PUBLIC_VERCEL_BRANCH_URL`; `NEXT_PUBLIC_APP_URL` is `exp('R','O','R')` |
+| Middleware (D-4) | `warnOnceIfAppAddressIsNotConfigured()` is the first statement of `middleware()`; module-level flag; Vercel only; warns on `refused`, or production with `production-host` / `constant`. Context `{ source, refused, vercelEnv }`, no address. `app/__tests__/middleware.appUrlWarning.test.ts` (real edge logger read off `console.warn`, as in the session-cookie test): production unset warns once across two requests and the record has no host; production with nothing at all warns `constant`; a refused preview warns once with neither host in it; a preview on its branch alias, configured production and local are silent |
+| `oneAddressPolicy` | `ALLOWED` is the resolver only; `OAUTH_FILES` is the V1 Slack file only; the line-level "names a redirect" exemption is removed (nothing needs it). The loader is a `NAME_ONLY_LISTINGS` entry (it matches the name as a placeholder) and a new case pins that it imports and returns `platformOrigin()` and never reads the variable. New case: every exemption still exists and still names the variable. **Also fixed, flagged:** `relative()` used `ROOT + '/'`, which strips nothing on Windows (12.5), so the guard was red locally on clean main; it now uses `path.relative` with POSIX separators. Green on Windows |
+| G-8 | In `envConfigHardening.guard.test.ts`, inside the one-pass scan: scope `inG8Scope` = deployed source plus `next.config.js` (B-9); one shared latin1 view for the G-7 and G-8 prefilters. R1 to R5 as in 10.1, exemptions with reasons and still-needed checks; the two H-6 `User-Agent` lines pinned by count (equality). The header gains G-8 and the C-8 a exception paragraph (B-9). 18 self-tests (each R1 name in every read form on the right line in LF and CRLF; R1 prose and lookalikes; R3 hits incl. a trailing comment and upper case; R3 comment lines and lookalikes; the accepted template-literal false negative; R4 incl. the H-1 JSX shape; R5 in all three lists and its negatives; R2 placeholder outside `redirect_uri`; the loader import lookalikes; the prefilter and scope) |
+| R1 and comments | R1 has no comment skip (B-9 limits that to R3 / R4), so three history comments that quoted the read form itself were hits: `lib/services/BookingEmailService.ts:66`, `components/public/PublicBookingPage.tsx:94`, `components/public/PublicContactPage.tsx:46`. Reworded to prose, per the suite's C-8 a rule. Comment-only; 0 `console.*` in each |
+| Mutation proof | From copies, restored and checked with `cmp`: a hardcoded marketing host in the contact route (R3 red at `:100`), the H-1 suffix put back (R4 red at `:181`), `vercel.json` from `HEAD` (R5 red, `rewrites[0]`), a raw read in create-portal (R1 red at `:60`). 4 red, 3 green, as expected |
+| `console.*` | 0 in every touched file (counted per file before editing) |
+| Tests (local, Windows) | 24 touched or related suites, **500/500 pass**: `origins`, `origins.inTheBrowser`, `oneAddressPolicy.guard`, `envConfigHardening.guard` (G-8 rules and 18 self-tests; G-1 to G-7 and G-9 unchanged), the four `lib/admin/environment` suites incl. `catalogueDrift`, `vercelCrons`, `pluginManagerAppOrigin`, `plugin-manager-profile`, both middleware suites, the new connect route test, the OAuth callback test, the contact allow-list test, `stripeAuditEntries`, `platformBranding`, the five presence-tour suites, `dead-plugin-routes-removed.guard`. `oneAddressPolicy.guard` against main: red on main on Windows (the path bug, 12.5; before this slice touched it, it listed absolute Windows paths as offenders), green here. A broader run that also took in `lib/business-os/__tests__` showed 2 red suites, `bookingNextStep` (source scans of the translation files) and `LanguageContext.initialLanguage.render` (timezone), whose test files and subjects are not in this diff |
+| Typecheck | Full `npx tsc --noEmit -p tsconfig.json` with an 8 GB heap: finished in 851 s, exit 2, 1,843 repo-wide errors, no heap or OOM message. In touched files: two new errors in `origins.test.ts` (assigning the read-only `NODE_ENV`), fixed by writing through a typed alias, as the callback test does. Three more `NODE_ENV` assignments in that file (`:80`, `:96`, `:112`) were there before this slice and are unchanged. No other touched or new file has an error |
+| C-9 suite time | `envConfigHardening.guard`, each suite run alone in-band, alternating, with main's copy of the suite run on the same tree (a temporary file, then removed): main 8.83 / 8.40 / 9.24 s, branch 9.83 / 9.75 / 9.92 s, mean **+1.01 s**. That is right at the +1 s budget, measured on Windows. As in A-1, the PR's first Linux CI run decides. The likely cost is the G-8 prefilter: a second regex pass over each deployed file's latin1 view |
 
 PR A-2b:
 - [ ] 18. The build assertion and its test, after DevOps confirms section 15 step 1
@@ -754,7 +801,7 @@ There is no migration, and nothing writes data. Each PR reverts on its own.
 | # | Observation | Proposed owner |
 |---|---|---|
 | F-1 | 9 browser share-link builders use `window.location.origin` instead of `platformOrigin()` (section 3.5). Correct on the canonical host; 12 `console.*` in those files | Follow-up slice |
-| F-2 | T-5, T-6 and T-9 stay unauthenticated on **Preview** deployments (the gate covers production only, as approved). T-9 spends LLM money attributed to `'system'` for any caller who can reach a preview | TL: add sign-in or remove. **User approved sign-in on Preview / staging (2026-11-27): a separate follow-up slice after A-1 merges, not in A-1** (16.1). **Extended by OQ-6 (2026-11-27):** the whole test surface is admin-only on every deployment. See the [F-2 workplan](/docs/workplans/prod-1c-f2-admin-only-test-surfaces-workplan.md). **✅ Merged as PR #703 (2026-11-28)** |
+| F-2 | T-5, T-6 and T-9 stay unauthenticated on **Preview** deployments (the gate covers production only, as approved). T-9 spends LLM money attributed to `'system'` for any caller who can reach a preview | TL: add sign-in or remove. **User approved sign-in on Preview / staging (2026-11-27): a separate follow-up slice after A-1 merges, not in A-1** (16.1). **Extended by OQ-6 (2026-11-27):** the whole test surface is admin-only on every deployment. See the [F-2 workplan](/docs/workplans/prod-1c-f2-admin-only-test-surfaces-workplan.md). **✅ Merged as PR #703 (2026-11-28)**. T-9 was then deleted in F-2 FU-1 (2026-11-29), see the [FU-1 workplan](/docs/workplans/prod-1c-fu1-delete-t9-direct-generation-workplan.md) |
 | F-3 | V1 Slack strategy: reads the variable at import; allows a loopback popup origin | Deprecated system; with its removal |
 | F-4 | Two outbound `User-Agent` strings name a retired domain (H-6) | Small fix, `marketingOrigin()` |
 | F-5 | A generated catalogue description gives a retired short-link domain as its example (H-7). The source is a database comment | With the next catalogue regeneration |
@@ -762,6 +809,7 @@ There is no migration, and nothing writes data. Each PR reverts on its own.
 | F-7 | `/test-business-os`'s in-app sign-in serves no purpose in production once gated | Test-page owner |
 | F-8 | T-5 and T-6 call `DebugSessionManager` methods that do not exist (found by the A-1 typecheck), so the debugger behind `/test-plugins-v2` cannot work anywhere | TL: delete both routes with the debugger UI. **User decided (2026-11-27): delete, in a follow-up slice; out of A-1** (16.1). Slice: `docs/workplans/prod-1c-f8-delete-run-debugger-workplan.md` (branch `fix/f8-delete-run-debugger`) |
 | F-9 | `lib/security/__tests__/publicEndpointsAreThrottled.guard.test.ts` fails on Windows only (path separators) | Small test fix |
+| F-11 | `marketingOrigin()` has no loopback refusal on Vercel, unlike `platformOrigin()`'s Rule 1. A loopback `NEXT_PUBLIC_MARKETING_URL` on a deployment would reach the contact confirmation email (H-2) and every sign-out and login link. Predates A-2. Found in the A-2 code review (SA, 2026-11-29). Also: `publicSiteHost()` strips the scheme case-sensitively (`origins.ts:391`), so a value written `HTTPS://…` keeps its scheme (found by Dev after QA, 2026-11-29) | TL: with PROD-3, or its own small slice |
 
 ---
 
@@ -1019,6 +1067,116 @@ F-8 (deleting the debug routes) and F-2 are not built.
 
 ---
 
+## SA Code Review (A-2, 2026-11-29)
+
+**Code review by SA, 2026-11-29: PR A-2, `git diff f2e165fe` plus the three untracked test files, in the A-2 worktree (branch `fix/prod-1c-a2-app-url`, uncommitted).**
+**Status:** ✅ Approved with conditions. QA may start now. One documentation fix (SA-FR-1) lands before RM. The merge gates from the workplan review (B-6) are unchanged.
+
+### Dev's claims, checked
+
+| Claim | SA check | Result |
+|---|---|---|
+| 3.8: the counts were rerun with no change | I reran Q-1 to Q-8 on `f2e165fe`: Q-1 12, Q-2 21 files, Q-3 14, Q-4 11, Q-5 26, Q-6 20, Q-7 67, Q-8 69. On the worktree, Q-1 now lists only the resolver and the V1 Slack strategy (one of its two lines is a comment), and the Q-8 code lines left are the mailboxes, the sender filters, the generated description, the two pinned H-6 lines and the constant | ✅ Matches |
+| 28 files: 25 modified, 3 new | `git status`: 25 modified; 3 untracked files (the middleware warning test, the connect route test, the loader test) | ✅ |
+| Tests: 24 suites, 500/500 | I ran 22 of them (every suite in the diff, plus `lib/admin/environment`, `vercelCrons` and the five presence-tour suites): **22 passed, 481/481**. I did not run `plugin-manager-profile` or `dead-plugin-routes-removed.guard` | ✅ for what I ran |
+| Typecheck clean on the touched lines | I ran a full `npx tsc --noEmit -p tsconfig.json` with an 8 GB heap. It finished: exit 2, 1,841 errors repo-wide, and no heap or OOM message. Filtered to the 25 touched or new `.ts`/`.tsx` files, there are 3 hits, all in `origins.test.ts` at `:80`, `:96` and `:112`. These are `NODE_ENV` assignments that are on `f2e165fe` at the same lines, outside the slice's hunks | ✅ No new error |
+| Mutation proof: R1, R3, R4, R5 red at the right line | Not repeated. The 18 self-tests cover each matcher on LF and CRLF, both the hit and the lookalike, which is the property the mutations show | Accepted |
+| B-7 / D-8 answered by DevOps step 0 | It is recorded in 3.8. The rule's host pattern names only the retired domain, so if that domain is not attached, the rule cannot match any request | ✅ The deletion stays |
+| B-8 met by #699 | The callback diff applies on top of the session-identity code (the `parseOAuthCallbackState` imports are on the base) | ✅ |
+
+**The conditions from the workplan review:**
+- **B-4: met.** The old pin is retitled as a Rule 1b test with its assertion unchanged. Case 1 (a configured non-production host beats both preview hosts) exists. Hosts are compared lower-cased, with the scheme, path and trailing slash stripped, and with and without the port.
+- **B-5: met.** The `KNOWN LIMIT` case is in `origins.inTheBrowser.test.ts`, and both the module header and `docs/WEB_ADDRESSES.md` carry the warning.
+- **B-7, B-8: met** (table above).
+- **B-9: met.** `inG8Scope` is deployed source plus `next.config.js`. The C-8 a paragraph names the exception. The skip is a line-start check. The template-literal false negative is a self-test.
+- **B-6: still open, and it is a merge gate, not a QA gate.** DO's `env-change-protocol` plan for the `NEXT_PUBLIC_APP_URL` steps (step 1 split by Preview (all branches), Preview `main` and Production) is not written yet. Step 0 could not list the variable's targets because the output was truncated. The user's reading from the dashboard counts as the positive listing B-6 asks for, if it names each target and branch scope that carries the variable (names and scopes only). A-2 does not merge until step 1 is verified on Preview (all branches).
+
+### Rulings on Dev's five flags
+
+**1. `oneAddressPolicy.guard` changes beyond the plan: all three approved.** None of them cuts scope. Each makes the guard stricter or makes it run.
+- **(a) The line-level OAuth-redirect exemption is removed.** Approved. The plan already shrank `OAUTH_FILES` (10.1). The line exemption existed only because Rule 2 could not give a registered URI, and the suite is green without it, which shows that no line still depends on it. Keeping it would let any future line that names a redirect read the variable raw.
+- **(b) The loader becomes a name-only entry, with a new pin that it hands the name to `platformOrigin()`.** Approved. This follows from D-6: the loader now names the placeholder as data (`APP_ADDRESS_PLACEHOLDER`), so without the entry the guard would be red. The pin does what the exemption gives up. It overlaps G-8 R2 on purpose: the plan keeps `oneAddressPolicy` alongside G-8 (10.1). *Optimisation:* the pin's import regex allows `platformOrigin` as the **only** named import, so adding a second import from `origins` would make it red for no reason. G-8's `LOADER_IMPORTS_RESOLVER` already tolerates that, and could be used instead.
+- **(c) The Windows path fix (`path.relative` with POSIX separators).** Approved. The file is in the approved list (12.2), and 12.5 anticipated exactly this. No rule changes, and on Linux `relative()` gives the same strings it gave before. It does **not** extend to F-9 (`publicEndpointsAreThrottled`), which stays its own small fix.
+- **The new case "every exemption still exists and is still needed"** is also approved. It is the suite's C-8 e rule, applied here.
+- **For the PR description (RM):** one bullet per change, (a), (b) and (c), saying that each one tightens the guard or makes it run on Windows, and changes no exemption the plan kept.
+
+**2. The new resolver `source` value, `deployment`: accepted.** It names a branch the old code already had: on Vercel outside production, the old code returned `vercelDeploymentHost() || vercelProjectProductionHost()`. The new code returns the same answer, so behaviour is unchanged. The source is now named, instead of being reported as something it is not. Both consumers handle it correctly:
+- the email logo gives no logo for anything that is not `configured`;
+- the middleware warns only in production, and production never produces `deployment`.
+
+`PlatformOriginSource` has no exhaustive `switch` anywhere that a new member could break. **It does need a documentation line, though: SA-FR-1.**
+
+**3. `envConfigHardening.guard` suite time (+1.01 s on Windows): accepted pending the first Linux CI number. Dev is not required to cut the second prefilter pass.**
+
+I measured G-8's own cost on this machine:
+- The G-8 prefilter, run alone over the 3,145 deployed files (48 MB), takes **about 0.2 s**.
+- Splitting it into a case-sensitive names test and a smaller host test saves **about 50 ms**.
+- The G-8 tests themselves take about 0.12 s in `--verbose`: R2 97 ms, every other test 1 to 5 ms.
+
+So G-8 costs about 0.3 to 0.4 s of CPU on Windows. Cutting the prefilter cannot recover a 1 s difference. The rest of the +1.01 s is the wall-time noise already recorded for A-1 (21.1: ±15 s between identical runs).
+
+The ruling is the same as for A-1:
+- RM or QA records this suite's time from the PR's first Linux CI run, next to the same suite on the latest `main` run.
+- Up to +1 s: accepted.
+- Over +1.5 s: open a follow-up to make the suite faster, and do not revert G-8. Profile first, because the prefilter is not the main cost.
+
+**4. H-2 in Production (the contact email shows `NEXT_PUBLIC_MARKETING_URL`, or the marketing Vercel host when that is unset): acceptable, with no guard and no catalogue change in A-2.**
+- That is the same answer every other marketing link already uses: sign-out, `/login` and `/signup`. The email now agrees with them, which is the point of A3.
+- The fallback is a host that answers. The literal it replaces pointed at an apex that `origins.ts` records as not served.
+- The catalogue already has the row (`NEXT_PUBLIC_MARKETING_URL`, optional everywhere).
+
+Two things are owed, neither in A-2:
+- **DevOps, read-only:** report whether Production carries `NEXT_PUBLIC_MARKETING_URL`, and that it is `https://` and not a loopback (names and shape only).
+- **New observed item, F-11:** `marketingOrigin()` has no loopback refusal on Vercel, unlike `platformOrigin()`'s Rule 1. A loopback value set on Vercel would reach this email and every sign-out link. This predates A-2. It is a small change in `origins.ts` and belongs with PROD-3, or in its own slice. Owner: TL.
+
+**5. R-a (the calibration email link) has no behavioural test, and G-8 does not cover it: acceptable.**
+- The change only deletes code: `new URL(req.url).origin || platformOrigin()` becomes `platformOrigin()`. The resolver's behaviour is tested in `origins.test.ts`.
+- The route is 5,000 lines with no test home. A behavioural test would mean mocking the whole calibration run to check one string, which is out of proportion.
+- G-8 deliberately does not police Q-4 request-origin reads (10.1), because nine of them are correct.
+
+*Optimisation (O-1, Dev's choice, not required):* add `app/api/v2/calibrate/batch/route.ts` to the existing "the client-facing builders go through the resolver" list in `oneAddressPolicy.guard.test.ts`, which is one string, plus a `not.toMatch(/new URL\((req|request)\.url\)\.origin/)` for that file. If Dev adds it, the PR says so.
+
+### Also checked
+
+- **CLAUDE.md rules.** There are 0 `console.*` calls in each of the 14 touched non-test source files. No route input changed; the connect route keeps its Zod schema, and the new connect test covers its 400 and 401. No new `any`, `@ts-ignore` or `eslint-disable` is added. No direct Supabase call is added. There is no import from the entitlements module. No hardcoded host is left outside the resolver: G-8 R3 is green, and the only pinned lines are the two H-6 `User-Agent` strings.
+- **Logging.** The loader's new line is a `trace` with `{ varName }` only. The middleware uses the existing edge logger.
+- **The middleware warning never carries the address.** The context is `{ source, refused, vercelEnv }`, and the edge logger adds no request host. The test asserts that no host appears in the serialised record, for production (the production host) and for a refused preview (the production host and the branch alias). The check runs once per isolate, before any request work, and `resolvePlatformOrigin()` cannot throw, so it cannot fail a request.
+- **The public-repo rule is met.** The new host literals in tests are `*.example.test` names and placeholder-shaped Vercel hosts (`neuronforge-git-main-scope`, `neuronforge-abc123-scope`). The one real deployment host in the diff, in `origins.test.ts`, was already in tracked files on `main` (`docs/WEB_ADDRESSES.md`, the existing origins tests). There are no project refs, no IDs and no personal paths.
+- **Security.** R-b removes a client-controlled `Origin` header from Stripe's return URL, so that URL is no longer an open redirect. The OAuth `postMessage` target can no longer be empty. Rule 1b is decided before every rule that could return a host, and it is reported whichever rule answers.
+- **D-6 holds.** Only the one placeholder goes through the resolver. Every other placeholder keeps its raw lookup and the warning that keeps the placeholder. The loader test pins that `oauth-handler.ts` and `OAuthTokenService.ts` use the resolved `authConfig.redirect_uri`.
+
+### Code Review Comments
+
+| # | File:line | Comment | Priority |
+|---|---|---|---|
+| SA-FR-1 | `docs/WEB_ADDRESSES.md`, the Rule 3 row of the new table | **Required.** The row says "On Vercel otherwise: the project's production host, else the constant". It leaves out the `deployment` source: on Vercel outside production and preview, this deployment's own host comes first. Add it to the row and to the `source` column. Doc only | Low |
+| 2 | `middleware.ts`, the warning message | The message says "not configured" when the configured value was **refused**, which is the case most worth finding. *Optimisation:* "The app address is not usable for this deployment; links are built from a fallback" covers both. If changed, update the test's `MESSAGE` | Low |
+| 3 | `lib/utils/origins.ts`, Rule 3 under a refusal | Suppose a Preview has production's value refused, and neither a branch alias nor a deployment host can be read. Rule 3 then answers with the production host, which is the host Rule 1b refused. That cannot happen on the server on Vercel, which always sets `VERCEL_URL`, so no change is needed. It is recorded so that nobody reads Rule 1b as covering every path | Info |
+
+### Optimisation Suggestions
+
+- The `oneAddressPolicy` loader pin's import regex (ruling 1b).
+- O-1, the R-a source pin (ruling 5).
+
+### Code Approved for QA: Yes
+
+Conditions, in order:
+1. **Before RM:** Dev applies SA-FR-1. SA re-checks only that line, and QA does not need to re-run anything for it.
+2. **QA** runs `npm run build` (Dev did not) and the full Jest gate diff against `main`, and records them in section 21.
+3. **PR description (RM):** the three `oneAddressPolicy` changes (ruling 1); the `deployment` source (ruling 2); R-a has no behavioural test (ruling 5); H-2's production behaviour, with the DevOps read-only check owed (ruling 4); and that the `vercel.json` deletion rests on step 0 (B-7).
+4. **The C-9 time from the first Linux CI run** is recorded, under ruling 3.
+5. **Merge gate (unchanged): B-6.** That means DO's protocol plan for the `NEXT_PUBLIC_APP_URL` steps, SA's review of that plan, and step 1 verified on Preview (all branches).
+
+**SA re-check (2026-11-29): ✅ PASS.** SA-FR-1: `docs/WEB_ADDRESSES.md:68` (the Rule 3 row) now names `deployment` with its condition, and is accurate to the code. The optional ruling-1b fix: the loader pin at `oneAddressPolicy.guard.test.ts:150-151` now uses the G-8 R2 import shape (other named imports allowed, lookalikes rejected), and the guard passes 6/6 on SA's own run. Condition 1 is met.
+
+**SA re-check of QA's two findings (2026-11-29): ✅ PASS.**
+- `boostCheckoutAccess.test.ts`: the old case pinned that a preview's own host beats configuration, the rule A-2 reverses. It is now two cases that follow the new rule (a configured staging host wins; production's host configured on a preview is refused), and the branch-URL variables were added to the list the test clears.
+- `origins.ts`: `bareHost()` now strips the scheme case-insensitively (`:114`), and `comparableHost()` cuts at the first `/`, `?` or `#` (`:231-240`). Both only widen what Rule 1b refuses, and nothing else changes.
+- SA's rerun of `origins`, `origins.inTheBrowser`, `boostCheckoutAccess`, `platformBranding`, the middleware warning test and the loader test: 105/105 pass.
+- **Ruling:** `publicSiteHost()`'s case-sensitive scheme strip (`origins.ts:391`) is a **follow-up, not A-2**. A-2 does not touch that function, and the variable is unset everywhere until OQ-1 is decided. It joins **F-11**, the same small hardening slice for `origins.ts`.
+
+---
+
 ## 21. QA Testing Report
 
 ## QA Report (2026-11-27)
@@ -1161,6 +1319,174 @@ The CPU row is the comparable one. All three suites ran in this worktree, which 
 
 **The guard can still fail.** With the gate's two lines removed from `app/api/test/analyze-prompt/route.ts`, the suite went red with 1 failure, 96 passing: `app/api/test/analyze-prompt/route.ts: POST: the first await is not await testSurfaceRouteGate(…) followed by if (gate) return gate`. The lines were put back by edit, and the file is byte-identical to the copy taken before (`cmp`). The suite is green again.
 
+## QA Report (A-2, 2026-11-29)
+
+**QA, 2026-11-29, PR A-2 on `fix/prod-1c-a2-app-url` (uncommitted working tree, base `f2e165fe`), SA condition 2.** The 27 changed or new source files were fingerprinted (sha256) before the build; the same check passed after the red runs, so no source file changed during QA. Only this workplan did.
+**Test mode:** full, for A-2
+**Strategy used:** A/B (the full Jest gate on branch and base, the A-2 suites by name) + C (a `tsx` probe of `resolvePlatformOrigin()` on edge-case values) + two mutation runs of G-8
+**Focus:** api, security, schema (guards), performance (suite time)
+**Skipped:** D (click-through). The app is parked for manual tests
+**Input source:** prompt keywords (the TL brief, SA condition 2)
+
+### Build
+
+`npm run build` with the CI placeholder env from `.github/workflows/build.yml` and `NODE_OPTIONS=--max-old-space-size=6144`, no `.env.local`. **Exit 0 in 754 s.** `Compiled successfully`, the route table printed in full (`Route (app)` through `ƒ Middleware 67 kB`), and the log has no heap, OOM or V8 stack message. The warnings are known and not in this diff: the Edge-runtime `process.version` notice through `lib/security/onboardingVerdict.ts`, and the `DYNAMIC_SERVER_USAGE` lines from existing routes while page data is collected.
+
+### Gate diff (full `npm run test:gate -- --maxWorkers=4`, Windows, local)
+
+| | Suites | Failed suites | Failed tests | Time |
+|---|---|---|---|---|
+| Branch (working tree) | 2148 | 25 | 37 | 1631 s |
+| Base `f2e165fe` (`git archive` extract, `node_modules` junctioned to the shared one, junction removed after) | 2145 | 25 | 35 | 1749 s |
+
+FAIL lines deduped by suite path.
+- **Suites only on the branch: 3, all PASS.** `middleware.appUrlWarning`, `connect/__tests__/route`, `pluginManagerAppOrigin`.
+- **Failing only on base: 5.** `oneAddressPolicy.guard` now **passes** on the branch (it fails on base on Windows, as expected). The other 4 are `tailwind-css-escape.guard`, `BusinessDataExportRepository`, `security-definer-surface.guard` and `jest-gate-check.g8`: the archive has no `.git`, so they are not regressions.
+- **Failing on both: the same 20 suites.** These are the known Windows failures, including `publicEndpointsAreThrottled.guard` (F-9), `bookingNextStep` and `LanguageContext.initialLanguage.render`.
+- **Failing only on the branch: 5. I reran all 5 alone on the branch:**
+  - **1 is a real regression: `lib/business-os/boost/__tests__/boostCheckoutAccess.test.ts`.** It still fails on the rerun and passes on base 25/25. See Bug 1.
+  - **The other 4 pass on the rerun (190 tests).** Their files and subjects are not in this diff:
+    - `credit-leak-check/__tests__/route` and `runRecord.adoption` compare clock values, and this run crossed UTC midnight (`windowEnd` was `2026-11-28T23:59:18Z` against an expected `2026-11-29T00:00:00Z`).
+    - `PlanUpgrade.render` hit the 5 s test timeout.
+    - `jest-no-network.guard` gave three empty-message failures.
+    - Both gates ran while the build was running, so the machine was under heavy load.
+- PASS in the branch gate run: `origins`, `origins.inTheBrowser`, `envConfigHardening.guard`, `oneAddressPolicy.guard`, the OAuth callback test, `stripeAuditEntries`, `route.allowList`, `platformBranding`, `vercelCrons`, the four `lib/admin/environment` suites (incl. `catalogueDrift.guard`).
+
+### Suite time: `envConfigHardening.guard.test.ts` (C-9)
+
+Five alternating base/branch runs, one suite each, `--runInBand`, as reported by Jest. Base has 114 tests, branch 139.
+
+| | Runs (s) | Mean | Median |
+|---|---|---|---|
+| Base | 8.88, 7.70, 8.11, 8.12, 8.52 | 8.27 s | 8.12 s |
+| Branch | 8.89, 8.85, 8.54, 8.55, 8.53 | 8.67 s | 8.55 s |
+
+**+0.40 s mean (+0.42 s median), inside the +1 s budget, on Windows.** The branch tree carries the build's `.next/` and the extract does not. Per ruling 3, the Linux CI number is still the one SA rules on.
+
+### G-8 red runs (QA's own, on copies, restored byte-exact)
+
+Both files were copied to the scratchpad and their sha256 recorded first. After each run the file was restored from the copy, and `sha256sum -c` gave OK for both.
+
+| Mutation | Result |
+|---|---|
+| `app/api/contact/route.ts:100` `marketingUrl()` replaced by a hardcoded `'https://agentspilot.ai'` | Red: 1 failed, 138 passed. Failing test: **`G-8 R3 no code line carries a scheme-qualified platform-domain, loopback or *.vercel.app host`**, offender `app/api/contact/route.ts:100` |
+| `vercel.json` replaced by base's copy (the `rewrites` block back) | Red: 1 failed, 138 passed. Failing test: **`G-8 R5 vercel.json has no rewrite, redirect or header rule that matches on a host`**, offender `rewrites[0]` |
+
+Each mutation broke exactly the rule it should, at the right line.
+
+### Critical paths, by test name
+
+| Path | Proven by |
+|---|---|
+| A configured production `NEXT_PUBLIC_APP_URL` wins | `origins.test.ts` › `6. production, configured: unchanged, and production may carry its own host` (branch alias and deployment host present, configured wins); `middleware.appUrlWarning` › `production with the address configured: silent` |
+| A Preview with the production host configured is refused, answered by the branch or deployment host | `origins.test.ts` › `2. refuses the project's production host on a preview, written with %s` (5 spellings, answers `preview-branch`), `3. refuses the production constant on a preview the same way`, `refuses production's address configured on a preview (Rule 1b), and uses the preview's own host` (deployment host); `origins.inTheBrowser` › `and where the browser can see it is a preview, it refuses production's address (Rule 1b)`; `pluginManagerAppOrigin` › `on a preview carrying production's address: the preview's own, never production's`; `platformBranding` › `production's address configured on a preview: refused, so no logo`. QA probe (server-only variables, no branch alias): `preview-deployment`, refused |
+| The OAuth callback and connect routes use the resolver per request | Callback: `the opener's target origin (PROD-1c, A-2)` › `is the resolved app address, read per request` and `is never empty when the variable is unset`. Connect: `falls back to the resolver, never to the raw variable` and `with the variable unset, the fallback is still a real address`. Both suites import the route once at the top and change the variable between cases, so a module-level read would fail them |
+| The Stripe portal return URL no longer comes from the caller's `Origin` header | `stripeAuditEntries` › `create-portal returns the owner to the resolver's address, never the caller's Origin header (PROD-1c, A-2 R-b)` |
+| The middleware warning carries no address | `middleware.appUrlWarning` › `production with the variable unset: exactly one warning across two requests, with no address in it` and `a preview carrying production's address: one warning, refused` (neither the production host nor the branch alias is in the serialised record) |
+
+No test was missing, so QA added none.
+
+### Public-repo scan
+
+I scanned all 1,707 added lines (the tracked diff plus the 3 untracked files).
+- No email address, personal path, project ref, key or token.
+- Hosts: `*.example.test` names, `app.test`, `vendor.test`, and placeholder Vercel hosts (`neuronforge-abc123-scope`, `neuronforge-git-main-scope`, `neuronforge-git-feature-scope`, `x.vercel.app`).
+- `app.agentspilot.ai` is already tracked in 15 files on `f2e165fe`.
+- The workplan's own lines are not new disclosures.
+
+### Test coverage
+
+| Acceptance criterion | Tested? | Result | Notes |
+|---|---|---|---|
+| `npm run build` succeeds, no OOM | ✅ | Pass | 754 s |
+| No new Jest gate failure | ❌ | **Fail** | Bug 1: `boostCheckoutAccess` pins the old precedence. The other 4 branch-only failures pass on rerun |
+| `oneAddressPolicy.guard` green on Windows | ✅ | Pass | Red on base |
+| Resolver precedence (7.2), Rule 1b, branch alias | ✅ | Pass | By test name above, plus the QA probe |
+| Raw readers moved onto the resolver (connect, callback, loader, branding, R-a, R-b, H-2) | ✅ | Pass | R-a by source only (ruling 5) |
+| `vercel.json` rewrite removed; crons and G-6 still parse it | ✅ | Pass | `vercelCrons` green; R5 goes red with the block back |
+| G-8 fails at the right rule | ✅ | Pass | R3 and R5 mutations |
+| C-9 suite budget | ✅ | Pass (local) | +0.40 s; Linux CI number owed |
+| Middleware warning: once, no address | ✅ | Pass | |
+| Entitlements registration | n/a | — | No import from `lib/business-os/entitlements/` in the diff |
+
+### Issues found
+
+#### Bugs (must fix before commit)
+
+1. **An existing test pins the old "preview outranks configuration" rule and goes red: `lib/business-os/boost/__tests__/boostCheckoutAccess.test.ts:95`.** Severity: **High**, because the required Jest gate would be red on the PR.
+   - **Steps:** `npx jest --config jest.gate.config.js lib/business-os/boost/__tests__/boostCheckoutAccess.test.ts` on the branch.
+   - **Expected:** green, as on base (25/25).
+   - **Actual:** `the return URL (C-6, from the address resolver) › a Vercel preview uses its own deployment host, even over a configured value` fails.
+     - Expected: `https://neuronforge-abc.vercel.app/business-os?boost=return&…`
+     - Received: `https://app.example.com/business-os?boost=return&…`
+   - **Cause:** D-3 deliberately inverted this precedence. Section 7.2 names only the two pins in `origins.test.ts` and `origins.inTheBrowser.test.ts`, and this third pin was missed.
+   - **Source:** `boostReturnUrl()` itself is correct, because it delegates to `platformOrigin()`. Only the test is stale.
+   - **Fix (Dev):** rewrite the case to the new rule, as was done in `origins.test.ts`. A configured non-production host wins on a preview. Production's own address on a preview is refused and the preview host is used. Then rerun the suite.
+   - A grep of the test tree for the old wording found no other pin.
+
+#### Performance issues (should fix)
+
+None. C-9 is +0.40 s locally.
+
+#### Edge cases (nice to fix)
+
+1. **Rule 1b compares the scheme case-sensitively and keeps a query.** The QA probe ran on a server Preview with production's host configured.
+   - `HTTPS://LIVE.EXAMPLE.TEST` (scheme in upper case) is **not** refused: the answer is `configured`.
+   - `https://live.example.test?x=1` is not refused either.
+   - **Cause:** `bareHost()` strips only a lower-case `https?://`, and `comparableHost()` splits on `/` only. `isLoopbackOrigin` is case-insensitive, so Rule 1 and Rule 1b disagree.
+   - Neither form is a realistic configured value, so this is outside B-4's five spellings. It is a one-regex change (`/^https?:\/\//i`, and split on `[/?#]`) if SA wants it. Severity: Low.
+2. The middleware gate reads `process.env.VERCEL_ENV` only, while the resolver prefers `NEXT_PUBLIC_VERCEL_ENV`. On Vercel the server sees both, so this does not matter there. Info only.
+
+### Test outputs / logs
+
+All logs are in QA's local scratchpad folder, which is not tracked (`build-branch.log`, `gate-branch.log`, `gate-base.log`, `fail-branch.txt`, `fail-base.txt`, `rerun-branch-5.log`, `rerun-base-boost.log`, `c9-times.txt`, `redrun/red-contact.log`, `redrun/red-vercel.log`, `redrun/sha-before.txt`, `resolver-probe.log`).
+
+```text
+build:   EXIT=0 SECS=754   ✓ Compiled successfully   (no heap/OOM line)
+gate:    branch 25 failed / 2148, base 25 / 2145
+         new on branch: boostCheckoutAccess (real), + 4 that pass alone (clock / timeout / load)
+         base only: oneAddressPolicy.guard (now green) + 4 no-.git extract suites
+rerun:   branch, 5 suites: 1 failed (boostCheckoutAccess), 190 tests passed; base boost 25/25
+C-9:     base mean 8.27 s, branch 8.67 s  (+0.40 s)
+red:     contact :100 -> G-8 R3 red; vercel.json rewrites -> G-8 R5 red (rewrites[0]); sha256 OK after restore
+```
+
+### Final status
+
+- [ ] All A-2 acceptance criteria pass: **no**. Bug 1 (High) is open.
+- [x] Issues found. Dev must fix Bug 1 before commit. Then QA reruns `boostCheckoutAccess` and the A-2 suites. A full gate rerun is not needed: Bug 1 is test-only, and the other 4 branch-only suites pass alone.
+
+### Re-test (2026-11-29)
+
+**Verdict: PASS.** Bug 1 is fixed, and Edge case 1 is fixed. No build or full-gate re-run was needed: nothing unexpected failed.
+
+**What Dev changed (checked by diffing against the tree QA tested):**
+- `boostCheckoutAccess.test.ts`: the branch-alias names are added to its reset list. The stale case is replaced by two: a configured non-production host wins on a preview, and production's host configured on a preview is refused for the deployment host.
+- `lib/utils/origins.ts`: `bareHost()` strips the scheme in any case (`/i`), and `comparableHost()` splits on `/`, `?` or `#`.
+- `origins.test.ts`, case 2: five more spellings (upper-case scheme, mixed case, a query, a fragment, a port and a query).
+- `oneAddressPolicy.guard`: the header comment only.
+
+Nothing else changed.
+
+| Run | Result |
+|---|---|
+| Every suite Jest finds related to `lib/utils/origins.ts` (`--findRelatedTests`, which takes transitive importers), gate config | 411 suites. 410 pass; 11,136 / 11,137 tests pass. The one failure is `onboarding/theChainHoldsEndToEnd` ("records the service NAMES that were actually created"). It fails the same way in the base gate run, so it is not a regression |
+| The A-2 suites not reached that way (`oneAddressPolicy.guard`, `catalogueDrift.guard`, `vercelCrons`, `dead-plugin-routes-removed.guard`, three presence-tour suites) | 7 / 7 pass, 78 tests |
+| All 25 A-2 suites (the 24 touched or related, including the 3 new ones, plus `boostCheckoutAccess`) | All ran in the two rows above, and all pass |
+| The 5 suites flagged as new on the branch, each run alone | `boostCheckoutAccess` 26/26, `runRecord.adoption` 73/73, `credit-leak-check/route` 9/9, `PlanUpgrade.render` 76/76, `jest-no-network.guard` 8/8 |
+| The QA resolver probe, re-run | An upper-case scheme and a query are now refused, `production-host-on-preview`. The other 6 answers are unchanged |
+
+**Public repo:** the new test hosts are `live.example.com` and `app.example.com`, which are reserved names. Clean.
+
+Logs are in the same scratchpad folder: `retest-related.log`, `retest-extra.log`, `retest-five.txt`, `retest-alone-*.log`, `resolver-probe-retest.log`.
+
+**Final status after re-test:**
+- [x] All A-2 acceptance criteria pass. Ready for commit, subject to SA's remaining conditions:
+  - SA re-checks the SA-FR-1 line;
+  - the PR text (condition 3);
+  - the C-9 time from the first Linux CI run (condition 4);
+  - B-6 as the merge gate (condition 5).
+
 ---
 
 ## 22. Commit Info
@@ -1184,3 +1510,10 @@ The CPU row is the comparable one. All three suites ran in this worktree, which 
 | 2026-11-27 | OQ-6 decided; F-2 extended (Dev, F-2 slice) | The user decided OQ-6: the test surface (the two pages and T-3 to T-10) is admin-only on every deployment, with production unchanged. F-2 carries it, in its own workplan, [prod-1c-f2-admin-only-test-surfaces-workplan.md](/docs/workplans/prod-1c-f2-admin-only-test-surfaces-workplan.md). Pointers only: the §16.1 OQ-6 row and the §19 F-2 row |
 | 2026-11-27 | F-8 slice pointer added (Dev) | F-8 is built in its own slice, `docs/workplans/prod-1c-f8-delete-run-debugger-workplan.md` (branch `fix/f8-delete-run-debugger`): T-5 and T-6 deleted with the debugger UI. The 16.1 and section 19 F-8 rows now point at it. Everything else here is the record of A-1 and is unchanged |
 | 2026-11-28 | F-2 merged (TL) | F-2 merged to `main` as PR #703. The section 19 F-2 row says so; the detail is in the F-2 workplan section 14 |
+| 2026-11-28 | A-2 implemented (Dev) | Branch `fix/prod-1c-a2-app-url` from `f2e165fe`. Re-count first (3.8): Q-1 to Q-10 unchanged in number; A-3 moved to `:19` (PR #699 landed, B-8 met); H-2 moved to `:149` / `:169` and its domain was fixed on main, still a hardcoded host. B-7 answered by DevOps step 0: the retired domain is not attached and does not point at Vercel, so the deletion stays. Built: `resolvePlatformOrigin()` with Rule 1b and the branch alias (one extra source, `deployment`), the loader, connect, callback, platformBranding, R-a, R-b, H-1, H-2, `vercel.json`, catalogue rows, middleware warn-once, G-8 (R1 to R5, 18 self-tests, 4-way mutation proof), `oneAddressPolicy` shrunk (and its Windows path bug fixed), `docs/WEB_ADDRESSES.md`. Three history comments reworded for G-8 R1. 24 suites, 500/500; typecheck clean on touched lines; C-9 +1.01 s locally, at the budget. Not committed (13.3) |
+| 2026-11-29 | SA code review of A-2: approved with conditions (SA) | Counts on `f2e165fe` rerun and matching; 22 suites 481/481 rerun by SA; B-4, B-5, B-7, B-8 and B-9 met; B-6 is still the merge gate. Rulings: the three `oneAddressPolicy` changes are approved (stricter, and the guard now runs on Windows) and go in the PR text; the `deployment` source is accepted (it names an existing branch); C-9 is accepted pending the Linux CI number (G-8's prefilter measured at about 0.2 s, so cutting it is not required); H-2 is accepted, with a DevOps read-only check and F-11 (no loopback refusal in `marketingOrigin()`) owed; R-a needs no behavioural test (O-1 source pin optional). SA-FR-1: add the `deployment` source to the Rule 3 row of `docs/WEB_ADDRESSES.md` before RM |
+| 2026-11-29 | SA-FR-1 applied; loader pin optimisation (Dev) | `docs/WEB_ADDRESSES.md` Rule 3 row now names this deployment's own host first outside production and preview, and its `source` column reads `deployment`, `production-host`, `constant` (doc only). Optional, from SA's note under ruling 1b: the `oneAddressPolicy` loader pin's import regex now accepts other named imports from `@/lib/utils/origins` alongside `platformOrigin` (the G-8 R2 shape); checked against a second import, a multi-line CRLF import, a lookalike name and another module; guard 6/6. O-1 and the warning wording not taken, as instructed. Not committed |
+| 2026-11-29 | QA report for A-2: FAIL, one High bug, test-only (QA) | Build exit 0 (754 s, no OOM). Full gate: branch 25 failed / 2148, base 25 / 2145. `oneAddressPolicy.guard` is now green on Windows. 4 base-only failures come from the extract having no `.git`. 1 real regression: `boostCheckoutAccess.test.ts:95` still pins "preview outranks configuration" (Bug 1, High; the source is correct, the test is stale). 4 other branch-only failures pass alone (clock, midnight, load). C-9 +0.40 s locally. G-8 red runs: contact host → R3 at `:100`; `vercel.json` rewrites → R5 `rewrites[0]`; sha256 restored. Every critical path is mapped to a test name; none added. Public-repo scan clean. Edge case: Rule 1b misses an upper-case scheme or a query (Low) |
+| 2026-11-29 | QA Bug 1 and the Rule 1b edge case fixed (Dev) | **Bug 1:** `boostCheckoutAccess.test.ts` "a Vercel preview uses its own deployment host, even over a configured value" split into two cases on the new rule: a configured non-production host wins on a preview; production's host configured on a preview is refused and the deployment host is used. Its `VERCEL_KEYS` also clears the two branch-URL variables. Test only; `boostReturnUrl()` unchanged. Swept again: no other test asserts preview-over-configured; one stale header sentence in `oneAddressPolicy.guard.test.ts` (`:14-17`) reworded (comment only). **Edge case:** `origins.ts` `bareHost()` strips the scheme case-insensitively, and `comparableHost()` drops everything from the first `/`, `?` or `#`. Five spellings added to case 2 of `origins.test.ts` (upper-case scheme, mixed-case scheme and host, a query, a fragment, a port with a query); each goes red with its fix reverted (from a copy, restored, `cmp`). `boostCheckoutAccess`, `origins`, `origins.inTheBrowser`, `oneAddressPolicy.guard`, `envConfigHardening.guard`: 5 suites, 221/221. Not committed |
+| 2026-11-29 | QA re-test of A-2: PASS (QA) | Bug 1 fixed: the boost test is rewritten to the new precedence, 26/26. Edge case 1 fixed: the resolver probe now refuses an upper-case scheme and a query. 411 suites related to `origins.ts` run: 410 pass, and the one failure (`theChainHoldsEndToEnd`) fails the same way on base. The 7 other A-2 suites pass. The 5 previously flagged suites pass alone. No build or full-gate re-run was needed |
+| 2026-11-29 | F-2 FU-1 pointer added (Dev) | T-9 (`app/api/v6/test-direct-generation/route.ts`) is deleted in its own slice, `docs/workplans/prod-1c-fu1-delete-t9-direct-generation-workplan.md`. The section 19 F-2 row points there; the section 5 inventory and the QA rows are left as the record |

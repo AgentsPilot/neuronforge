@@ -20,6 +20,10 @@
 //
 // The audit port is added by the route (it owns the bounded flush, WC-7).
 //
+// The support address port (SUPPORT_EMAIL_CONFIG U-7) reads the global
+// `support_email` setting through `resolveSupportEmail`, which never throws and
+// falls back to the code default. The worker calls it at most once per run.
+//
 // This file and the route are the worker's only production wiring; who may
 // name the two export repositories is pinned by
 // lib/repositories/__tests__/exportRequestRepositories.callers.guard.test.ts.
@@ -32,13 +36,14 @@ import { buildJoinedCsv } from '@/lib/business-os/data-export/joinedCsv';
 import type { ModuleExportWorkerDeps } from '@/lib/business-os/data-export/moduleExportWorker';
 import { ownerClock, type WarnLogger } from '@/lib/business-os/data-export/ownerClock';
 import { EXPORT_SECTIONS, runExportSections } from '@/lib/business-os/data-export/sections';
+import { resolveSupportEmail, type SupportEmailLogger } from '@/lib/business-os/supportEmail';
 import { platformSenderAddress, sendEmail } from '@/lib/notifications/emailTransport';
 import { authAccountRepository } from '@/lib/repositories/AuthAccountRepository';
 import { BusinessOsExportModuleJobRepository } from '@/lib/repositories/BusinessOsExportModuleJobRepository';
 import { BusinessOsExportRequestRepository } from '@/lib/repositories/BusinessOsExportRequestRepository';
 import { userPreferencesRepository } from '@/lib/repositories/UserPreferencesRepository';
 
-export function moduleExportWorkerDeps(log: WarnLogger): Omit<ModuleExportWorkerDeps, 'audit'> {
+export function moduleExportWorkerDeps(log: WarnLogger & SupportEmailLogger): Omit<ModuleExportWorkerDeps, 'audit'> {
   const jobs = new BusinessOsExportModuleJobRepository();
   const requests = new BusinessOsExportRequestRepository();
   return {
@@ -63,6 +68,7 @@ export function moduleExportWorkerDeps(log: WarnLogger): Omit<ModuleExportWorker
     moduleMap: EXPORT_MODULES,
     send: sendEmail,
     senderAddress: platformSenderAddress,
+    supportEmail: async () => (await resolveSupportEmail(log)).address,
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     uuid: () => crypto.randomUUID(),

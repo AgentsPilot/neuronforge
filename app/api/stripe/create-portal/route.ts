@@ -54,8 +54,10 @@ export async function POST(request: NextRequest) {
     // Get Stripe service
     const stripeService = getStripeService();
 
-    // Construct return URL
-    const baseUrl = request.headers.get('origin') || platformOrigin();
+    // Construct return URL. The resolver, not the caller's `Origin` header: a
+    // header the client sends must not decide where Stripe returns the owner
+    // (PROD-1c, A-2 R-b).
+    const baseUrl = platformOrigin();
     const returnUrl = `${baseUrl}/settings?tab=billing`;
 
     // Create portal session

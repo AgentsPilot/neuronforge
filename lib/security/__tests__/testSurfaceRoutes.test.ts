@@ -1,7 +1,7 @@
 /**
  * Every gated test or debug route, through the REAL `requireAdmin` (PROD-1c
- * A-1, T-3, T-4 and T-7 to T-10 (T-5 and T-6 were deleted in F-8); F-2: on
- * every deployment, not only production).
+ * A-1, T-3, T-4, T-7, T-8 and T-10 (T-5 and T-6 were deleted in F-8, T-9 in
+ * F-2 FU-1); F-2: on every deployment, not only production).
  *
  * The unit test next to this file pins the gate on its own. This one pins
  * precedence: on every deployment a non-admin gets the gate's 404 and none of the
@@ -74,16 +74,10 @@ jest.mock('@/lib/pilot/WorkflowPilot', () => ({
     execute = (...args: unknown[]) => work.workflow(...args);
   },
 }));
+// T-4 still imports from this module (a type only), and the mock means the real one can never load.
 jest.mock('@/lib/ai/providerFactory', () => ({
   ProviderFactory: { getProvider: (...args: unknown[]) => work.llm(...args) },
   PROVIDERS: { OPENAI: 'openai' },
-}));
-jest.mock('@/lib/agentkit/v6/compiler/WorkflowPostValidator', () => ({
-  WorkflowPostValidator: class {
-    constructor(...args: unknown[]) {
-      work.llm(...args);
-    }
-  },
 }));
 jest.mock('@/lib/server/route-identity', () => ({
   resolveActingUserIdentity: (...args: unknown[]) => work.identity(...args),
@@ -95,7 +89,6 @@ import * as analyzePrompt from '@/app/api/test/analyze-prompt/route';
 import * as v5Wrapper from '@/app/api/test/generate-agent-v5-test-wrapper/route';
 import * as dataCheck from '@/app/api/v2/debug/data-check/route';
 import * as executeTest from '@/app/api/v6/execute-test/route';
-import * as directGeneration from '@/app/api/v6/test-direct-generation/route';
 import * as testAudit from '@/app/api/plugins/test-audit/route';
 
 type Handler = (request: NextRequest) => Promise<Response>;
@@ -106,7 +99,6 @@ const HANDLERS: Array<[string, Handler, 'GET' | 'POST' | 'OPTIONS']> = [
   ['T-7 GET /api/v2/debug/data-check', dataCheck.GET as Handler, 'GET'],
   ['T-8 POST /api/v6/execute-test', executeTest.POST as Handler, 'POST'],
   ['T-8 OPTIONS /api/v6/execute-test', executeTest.OPTIONS as Handler, 'OPTIONS'],
-  ['T-9 POST /api/v6/test-direct-generation', directGeneration.POST as Handler, 'POST'],
   ['T-10 POST /api/plugins/test-audit', testAudit.POST as Handler, 'POST'],
 ];
 

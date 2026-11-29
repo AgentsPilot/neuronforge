@@ -449,12 +449,6 @@ See `docs/workplans/IDENTITY_SWEEP_WORKPLAN.md` § Slice 0. Its removal is held 
 
 ---
 
-### POST /api/v6/test-direct-generation
-
-**Purpose**: Testing endpoint for direct workflow generation.
-
----
-
 ### POST /api/v6/execute-test
 
 **Purpose**: Execute a test workflow in sandbox mode.

@@ -68,6 +68,22 @@ export const ISSUE_REPORT_MESSAGE_MAX_LENGTH = 5000;
 export const ISSUE_REPORT_PAGE_MAX_LENGTH = 512;
 export const ISSUE_REPORT_CONTEXT_MAX_BYTES = 32768;
 
+/**
+ * Slice 1.2b (workplan §4): the product minimum for a message, counted in code
+ * points AFTER trimming, so a report always says something. A route rule, not
+ * a CHECK: changing it needs no migration. The 1.5 form reads the same number.
+ */
+export const ISSUE_REPORT_MESSAGE_MIN_LENGTH = 10;
+
+/**
+ * Slice 1.2b (SA Q9): the shape CHECKs of 20261137 on `area` and `environment`,
+ * byte for byte (pinned by the migration text test). One copy each: the
+ * repository imports these instead of holding its own. The values themselves
+ * are the route's (the area map, the deployment role), not the database's.
+ */
+export const ISSUE_REPORT_AREA_PATTERN = /^[a-z][a-z0-9_-]{0,39}$/;
+export const ISSUE_REPORT_ENVIRONMENT_PATTERN = /^[a-z][a-z-]{1,31}$/;
+
 /** A source of `count` random bytes. Injectable so the generator is testable. */
 export type IssueReportRandomBytes = (count: number) => Uint8Array;
 

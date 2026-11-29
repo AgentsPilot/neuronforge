@@ -23,10 +23,18 @@ jest.mock('@/components/business-os/data-export/DownloadMyDataButton', () => ({
   DownloadMyDataButton: () => <button type="button" data-testid="download-my-data">Download my data</button>,
 }));
 
+// SUPPORT_EMAIL_CONFIG R-1 (W-7): the support address hook makes its own
+// /api/system-config fetch, which this suite's fetch counts would otherwise see.
+// It is mocked to the default so the suite stays about its own behaviour; the
+// real hook is proven in hooks/useSupportEmail.test.tsx.
+jest.mock('@/hooks/useSupportEmail', () => ({
+  useSupportEmail: () => jest.requireActual('@/lib/business-os/supportContact').DEFAULT_SUPPORT_EMAIL,
+}));
+
 import { DangerZonePanel, ErasureDialogBody, dangerZoneMode } from '@/components/business-os/purge/DangerZonePanel';
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/dialog';
 import { DELETION_STATEMENTS } from '@/lib/business-os/account-deletion/acknowledgement';
-import { PLACEHOLDER_ERASURE_CONTACT } from '@/lib/business-os/supportContact';
+import { DEFAULT_SUPPORT_EMAIL } from '@/lib/business-os/supportContact';
 import { en } from '@/lib/business-os/translations/en';
 
 const CLOSURE_URL = '/api/business-os/account/closure';
@@ -175,7 +183,7 @@ describe('each state of the pending view (§5.5)', () => {
     const dialog = await openDialog();
     const panel = await within(dialog).findByTestId('closure-pending-panel');
     expect(panel).toHaveTextContent("We're still setting up your request.");
-    expect(panel.querySelector(`a[href="mailto:${PLACEHOLDER_ERASURE_CONTACT}"]`)).toHaveAttribute('dir', 'ltr');
+    expect(panel.querySelector(`a[href="mailto:${DEFAULT_SUPPORT_EMAIL}"]`)).toHaveAttribute('dir', 'ltr');
     expect(within(panel).queryByRole('button', { name: 'Keep my account' })).toBeNull();
   });
 

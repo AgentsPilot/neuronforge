@@ -48,7 +48,7 @@ jest.mock('@/lib/business-os/LanguageContext', () => {
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/dialog';
 import { ErasureDialogBody } from '@/components/business-os/purge/DangerZonePanel';
 import { DELETION_STATEMENTS } from '@/lib/business-os/account-deletion/acknowledgement';
-import { PLACEHOLDER_ERASURE_CONTACT } from '@/lib/business-os/supportContact';
+import { DEFAULT_SUPPORT_EMAIL } from '@/lib/business-os/supportContact';
 import { formatAccountDay } from '@/components/business-os/settings/planUpgradeCopy';
 import { planManageRefusalKey } from '@/components/business-os/settings/planManageCopy';
 import { planPurchaseRefusalKey } from '@/components/business-os/settings/planPurchaseCopy';
@@ -109,7 +109,7 @@ function expected(lang: Lang, key: string, vars: Record<string, string | number>
   if (typeof template !== 'string' || template.trim() === '') throw new Error(`${lang}: no line for ${key}`);
   let text = template;
   for (const [name, value] of Object.entries(vars)) text = text.split(`{${name}}`).join(String(value));
-  return text.split('{support}').join(PLACEHOLDER_ERASURE_CONTACT);
+  return text.split('{support}').join(DEFAULT_SUPPORT_EMAIL);
 }
 
 function assertClean(element: HTMLElement, lang: Lang, key: string, vars?: Record<string, string | number>) {

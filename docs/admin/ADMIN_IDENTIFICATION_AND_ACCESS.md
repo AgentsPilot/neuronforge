@@ -1,6 +1,6 @@
 # Admin Identification & Access
 
-> **Last Updated**: 2026-11-27
+> **Last Updated**: 2026-11-29
 
 ## Overview
 
@@ -270,7 +270,7 @@ A developer therefore needs to be an admin in the database their deployment uses
 
 | Surface | How it is gated | Refusal audit |
 |---|---|---|
-| `app/api/test/**`, `app/api/debug/**`, `app/api/v2/debug/data-check`, `app/api/v6/execute-test`, `app/api/v6/test-direct-generation`, `app/api/plugins/test-audit` | `testSurfaceRouteGate(logger)` as the first `await` of every handler. It calls `requireAdmin` and turns its 401/403 into a JSON 404 in the project error format | `admin_api`, on a signed-in non-admin only (no new surface value) |
+| `app/api/test/**`, `app/api/debug/**`, `app/api/v2/debug/data-check`, `app/api/v6/execute-test`, `app/api/plugins/test-audit` | `testSurfaceRouteGate(logger)` as the first `await` of every handler. It calls `requireAdmin` and turns its 401/403 into a JSON 404 in the project error format | `admin_api`, on a signed-in non-admin only (no new surface value) |
 | `app/test-business-os/`, `app/test-plugins-v2/` | `testSurfacePageGate()` as the first statement of the segment layout. It calls `requireAdminPage({ onRefusal: 'notFound' })` | `admin_page`, the same as `/admin` |
 
 **The harness pages are rendered for admins only, on every deployment; the API routes are the boundary.** The layout gate is defence in depth, because the router-state header bypass (OI-21) applies to these layouts too. What keeps that harmless is the same pair of properties as on `/admin`, and both are asserted by G-9 in `lib/__tests__/envConfigHardening.guard.test.ts`: every render entry point under `app/test-*` is a client component (or guards itself first), and every test or debug route awaits the gate first.
@@ -647,3 +647,4 @@ npx eslint app lib components hooks --rule '{"no-console":"error"}'
 | 2026-11-26 | PROD-1c A-1: the test and debug surface is gated in production | New § The test and debug surface. `testSurfaceRouteGate` / `testSurfacePageGate` (`lib/security/testSurfaceGate.ts`) refuse anyone but an admin in production, through `requireAdmin` and `requireAdminPage`: the routes with a real 404, the pages with the not-found screen at HTTP 200 (`noindex`, no content; F-10). `requireAdminPage` gains an optional `onRefusal` (`'redirect'` default, `'notFound'`); `/admin` is unchanged. Refusal audit labels unchanged (`admin_api` / `admin_page`). G-9 asserts the gates and the client-only render entries. The handler parser `scanHandlers` moved, unchanged, from the surface guard to `tests/helpers/source-scan.ts` so G-9 reuses it |
 | 2026-11-27 | PROD-1c F-2: the test and debug surface refuses non-admins on every deployment | § The test and debug surface: the gate no longer has a production-only branch (`isTestSurfaceClosed()` deleted), so previews, `next dev`, a local `next start` and Jest refuse a non-admin exactly as production does; production is unchanged. The "fails closed on an unrecognised `VERCEL_ENV`" sentence went with it: nothing reads one. New paragraph: a developer must be an admin in the database their deployment uses; refusals off production are recorded too, and on a preview that shares production's database they add to the Health refused-access tile (accepted). `app/api/v6/test-direct-generation` also runs its own `requireAdmin` after the gate (as `execute-test`). [F-2 workplan](/docs/workplans/prod-1c-f2-admin-only-test-surfaces-workplan.md) |
 | 2026-11-27 | Contact inbox standard: row 38 struck | `messages/[id]/replay#POST` deleted (D-4); `adminGate.writes` 68 → 67. `app/api/admin` now holds 89 `route.ts` files (counted from disk). The three remaining Messages handlers keep `requireAdmin` as their first statement and now reach the database through `ContactMessagesRepository`. No guard cap moved |
+| 2026-11-29 | PROD-1c F-2 FU-1: an unused test route is removed | § The test and debug surface: `app/api/v6/test-direct-generation` is deleted (it had no caller), so it leaves the gated-surface row. No other surface, gate or admin route changed. [FU-1 workplan](/docs/workplans/prod-1c-fu1-delete-t9-direct-generation-workplan.md) |

@@ -15,6 +15,10 @@
 // still arrive while `requested_email_sent_at` stays NULL, so the outcome says
 // `email_timeout`, not `email_failed`.
 //
+// The support address of the "not you?" line is read from config once per email
+// (SUPPORT_EMAIL_CONFIG U-6), beside the other reads; it never throws and falls
+// back to the code default.
+//
 // The recipient goes to the transport only (redacted in its logs); it is never
 // logged here. WHO MAY IMPORT the request repository is pinned by
 // lib/repositories/__tests__/exportRequestRepositories.callers.guard.test.ts.
@@ -23,6 +27,7 @@ import type { Logger } from '@/lib/logger';
 import type { ExportModuleId } from '@/lib/business-os/data-export/exportModules';
 import { buildExportRequestedEmail, type ExportEmailLanguage } from '@/lib/business-os/data-export/exportRequestedEmail';
 import { ownerClock } from '@/lib/business-os/data-export/ownerClock';
+import { resolveSupportEmail } from '@/lib/business-os/supportEmail';
 import { platformSenderAddress, sendEmail } from '@/lib/notifications/emailTransport';
 import { BusinessOsExportRequestRepository } from '@/lib/repositories/BusinessOsExportRequestRepository';
 import { userPreferencesRepository } from '@/lib/repositories/UserPreferencesRepository';
@@ -59,7 +64,7 @@ export async function sendExportRequestedEmail(
 async function send(args: ExportRequestedSendArgs, requestLogger: Logger): Promise<ExportRequestedEmailOutcome> {
   const requests = new BusinessOsExportRequestRepository();
 
-  const [language, clock, stored] = await Promise.all([
+  const [language, clock, stored, support] = await Promise.all([
     userPreferencesRepository.findPreferredLanguage(args.userId).then(
       (result): ExportEmailLanguage => {
         if (result.error) requestLogger.warn({ userId: args.userId, code: 'language_unreadable' }, 'Export requested email: language unreadable, sent in English');
@@ -71,6 +76,7 @@ async function send(args: ExportRequestedSendArgs, requestLogger: Logger): Promi
     ownerClock(args.userId, requestLogger),
     // The database time of the request, not this server's clock.
     requests.findByIdForUser(args.requestId, args.userId),
+    resolveSupportEmail(requestLogger, { requestId: args.requestId }),
   ]);
   let requestedAt = new Date();
   if (stored.data) requestedAt = new Date(stored.data.requested_at);
@@ -83,6 +89,7 @@ async function send(args: ExportRequestedSendArgs, requestLogger: Logger): Promi
     timezone: clock.timezone,
     isTimezoneSet: clock.isSet,
     origin: args.origin ?? 'owner',
+    supportEmail: support.address,
   });
 
   let timer: ReturnType<typeof setTimeout> | undefined;

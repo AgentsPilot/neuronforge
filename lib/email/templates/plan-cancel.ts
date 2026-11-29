@@ -39,10 +39,11 @@
  * The transport logs subjects. The reminder's subject carries the end date
  * and nothing else (DR-9: "Your plan ends on {date}").
  *
- * THE SUPPORT LINE IS THE PLATFORM SENDER
+ * THE SUPPORT LINE IS THE SUPPORT ADDRESS SETTING
  *
- * `supportAddress` is `platformSenderAddress()` (`RESEND_FROM_EMAIL`), which
- * BQ-3 made both the sender and the support address (DR-10). No literal.
+ * `supportAddress` is the resolved `support_email` setting (SUPPORT_EMAIL_CONFIG
+ * U-8, product owner 2026-11-28), passed in by the composer. It replaced the
+ * platform sender of BQ-3 / DR-10; the sender still gates the send. No literal.
  * ─────────────────────────────────────────────────────────────────────────────
  *
  * @module lib/email/templates/plan-cancel
@@ -91,7 +92,7 @@ export interface PlanCancelEmailData {
   unpaidInvoicesCancelled: boolean;
   /** Settings → Plan, absolute. */
   actionUrl: string;
-  /** `platformSenderAddress()` (DR-10). */
+  /** The resolved `support_email` setting (SUPPORT_EMAIL_CONFIG U-8). */
   supportAddress: string;
 }
 

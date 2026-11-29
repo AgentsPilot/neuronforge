@@ -12,8 +12,9 @@
  * the localhost address arrives as CONFIGURATION, not as a fallback.
  *
  * `lib/utils/origins.ts` exists to answer this once: it refuses a loopback
- * address when running on Vercel, prefers the deployment's own host on a
- * preview, and the stable production domain in production. The bug was never in
+ * address when running on Vercel, refuses production's address on a preview,
+ * addresses a preview with nothing configured by its own branch alias, and
+ * production by the stable production domain. The bug was never in
  * that module — it was in the thirteen call sites that never asked it, each
  * reading the variable itself with `|| 'http://localhost:3000'` behind it.
  *
@@ -23,19 +24,24 @@
  * Stripe sends an owner back to after onboarding.
  *
  * ─────────────────────────────────────────────────────────────────────────────
- * THE TWO DELIBERATE EXCEPTIONS
+ * THE ONE EXCEPTION LEFT (PROD-1c, A-2)
  *
- * An OAuth `redirect_uri` must match what is REGISTERED with the provider, so
- * it cannot follow a per-deployment host. And `lib/email/platformBranding.ts`
- * reads the variable directly on purpose, accepting it only when it is `https`,
- * because an email logo has to be fetchable from the recipient's device and the
- * resolver's production fallback is a host that does not answer yet. Both are
- * listed below rather than silently tolerated.
+ * There used to be two. An OAuth `redirect_uri` must match what is REGISTERED
+ * with the provider, and while a preview's deployment host outranked
+ * configuration the resolver could not give one. Since PROD-1c configuration
+ * wins (with production's address refused on a preview), so the plugin
+ * loader, the connect route and the OAuth callback all ask the resolver, and
+ * their exemptions are gone. The email logo (`lib/email/platformBranding.ts`)
+ * now asks the resolver how the address was found instead of reading the
+ * variable, so its exemption is gone too.
+ *
+ * What is left: the deprecated V1 Slack strategy, which is not extended
+ * (CLAUDE.md, Deprecated) and goes with that system (workplan F-3).
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
 import { readFileSync, readdirSync, statSync } from 'fs';
-import { join } from 'path';
+import { join, relative as relativePath, sep } from 'path';
 
 const ROOT = join(__dirname, '..', '..', '..');
 
@@ -44,47 +50,36 @@ const RESOLVER = 'lib/utils/origins.ts';
 
 /**
  * Files that read `NEXT_PUBLIC_APP_URL` for a reason the resolver cannot serve.
- * This list should only ever shrink.
+ * This list should only ever shrink. `lib/email/platformBranding.ts` left it
+ * in PROD-1c (SA D-7): it asks `resolvePlatformOrigin()` instead.
  */
-const ALLOWED = [
-  RESOLVER,
-  // An email logo must be fetchable from the recipient's device; accepted only
-  // when https, which rejects localhost by construction. See the module note.
-  'lib/email/platformBranding.ts',
-];
+const ALLOWED = [RESOLVER];
 
 /**
- * Files that list the variable's NAME as data and never build an address from
- * it: the admin environment catalogue, which lets the read-only
- * /admin/environment page describe the setting.
+ * Files that name the variable as DATA and never build an address from it:
+ * the admin environment catalogue, which lets the read-only /admin/environment
+ * page describe the setting; and the plugin loader, which matches the name as
+ * a definition placeholder and hands it to `platformOrigin()` (PROD-1c, SA D-6).
+ * The loader is pinned to that below.
  */
-const NAME_ONLY_LISTINGS = ['lib/admin/environment/catalogue.ts'];
+const NAME_ONLY_LISTINGS = ['lib/admin/environment/catalogue.ts', 'lib/server/plugin-manager-v2.ts'];
 
 /**
- * An OAuth `redirect_uri` has to match the provider's registration, verbatim —
- * a per-deployment host would simply be rejected at the provider's end, so
- * these cannot follow the resolver and must keep reading the configured value.
+ * The V1 Slack strategy reads the variable for its OAuth base URL. Deprecated,
+ * not extended, removed with its system (workplan F-3).
  *
- * Both halves are needed. A LINE that names a redirect catches
- * `app/api/v2/plugins/connect/route.ts`, which builds one and has "oauth"
- * nowhere in its path. An explicit FILE list catches the strategies, which
- * compute a `baseUrl` on one line and append the callback path on another.
+ * The connect route, the OAuth callback and the loader left this exemption in
+ * PROD-1c: an OAuth redirect URI now comes from the resolver, because
+ * configuration outranks a preview's own host. The line-level exemption for
+ * any line naming a redirect went with them; nothing needs it any more.
  *
- * Listed rather than pattern-matched so the set is auditable and shrinks only
- * on purpose.
+ * gmailPluginStrategy.ts, googleDrivePluginStrategy.ts and
+ * lib/plugins/v2/core/UniversalOAuthHandler.ts were removed from this list when
+ * G-2 deleted them (GOOGLE_OAUTH_CLIENT_CONSOLIDATION_REQUIREMENT.md §12). Each
+ * entry must still exist and still read the variable (asserted below), so a
+ * stale one cannot quietly exempt a future file of the same name.
  */
-const isOAuthRedirect = (line: string) => /redirect_uri|redirectUri|oauth\/callback/i.test(line);
-
-const OAUTH_FILES = [
-  // gmailPluginStrategy.ts, googleDrivePluginStrategy.ts and
-  // lib/plugins/v2/core/UniversalOAuthHandler.ts were removed from this list when
-  // G-2 deleted them (GOOGLE_OAUTH_CLIENT_CONSOLIDATION_REQUIREMENT.md §12). The
-  // list is an exemption set used without an existence assertion, so a stale entry
-  // would not redden this suite — it would quietly exempt a future file of the same
-  // name. It shrinks only on purpose.
-  'lib/plugins/strategies/slackPluginStrategy.ts',
-  'app/oauth/callback/[plugin]/route.ts',
-];
+const OAUTH_FILES = ['lib/plugins/strategies/slackPluginStrategy.ts'];
 
 function sourcesUnder(dir: string): string[] {
   const out: string[] = [];
@@ -101,7 +96,14 @@ function sourcesUnder(dir: string): string[] {
 }
 
 const FILES = ['lib', 'app'].flatMap(sourcesUnder);
-const relative = (file: string) => file.replace(ROOT + '/', '');
+// POSIX form on every platform: `ROOT + '/'` stripped nothing on Windows, so
+// every exemption missed there and this suite was red locally on clean main.
+const relative = (file: string) => relativePath(ROOT, file).split(sep).join('/');
+
+const withoutComments = (file: string) =>
+  readFileSync(file, 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/.*$/gm, '');
 
 describe('nobody hands out an address of their own', () => {
   it('scans a realistic number of files', () => {
@@ -132,19 +134,24 @@ describe('nobody hands out an address of their own', () => {
       const name = relative(file);
       if (ALLOWED.includes(name) || OAUTH_FILES.includes(name) || NAME_ONLY_LISTINGS.includes(name)) continue;
 
-      const code = readFileSync(file, 'utf8')
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        .replace(/\/\/.*$/gm, '');
-
-      for (const line of code.split('\n')) {
-        if (!line.includes('NEXT_PUBLIC_APP_URL')) continue;
-        if (isOAuthRedirect(line)) continue;
-        offenders.push(name);
-        break;
-      }
+      if (withoutComments(file).includes('NEXT_PUBLIC_APP_URL')) offenders.push(name);
     }
 
     expect(offenders).toEqual([]);
+  });
+
+  it('every exemption still exists and is still needed', () => {
+    for (const name of [...ALLOWED, ...OAUTH_FILES, ...NAME_ONLY_LISTINGS]) {
+      expect({ name, names: withoutComments(join(ROOT, name)).includes('NEXT_PUBLIC_APP_URL') }).toEqual({ name, names: true });
+    }
+  });
+
+  it('the plugin loader hands the name to the resolver, never to process.env', () => {
+    const code = withoutComments(join(ROOT, 'lib/server/plugin-manager-v2.ts'));
+    // `platformOrigin` among the named imports from the resolver, others allowed (the G-8 R2 shape).
+    expect(code).toMatch(/import\s*\{[^}]*(?<![A-Za-z0-9_])platformOrigin(?![A-Za-z0-9_])[^}]*\}\s*from\s*['"]@\/lib\/utils\/origins['"]/);
+    expect(code).toMatch(/if \(varName === APP_ADDRESS_PLACEHOLDER\) \{[\s\S]*?return platformOrigin\(\);/);
+    expect(code).not.toMatch(/process\.env\??\.NEXT_PUBLIC_APP_URL/);
   });
 
   it('the client-facing builders go through the resolver', () => {

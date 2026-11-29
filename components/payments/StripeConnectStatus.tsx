@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { createLogger } from '@/lib/logger';
 import { useLanguage } from '@/lib/business-os/LanguageContext';
 import { STRIPE_REMOVE_BUTTON_KEY, refusalLines, removeMessageKey, stripeExitLabel } from '@/components/payments/stripeConnectExitCopy';
+import { useSupportEmail } from '@/hooks/useSupportEmail';
 import { Sparkles, CreditCard, Loader2, CheckCircle2, AlertCircle, Clock, ExternalLink, Trash2 } from 'lucide-react';
 
 const logger = createLogger({ module: 'StripeConnectStatus' });
@@ -29,6 +30,8 @@ interface Props {
 
 export function StripeConnectStatus({ detailed = false, onStatusChange }: Props) {
   const { t, isRTL } = useLanguage();
+  // SUPPORT_EMAIL_CONFIG U-4: the refusal lines' support address (the code default until it arrives).
+  const supportEmail = useSupportEmail();
   const [account, setAccount] = useState<StripeConnectAccount | null>(null);
   const [loading, setLoading] = useState(true);
   const [connecting, setConnecting] = useState(false);
@@ -37,7 +40,9 @@ export function StripeConnectStatus({ detailed = false, onStatusChange }: Props)
   const [deleting, setDeleting] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   // D5 / SX-5: why a Remove was refused, in the owner's words (replaces the raw `alert`).
-  const [deleteRefusal, setDeleteRefusal] = useState<string[] | null>(null);
+  // The route's body is kept, not the finished lines: they are built at render with the
+  // current support address, so a value that arrives later is never frozen in (SA P-4).
+  const [deleteRefusal, setDeleteRefusal] = useState<{ body: unknown } | null>(null);
 
   useEffect(() => {
     fetchStripeAccount();
@@ -191,11 +196,11 @@ export function StripeConnectStatus({ detailed = false, onStatusChange }: Props)
         onStatusChange?.();
       } else {
         logger.warn({ error: result.error }, 'Stripe removal refused');
-        setDeleteRefusal(refusalLines(t, result));
+        setDeleteRefusal({ body: result });
       }
     } catch (error) {
       logger.error({ err: error }, 'Failed to remove Stripe account');
-      setDeleteRefusal(refusalLines(t, null));
+      setDeleteRefusal({ body: null });
     } finally {
       setDeleting(false);
     }
@@ -507,7 +512,7 @@ export function StripeConnectStatus({ detailed = false, onStatusChange }: Props)
 
           {deleteRefusal && (
             <div role="alert" className="mt-4 p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg">
-              {deleteRefusal.map((line) => (
+              {refusalLines(t, deleteRefusal.body, supportEmail).map((line) => (
                 <p key={line} className="text-sm text-amber-900 dark:text-amber-100">
                   {line}
                 </p>

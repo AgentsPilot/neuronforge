@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getUser } from '@/lib/auth';
 import { createLogger } from '@/lib/logger';
 import { PluginManagerV2 } from '@/lib/server/plugin-manager-v2';
+import { platformUrl } from '@/lib/utils/origins';
 
 const logger = createLogger({ module: 'PluginConnectAPI' });
 
@@ -70,7 +71,9 @@ export async function POST(request: NextRequest) {
     });
 
     // Build OAuth URL
-    const redirectUri = authConfig.redirect_uri || `${process.env.NEXT_PUBLIC_APP_URL}/oauth/callback/${plugin_key}`;
+    // The loaded definition already carries the resolved URI; the fallback is
+    // built by the same resolver, so the two cannot name different hosts.
+    const redirectUri = authConfig.redirect_uri || platformUrl(`/oauth/callback/${plugin_key}`);
     const scope = authConfig.required_scopes?.join(' ') || 'read_write';
 
     const authUrl = new URL(authConfig.auth_url);

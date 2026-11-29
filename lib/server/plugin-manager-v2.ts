@@ -6,11 +6,24 @@ import { PluginDefinitionContext } from '@/lib/types/plugin-definition-context'
 import { isPluginDiscoverable } from '@/lib/plugins/plugin-visibility';
 import { createLogger } from '@/lib/logger';
 import { type PluginProfile, getPluginProfile, resolveActivePluginProfile } from '@/lib/server/plugin-profile';
+import { platformOrigin } from '@/lib/utils/origins';
 import * as fs from 'fs';
 import * as path from 'path';
 
 // Create logger instance for plugin manager
 const logger = createLogger({ module: 'PluginManager', service: 'plugin-system' });
+
+/**
+ * The one definition placeholder that names the app's own address.
+ *
+ * It is resolved through `platformOrigin()`, never read raw (PROD-1c, SA D-6).
+ * The raw value is wrong on a PR preview (unset, so the literal placeholder
+ * reached the provider as the redirect URI) and on a preview that carries
+ * production's value (a preview's OAuth would land on production). The
+ * resolver answers both, and the client and the token exchange use the string
+ * resolved here, so the three cannot disagree. Generic: no plugin is named.
+ */
+const APP_ADDRESS_PLACEHOLDER = 'NEXT_PUBLIC_APP_URL';
 
 // Use globalThis to ensure singleton persists across module reloads (important for Next.js dev mode)
 const globalForPluginManager = globalThis as unknown as {
@@ -152,6 +165,10 @@ export class PluginManagerV2 {
         if (typeof obj[key] === 'string') {
           // Replace ${VAR_NAME} with process.env.VAR_NAME
           obj[key] = obj[key].replace(/\$\{([^}]+)\}/g, (match: string, varName: string) => {
+            if (varName === APP_ADDRESS_PLACEHOLDER) {
+              logger.trace({ varName }, 'Resolved the app address placeholder through the resolver');
+              return platformOrigin();
+            }
             const envValue = process.env[varName];
             if (!envValue) {
               logger.warn({ varName }, 'Environment variable not found, keeping placeholder');
