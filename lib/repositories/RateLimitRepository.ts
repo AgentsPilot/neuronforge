@@ -8,8 +8,11 @@
  * a throttle worth having.
  *
  * No `user_id` filter, and that is not an exception to CLAUDE.md rule 4: these
- * rows belong to no tenant. A key is a route name plus a hashed caller
- * address, and the table holds nothing that identifies a person.
+ * rows belong to no tenant and are only ever read by key, never per tenant. A
+ * key is a route name plus either a hashed caller address (`rateLimit`) or a
+ * hashed account id (`rateLimitAccount`). The account hash is a PSEUDONYM, not
+ * anonymous: anyone holding the list of account ids can recompute it and link
+ * a row back to its account.
  */
 
 import { createLogger } from '@/lib/logger';
