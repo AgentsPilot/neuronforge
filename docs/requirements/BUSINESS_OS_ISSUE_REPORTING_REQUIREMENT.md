@@ -1,6 +1,6 @@
 # Requirement: Business OS Issue Reporting and AI Triage
 
-> **Last Updated**: 2026-11-28
+> **Last Updated**: 2026-11-29
 
 **Created by:** BA
 **Date:** 2026-11-26
@@ -652,3 +652,6 @@ Each slice below needs **its own requirement doc and SA review** before work sta
 | 2026-11-27 | Slice 1.1 workplan review | SA wording fixes from the 1.1 workplan review: 1.2 stores the report only (the outbox write joins it in 1.3); 1.3 store-first is one transaction through a locked-down RPC; §4.1 environment value set ruled in the 1.2 workplan; 1.5 switches the `issue_reports` export module on. Barak split 1.1 into 1.1a (storage: migrations, registrations) and 1.1b (reference generator + repository) |
 | 2026-11-27 | Slice 1.1a merged and applied | 1.1a (the `issue_reports` table, its registrations and the regenerated cleanup function) merged to `main` in PR #700. Migrations 20261137 (`issue_reports`) and 20261138 (cleanup function) applied to the live database. Slice 1.1b (reference generator + repository) started |
 | 2026-11-28 | Slice 1.2 split | Barak split 1.2 into **1.2a** (the account-keyed limiter `rateLimitAccount` in `lib/security/rateLimit.ts`, with its tests; purely additive, no caller) and then **1.2b** (the route, flag, Zod schema, area map, environment, audit and 429 body, wired to both windows from its first commit), in that order, as SA preferred. The 1.2 boxes are ticked only when both have merged. 1.2a makes no environment change and no migration |
+| 2026-11-28 | Slice 1.1b merged | 1.1b (the reference generator and `IssueReportRepository`) merged to `main` in PR #702, merge commit `b0d8f3c7`. No migration. Slice 1.1 complete |
+| 2026-11-29 | Slice 1.2a merged | 1.2a (the account-keyed limiter `rateLimitAccount`, commit `3301b885`) merged to `main` in PR #713, merge commit `8b75a802`. Purely additive, no caller, no environment change, no migration. Slice 1.2b (the route) started |
+| 2026-11-29 | Slice 1.2b: naming and pilot rulings (SA RC-4) | (a) The `issue_report.*` event names in this document map to `BOS_ISSUE_REPORT_*` in `lib/audit/events.ts` (SA Q1): `issue_report.submitted` is `BOS_ISSUE_REPORT_SUBMITTED`, and later slices register theirs in that form. (b) The flag `BUSINESS_OS_ISSUE_REPORTING_ENABLED` has no pilot allow-list in 1.2 (SA Q8). One is owed before the flag is set on Production (the Pilot rung); the 1.5 workplan or the release that first pilots M1 owns it. 1.2b makes no environment change (RC-6): setting the flag on Staging is a DevOps change in 1.5 |

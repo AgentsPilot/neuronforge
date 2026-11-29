@@ -22,7 +22,34 @@ import {
   ISSUE_REPORT_REFERENCE_PATTERN,
   ISSUE_REPORT_REFERENCE_PREFIX,
   ISSUE_REPORT_STATUSES,
+  ISSUE_REPORT_AREA_PATTERN,
+  ISSUE_REPORT_ENVIRONMENT_PATTERN,
+  ISSUE_REPORT_MESSAGE_MIN_LENGTH,
+  ISSUE_REPORT_MESSAGE_MAX_LENGTH,
 } from '@/lib/business-os/issue-reports/issueReportModel';
+
+describe('slice 1.2b constants (workplan §4, SA Q9; U-14)', () => {
+  it('the message minimum is 10, below the 5,000 ceiling', () => {
+    expect(ISSUE_REPORT_MESSAGE_MIN_LENGTH).toBe(10);
+    expect(ISSUE_REPORT_MESSAGE_MIN_LENGTH).toBeLessThan(ISSUE_REPORT_MESSAGE_MAX_LENGTH);
+  });
+
+  it('the area pattern accepts a lifecycle label and refuses upper case, a leading digit and 41 characters', () => {
+    for (const ok of ['crm', 'payments', 'a', 'a'.repeat(40), 'e-mail_2']) expect([ok, ISSUE_REPORT_AREA_PATTERN.test(ok)]).toEqual([ok, true]);
+    for (const bad of ['', 'CRM', '1crm', '-crm', 'a'.repeat(41), 'crm ', 'area:crm']) {
+      expect([bad, ISSUE_REPORT_AREA_PATTERN.test(bad)]).toEqual([bad, false]);
+    }
+  });
+
+  it('the environment pattern accepts 2 to 32 characters of a-z and hyphen, starting with a letter', () => {
+    for (const ok of ['production', 'staging', 'ab', 'a'.repeat(32), 'vercel-development']) {
+      expect([ok, ISSUE_REPORT_ENVIRONMENT_PATTERN.test(ok)]).toEqual([ok, true]);
+    }
+    for (const bad of ['', 'a', 'a'.repeat(33), 'Prod', 'prod1', '-prod', 'pro_d']) {
+      expect([bad, ISSUE_REPORT_ENVIRONMENT_PATTERN.test(bad)]).toEqual([bad, false]);
+    }
+  });
+});
 
 describe('issue report statuses, hints and closed reasons (requirement §5.1, §7)', () => {
   it('the statuses are exactly §7, in lifecycle order, and a new report starts submitted', () => {

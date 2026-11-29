@@ -6,9 +6,10 @@
 **Requirement:** [BUSINESS_OS_ISSUE_REPORTING_REQUIREMENT.md](/docs/requirements/BUSINESS_OS_ISSUE_REPORTING_REQUIREMENT.md), slice **1.2**, with CR-1, CR-2, CR-4, CR-7, CR-8, CR-14, §4.1, SR-6, SR-7, SR-8, OQ-S6
 **Previous slice:** [BUSINESS_OS_ISSUE_REPORTING_SLICE_1_1_WORKPLAN.md](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_1_WORKPLAN.md) (1.1a merged in #700, 1.1b merged in #702)
 **Date:** 2026-11-28
-**Status:** 1.2a Code Complete (limiter only), awaiting Barak's diff review and SA code review. 1.2b not started.
+**Status:** 1.2a merged (#713, `8b75a802`). 1.2b Code Complete (route, flag, schema, area map, environment, audit), uncommitted, awaiting Barak's diff review and SA code review.
 **Split (Barak's decision, 2026-11-28):** "Split, limiter first". **1.2a** = the account-keyed limiter and its tests; **1.2b** = the route and everything else. See §15.
 **Branch:** `feature/bos-issue-reporting-1-2a` (renamed from `feature/bos-issue-reporting-1-2` for the split), in its own worktree, cut from `origin/main` `26ba52f4` (holds 1.1a and 1.1b). Created by RM. 1.2b gets its own branch.
+**Branch (1.2b):** `feature/bos-issue-reporting-1-2b`, in the same worktree, cut from `origin/main` `8b75a802` (holds 1.1a, 1.1b and 1.2a).
 
 ## Overview
 
@@ -349,7 +350,7 @@ Every body follows the CLAUDE.md error format and carries a stable `code` the 1.
 }
 ```
 
-Headers: `Retry-After: <retryAfterSeconds>`, `Cache-Control: no-store`. The shared `tooManyRequests` (fixed English, no `code`) is not used. One code covers both windows; `retryAfterSeconds` tells the form how long, so it can say "in about an hour" or "tomorrow" in the user's language.
+Headers: `Retry-After: <retryAfterSeconds>`, `Cache-Control: no-store`. The shared `tooManyRequests` (fixed English, no `code`) is not used. One code covers both windows; `retryAfterSeconds` tells the form how long, so it words the wait from that number alone ("in about N minutes / hours") in the user's language. The day window is the UTC day, not the user's day, so the form never says "tomorrow" (SA RC-3).
 
 **Response helper.** A local `json(body, status, headers?)` like the `export-requests` route's, so every answer gets `no-store`.
 
@@ -606,17 +607,56 @@ Without the split, the order of the task list in §18 is the same, so the work i
 Barak took the split, limiter first (§15). Each task is tagged with its slice.
 
 - ✅ 1. **[1.2a]** Re-check the live schema read-only (`business-os-schema-check`): `issue_reports` columns and CHECKs, `rate_limit_hit` present, and the service-role EXECUTE grant (RC-5) (§12). Done by TL 2026-11-28, all as expected (§12)
-- [ ] 2. **[1.2b]** Model constants (file 7) and their pins (files 8, 9); repository import per SA Q9 (file 23)
-- [ ] 3. **[1.2b]** Flag reader, catalogue row, `.env.example`, flag tests, `docs/feature_flags.md` (files 12 to 16)
-- [ ] 4. **[1.2b]** Area map and its tests (files 5, 6)
-- [ ] 5. **[1.2b]** Submit module: schema, byte cap, rate rules (`ISSUE_REPORT_RATE_LIMITS`), codes, `issueReportEnvironment()`, and tests (files 3, 4)
-- [ ] 6. **[1.2b]** Audit registration: event, metadata, audience, count pin, group rule, entity type, owner visibility (files 17 to 22)
+- ✅ 2. **[1.2b]** Model constants (file 7) and their pins (files 8, 9); repository import per SA Q9 (file 23)
+- ✅ 3. **[1.2b]** Flag reader, catalogue row, `.env.example`, flag tests, `docs/feature_flags.md` (files 12 to 16). Also the flag's K-5 reader entry in `lib/admin/environment/__tests__/catalogue.test.ts` (see the 1.2b build notes)
+- ✅ 4. **[1.2b]** Area map and its tests (files 5, 6)
+- ✅ 5. **[1.2b]** Submit module: schema, byte cap, rate rules (`ISSUE_REPORT_RATE_LIMITS`), codes, `issueReportEnvironment()`, and tests (files 3, 4)
+- ✅ 6. **[1.2b]** Audit registration: event, metadata, audience, count pin, group rule, entity type, owner visibility (files 17 to 22)
 - ✅ 7. **[1.2a]** `rateLimitAccount` and its tests (files 10, 11)
-- [ ] 8. **[1.2b]** The route (file 1) in the §3 order, with step 5 (both windows) from the first commit. `rateLimitAccount` is called inside the route's try/catch, so its throw (blank id, invalid rule) becomes the generic 500 with no `details` outside development (SA D-1)
-- [ ] 8a. **[1.2b or a later migration slice]** Correct the `COMMENT ON TABLE public.rate_limit_counters` from 20261047, which still describes keys as route plus hashed caller address only. Account keys now hold a per-account pseudonym. Only a migration can change it, so it is not in 1.2a (RC-6); the repository's header comment was corrected in 1.2a (SA C-2)
-- [ ] 9. **[1.2b]** Route tests R-1 to R-27 (file 2)
-- ✅ 10. **[1.2a part]** `lib/security/__tests__/rateLimit.test.ts` 34/34 after the SA code-review fixes (29/29 before); typecheck clean for both touched files. **[1.2b]** the rest of §14
-- ✅ 11. **[1.2a part]** Requirement Change History row for the split; status updated; hand to SA. **[1.2b]** its own row and the 1.2 boxes when both have merged
+- ✅ 8. **[1.2b]** The route (file 1) in the §3 order, with step 5 (both windows) from the first commit. `rateLimitAccount` is called inside the route's try/catch, so its throw (blank id, invalid rule) becomes the generic 500 with no `details` outside development (SA D-1)
+- [ ] 8a. **[moved to 1.3, the next slice that ships a migration]** Correct the `COMMENT ON TABLE public.rate_limit_counters` from 20261047, which still describes keys as route plus hashed caller address only. Account keys now hold a per-account pseudonym. Only a migration can change it, so it is not in 1.2a (RC-6) and not in 1.2b either: 1.2b stays migration-free (TL brief, 2026-11-29). The repository's header comment was corrected in 1.2a (SA C-2)
+- ✅ 9. **[1.2b]** Route tests R-1 to R-27 (file 2), plus the D-1 limiter-throw test
+- ✅ 10. **[1.2a part]** `lib/security/__tests__/rateLimit.test.ts` 34/34 after the SA code-review fixes (29/29 before); typecheck clean for both touched files. **[1.2b]** the rest of §14: done, results in the 1.2b build notes
+- ✅ 11. **[1.2a part]** Requirement Change History row for the split; status updated; hand to SA. **[1.2b part]** Change History rows for the 1.1b and 1.2a merges and for RC-4. The 1.2 boxes are ticked when 1.2b merges
+
+### 1.2b build notes (Dev, 2026-11-29)
+
+**Schema check (task 1).** Dev had no database tool in this session, so 1.2b relies on TL's read-only check of 2026-11-28 (§12): `issue_reports` with its 15 columns, `rate_limit_hit` present and executable by `service_role`. 1.2b adds no migration and changes no column use, so nothing in that check moved.
+
+**How the SA rulings and carry-overs were built:**
+
+| Item | Done |
+|---|---|
+| Q1, RC-4 | `BOS_ISSUE_REPORT_SUBMITTED`; the requirement's Change History records the dotted-name mapping and the owed pilot allow-list |
+| Q2, RC-2 | `'issue_report'` in `AUDIT_ENTITY_TYPES`, `'owner'` in `ownerVisibility.ts`. Both comments say M3 operator data is never written against it and needs its own `'operator'` type and an owner-policy migration |
+| Q3 | Hourly first; daily only if hourly allowed (R-18 asserts the daily call never happens) |
+| Q4 | Option A: `crm`, `money` and `orders` (`payments`), `reports` (`insights`). Everything else is null |
+| Q5, Q8, Q10 | No id replacement in `page`, no allow-list, no payment-hold refusal |
+| Q6 | Flag off answers 404 before `getUser()` (R-1) |
+| Q7 | 64 KiB cap on the UTF-8 bytes of the raw text, before `JSON.parse` (413). Fast path: a declared `Content-Length` over the cap is refused before the body is read |
+| Q9 | Both patterns moved to `issueReportModel.ts`; `IssueReportRepository` imports them; the migration test pins their `.source` to the CHECK text |
+| Q11 | `logAndFlush`, awaited before the 201 |
+| RC-1 | `hasControlCharacter`, a `charCodeAt` loop (codes 0 to 31 and 127), on `page` only. The message refuses only NUL, so its line breaks and tabs are kept |
+| RC-3 | No "tomorrow" wording; "per day" is the UTC day in the constants' comment and the flag doc |
+| RC-6 | No environment change: the flag is in code, `.env.example`, the catalogue and the flag doc only |
+| Staging | `issueReportEnvironment()` returns `appVersionOf(currentAppVersionSource()).environment` (`deploymentRoleOf`); R-25 pins `preview` + `main` as `staging` |
+| CO-1, EC-3 | `userId` is `user.id` from `getUser()`, passed on untouched. R-5 refuses a body `userId` and `user_id`; a test asserts the limiter receives the exact session string (a mutation that upper-cases it fails 7 tests) |
+| CO-2, CO-4 | NUL in message or page is 400 (R-10, R-11); whitespace-only is 400 (R-7); trimmed before the 10-character minimum (R-8, R-9) |
+| CO-3, D-1 | No `details` outside development on 400, 500 `issue_report_not_stored` or 500 `internal_error` (R-16, R-20, R-21). A limiter throw is the generic 500 and nothing is stored (D-1 test) |
+| EC-1 | `ISSUE_REPORT_RATE_LIMIT_ROUTE` is a typed `as const` constant; the 5/h and 20/day rules live in the server-only `issueReportSubmit.ts` |
+| U-16 correction | The flag test asserts `"TRUE "`, `"True"`, `" true"` and `" 1 "` read as on, and `yes`, `on`, blank as off |
+| Tailwind | No backslash on any added line in `app/` or `lib/`; NUL and control characters are built with `String.fromCharCode` |
+
+**Departures from the plan, with the reason:**
+
+| # | Departure | Why |
+|---|---|---|
+| B-1 | `lib/admin/environment/__tests__/catalogue.test.ts` gains one `READERS` entry for the new flag (not in §13) | Its "every flag is covered by K-5" check fails for a catalogued flag with no reader listed. One line, the same as every other flag |
+| B-2 | The 401 and 404 bodies carry `code` (`unauthorized`, `not_found`) as well as `error` | §8 lists those codes; the boost and export precedents send only `error`. Adding the code lets the 1.5 form translate every answer the same way |
+| B-3 | No owner-facing label for the event in `lib/audit/ownerEventPresentation.ts` | Not in §10 or the row. An unlabelled owner row is shown as it is written, which holds only the reference, the hint, the area and the environment |
+| B-4 | Task 8a moved to 1.3 | TL brief: 1.2b stays migration-free |
+
+**Mutation probes (Dev, reverted from a byte copy, hashes checked):** daily window checked first (4 tests fail), `.strict()` removed (10), the session id upper-cased (7), the `page` control-character check removed (4), the store error's text put in `details` (2). All five caught.
 
 ---
 
@@ -770,6 +810,63 @@ The cut is sound: the account-keyed limiter is the one new pattern, in a shared 
 | Scope | ✅ `rateLimit.ts` is still purely additive (0 lines removed). There are no backslashes on any added line in the code files |
 | Tests | ✅ SA re-ran `lib/security/__tests__/rateLimit.test.ts`: 34 / 34 pass |
 
+### SA Code Review (1.2b)
+
+**Code Review by SA — 2026-11-29**, in the slice worktree on `feature/bos-issue-reporting-1-2b` from `8b75a802`, uncommitted. The code and the tests were read directly, not taken from the build notes.
+**Status:** ✅ **Code Approved for QA.** One Low fix (comment 1, one word) goes in before RM commits. No second review is needed for it.
+
+#### Verified in the code
+
+| Check | Finding |
+|---|---|
+| Order of checks | ✅ `route.ts` POST: correlation id and child logger, then flag off → 404 (before `getUser()`), then `getUser()` → 401, then the raw body (declared `Content-Length`, then the UTF-8 bytes of the text) over 65,536 → 413 before `JSON.parse`, bad JSON → 400, then strict Zod → 400, then hourly then daily `rateLimitAccount`, then area and environment, then `issueReportRepository.create`, then `logAndFlush` (awaited), then 201 `{ success: true, data: { reference } }`. Everything after the correlation id sits in one try/catch |
+| Over-limit not stored | ✅ A refused window returns before `create` and before the audit. R-18 asserts the daily window, the store and the audit never run after an hourly refusal; R-19 that nothing is stored after a daily refusal |
+| Tenant isolation | ✅ `userId = user.id` from `getUser()`, passed unchanged to both limiter calls, `create` and the audit. `.strict()` refuses `userId`, `user_id`, `area`, `environment`, `email`, `to`, `recipient`, `reference` and `status` (R-5, R-6). The repository builds its insert field by field with `user_id: value.userId`. No caller-supplied id is acted on. Service-role write documented in the route header |
+| Input rules | ✅ NUL refused in `message` (and in `page`, through `hasControlCharacter`); `page` refuses codes 0–31 and 127 through a `charCodeAt` loop (RC-1); `message` is trimmed, then counted in code points against 10 and 5,000. R-7 to R-15 cover each, and assert the limiter is never reached |
+| Errors | ✅ `details` is set only when `NODE_ENV === 'development'` (400, the not-stored 500, the generic 500). A limiter throw lands in the catch and answers `{ success: false, code: 'internal_error', error: 'Internal server error' }` with nothing stored (D-1 test) |
+| Logging | ✅ Pino through `createLogger`, every line on the `correlationId` child (R-22 asserts the root logger is never used). Lines carry `userId`, codes, window, hits, limit, area, environment, hint, ids, `errorCode`. No line carries the message, the page, the body or the email (R-22 sentinels). The store-failure line logs only the error's `code` |
+| 429 body | ✅ `code: 'issue_report_rate_limited'`, a time-free sentence, `retryAfterSeconds`, `Retry-After` header and `no-store`. No "tomorrow" anywhere (RC-3) |
+| Area | ✅ Option A exactly: `crm` → `crm`, `money` and `orders` → `payments`, `reports` → `insights`, anything else null. Exact, case-sensitive segment match with an own-property check, so a prototype key cannot match. Pure module, no imports |
+| Environment | ✅ `issueReportEnvironment()` is `appVersionOf(currentAppVersionSource()).environment`, falling back to `unknown`. All six `DeploymentRole` values match the 20261137 environment CHECK; R-25 pins `staging` for `preview` + `main` and `preview` for another branch |
+| Q9 patterns | ✅ One copy each in `issueReportModel.ts`; the repository imports them; the migration test now builds the expected CHECK text from `.source`, so a drift on either side fails it |
+| RC-2 | ✅ Both `lib/audit/types.ts` and `ownerVisibility.ts` say M3 operator data is never written against `'issue_report'` and needs its own `'operator'` type and an owner-policy migration |
+| Flag reader | ✅ `isIssueReportingEnabled()`, `parseBooleanFlag(..., false)`, no `NEXT_PUBLIC_` variant, documented in `featureFlags.ts`, the flag doc (env table, detail section, Change History), `.env.example` and the environment catalogue |
+| Event | ✅ `BOS_ISSUE_REPORT_SUBMITTED`, audience `'bos'`, metadata `info`, group rule `BOS_ISSUE_REPORT_`. Details hold `reference`, `category_hint`, `area`, `environment` only (R-24 asserts the exact entry). Audience pins 240 / 74 / 82 / 84 |
+| Hygiene | ✅ No `console.*` in any new or touched code file. No backslash on any added line under `app/` or `lib/` (fixed-string search). No import from the entitlements module, so that skill's checklist does not apply. `issueReportSubmit.ts` is `server-only`; the area module and the model stay client-safe |
+| `new-api-route` checklist | ✅ Zod before business logic, repository-only DB access, `user.id` passed, audit awaited through the bounded flush that never rejects, development-only `details`, happy path + 401 + 400 + 413 + 429 + 500 tested. No new table or column, so no export classification is owed in this slice |
+
+#### Code Review Comments
+
+1. `.env.example` (the new block, last line) — it points to `docs/feature_flags.md`; the tracked file is `docs/FEATURE_FLAGS.md`, which is what the catalogue's `FLAGS_DOC` and line 5 of the same file use. On a case-sensitive checkout the lower-case path does not exist. Use `docs/FEATURE_FLAGS.md`. — Priority: Low (fix before commit)
+2. `route.ts` step 5 — when the hourly window allows and the daily one refuses, that attempt has already spent one hourly hit. Accepted as is: the account is out for the day either way, and it is the Q3 (b) order. No change. — Priority: Low (note only)
+3. `lib/security/__tests__/publicEndpointsAreThrottled.guard.test.ts` — this guard only walks the unauthenticated roots (`app/api/book/manage`, `app/api/public`, `app/api/proposal`, `app/api/contact`), so it does not scan this route at all; it is not a check on it. The route's limit is covered by R-18, R-19, R-23, R-26 and the D-1 test instead, which is sufficient for a signed-in route. No change. — Priority: Low (note only)
+4. `docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_2_WORKPLAN.md` — the working copy is now LF where the checkout was CRLF. Harmless: the index is LF and `core.autocrlf` normalises on add, so the committed diff is the content change only. No change. — Priority: Low (note only)
+
+#### CRLF edits (three files)
+
+✅ **Local edits, no ending flip, no whole-file rewrite.** `git ls-files --eol` reports `w/crlf` (not `mixed`) for `docs/FEATURE_FLAGS.md`, the requirement and `issue-reports.migration.test.ts`, so the added lines match the file. `git diff --numstat` is +28/-2, +4/-1 and +5/-2, identical with `--ignore-cr-at-eol`, and every hunk is the intended change (version header, one Change History row, one env-table row, one detail section; Last Updated and three Change History rows; two imports and two `expect` lines).
+
+#### Rulings on the departures
+
+| # | Ruling |
+|---|---|
+| B-1 | ✅ Accepted. The K-5 coverage check needs a reader for every catalogued flag; one `READERS` line, the same shape as every other flag. It belongs in this diff |
+| B-2 | ✅ Accepted. §8 lists `unauthorized` and `not_found`, and SR-8 wants the 1.5 form to translate every answer from a stable `code`. Adding a field to an error body breaks no caller (there is none yet). This route is the precedent for 1.5, not for other routes |
+| B-3 | ✅ Accepted for 1.2b, with a follow-up owed in 1.5. Checked what an owner sees: `GET /api/audit/query` passes an unlabelled row through `presentOwnerAuditRow` unchanged, and the only owner screen reading it (`/monitoring`) falls back to `formatActionName(action)`, so the row reads "Bos Issue Report Submitted" with its details (reference, category hint, area, environment) on expand. It is neither raw nor blank, and nothing in the details is operator-only, so no neutralising is needed. The title is mechanical, as for every other unlabelled Business OS event today. **1.5 (when the owner first sees the feature) adds an `OWNER_EVENT_LABELS` entry in en / he / es** ("Problem report sent"), and the later owner-facing events (emailed, notified) get theirs in the slice that writes them |
+| B-4 | ✅ Accepted. Task 8a is a migration-only comment; keeping 1.2b migration-free and free of environment change (RC-6) is right. 1.3 carries it |
+
+#### Tests run by SA
+
+- Targeted run: `app/api/business-os/issue-reports`, `lib/business-os/issue-reports`, `IssueReportRepository`, `issue-reports.migration.test.ts`, `featureFlags.test.ts`, `lib/audit`, `lib/admin/environment`, `lib/security`: **35 suites, 869 / 872 pass.** The 3 failures are all in `publicEndpointsAreThrottled.guard.test.ts`, the known Windows path-separator `UNGATED` lookups (`calendar`, `consent-copy`, `invoice/[id]/pay`); none involves this route (comment 3).
+- Typecheck: `tsc --noEmit -p .` completed (no OOM, diagnostics printed): **0 errors in the touched files**; the remaining errors are pre-existing elsewhere.
+- Coverage: happy path (R-3, R-4, R-9, R-13), 401 (R-2), 400 (R-5 to R-16), 413 (R-17), 429 hourly and daily (R-18, R-19), 500 store and generic (R-20, R-21, D-1), fail-open (R-26). Exceeds the minimum.
+
+#### Optimisation Suggestions
+
+- None blocking. The 1.5 label in B-3 is the only owed item.
+
+#### Code Approved for QA: Yes (comment 1 applied before commit)
+
 ---
 
 ## QA Testing Report
@@ -856,11 +953,153 @@ For each one, QA applied the mutation to `lib/security/rateLimit.ts`, ran the su
 
 **Verdict: Pass with notes.** No bugs. EC-1 to EC-5 and task 8a (the migration's table comment) go to 1.2b.
 
+### QA Report — 2026-11-29 (1.2b)
+
+**Test mode:** full
+**Strategy used:** A and B. Jest route tests with the session, limiter, repository, bounded audit flush and logger mocked at their seams; the schema, area map, environment reader and (in the probes) the real flag reader. Two throwaway probe files and mutation probes were used. There were no DB writes and no network calls.
+**Focus:** api, security, schema
+**Skipped:** D (browser), because 1.2b has no UI (the form is 1.5). The entitlements check does not apply because nothing imports that module.
+**Input source:** TL prompt
+**Tree:** the uncommitted diff on `feature/bos-issue-reporting-1-2b` from `8b75a802`. Both probe files were deleted. Each mutation was applied from a byte copy and restored, and the sha256 was checked for `route.ts`, `issueReportSubmit.ts` and `issueReportArea.ts`. Afterwards `git status --porcelain` and `git diff` were byte-identical to what QA found (compared against saved copies).
+
+#### Suites
+
+| Run | Result | Notes |
+|---|---|---|
+| Route, `lib/business-os/issue-reports`, `IssueReportRepository`, `issue-reports.migration`, `featureFlags`, `lib/audit`, `lib/admin/environment`, `lib/security` | ✅ 35 suites, 869 / 872 | The only 3 failures are the known Windows-only `UNGATED` lookups in `publicEndpointsAreThrottled.guard` (calendar, consent-copy, invoice pay). Nothing else failed |
+| `npm run lint:hooks` | ✅ Clean | |
+
+#### Acceptance criteria (requirement 1.2 row)
+
+| Criterion | Tested? | Result | Evidence |
+|---|---|---|---|
+| Route under `/api/business-os/`, not `app/api/contact` | ✅ | Pass | `app/api/business-os/issue-reports/route.ts` |
+| Account from the session; body `userId` / `user_id` / `email` / recipient refused | ✅ | Pass | R-5, R-6; mutation M3b. `user.id` is passed unchanged to both limiter calls, `create` and the audit |
+| Zod: 10 to 5,000 code points after trim, unknown fields refused, 413 above 64 KiB | ✅ | Pass | R-7 to R-17; probes below |
+| Area from the fixed map; unmapped page → NULL | ✅ | Pass | U-11, R-25; probes below |
+| 5 / hour and 20 / UTC day, counted after Zod and before the store; an over-limit attempt is not stored or audited | ✅ | Pass | R-18, R-19, R-23, R-24; mutations M1, M2 |
+| 429 with `code: issue_report_rate_limited`, `retryAfterSeconds` and `Retry-After` | ✅ | Pass | R-18, R-19; probe: daily refusal gives the daily wait in both the body and the header |
+| 201 with `{ reference }` | ✅ | Pass | R-3 |
+| Audit `BOS_ISSUE_REPORT_SUBMITTED` with only reference, category hint, area and environment | ✅ | Pass | R-24; mutation M9 |
+| Pino with a correlationId; no message, page or email in any log | ✅ | Pass | R-22, R-27; a probe sweep in production mode covered success, 429, 400, a store error and a store throw |
+| Tests cover happy path, 401, 400 and 429 | ✅ | Pass | R-3, R-2, R-5 to R-16, R-18 / R-19 (also 413, 500 and fail-open) |
+
+#### Edge probes (142 probe tests, all passed; files deleted)
+
+| Area | Probe | Result |
+|---|---|---|
+| Message | Exactly 10 after trim; 9 after trim | ✅ 201 (stored trimmed) / 400 |
+| Message | 5,000 and 5,001 emoji (astral); 5,000 emoji with padding | ✅ 201 / 400 / 201 |
+| Message | Hebrew | ✅ 201, stored byte-identical |
+| Message | CRLF | ✅ Inner CRLF kept, outer CRLF trimmed; an inner tab is kept |
+| Message | NUL at the start, middle, end, and after trailing spaces | ✅ 400 each |
+| Message | 20 spaces; Unicode whitespace only (NBSP, U+3000, U+2028, BOM) | ✅ 400 / 400 |
+| Message | Number, `null`, missing | ✅ 400 |
+| Page | Each code 0 to 31 and 127 | ✅ 400 each (33 cases), limiter never called |
+| Page | `?`, `#`, no leading `/`, leading space, empty, absolute URL | ✅ 400 |
+| Page | 512 / 513 code points (ASCII and astral) | ✅ 201 / 400 in both |
+| Page → area | `/business-os/crm/contacts/123` and `/business-os/crm/` → `crm`; `money`, `orders` → `payments`; `reports` → `insights` | ✅ |
+| Page → area | `/business-os`, `/business-os/`, `/Business-OS/CRM`, `/business-os/CRM`, `/BUSINESS-OS/crm`, `/business-os/crmx`, `/business-os-crm`, `//business-os/crm`, `/business-os//crm`, `__proto__`, `constructor`, `hasOwnProperty`, `settings`, `/crm`, percent-encoded `%63rm` | ✅ NULL each; the page is stored as sent |
+| Page → area | `/business-os/crm/../settings` | `crm` (no path normalisation). Cosmetic, see EC-4 |
+| Page | C1 controls (0x85, 0x9B), U+2028, U+202E | 201: accepted. See EC-1 |
+| `categoryHint` | Invalid, `''`, `'BUG'`; `null`; absent | ✅ 400 / 201 → `null` / 201 → `null` |
+| Body | Array, string, `null`, number, `true`, invalid JSON, BOM + `{}` | ✅ 400 each, limiter never called |
+| Body | A `__proto__` key; a duplicate `message` key | ✅ 400 (strict); the last key wins (JSON.parse), then the valid value → 201 |
+| Body | `text/plain`, form-urlencoded, multipart, no content-type | 201 for each: the content-type is not checked. See EC-2 |
+| Body | Content-Length small with a big body; Content-Length big with a small body | ✅ 413 (byte count) / 413 (fast path) |
+| Body | Content-Length `abc`, `-1` / `1e9`, `65537`, ` 70000 `, `0x20000` / `65536` | Read as usual / 413 / 201 at exactly the cap |
+| Body | Exactly 65,536 bytes with a multibyte message / one byte more | ✅ 201 / 413 |
+| Body | 65,536 UTF-16 units that are 65,537 UTF-8 bytes | ✅ 413 |
+| Flag | Unset, `false`, `''`, `yes`, `on`, `0`, `true1` | ✅ Off → 404 |
+| Flag | `TRUE `, ` 1 `, `true`, `1` | ✅ On. **`"1"` turns the route on** (lenient parse, as designed) |
+| Flag | Off with no session | ✅ 404, `getUser` never called |
+| Flag | On with no session | ✅ 401, body never read |
+| Limiter | Hourly allowed, daily refused | ✅ 429; `Retry-After` and `retryAfterSeconds` are the daily value; nothing stored, no audit |
+| Limiter | Both degraded | ✅ 201 with two `rate_limit_degraded` warns (fail-open) |
+| Limiter | Hourly or daily call throws, `NODE_ENV=production` | ✅ 500 `{ success, code: internal_error, error }`, no `details`, sentinel absent, nothing stored, no audit |
+| Store | Error result in production; `{ data: null, error: null }`; a throw in production | ✅ 500 `issue_report_not_stored` without `details` and without audit; 500; 500 `internal_error` without detail or audit |
+| Audit | Real `logAndFlush`: `log` rejects, `log` throws synchronously, `flush` rejects, `flush` hangs (2 s bound with fake timers), a call after a failure | ✅ Resolves every time, never rejects; the chain is not poisoned |
+| Audit | Route with a `logAndFlush` mock that **rejects** (a breach of its contract) | 500 after the row was stored. Unreachable with the real helper. See EC-3 |
+| Environment | Every §6 row: production, staging (×2), preview, unknown (×4), development, local; also `PRODUCTION` and ` preview ` (normalised by the classifier); a throwing source | ✅ Every value matches `^[a-z][a-z-]{1,31}$`; a throwing source gives `unknown` |
+
+#### Mutation probes (route, submit and area suites)
+
+| # | Mutation | Caught by |
+|---|---|---|
+| M1 | Store moved before the limiter | ✅ 3 (R-18, R-19, D-1) |
+| M2 | Only the hourly window checked | ✅ 5 (R-3 order, R-19 x2, R-26, ...) |
+| M3a | `userId` taken from the body as a fallback, `.strict()` kept | Not caught. **Equivalent mutant:** `.strict()` refuses a body `userId` first, so the fallback can never be reached |
+| M3b | `userId` from the body and `.strict()` removed | ✅ 20 |
+| M4 | `details` leaked outside development (500s) | ✅ 3 (D-1, R-20, R-21) |
+| M4b | `details` leaked outside development (400) | ✅ 3 |
+| M5 / M5b | Message / page added to the stored log line | ✅ 2 each (R-22) |
+| M6 | Flag check moved after `getUser` | ✅ 1 (R-1) |
+| M7 | Trim removed | ✅ 9 |
+| M8 | Area map gives a value for an unmapped page | ✅ 13 |
+| M8b | Root segment compared case-insensitively | ✅ 1 |
+| M9 | Audit details include the message | ✅ 1 (R-24) |
+| M10 | 64 KiB check removed (both layers) | ✅ 3 (R-17) |
+| M10b / M10c | Only the byte check removed / bytes counted as UTF-16 units | ✅ 2 / 1 |
+| M11 | Page control-character rule reduced to NUL only | ✅ 4 |
+| M12 | `categoryHint` no longer nullable | ✅ 1 |
+
+All 10 requested mutations were killed (M3 in its reachable form, M3b). Overall, 17 of 18 were killed; the one survivor, M3a, is equivalent.
+
+#### Hygiene
+
+| Check | Result |
+|---|---|
+| `console.*` in new files or on added `app/` / `lib/` lines | ✅ 0 |
+| Backslash on added `app/` / `lib/` lines and in the new files | ✅ 0 (fixed-string search) |
+| Secrets | ✅ None |
+| Entitlements import | ✅ None |
+| Flag reader is `is…`, `lint:hooks` | ✅ `isIssueReportingEnabled`; clean |
+| Public-repo wording | ✅ The added text describes design rules and accepted trade-offs, not an open weakness |
+
+#### Issues Found
+
+**Bugs:** none.
+
+**Performance:** none. There is one auth read, at most two counter calls, one insert and one bounded flush. The Content-Length fast path avoids reading an oversize body.
+
+**Edge cases (Low, none blocks 1.2b):**
+
+1. **EC-1 for 1.3: `page` accepts C1 controls (0x80 to 0x9F), U+2028 / U+2029 and bidi controls (for example U+202E).** RC-1 covers 0 to 31 and 127, as ruled. A real `location.pathname` percent-encodes these, so only a hand-built request can send them. The page goes into the 1.3 support email, so 1.3 should escape or encode it there. Optionally, extend `hasControlCharacter` to those ranges.
+2. **EC-2 for 1.5: the content-type is not checked.** Any type with a JSON body is accepted. Optionally, refuse anything other than `application/json` with 415, so the route accepts only what the form sends.
+3. **EC-3: a rejecting `logAndFlush` would turn a stored report into a 500**, and the user would retry and store a duplicate. The real helper never rejects (probed five ways), so this is unreachable today. Optionally, add a defensive `.catch` at the call site.
+4. **EC-4: no path normalisation in the area map.** `/business-os/crm/../settings` gives `crm`. Browsers normalise `pathname`, so this is cosmetic.
+5. **EC-5: M3a is an equivalent mutant.** The only guard against a body-supplied id is `.strict()`, and R-5 / R-6 pin it. No change is needed. A future change that loosens the schema must keep R-5.
+
+#### Carried forward
+
+- **1.3:** EC-1 (escape `page` in the email); task 8a (the table comment migration); the store-first transaction replaces the plain `create`, so R-3 / R-24 must move with it.
+- **1.5:** the `OWNER_EVENT_LABELS` entry (SA B-3); EC-2; the form words the wait from `retryAfterSeconds` only (no "tomorrow"); the pilot allow-list before the Pilot rung (RC-4 b); setting the flag on Staging is a DevOps change with a probe that can fail (404 → 401 without a session).
+
+#### Final Status
+
+- [x] All 1.2 acceptance criteria pass for the route: ready for commit once Barak has seen the diff
+- [ ] Issues found: Dev must address before commit
+
+**Verdict: Pass with notes.** No bugs. EC-1 to EC-5 are Low and are carried to 1.3 and 1.5.
+
 ---
 
 ## Commit Info
 
 *(RM populates this section.)*
+
+### 1.2a
+
+| Item | Value |
+|---|---|
+| Branch | `feature/bos-issue-reporting-1-2a` |
+| Commit | `3301b885` feat(security): add account-keyed rate limiter (issue reporting slice 1.2a) |
+| PR | #713 |
+| Merged to `main` as | `8b75a802` |
+
+### 1.2b
+
+*(Not committed yet: Barak reviews the diff first.)*
 
 ---
 
@@ -875,3 +1114,7 @@ For each one, QA applied the mutation to `lib/security/rateLimit.ts`, ran the su
 | 2026-11-29 | SA conditions applied (1.2a) | Dev: C-1 invalid-rule throw with tests (0, fraction, 86401, limit 0; edges 1 and 86400 accepted); C-2 repository header comment corrected for account pseudonyms (comment only), the migration's table comment listed as task 8a for 1.2b or a later migration; comment 3 recorded in §7.2; comment 4 U-8 title reworded; D-1 try/catch reminder added for 1.2b (§7.2, task 8). Limiter tests 34/34 |
 | 2026-11-29 | SA delta check (1.2a) | Code Approved for QA. The C-1 guard, the C-2 comment-only change, comment 3, comment 4 and the D-1 reminder were each verified in the delta. `rateLimit.ts` is still purely additive. SA re-ran the limiter tests: 34/34 |
 | 2026-11-29 | QA report (1.2a) | Pass with notes. Limiter 34/34; `lib/security/__tests__` 247/250 (only the 3 known Windows guard failures); 17 existing limiter and repository consumer suites 481/481. Probes: window keys and `retryAfterSeconds` at both UTC edges and against the `rate_limit_hit` boundary over 5,600 instants; Unicode, colon and empty routes; long, padded and upper-case ids; fractional, negative and `NaN` clocks; degraded and rejecting repository. 11/11 mutations killed. No bugs; EC-1 to EC-5 (Low) carried to 1.2b. Tree restored and verified |
+| 2026-11-29 | 1.2a merged | RM: commit `3301b885`, PR #713, merged to `main` as `8b75a802`. Commit Info filled |
+| 2026-11-29 | 1.2b built | Dev, on `feature/bos-issue-reporting-1-2b` from `8b75a802`, uncommitted. Files 1 to 9 and 12 to 23 per §13, plus one K-5 reader line in `catalogue.test.ts` (B-1). The route follows §3 with both windows from the first change; Q1 to Q11, RC-1 to RC-4 and RC-6, CO-1 to CO-4, D-1 and EC-1 / EC-3 applied (1.2b build notes). §8 "tomorrow" wording removed (RC-3). Task 8a moved to 1.3: 1.2b adds no migration and makes no environment change. Schema: relied on TL's 2026-11-28 check (no database tool). Tests: route 54/54, submit 56/56, area 31/31, model 24/24, repository 31/31, migration text 30/30, flags 81/81, `lib/audit` 16 suites 194/194, `lib/admin/environment` 138/138, `lib/security` 230/233 (the 3 known Windows-only `UNGATED` path failures). Typecheck completed with no OOM: 0 errors in the 20 touched TypeScript files. `lint:hooks` clean. Five mutation probes, all caught |
+| 2026-11-29 | SA code review (1.2b) | Code Approved for QA. Order of checks, over-limit-not-stored, session-only `user.id`, RC-1 control characters, NUL, trim-then-minimum, development-only `details`, generic 500 on a limiter throw, CR-7 logging, the 429 body, option A area map, deployment-role environment, RC-2 comments, the flag reader and the event all verified in code. One Low fix before commit: `.env.example` flag-doc path casing (comment 1). B-1, B-2, B-4 accepted; B-3 accepted with an `OWNER_EVENT_LABELS` entry owed in 1.5. CRLF edits local, no ending flip. SA ran 35 suites, 869/872 (3 known Windows guard failures, not this route); 0 type errors in touched files |
+| 2026-11-29 | QA report (1.2b) | Pass with notes. Touched suites: 35 suites, 869/872 (only the 3 known Windows `UNGATED` guard failures); `lint:hooks` clean. All 10 requirement 1.2 criteria pass. Ran 142 edge probes on message, page, area, hint, body shape, content-type, Content-Length, the 64 KiB byte boundary, the flag values (`"1"` is on), limiter refusal / degrade / throw in production, store failure, `logAndFlush` never rejecting, and the environment per deployment role. 17/18 mutations killed; the survivor is equivalent (`.strict()` guards it). No bugs. EC-1 to EC-5 (Low) carried to 1.3 and 1.5. Probes deleted; tree restored and verified byte-identical |

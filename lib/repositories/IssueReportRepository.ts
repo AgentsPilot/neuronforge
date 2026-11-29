@@ -35,8 +35,10 @@ import { z } from 'zod';
 import { supabaseServer as defaultSupabase } from '@/lib/supabaseServer';
 import { createLogger, type Logger } from '@/lib/logger';
 import {
+  ISSUE_REPORT_AREA_PATTERN,
   ISSUE_REPORT_CATEGORY_HINTS,
   ISSUE_REPORT_CLOSED_REASONS,
+  ISSUE_REPORT_ENVIRONMENT_PATTERN,
   ISSUE_REPORT_MESSAGE_MAX_LENGTH,
   ISSUE_REPORT_PAGE_MAX_LENGTH,
   ISSUE_REPORT_REFERENCE_PATTERN,
@@ -111,12 +113,9 @@ const createSchema = z.object({
         !value.includes('#') &&
         codePoints(value) <= ISSUE_REPORT_PAGE_MAX_LENGTH,
     ),
-  area: z
-    .string()
-    .regex(/^[a-z][a-z0-9_-]{0,39}$/)
-    .nullable()
-    .optional(),
-  environment: z.string().regex(/^[a-z][a-z-]{1,31}$/),
+  // SA Q9 (slice 1.2b): the one copy of each CHECK pattern lives in the model module.
+  area: z.string().regex(ISSUE_REPORT_AREA_PATTERN).nullable().optional(),
+  environment: z.string().regex(ISSUE_REPORT_ENVIRONMENT_PATTERN),
 });
 
 /** A fresh Error carrying only code and message, so `details` never reaches a log. */

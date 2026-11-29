@@ -430,6 +430,18 @@ export const AUDIT_EVENTS = {
   BOS_FRIEND_INVITE_REFUSED: 'BOS_FRIEND_INVITE_REFUSED',
 
   // ==========================================
+  // BUSINESS OS ISSUE REPORTS (owner-written)
+  // ==========================================
+  // Issue reporting slice 1.2b (requirement CR-8, SR-6; SA Q1): the
+  // requirement's dotted `issue_report.*` names are written BOS_ISSUE_REPORT_*
+  // here. SUBMITTED: an owner stored a problem report through
+  // POST /api/business-os/issue-reports. Entity type 'issue_report', id = the
+  // report id. Details carry the reference, the category hint, the area and the
+  // environment only: never the message, the page, an email or a header. The
+  // later events (emailed, triaged, ...) arrive with the slices that write them.
+  BOS_ISSUE_REPORT_SUBMITTED: 'BOS_ISSUE_REPORT_SUBMITTED',
+
+  // ==========================================
   // BUSINESS OS QUEUES (admin-only, server-written)
   // ==========================================
   // ADMIN_BOS_CLEANUP slice 7d: an admin pressed "Drain now" on one Business OS
@@ -1415,6 +1427,11 @@ export const EVENT_METADATA: Record<string, EventMetadata> = {
     severity: 'info',
     complianceFlags: ['SOC2'],
     description: 'A Business OS friend invite send was refused (reason class only)',
+  },
+  // Issue reporting slice 1.2b: 'info', no compliance flags (workplan §10).
+  [AUDIT_EVENTS.BOS_ISSUE_REPORT_SUBMITTED]: {
+    severity: 'info',
+    description: 'A Business OS user sent a problem report (reference and ids only, never the text)',
   },
   [AUDIT_EVENTS.BUSINESS_DATA_PURGE_BLOCKED]: {
     severity: 'warning',

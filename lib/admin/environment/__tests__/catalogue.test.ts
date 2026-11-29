@@ -55,6 +55,7 @@ const READERS: Record<string, Array<() => boolean>> = {
   AGENT_SCHEDULER_ENABLED: [featureFlags.isAgentSchedulerEnabled],
   BUSINESS_OS_CREDITS_BOOST_ENABLED: [featureFlags.isBusinessOsCreditsBoostEnabled],
   BUSINESS_OS_ACCOUNT_SELF_DELETE_ENABLED: [featureFlags.isAccountSelfDeleteEnabled],
+  BUSINESS_OS_ISSUE_REPORTING_ENABLED: [featureFlags.isIssueReportingEnabled],
   BUSINESS_OS_PLAN_CANCEL_EMAILS_ENABLED: [isPlanCancelEmailsEnabled],
   NEXT_PUBLIC_ALLOW_EARLY_SESSION_OUTCOME: [featureFlags.isEarlySessionOutcomeEnabled],
   BUSINESS_OS_PLAN_CHECKOUT_ENABLED: [isPlanCheckoutEnabled],
