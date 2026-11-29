@@ -99,3 +99,9 @@ scripts/tmp-*.ts
 /supabase/baseline/schema.sql
 /supabase/baseline/schema.list
 /supabase/baseline/schema.filtered.list
+
+# Supabase CLI link state (PROD-2). `supabase link` writes the remote project
+# ref here; it must never be one `git add` away from a commit. The one file
+# already tracked under .temp (cli-latest, a CLI version string) stays tracked.
+/supabase/.temp/
+/supabase/.branches/
