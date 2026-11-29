@@ -1,7 +1,13 @@
 /**
  * The "Export requested" email (module export MX-1b, workplan §7, T-6).
  * Real Intl, so a format that throws or a zone that is ignored fails here.
+ *
+ * SUPPORT_EMAIL_CONFIG U-6: the support address is an input, so every case
+ * passes one (a reserved example domain) and asserts that exact address.
  */
+
+import fs from 'fs';
+import path from 'path';
 
 import {
   buildExportRequestedEmail,
@@ -10,10 +16,10 @@ import {
   formatRequestedAt,
 } from '../exportRequestedEmail';
 import { EXPORT_MODULES } from '../exportModules';
-import { PLACEHOLDER_ERASURE_CONTACT } from '@/lib/business-os/supportContact';
 
+const SUPPORT = 'name@team.example';
 const AT = new Date('2026-10-27T10:05:00.000Z');
-const base = { modules: ['clients', 'quotes', 'website'] as const, requestedAt: AT, timezone: 'Asia/Jerusalem', isTimezoneSet: true };
+const base = { modules: ['clients', 'quotes', 'website'] as const, requestedAt: AT, timezone: 'Asia/Jerusalem', isTimezoneSet: true, supportEmail: SUPPORT };
 const nameOf = (id: string, language: 'en' | 'he' | 'es') => EXPORT_MODULES.find((m) => m.id === id)!.name[language];
 
 describe('buildExportRequestedEmail', () => {
@@ -27,8 +33,21 @@ describe('buildExportRequestedEmail', () => {
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
     expect(email.text).toContain(copy.filesNotIncluded);
     expect(email.text).toContain(copy.arrives);
-    expect(email.html).toContain(`mailto:${PLACEHOLDER_ERASURE_CONTACT}`);
+    expect(email.html).toContain(`mailto:${SUPPORT}`);
     for (const name of names) expect(email.html).toContain(`<li>${name}</li>`);
+  });
+
+  it.each(['owner', 'admin'] as const)('U-6 %s: the "not you?" line carries whichever address the caller resolved, text and HTML', (origin) => {
+    const email = buildExportRequestedEmail({ ...base, language: 'en', origin, supportEmail: 'help@team.example' });
+    expect(email.text).toContain('help@team.example');
+    expect(email.html).toContain('mailto:help@team.example');
+    expect(`${email.text} ${email.html}`).not.toContain(SUPPORT);
+  });
+
+  it('U-6 the builder stays pure: it imports neither the default nor the resolver', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'exportRequestedEmail.ts'), 'utf-8');
+    expect(source).not.toContain('business-os/supportContact');
+    expect(source).not.toContain('business-os/supportEmail');
   });
 
   it('the English files sentence is the requirement §3.2 sentence (BQ-35 answered: final)', () => {
@@ -71,7 +90,7 @@ describe('buildExportRequestedEmail', () => {
     const email = buildExportRequestedEmail({ ...base, language: 'en' });
     // A sentence-final full stop is not part of the address.
     const addresses = (`${email.html} ${email.text}`.match(/[\w.+-]+@[\w.-]+/g) ?? []).map((a) => a.replace(/\.$/, ''));
-    expect(new Set(addresses)).toEqual(new Set([PLACEHOLDER_ERASURE_CONTACT]));
+    expect(new Set(addresses)).toEqual(new Set([SUPPORT]));
     expect(email.html).toContain('client&#39;s record');
     expect(email.html).not.toMatch(/<script/i);
   });
@@ -106,7 +125,7 @@ describe('the admin wording (MX-5, BQ-E8-1; SA M-2)', () => {
     expect(email.subject).toBe('Your data export has started');
     expect(email.text.startsWith('You asked for an export of your AgentPilot data on 27 October 2026 at 12:05.')).toBe(true);
     expect(email.text).toContain('The parts you chose:');
-    expect(email.text).toContain(`If you did not ask for this, contact us at ${PLACEHOLDER_ERASURE_CONTACT}.`);
+    expect(email.text).toContain(`If you did not ask for this, contact us at ${SUPPORT}.`);
   });
 
   it.each(LANGUAGES)('T-E2 %s: support voice in the subject, the first line, the list heading and the "not you" line', (language) => {
@@ -116,13 +135,13 @@ describe('the admin wording (MX-5, BQ-E8-1; SA M-2)', () => {
     expect(email.subject).toBe(admin.subject);
     expect(email.text).toContain(admin.listHeading);
     expect(email.text).not.toContain(owner.listHeading);
-    expect(email.text).toContain(admin.notYou.replace('{support}', PLACEHOLDER_ERASURE_CONTACT));
-    expect(email.text).not.toContain(owner.notYou.replace('{support}', PLACEHOLDER_ERASURE_CONTACT));
+    expect(email.text).toContain(admin.notYou.replace('{support}', SUPPORT));
+    expect(email.text).not.toContain(owner.notYou.replace('{support}', SUPPORT));
     // The lines that read the same for both are kept.
     expect(email.text).toContain(owner.arrives);
     expect(email.text).toContain(owner.filesNotIncluded);
     for (const id of base.modules) expect(email.html).toContain(`<li>${nameOf(id, language)}</li>`);
-    expect(email.html).toContain(`mailto:${PLACEHOLDER_ERASURE_CONTACT}`);
+    expect(email.html).toContain(`mailto:${SUPPORT}`);
   });
 
   it('T-E2: no owner-voiced phrase survives in the admin email, in any language', () => {
@@ -159,7 +178,7 @@ describe('the admin wording (MX-5, BQ-E8-1; SA M-2)', () => {
     for (const language of LANGUAGES) {
       const email = buildExportRequestedEmail({ ...base, language, origin: 'admin' });
       const addresses = (`${email.html} ${email.text}`.match(/[\w.+-]+@[\w.-]+/g) ?? []).map((a) => a.replace(/\.$/, ''));
-      expect(new Set(addresses)).toEqual(new Set([PLACEHOLDER_ERASURE_CONTACT]));
+      expect(new Set(addresses)).toEqual(new Set([SUPPORT]));
       expect(email.html).not.toMatch(/<script/i);
     }
   });

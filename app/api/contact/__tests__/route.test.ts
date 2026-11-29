@@ -40,8 +40,15 @@ jest.mock('@/lib/notifications/emailTransport', () => ({
   sendEmail: (...args: unknown[]) => mockSendEmail(...args),
 }));
 
+// The inbox is the `support_email` setting (SUPPORT_EMAIL_CONFIG U-1). No row
+// set means the code default; mocked here so the read never reaches Supabase.
+// The setting's own cases are in route.supportEmail.test.ts.
+jest.mock('@/lib/repositories/SystemConfigRepository', () => ({
+  systemConfigRepository: { getByKey: jest.fn().mockResolvedValue({ data: null, error: null }) },
+}));
+
 import { POST } from '../route';
-import { CONTACT_FORM_INBOX } from '@/lib/business-os/supportContact';
+import { DEFAULT_SUPPORT_EMAIL as TEAM_INBOX } from '@/lib/business-os/supportContact';
 
 const VISITOR = 'visitor.person@customer.example';
 const VALID = { name: 'Visitor', email: VISITOR, message: 'Hello there\nSecond line <b>' };
@@ -81,7 +88,7 @@ describe('POST /api/contact', () => {
     const [params] = mockSendEmail.mock.calls[0];
     expect(params).toMatchObject({
       kind: 'transactional',
-      to: [CONTACT_FORM_INBOX],
+      to: [TEAM_INBOX],
       replyTo: VISITOR,
       subject: 'New contact form message',
     });
@@ -91,7 +98,7 @@ describe('POST /api/contact', () => {
   it('sends nothing to the submitted address', async () => {
     await post(VALID);
     for (const [params] of mockSendEmail.mock.calls) {
-      expect((params as { to: string[] }).to).toEqual([CONTACT_FORM_INBOX]);
+      expect((params as { to: string[] }).to).toEqual([TEAM_INBOX]);
     }
   });
 

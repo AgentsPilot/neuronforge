@@ -2,6 +2,10 @@
  * The module export emails (MX-3a, workplan §8, D-20, §13.2 T-M1…T-M8; SA
  * Q-1 "not available" copy variant). Real Intl, so a zone that is ignored
  * fails here.
+ *
+ * SUPPORT_EMAIL_CONFIG U-7: the support address is an input to both builders,
+ * so every case passes one (a reserved example domain) and asserts that exact
+ * address.
  */
 
 import * as fs from 'fs';
@@ -16,16 +20,16 @@ import {
   partFileName,
 } from '../moduleExportEmails';
 import { EXPORT_REQUESTED_EMAIL_COPY, formatRequestedAt } from '../exportRequestedEmail';
-import { PLACEHOLDER_ERASURE_CONTACT } from '@/lib/business-os/supportContact';
 
+const SUPPORT = 'name@team.example';
 const LANGUAGES = ['en', 'he', 'es'] as const;
 const REQUESTED = new Date('2026-10-28T09:00:00.000Z');
 const PRODUCED = new Date('2026-10-28T21:30:00.000Z'); // 23:30 in Jerusalem: still the 28th; see T-M4 for a day change
 const clock = { timezone: 'Asia/Jerusalem', isTimezoneSet: true };
 const part = (overrides: Partial<Parameters<typeof buildModulePartEmail>[0]> = {}) =>
-  buildModulePartEmail({ language: 'en', moduleId: 'clients', n: 2, total: 3, requestedAt: REQUESTED, producedAt: PRODUCED, ...clock, ...overrides });
+  buildModulePartEmail({ language: 'en', moduleId: 'clients', n: 2, total: 3, requestedAt: REQUESTED, producedAt: PRODUCED, supportEmail: SUPPORT, ...clock, ...overrides });
 const notice = (failureCode: string, overrides: Partial<Parameters<typeof buildModuleNoticeEmail>[0]> = {}) =>
-  buildModuleNoticeEmail({ language: 'en', moduleId: 'clients', failureCode, requestedAt: REQUESTED, ...clock, ...overrides });
+  buildModuleNoticeEmail({ language: 'en', moduleId: 'clients', failureCode, requestedAt: REQUESTED, supportEmail: SUPPORT, ...clock, ...overrides });
 
 describe('copy', () => {
   it('T-M1 en / he / es have the same keys and the same placeholders in each sentence; no string holds a backslash', () => {
@@ -94,8 +98,8 @@ describe('the part email', () => {
 
   it('the not-you sentence is MX-1b\'s, with the support link', () => {
     const email = part({ language: 'es' });
-    expect(email.text).toContain(EXPORT_REQUESTED_EMAIL_COPY.es.notYou.replace('{support}', PLACEHOLDER_ERASURE_CONTACT));
-    expect(email.html).toContain(`mailto:${PLACEHOLDER_ERASURE_CONTACT}`);
+    expect(email.text).toContain(EXPORT_REQUESTED_EMAIL_COPY.es.notYou.replace('{support}', SUPPORT));
+    expect(email.html).toContain(`mailto:${SUPPORT}`);
   });
 });
 
@@ -143,8 +147,8 @@ describe('the notices', () => {
 
     const tooLarge = notice('over_ceiling', { language });
     expect(tooLarge.subject).toBe(copy.tooLargeSubject.replace('{module}', name));
-    expect(tooLarge.text).toContain(copy.tooLarge.replace('{support}', PLACEHOLDER_ERASURE_CONTACT));
-    expect(tooLarge.html).toContain(`mailto:${PLACEHOLDER_ERASURE_CONTACT}`);
+    expect(tooLarge.text).toContain(copy.tooLarge.replace('{support}', SUPPORT));
+    expect(tooLarge.html).toContain(`mailto:${SUPPORT}`);
 
     for (const email of [failed, off, interrupted, tooLarge]) {
       expect(email.text.endsWith('\n')).toBe(true);
@@ -161,7 +165,7 @@ describe('safety', () => {
   it('T-M6 every interpolated value is HTML-escaped', () => {
     const email = notice('module_unknown', { moduleId: '<script>x' as string });
     expect(email.html).not.toContain('<script>');
-    const html = buildModulePartEmail({ language: 'en', moduleId: 'a&b"<i>', n: 1, total: 2, requestedAt: REQUESTED, producedAt: PRODUCED, ...clock }).html;
+    const html = buildModulePartEmail({ language: 'en', moduleId: 'a&b"<i>', n: 1, total: 2, requestedAt: REQUESTED, producedAt: PRODUCED, supportEmail: SUPPORT, ...clock }).html;
     expect(html).toContain('a&amp;b&quot;&lt;i&gt;');
     expect(html).not.toContain('<i>');
   });
@@ -171,7 +175,7 @@ describe('safety', () => {
     for (const email of all) {
       const body = `${email.subject} ${email.html} ${email.text}`;
       const addresses = (body.match(/[\w.+-]+@[\w.-]+/g) ?? []).map((a) => a.replace(/\.$/, ''));
-      for (const address of addresses) expect(address).toBe(PLACEHOLDER_ERASURE_CONTACT);
+      for (const address of addresses) expect(address).toBe(SUPPORT);
       expect(body).not.toMatch(/\.csv/);
       expect(body).not.toMatch(/ rows?[ .,]/i);
     }
@@ -180,7 +184,28 @@ describe('safety', () => {
   it('T-M8 the same input gives the same bytes (a re-sent notice under one key is identical)', () => {
     for (const language of LANGUAGES) {
       expect(notice('interrupted', { language })).toEqual(notice('interrupted', { language }));
+      expect(notice('too_large', { language })).toEqual(notice('too_large', { language }));
       expect(part({ language })).toEqual(part({ language }));
     }
+  });
+});
+
+describe('the support address (SUPPORT_EMAIL_CONFIG U-7)', () => {
+  const OTHER = 'help@team.example';
+
+  it.each(LANGUAGES)('%s: the part email\'s "not you?" line and the too-large notice carry whichever address they are given', (language) => {
+    const partEmail = part({ language, supportEmail: OTHER });
+    const tooLarge = notice('too_large', { language, supportEmail: OTHER });
+    for (const email of [partEmail, tooLarge]) {
+      expect(email.text).toContain(OTHER);
+      expect(email.html).toContain(`mailto:${OTHER}`);
+      expect(`${email.text} ${email.html}`).not.toContain(SUPPORT);
+    }
+  });
+
+  it('the builders stay pure: the file imports neither the default nor the resolver', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'moduleExportEmails.ts'), 'utf-8');
+    expect(source).not.toContain('business-os/supportContact');
+    expect(source).not.toContain('business-os/supportEmail');
   });
 });

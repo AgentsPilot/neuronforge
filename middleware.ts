@@ -8,7 +8,7 @@ import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 import { createEdgeLogger } from '@/lib/logger/edge'
 import { isReservedPrefix } from '@/lib/business-os/reservedPrefixes'
-import { publicSiteHost, publicSitePath } from '@/lib/utils/origins'
+import { publicSiteHost, publicSitePath, resolvePlatformOrigin } from '@/lib/utils/origins'
 import { onboardingVerdict } from '@/lib/security/onboardingVerdict'
 import { readSessionAccessToken, supabaseAuthStorageKey } from '@/lib/supabaseAuthCookie'
 
@@ -19,6 +19,45 @@ import { readSessionAccessToken, supabaseAuthStorageKey } from '@/lib/supabaseAu
  * are indistinguishable from the rest of the platform's logs downstream.
  */
 const logger = createEdgeLogger({ module: 'Middleware' })
+
+/*
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ONE WARNING PER ISOLATE WHEN THE APP ADDRESS IS NOT CONFIGURED
+ * (PROD-1c, A-2; SA D-4)
+ *
+ * `lib/utils/origins.ts` must stay free of a logger (it runs in the browser
+ * too), so the signal lives here, where every request passes. It fires once
+ * per isolate, on Vercel only, when:
+ *   - a configured app address was refused (a loopback on a deployment, or
+ *     production's address on a preview), or
+ *   - production is running on a guessed address (the project's production
+ *     host, or the constant) because nothing usable is configured.
+ *
+ * A PR preview on its branch alias is the design, not a fault, so it is
+ * silent. The record carries how the address was found, never the address.
+ * Warn only: the build-time check that turns the production case into a
+ * failed build is a separate change (A-2b).
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+let appAddressChecked = false
+
+function warnOnceIfAppAddressIsNotConfigured(): void {
+  if (appAddressChecked) return
+  appAddressChecked = true
+
+  const vercelEnv = process.env.VERCEL_ENV
+  if (!process.env.VERCEL && !vercelEnv) return
+
+  const { source, refused } = resolvePlatformOrigin()
+  const guessedInProduction =
+    vercelEnv === 'production' && (source === 'production-host' || source === 'constant')
+  if (!refused && !guessedInProduction) return
+
+  logger.warn(
+    { source, refused: refused ?? null, vercelEnv: vercelEnv ?? null },
+    'The app address is not configured for this deployment; links are built from a fallback'
+  )
+}
 
 /*
  * The reserved list lives in `lib/business-os/reservedPrefixes.ts` now.
@@ -63,6 +102,8 @@ function carriesASecretInTheUrl(pathname: string): boolean {
 }
 
 export async function middleware(request: NextRequest) {
+  warnOnceIfAppAddressIsNotConfigured()
+
   const { pathname } = request.nextUrl
   const host = request.headers.get('host') || ''
 

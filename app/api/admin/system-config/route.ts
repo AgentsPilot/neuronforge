@@ -16,9 +16,18 @@
  * are gone from this route. One deviation is recorded in the Layer 2 workplan
  * (N-9): the repository's `set` does not invalidate `SystemConfigService`'s
  * 5-minute in-process cache, so a value read through that service on the same
- * instance can lag a PUT by up to 5 minutes. The only key this route is used to
- * write today, `payment_grace_period_days`, is read directly, so there is no
- * practical effect.
+ * instance can lag a PUT by up to 5 minutes. The keys this route is used to
+ * write today, `payment_grace_period_days` and `support_email`, are both read
+ * directly through the repository, so there is no practical effect.
+ *
+ * `support_email` (SUPPORT_EMAIL_CONFIG SE-7, SA C-4, W-3) carries a value
+ * rule: the whole PUT is refused before any write unless the value is a string
+ * holding exactly one email address, or empty to return to the code default.
+ * The rule is `parseSupportEmail`, the same check every use reads with, so the
+ * two cannot disagree. A case variant of the key name is refused too: it would
+ * be stored but never read. Every successful PUT records one non-blocking
+ * audit entry per key written, with key names only and never a value (SE-8,
+ * SA OQ-6).
  *
  * Response shapes are deliberately identical to the pre-Step-0 route. Since
  * ADMIN_BOS_CLEANUP slice 2 the only caller is
@@ -34,6 +43,9 @@ import { requireAdmin } from '@/lib/admin/requireAdminRoute';
 import { createLogger } from '@/lib/logger';
 import { systemConfigRepository } from '@/lib/repositories/SystemConfigRepository';
 import { V2_CUSTOM_TOKENS_CONFIG_KEY } from '@/lib/design-system-v2/customTokens';
+import { SUPPORT_EMAIL_CONFIG_KEY, parseSupportEmail } from '@/lib/business-os/supportContact';
+import { AuditTrailService } from '@/lib/services/AuditTrailService';
+import { AUDIT_EVENTS } from '@/lib/audit/events';
 
 const logger = createLogger({ module: 'AdminSystemConfigAPI' });
 
@@ -302,6 +314,51 @@ export async function PUT(request: NextRequest) {
       );
     }
 
+    // support_email (SE-7, SA C-4, W-3). Only the exact name is read, so a case
+    // variant would be stored and silently ignored: refused, whatever its value,
+    // and also when it is sent beside the exact key. The refusal and the log
+    // name the key, never the value.
+    const misnamedSupportKeys = keys.filter(
+      (key) => canonicalKey(key) === SUPPORT_EMAIL_CONFIG_KEY && key !== SUPPORT_EMAIL_CONFIG_KEY
+    );
+    if (misnamedSupportKeys.length > 0) {
+      requestLogger.warn(
+        { userId: gate.user.id, misnamedSupportKeys },
+        'Refused a write to a case variant of the support email key'
+      );
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Write the support email key as exactly ${SUPPORT_EMAIL_CONFIG_KEY}.`,
+        },
+        { status: 400 }
+      );
+    }
+
+    // The value: a string (Zod, C-4), then the shared check. Empty or
+    // whitespace-only is how an admin returns to the code default (SA OQ-4), and
+    // is saved as ''. A valid address is saved trimmed. Written through a copy,
+    // so the parsed body is never mutated.
+    let toWrite: Record<string, unknown> = updates;
+    if (Object.prototype.hasOwnProperty.call(updates, SUPPORT_EMAIL_CONFIG_KEY)) {
+      const shape = z.string().safeParse(updates[SUPPORT_EMAIL_CONFIG_KEY]);
+      const support = shape.success ? parseSupportEmail(shape.data) : null;
+      if (support === null || (!support.ok && support.reason === 'invalid')) {
+        requestLogger.warn(
+          { userId: gate.user.id, key: SUPPORT_EMAIL_CONFIG_KEY },
+          'Refused an invalid support email value'
+        );
+        return NextResponse.json(
+          {
+            success: false,
+            error: `${SUPPORT_EMAIL_CONFIG_KEY} must be one email address, or empty to use the default.`,
+          },
+          { status: 400 }
+        );
+      }
+      toWrite = { ...updates, [SUPPORT_EMAIL_CONFIG_KEY]: support.ok ? support.address : '' };
+    }
+
     // DEPRECATED: routing_min_executions is no longer used. Routing reads
     // min_executions_for_score directly from the AIS config.
     if (updates.routing_min_executions !== undefined) {
@@ -311,11 +368,29 @@ export async function PUT(request: NextRequest) {
       );
     }
 
-    const { error } = await systemConfigRepository.setMultiple(updates);
+    const { error } = await systemConfigRepository.setMultiple(toWrite);
     if (error) throw error;
 
     // Keys only: a value can carry a secret (an API key, a webhook URL).
     requestLogger.info({ userId: gate.user.id, keys }, 'System config updated');
+
+    // SE-8, SA OQ-6: one entry per key written, only after the write succeeded.
+    // Not a WC-7 write, so not awaited and no flush; key names only, never a value.
+    for (const key of keys) {
+      AuditTrailService.getInstance()
+        .log({
+          action: AUDIT_EVENTS.SYSTEM_CONFIG_CHANGED,
+          entityType: 'settings',
+          entityId: key,
+          userId: gate.user.id,
+          actorId: gate.user.id,
+          resourceName: 'System configuration',
+          details: { operation: 'update' },
+          severity: 'info',
+          request,
+        })
+        .catch((err: unknown) => requestLogger.error({ err, key }, 'Audit failed (non-blocking)'));
+    }
 
     return NextResponse.json({
       success: true,

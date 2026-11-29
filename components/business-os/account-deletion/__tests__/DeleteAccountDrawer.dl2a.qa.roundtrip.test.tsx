@@ -77,6 +77,14 @@ jest.mock('@/lib/business-os/account-deletion/selfServiceDeletion', () => ({
   errorKindFacts: (err: unknown) => ({ kind: null, code: null, name: err instanceof Error ? err.name : null }),
 }));
 jest.mock('@/lib/audit/boundedAuditFlush', () => ({ logAndFlush: async () => undefined }));
+// SUPPORT_EMAIL_CONFIG R-1 (W-7): the support address hook makes its own
+// /api/system-config fetch, which this suite's fetch counts would otherwise see.
+// It is mocked to the default so the suite stays about its own behaviour; the
+// real hook is proven in hooks/useSupportEmail.test.tsx.
+jest.mock('@/hooks/useSupportEmail', () => ({
+  useSupportEmail: () => jest.requireActual('@/lib/business-os/supportContact').DEFAULT_SUPPORT_EMAIL,
+}));
+
 
 const mockRefresh = jest.fn();
 jest.mock('next/navigation', () => ({ useRouter: () => ({ refresh: mockRefresh, push: jest.fn(), replace: jest.fn(), prefetch: jest.fn() }) }));
@@ -226,7 +234,7 @@ const { Dialog, DialogContent, DialogTrigger } = require('@/components/ui/dialog
 const { ErasureDialogBody } = require('@/components/business-os/purge/DangerZonePanel') as typeof import('@/components/business-os/purge/DangerZonePanel');
 const { DELETION_STATEMENTS } = require('@/lib/business-os/account-deletion/acknowledgement') as typeof import('@/lib/business-os/account-deletion/acknowledgement');
 const { accountDeleteBodySchema } = require('@/lib/business-os/account-deletion/schemas') as typeof import('@/lib/business-os/account-deletion/schemas');
-const { PLACEHOLDER_ERASURE_CONTACT } = require('@/lib/business-os/supportContact') as typeof import('@/lib/business-os/supportContact');
+const { DEFAULT_SUPPORT_EMAIL } = require('@/lib/business-os/supportContact') as typeof import('@/lib/business-os/supportContact');
 const { formatAccountDay } = require('@/components/business-os/settings/planUpgradeCopy') as typeof import('@/components/business-os/settings/planUpgradeCopy');
 const translations = {
   en: require('@/lib/business-os/translations/en').en,
@@ -334,7 +342,7 @@ function expected(lang: Lang, key: string, vars: Record<string, string | number>
   if (!template) throw new Error(`no ${lang} line for ${key}`);
   let text = template;
   for (const [name, value] of Object.entries(vars)) text = text.split(`{${name}}`).join(String(value));
-  return text.split('{support}').join(PLACEHOLDER_ERASURE_CONTACT);
+  return text.split('{support}').join(DEFAULT_SUPPORT_EMAIL);
 }
 
 function SettingsDialog() {
@@ -476,7 +484,7 @@ describe('4. keyboard only: request → pending view → Keep → kept notice (r
     expect(sent(DELETE_URL)[0].status).toBe(404);
     // Tab: the support mailto inside the alert, then the request button.
     await user.tab();
-    expect(document.activeElement).toBe(within(alert).getByRole('link', { name: PLACEHOLDER_ERASURE_CONTACT }));
+    expect(document.activeElement).toBe(within(alert).getByRole('link', { name: DEFAULT_SUPPORT_EMAIL }));
     await user.tab();
     expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Delete my account forever' }));
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
@@ -587,7 +595,7 @@ describe('5. edge cases (real routes)', () => {
     const body = await within(dialog).findByTestId('closure-pending-body');
     expect(sent(DELETE_URL)[0]).toMatchObject({ status: 503, answer: { error: 'try_again', data: { status: 'requesting' } } });
     expect(body).toHaveTextContent(expected('en', 'account_closure.requesting_body'));
-    expect(within(body).getByRole('link', { name: PLACEHOLDER_ERASURE_CONTACT })).toHaveAttribute('dir', 'ltr');
+    expect(within(body).getByRole('link', { name: DEFAULT_SUPPORT_EMAIL })).toHaveAttribute('dir', 'ltr');
     expect(within(dialog).queryByTestId('keep-account-button')).toBeNull();
   });
 

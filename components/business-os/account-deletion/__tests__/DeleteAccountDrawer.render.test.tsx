@@ -15,12 +15,20 @@ jest.mock('@/components/business-os/data-export/DownloadMyDataButton', () => ({
   DownloadMyDataButton: (props: { variant: string }) => mockControl(props),
 }));
 
+// SUPPORT_EMAIL_CONFIG R-1 (W-7): the support address hook makes its own
+// /api/system-config fetch, which this suite's fetch counts would otherwise see.
+// It is mocked to the default so the suite stays about its own behaviour; the
+// real hook is proven in hooks/useSupportEmail.test.tsx.
+jest.mock('@/hooks/useSupportEmail', () => ({
+  useSupportEmail: () => jest.requireActual('@/lib/business-os/supportContact').DEFAULT_SUPPORT_EMAIL,
+}));
+
 import fs from 'fs';
 import path from 'path';
 import { DeleteAccountDrawer, blockerCopyKey, parseBlockers, type ClosureRereadResult, type CopyFn } from '../DeleteAccountDrawer';
 import { DELETION_STATEMENTS } from '@/lib/business-os/account-deletion/acknowledgement';
 import { PLAN_LEAVE_REASON_CODES } from '@/lib/business-os/billing/planLeaveReasons';
-import { PLACEHOLDER_ERASURE_CONTACT } from '@/lib/business-os/supportContact';
+import { DEFAULT_SUPPORT_EMAIL } from '@/lib/business-os/supportContact';
 import { en } from '@/lib/business-os/translations/en';
 import { he } from '@/lib/business-os/translations/he';
 import type { EnabledDeletionCheck } from '@/hooks/useAccountDeletionCheck';
@@ -211,7 +219,7 @@ describe('blockers and availability (section 2)', () => {
     expect(list).toHaveTextContent('Your plan is still running. Cancel it in Settings → Plan.');
     expect(list).toHaveTextContent('We need to finish something on our side first. Contact us at');
     expect(list).toHaveTextContent('2 client payment plans are still running');
-    expect(list.querySelector(`a[href="mailto:${PLACEHOLDER_ERASURE_CONTACT}"]`)).not.toBeNull();
+    expect(list.querySelector(`a[href="mailto:${DEFAULT_SUPPORT_EMAIL}"]`)).not.toBeNull();
   });
 
   it('T-3: payment_failed has its own line with the support mailto, never a raw key', () => {
@@ -225,7 +233,7 @@ describe('blockers and availability (section 2)', () => {
   it('available: false → the not-available line with the support address, no box', () => {
     const { container } = renderDrawer({ available: false });
     expect(container.textContent).toContain('Deleting your account is not available right now');
-    expect(container.querySelector(`a[href="mailto:${PLACEHOLDER_ERASURE_CONTACT}"]`)).not.toBeNull();
+    expect(container.querySelector(`a[href="mailto:${DEFAULT_SUPPORT_EMAIL}"]`)).not.toBeNull();
     expect(screen.queryByLabelText(en['settings.account_delete.statement_label'])).toBeNull();
   });
 });

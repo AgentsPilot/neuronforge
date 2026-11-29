@@ -49,6 +49,8 @@ describe('platformOrigin, in a browser on a real deployment', () => {
     delete process.env.NEXT_PUBLIC_VERCEL_ENV;
     delete process.env.NEXT_PUBLIC_VERCEL_URL;
     delete process.env.VERCEL_URL;
+    delete process.env.NEXT_PUBLIC_VERCEL_BRANCH_URL;
+    delete process.env.VERCEL_BRANCH_URL;
   });
 
   afterEach(() => {
@@ -97,14 +99,46 @@ describe('platformOrigin, in a browser on a real deployment', () => {
     expect(origins().platformOrigin()).toBe('https://app.agentspilot.ai');
   });
 
-  it('and a preview still prefers its own deployment host', () => {
-    // Rule 2 is unchanged: where the browser CAN see it is a preview, that
-    // outranks configuration, because no single configured value is right for
-    // every preview deployment.
+  it("and where the browser can see it is a preview, it refuses production's address (Rule 1b)", () => {
+    /*
+     * Pins Rule 1b, not precedence (SA B-4). The configured value here is
+     * production's own constant, which a preview must never hand out, so it is
+     * refused and the preview's own deployment host is used. A configured
+     * non-production host would win (the staging case below).
+     */
     process.env.NEXT_PUBLIC_VERCEL_ENV = 'preview';
     process.env.NEXT_PUBLIC_VERCEL_URL = 'neuronforge-abc123-scope.vercel.app';
     process.env.NEXT_PUBLIC_APP_URL = 'https://app.agentspilot.ai';
 
     expect(origins().platformOrigin()).toBe('https://neuronforge-abc123-scope.vercel.app');
+  });
+
+  it('on staging, the configured staging host wins over the preview hosts', () => {
+    process.env.NEXT_PUBLIC_VERCEL_ENV = 'preview';
+    process.env.NEXT_PUBLIC_VERCEL_BRANCH_URL = 'neuronforge-git-main-scope.vercel.app';
+    process.env.NEXT_PUBLIC_VERCEL_URL = 'neuronforge-abc123-scope.vercel.app';
+    process.env.NEXT_PUBLIC_APP_URL = 'https://staging.example.test';
+
+    expect(origins().resolvePlatformOrigin()).toEqual({
+      origin: 'https://staging.example.test',
+      source: 'configured',
+    });
+  });
+
+  it("KNOWN LIMIT (SA B-5): without exposed system variables, a preview carrying production's value still emits it here", () => {
+    /*
+     * With "Automatically expose System Environment Variables" off, nothing
+     * tells the browser it is on a preview, so Rule 1b cannot fire, and Rule 0
+     * overrides only an absent or loopback value. The server refuses this value
+     * either way; in the browser the protection is environmental: Preview
+     * carries no app address (docs/WEB_ADDRESSES.md). Pinned so that a change
+     * to this behaviour is a decision, not an accident.
+     */
+    process.env.NEXT_PUBLIC_APP_URL = 'https://app.agentspilot.ai';
+
+    expect(origins().resolvePlatformOrigin()).toEqual({
+      origin: 'https://app.agentspilot.ai',
+      source: 'configured',
+    });
   });
 });

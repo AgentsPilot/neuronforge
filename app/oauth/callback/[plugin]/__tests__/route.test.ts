@@ -429,8 +429,50 @@ describe('plugin OAuth callback: identity comes from the session', () => {
     const { request, params } = callback('gmail', { user_id: SESSION_ID, plugin_key: 'gmail' });
     const html = await (await GET(request, { params })).text();
 
-    // The body text survives a postMessage that throws on an empty origin.
+    // The body text survives an opener that never hears the message.
     expect(html).toMatch(/<body><p>We could not confirm which account/);
+  });
+
+  describe("the opener's target origin (PROD-1c, A-2)", () => {
+    const ORIGINAL_APP_URL = process.env.NEXT_PUBLIC_APP_URL;
+
+    afterEach(() => {
+      if (ORIGINAL_APP_URL === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
+      else process.env.NEXT_PUBLIC_APP_URL = ORIGINAL_APP_URL;
+    });
+
+    /** The second argument the page's script hands to `postMessage`. */
+    function targetOrigin(html: string): string | undefined {
+      const start = html.indexOf('<script>') + '<script>'.length;
+      const script = html.slice(start, html.lastIndexOf('</script>'));
+      const origins: string[] = [];
+      const stubWindow = {
+        opener: { postMessage: (_msg: unknown, origin: string) => origins.push(origin) },
+        close: () => undefined,
+      };
+      new Function('window', 'setTimeout', 'document', script)(stubWindow, () => undefined, {});
+      return origins[0];
+    }
+
+    it('is the resolved app address, read per request', async () => {
+      getUser.mockResolvedValue(null);
+      process.env.NEXT_PUBLIC_APP_URL = 'https://staging.example.test';
+
+      const { request, params } = callback('gmail', { user_id: SESSION_ID, plugin_key: 'gmail' });
+      const html = await (await GET(request, { params })).text();
+
+      expect(targetOrigin(html)).toBe('https://staging.example.test');
+    });
+
+    it('is never empty when the variable is unset (an empty target throws in the browser)', async () => {
+      getUser.mockResolvedValue(null);
+      delete process.env.NEXT_PUBLIC_APP_URL;
+
+      const { request, params } = callback('gmail', { user_id: SESSION_ID, plugin_key: 'gmail' });
+      const html = await (await GET(request, { params })).text();
+
+      expect(targetOrigin(html)).toMatch(/^https?:\/\/[^/]+$/);
+    });
   });
 
   it('refuses an unreadable state before any token exchange', async () => {

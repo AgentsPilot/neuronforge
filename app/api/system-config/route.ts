@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getUser } from '@/lib/auth';
 import { createLogger } from '@/lib/logger';
 import { systemConfigRepository } from '@/lib/repositories';
+import { SUPPORT_EMAIL_CONFIG_KEY } from '@/lib/business-os/supportContact';
 
 const logger = createLogger({ module: 'SystemConfigAPI' });
 
@@ -20,9 +21,14 @@ export const dynamic = 'force-dynamic';
  * Never add a key named `success`, `error`, `details` or `data`: the success body
  * is a flat map (see GET below) and such a key would collide with the error
  * envelope. Workplan: docs/workplans/system-config-route-auth-workplan.md.
+ *
+ * `support` holds only `support_email` (SUPPORT_EMAIL_CONFIG SA OQ-1): the
+ * support address is already shown to every signed-in customer, and the
+ * browser hook `hooks/useSupportEmail.ts` reads it here. Writes stay admin-only.
  */
 const CLIENT_READABLE_SYSTEM_CONFIG = {
   agent_creation: ['agent_creation_ai_provider', 'agent_creation_ai_model'],
+  support: [SUPPORT_EMAIL_CONFIG_KEY],
 } as const;
 
 type ClientReadableCategory = keyof typeof CLIENT_READABLE_SYSTEM_CONFIG;

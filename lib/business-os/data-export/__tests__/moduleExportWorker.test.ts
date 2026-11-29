@@ -52,6 +52,8 @@ const USER_B = 'bbbbbbbb-bbbb-4bbb-8bbb-000000000002';
 const REQ_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
 const REQ_B = 'bbbbbbbb-0000-4000-8000-00000000000b';
 const EMAIL_A = 'owner.alpha@example.com';
+/** SUPPORT_EMAIL_CONFIG U-7: what the fake support port answers (a reserved example domain). */
+const SUPPORT_EMAIL = 'name@team.example';
 const EMAIL_B = 'owner.beta@example.com';
 const RUNNER_1 = '11111111-1111-4111-8111-111111111111';
 const RUNNER_2 = '22222222-2222-4222-8222-222222222222';
@@ -374,6 +376,10 @@ function harness(opts: { moduleMap?: readonly ExportModuleDefinition[] } = {}): 
       return answerFn(payload, sends.length);
     }),
     senderAddress: () => 'notifications@agentspilot.ai',
+    supportEmail: jest.fn(async () => {
+      events.push('supportEmail');
+      return SUPPORT_EMAIL;
+    }),
     audit: jest.fn(async (entries: AuditLogInput[]) => {
       audits.push(entries);
     }),
@@ -1152,6 +1158,61 @@ describe('T-W23: no address, file name or cell value in any log line, the transp
       expect(text).not.toContain('SECRET-CELL-VALUE');
       if (line.source === 'worker') expect(text).not.toContain('Your data export');
     }
+  });
+});
+
+// ── U-7: the support address port (SUPPORT_EMAIL_CONFIG, SA P-5, W-4) ──────
+
+describe('U-7: the support address is resolved once per run and reaches every email', () => {
+  it('three part emails and a too-large notice in one run: one read, the address in each', async () => {
+    const h = harness();
+    h.linesFor.bookings = bigModule(61);
+    for (const moduleId of ['clients', 'services', 'bookings']) h.store.add({ user_id: USER_A, request_id: REQ_A, module: moduleId });
+    await h.run();
+
+    expect(h.deps.supportEmail).toHaveBeenCalledTimes(1);
+    expect(h.sends).toHaveLength(3);
+    for (const s of h.sends) {
+      expect(s.payload.text).toContain(SUPPORT_EMAIL);
+      expect(s.payload.html).toContain(`mailto:${SUPPORT_EMAIL}`);
+    }
+    expect(h.sends.map((s) => s.payload.subject)).toContain('Your data export: Bookings is too large to email');
+  });
+
+  it('two accounts in one run still make one read', async () => {
+    const h = harness();
+    h.store.add({ user_id: USER_A, request_id: REQ_A, module: 'clients' });
+    h.store.add({ user_id: USER_B, request_id: REQ_B, module: 'clients' });
+    await h.run();
+
+    expect(h.sends).toHaveLength(2);
+    expect(h.deps.supportEmail).toHaveBeenCalledTimes(1);
+    for (const s of h.sends) expect(s.payload.text).toContain(SUPPORT_EMAIL);
+  });
+
+  it('W-4: awaited before the first part is marked sending', async () => {
+    const h = harness();
+    h.store.add({ user_id: USER_A, request_id: REQ_A, module: 'clients' });
+    await h.run();
+
+    const read = h.events.indexOf('supportEmail');
+    const firstSending = h.events.indexOf('write:markPartSending');
+    expect(read).toBeGreaterThanOrEqual(0);
+    expect(firstSending).toBeGreaterThan(read);
+  });
+
+  it('a run that sends nothing makes no read', async () => {
+    const h = harness();
+    await h.run();
+
+    expect(h.sends).toHaveLength(0);
+    expect(h.deps.supportEmail).not.toHaveBeenCalled();
+  });
+
+  it('the worker does not import the default address or the resolver', () => {
+    const source = readFileSync(join(__dirname, '..', 'moduleExportWorker.ts'), 'utf-8');
+    expect(source).not.toContain('business-os/supportContact');
+    expect(source).not.toContain('business-os/supportEmail');
   });
 });
 

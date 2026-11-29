@@ -1,9 +1,10 @@
 /**
  * The platform email branding (invite-only signup Slice 3a, T-3a-3; SA R-3,
- * R-9): the AgentPilot wordmark only when `NEXT_PUBLIC_APP_URL` is set and
- * https, read directly and never through `platformUrl()`'s fallback host; the
- * size from the brand manifest; the file present where sent emails point; and
- * only the two platform templates using it.
+ * R-9): the AgentPilot wordmark only when the app address was CONFIGURED and
+ * is https (`resolvePlatformOrigin().source === 'configured'`, PROD-1c SA D-7),
+ * never `platformUrl()`'s guessed fallback host; the size from the brand
+ * manifest; the file present where sent emails point; and only the platform
+ * templates using it.
  */
 
 import fs from 'fs';
@@ -16,9 +17,43 @@ const ORIGINAL = process.env.NEXT_PUBLIC_APP_URL;
 const PROD = 'https://neuronforge-kohl.vercel.app';
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 
+const VERCEL_NAMES = ['VERCEL', 'VERCEL_ENV', 'VERCEL_BRANCH_URL', 'VERCEL_URL', 'VERCEL_PROJECT_PRODUCTION_URL'];
+const ORIGINAL_VERCEL = Object.fromEntries(VERCEL_NAMES.map((name) => [name, process.env[name]]));
+
 afterEach(() => {
   if (ORIGINAL === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
   else process.env.NEXT_PUBLIC_APP_URL = ORIGINAL;
+  for (const [name, value] of Object.entries(ORIGINAL_VERCEL)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
+
+describe('the logo follows how the address was found (PROD-1c, SA D-7)', () => {
+  const onPreview = () => {
+    process.env.VERCEL = '1';
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_BRANCH_URL = 'neuronforge-git-feature-scope.vercel.app';
+  };
+
+  it('a preview with no configured value: no logo, although the branch alias is https', () => {
+    onPreview();
+    delete process.env.NEXT_PUBLIC_APP_URL;
+    expect(platformEmailLogoUrl()).toBeNull();
+  });
+
+  it('a configured https staging host: the logo, on that host', () => {
+    onPreview();
+    process.env.NEXT_PUBLIC_APP_URL = 'https://staging.example.test';
+    expect(platformEmailLogoUrl()).toBe('https://staging.example.test/images/brand/wordmark.png');
+  });
+
+  it("production's address configured on a preview: refused, so no logo", () => {
+    onPreview();
+    process.env.VERCEL_PROJECT_PRODUCTION_URL = 'live.example.test';
+    process.env.NEXT_PUBLIC_APP_URL = 'https://live.example.test';
+    expect(platformEmailLogoUrl()).toBeNull();
+  });
 });
 
 describe('platformEmailBranding', () => {

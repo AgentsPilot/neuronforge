@@ -671,27 +671,9 @@ Prevents resource exhaustion:
 
 ## Debugging and Monitoring
 
-### Debug Mode
+### Debug Mode (removed)
 
-Enable step-by-step execution tracking:
-
-```typescript
-const result = await pilot.execute(
-  agent,
-  userId,
-  'Test execution',
-  {},
-  undefined, // sessionId
-  undefined, // stepEmitter
-  true // debugMode ← Enable debugging
-);
-```
-
-**Debug Features**:
-- Step-by-step breakpoints
-- Variable inspection
-- Execution trace logging
-- Performance profiling
+There is no debug mode. `execute()` parameters 7 and 8 (formerly `debugMode` and `debugRunId`) are unused placeholders since PROD-1c F8-1 (2026-11-28) and must not be deleted: removing them would shift every later argument. See [the F8-1 workplan](/docs/workplans/prod-1c-f8-1-run-agent-debugmode-workplan.md) section 5.
 
 ### Real-Time Progress
 

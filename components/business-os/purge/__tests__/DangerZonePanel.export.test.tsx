@@ -26,7 +26,7 @@ const mockRefresh = jest.fn();
 jest.mock('next/navigation', () => ({ useRouter: () => ({ refresh: mockRefresh, push: jest.fn(), replace: jest.fn(), prefetch: jest.fn() }) }));
 
 import { ErasureRequestContent, DangerZonePanel } from '@/components/business-os/purge/DangerZonePanel';
-import { PLACEHOLDER_ERASURE_CONTACT } from '@/lib/business-os/supportContact';
+import { DEFAULT_SUPPORT_EMAIL } from '@/lib/business-os/supportContact';
 
 beforeEach(() => mockControl.mockClear());
 
@@ -41,7 +41,7 @@ describe('Danger zone export (DE-9)', () => {
   it('keeps the "Contact us" mailto to the one support contact, as a sibling of the control', () => {
     render(<ErasureRequestContent />);
     const contact = screen.getByRole('link', { name: 'Contact us' });
-    expect(contact).toHaveAttribute('href', `mailto:${PLACEHOLDER_ERASURE_CONTACT}`);
+    expect(contact).toHaveAttribute('href', `mailto:${DEFAULT_SUPPORT_EMAIL}`);
     expect(contact.contains(screen.getByTestId('download-my-data'))).toBe(false);
   });
 

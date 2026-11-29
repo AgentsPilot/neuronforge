@@ -6,6 +6,11 @@
  * inside a right-to-left dialog, with the support address filled in, and the
  * Hebrew button label. Also: the Standard confirm text for a Standard account,
  * F-1 in Hebrew, and a network failure.
+ *
+ * SUPPORT_EMAIL_CONFIG U-4: the support address comes from `useSupportEmail`,
+ * mocked here (R-1, W-7) so this suite stays about the dialog: the default by
+ * default, a configured value in its own cases. The real hook is proven in
+ * hooks/useSupportEmail.test.tsx.
  */
 
 import '@testing-library/jest-dom';
@@ -23,9 +28,15 @@ jest.mock('@/lib/business-os/LanguageContext', () => {
   return { useLanguage: () => ({ language: 'he', isRTL: true, t: (key: string) => dict[key] || key }) };
 });
 
+let mockSupportEmail = '';
+jest.mock('@/hooks/useSupportEmail', () => ({ useSupportEmail: () => mockSupportEmail }));
+
 import { he } from '@/lib/business-os/translations/he';
-import { PLACEHOLDER_ERASURE_CONTACT } from '@/lib/business-os/supportContact';
+import { DEFAULT_SUPPORT_EMAIL } from '@/lib/business-os/supportContact';
 import { StripeConnectStatus } from '@/components/payments/StripeConnectStatus';
+
+/** U-4: a configured value (a reserved example domain). */
+const CONFIGURED = 'name@team.example';
 
 const HE = he as unknown as Record<string, string>;
 const ACCOUNT = {
@@ -55,12 +66,15 @@ function respond(deleteAnswer: (() => Promise<unknown>) | { status: number; body
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockSupportEmail = DEFAULT_SUPPORT_EMAIL;
   (global as unknown as { fetch: typeof mockFetch }).fetch = mockFetch;
   window.alert = mockAlert;
 });
 
+let lastRender: ReturnType<typeof render> | null = null;
+
 async function openConfirmAndRemove() {
-  render(<StripeConnectStatus detailed />);
+  lastRender = render(<StripeConnectStatus detailed />);
   const openButton = await screen.findByRole('button', { name: HE['config.stripe.remove_connection'] });
   await act(async () => {
     fireEvent.click(openButton);
@@ -79,7 +93,7 @@ describe('QA D5: StripeConnectStatus Remove refusal in Hebrew (RTL)', () => {
     const dialog = await openConfirmAndRemove();
 
     const refusal = await within(dialog).findByRole('alert');
-    expect(refusal).toHaveTextContent(HE['config.stripe.refused.not_available'].replace('{support}', PLACEHOLDER_ERASURE_CONTACT));
+    expect(refusal).toHaveTextContent(HE['config.stripe.refused.not_available'].replace('{support}', DEFAULT_SUPPORT_EMAIL));
     expect(refusal.textContent).not.toContain('{support}');
     expect(dialog).toHaveAttribute('dir', 'rtl');
     expect(mockAlert).not.toHaveBeenCalled();
@@ -107,7 +121,7 @@ describe('QA D5: StripeConnectStatus Remove refusal in Hebrew (RTL)', () => {
     respond({ status: 500, body: { success: false, error: 'record_not_removed' } });
     const dialog = await openConfirmAndRemove();
     const refusal = await within(dialog).findByRole('alert');
-    expect(refusal).toHaveTextContent(PLACEHOLDER_ERASURE_CONTACT);
+    expect(refusal).toHaveTextContent(DEFAULT_SUPPORT_EMAIL);
     expect(refusal).not.toHaveTextContent('לא שינינו דבר');
   });
 
@@ -117,6 +131,31 @@ describe('QA D5: StripeConnectStatus Remove refusal in Hebrew (RTL)', () => {
     const refusal = await within(dialog).findByRole('alert');
     expect(refusal).toHaveTextContent(HE['config.stripe.refused.generic']);
     expect(mockAlert).not.toHaveBeenCalled();
+  });
+
+  it('U-4: the refusal carries the configured support address from the hook', async () => {
+    mockSupportEmail = CONFIGURED;
+    respond({ status: 409, body: { success: false, error: 'not_available' } });
+    const dialog = await openConfirmAndRemove();
+
+    const refusal = await within(dialog).findByRole('alert');
+    expect(refusal).toHaveTextContent(HE['config.stripe.refused.not_available'].replace('{support}', CONFIGURED));
+    expect(refusal).not.toHaveTextContent(DEFAULT_SUPPORT_EMAIL);
+  });
+
+  it('U-4 (SA P-4): an address that arrives after the refusal still shows, because the lines are built at render', async () => {
+    respond({ status: 409, body: { success: false, error: 'not_available' } });
+    const dialog = await openConfirmAndRemove();
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(DEFAULT_SUPPORT_EMAIL);
+
+    mockSupportEmail = CONFIGURED;
+    await act(async () => {
+      lastRender!.rerender(<StripeConnectStatus detailed />);
+    });
+
+    const refusal = within(screen.getByRole('dialog')).getByRole('alert');
+    expect(refusal).toHaveTextContent(CONFIGURED);
+    expect(refusal).not.toHaveTextContent(DEFAULT_SUPPORT_EMAIL);
   });
 
   it('the red confirm button carries the F-3 classes', async () => {
