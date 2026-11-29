@@ -91,7 +91,7 @@ interface BusinessData {
 // alongside the rest of what a customer reads on a public page.
 
 async function getBusinessData(userCode: string): Promise<BusinessData | null> {
-  // From the one resolver; this read `process.env.NEXT_PUBLIC_APP_URL` directly.
+  // From the one resolver; this used to read the app-address variable directly.
   const baseUrl = platformOrigin();
 
   try {

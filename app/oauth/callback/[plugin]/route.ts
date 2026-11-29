@@ -9,14 +9,13 @@ import { logAndFlush } from '@/lib/audit/boundedAuditFlush';
 import { PluginManagerV2 } from '@/lib/server/plugin-manager-v2';
 import { UserPluginConnections } from '@/lib/server/user-plugin-connections';
 import type { PluginDefinition, UserConnection } from '@/lib/types/plugin-types';
+import { platformOrigin } from '@/lib/utils/origins';
 import {
   oauthCallbackQuerySchema,
   parseOAuthCallbackState,
 } from '@/lib/validation/oauth-callback-schema';
 
 const logger = createLogger({ module: 'OAuthCallbackAPI' });
-
-const APP_URL = process.env.NEXT_PUBLIC_APP_URL || '';
 
 /** What the browser is told. Deliberately says nothing about our internals. */
 const REFUSED_MESSAGE =
@@ -48,10 +47,17 @@ function escapeHtml(value: string): string {
 /**
  * Build an HTML page that posts a message to the opener window and closes itself.
  *
- * Note: `postMessage(msg, '')` THROWS in the browser when
- * `NEXT_PUBLIC_APP_URL` is unset, so nothing server-side — least of all a
- * refusal — may depend on the opener having heard this. Every decision is
- * already final by the time this renders.
+ * The target origin is `platformOrigin()`, read per request (PROD-1c, A-2).
+ * It used to be the raw app-address variable with an empty fallback, and
+ * `postMessage(msg, '')` THROWS in the browser, so with the variable unset the
+ * opener never heard anything and fell back to polling. The popup is served on
+ * the redirect URI's host, which the plugin loader takes from the same
+ * resolver, so the two agree.
+ *
+ * The opener can still miss the message: a preview browsed by its deployment
+ * URL rather than its branch alias, or Google's opener policy (below). So
+ * nothing server-side — least of all a refusal — may depend on the opener
+ * having heard this. Every decision is already final by the time this renders.
  */
 function buildPostMessageResponse(
   plugin: string,
@@ -62,15 +68,15 @@ function buildPostMessageResponse(
     data?: Record<string, string>;
     /**
      * Rendered into the page body, for the paths where the user must be told
-     * something even if the opener never hears the message: the `postMessage`
-     * below throws when the origin is empty, which aborts the script before
-     * `window.close()`, leaving this text on screen.
+     * something even if the opener never hears the message (a mismatched
+     * origin drops it silently), so the text is on screen whatever happens to
+     * the script.
      */
     bodyMessage?: string;
   }
 ): NextResponse {
   const safePlugin = escapeJs(plugin);
-  const safeOrigin = escapeJs(APP_URL);
+  const safeOrigin = escapeJs(platformOrigin());
 
   const dataBlock = payload.data
     ? `,\n              data: { ${Object.entries(payload.data).map(([k, v]) => `${k}: '${escapeJs(v)}'`).join(', ')} }`

@@ -76,7 +76,7 @@ describe('the flag and the test-account list (C-1, C-7)', () => {
 });
 
 describe('the return URL (C-6, from the address resolver)', () => {
-  const VERCEL_KEYS = ['VERCEL', 'VERCEL_ENV', 'NEXT_PUBLIC_VERCEL_ENV', 'VERCEL_URL', 'NEXT_PUBLIC_VERCEL_URL', 'VERCEL_PROJECT_PRODUCTION_URL', 'NEXT_PUBLIC_VERCEL_PROJECT_PRODUCTION_URL'];
+  const VERCEL_KEYS = ['VERCEL', 'VERCEL_ENV', 'NEXT_PUBLIC_VERCEL_ENV', 'VERCEL_URL', 'NEXT_PUBLIC_VERCEL_URL', 'VERCEL_BRANCH_URL', 'NEXT_PUBLIC_VERCEL_BRANCH_URL', 'VERCEL_PROJECT_PRODUCTION_URL', 'NEXT_PUBLIC_VERCEL_PROJECT_PRODUCTION_URL'];
   const setEnv = (values: Record<string, string | undefined>) => {
     for (const key of [...VERCEL_KEYS, 'NEXT_PUBLIC_APP_URL']) delete process.env[key];
     for (const [key, value] of Object.entries(values)) if (value !== undefined) process.env[key] = value;
@@ -92,8 +92,18 @@ describe('the return URL (C-6, from the address resolver)', () => {
     expect(boostReturnUrl()).toContain('session_id={CHECKOUT_SESSION_ID}');
   });
 
-  it('a Vercel preview uses its own deployment host, even over a configured value', () => {
-    setEnv({ NODE_ENV: 'production', VERCEL_ENV: 'preview', VERCEL_URL: 'neuronforge-abc.vercel.app', NEXT_PUBLIC_APP_URL: 'https://app.example.com' });
+  /*
+   * PROD-1c (SA D-3): on a preview, a configured NON-production host wins (the
+   * staging case), and production's own host configured there is refused
+   * (Rule 1b), so the preview's own host is used instead.
+   */
+  it('a Vercel preview uses a configured non-production host (staging)', () => {
+    setEnv({ NODE_ENV: 'production', VERCEL_ENV: 'preview', VERCEL_URL: 'neuronforge-abc.vercel.app', VERCEL_PROJECT_PRODUCTION_URL: 'live.example.com', NEXT_PUBLIC_APP_URL: 'https://app.example.com' });
+    expect(boostReturnUrl()).toBe(`https://app.example.com${BOOST_RETURN_PATH}`);
+  });
+
+  it("a Vercel preview refuses production's host configured there, and uses its own", () => {
+    setEnv({ NODE_ENV: 'production', VERCEL_ENV: 'preview', VERCEL_URL: 'neuronforge-abc.vercel.app', VERCEL_PROJECT_PRODUCTION_URL: 'live.example.com', NEXT_PUBLIC_APP_URL: 'https://live.example.com' });
     expect(boostReturnUrl()).toBe(`https://neuronforge-abc.vercel.app${BOOST_RETURN_PATH}`);
   });
 

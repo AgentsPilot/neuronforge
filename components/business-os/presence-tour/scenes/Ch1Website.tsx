@@ -4,6 +4,7 @@ import { Globe, Check, Sparkles } from 'lucide-react';
 import { Panel, IconTile, Badge, Btn, Caption, Cursor, TONE } from '../stageKit';
 import { seg, fade, press, lerp, easeInOutCubic, easeOutCubic, easeOutBack } from '../timing';
 import { FAKE, type SceneProps } from '../storyboard';
+import { publicSiteDisplayHost } from '@/lib/utils/origins';
 
 /**
  * Chapter 2 — your website, from nothing to live.
@@ -176,7 +177,8 @@ export function Ch1Website({ beat, ub, t, isRTL, ctx }: SceneProps) {
                         beat === 3 && published ? TONE.primary : 'var(--v2-text-muted)',
                     }}
                   >
-                    {ctx.subdomain || FAKE.domain}.agentspilot.com
+                    {/* The address the published link really is, from the one resolver (PROD-1c, A-2 H-1). */}
+                    {publicSiteDisplayHost(ctx.subdomain || FAKE.domain)}
                   </div>
                 </div>
                 {beat === 3 && (

@@ -104,3 +104,17 @@ describe('POST /api/contact and the recipient guard', () => {
     expect(body.emailSent).toBe(true);
   });
 });
+
+describe('the confirmation email links to the marketing site through the resolver (PROD-1c, A-2 H-2)', () => {
+  it('the HTML link and the plain-text sign-off both carry the configured marketing address', async () => {
+    setEnv('production', undefined);
+    process.env.NEXT_PUBLIC_MARKETING_URL = 'https://marketing.example.test/';
+
+    await post();
+    const confirmation = mockSendMail.mock.calls[0][0] as { to: string; html: string; text: string };
+
+    expect(confirmation.to).toBe(VISITOR);
+    expect(confirmation.html).toContain('<a href="https://marketing.example.test" style="color: #667eea;">marketing.example.test</a>');
+    expect(confirmation.text).toContain('The AgentPilot Team\nmarketing.example.test');
+  });
+});

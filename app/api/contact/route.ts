@@ -7,6 +7,7 @@ import { htmlToText } from '@/lib/email/htmlToText';
 import { escapeHtml } from '@/lib/email/escapeHtml';
 import { alertBlockedEmail } from '@/lib/email/blockedEmailAlert';
 import { CONTACT_FORM_INBOX } from '@/lib/business-os/supportContact';
+import { marketingUrl } from '@/lib/utils/origins';
 import {
   checkOutboundRecipients,
   refusalLogFields,
@@ -93,6 +94,12 @@ export async function POST(request: NextRequest) {
         },
       });
 
+      // The sign-off links to the marketing site through the one resolver, not
+      // a host written here (PROD-1c, A-2 H-2): a hardcoded host is how this
+      // email came to name a domain that was not ours.
+      const siteUrl = marketingUrl();
+      const siteHost = siteUrl.replace(/^https?:\/\//, '');
+
       // Send confirmation email to user
       const confirmationSent = mayEmail(checkOutboundRecipients([email]), 'confirmation', email);
       if (confirmationSent) await transporter.sendMail({
@@ -146,7 +153,7 @@ export async function POST(request: NextRequest) {
                   <p>Best regards,<br>
                   <strong>The AgentPilot Team</strong></p>
 
-                  <p><a href="https://agentspilot.ai" style="color: #667eea;">agentspilot.ai</a></p>
+                  <p><a href="${escapeHtml(siteUrl)}" style="color: #667eea;">${escapeHtml(siteHost)}</a></p>
                 </div>
               </div>
             </body>
@@ -166,7 +173,7 @@ What happens next?
 
 Best regards,
 The AgentPilot Team
-agentspilot.ai
+${siteHost}
         `,
       });
 

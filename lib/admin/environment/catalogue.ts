@@ -209,6 +209,8 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
   configEnum('VERCEL', 'environment', 'Set by Vercel on every deployment; tells the code it is running on Vercel.', ['1']),
   config('VERCEL_URL', 'environment', 'This deployment\'s own host; used for preview links and callbacks to this exact deployment.', 'host'),
   config('NEXT_PUBLIC_VERCEL_URL', 'environment', 'This deployment\'s own host, built into the browser bundle.', 'host'),
+  config('VERCEL_BRANCH_URL', 'environment', 'The branch alias of this deployment; the app address on a preview when none is configured, stable across the branch\'s redeploys.', 'host'),
+  config('NEXT_PUBLIC_VERCEL_BRANCH_URL', 'environment', 'The branch alias of this deployment, built into the browser bundle.', 'host'),
   config('VERCEL_PROJECT_PRODUCTION_URL', 'environment', 'The project\'s stable production host; a fallback when no app address is configured.', 'host'),
   config('NEXT_PUBLIC_VERCEL_PROJECT_PRODUCTION_URL', 'environment', 'The project\'s stable production host, built into the browser bundle.', 'host'),
   config('VERCEL_REGION', 'environment', 'The region serving this request; shown as a deployment fact.', 'region', OPTIONAL, {
@@ -246,7 +248,9 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
   personal('SYSTEM_ADMIN_USER_ID', 'admin', "The platform's own account; activity recorded against it counts as the platform's, not a customer's.", 'single'),
 
   // 4. App addresses
-  config('NEXT_PUBLIC_APP_URL', 'addresses', 'The platform\'s own address, used in links the app sends out (emails, payment returns, plugin sign-in redirects).', 'url', exp('R', 'R', 'R')),
+  // Optional on Preview by design (PROD-1c): set for the staging branch only, so
+  // every PR preview falls back to its own branch alias.
+  config('NEXT_PUBLIC_APP_URL', 'addresses', 'The platform\'s own address, used in links the app sends out (emails, payment returns, plugin sign-in redirects). On a preview, left unset except for the staging branch.', 'url', exp('R', 'O', 'R')),
   config('NEXT_PUBLIC_PUBLIC_SITE_HOST', 'addresses', 'The host under which each business\'s public pages are served as subdomains.', 'host'),
   config('NEXT_PUBLIC_MARKETING_URL', 'addresses', 'Address of the marketing site, used where the app links back to it.', 'url'),
 
