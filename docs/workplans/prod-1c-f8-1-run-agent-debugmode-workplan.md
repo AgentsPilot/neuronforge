@@ -7,7 +7,7 @@
 **Branch:** `fix/run-agent-debugmode` (created by RM from `origin/main`; now at `f2e165fe`; confirmed by Dev with `git branch --show-current`)
 **Baseline read:** planned on `26ba52f4`, implemented on `f2e165fe`. SA re-checked every file:line in sections 2 to 7 on `f2e165fe` (#704 touches none of this slice's files), so the references below hold for both
 **Date:** 2026-11-28
-**Status:** Code Complete (Dev), not committed. SA approved the workplan with changes RC-1 to RC-8, all applied (see "Implementation Notes (Dev)")
+**Status:** Committed (`619798a8`), PR #711 open against `main`, not merged (merge needs Barak's separate OK). SA approved the workplan with changes RC-1 to RC-8, all applied (see "Implementation Notes (Dev)")
 
 ## Overview
 
@@ -690,7 +690,13 @@ The `tests/v6-regression/output/` folder the runner created (gitignored) was rem
 
 ## Commit Info
 
-_RM to populate._
+| Item | Value |
+|---|---|
+| Branch | `fix/run-agent-debugmode` |
+| Slice commit | `619798a8` fix(security): remove the caller-controlled debugMode path from run-agent (PROD-1c F8-1), 19 files |
+| Sync | `852bb872` merge of `origin/main` (`cd271013`, #708) into the branch, no conflicts |
+| PR | [#711](https://github.com/AgentsPilot/neuronforge/pull/711), base `main`, auto-merge **not** enabled |
+| Approval | Barak approved the diff in chat on 2026-11-29; merge not yet approved |
 
 ---
 
@@ -698,6 +704,7 @@ _RM to populate._
 
 | Date | Change | Details |
 |---|---|---|
+| 2026-11-29 | Committed, PR opened (RM) | Slice commit `619798a8` (19 files); `origin/main` (`cd271013`) merged in as `852bb872`, no conflicts; PR #711 opened against `main`, auto-merge off. Not merged |
 | 2026-11-29 | QA | No bugs. V-3 build, V-5 bos-llm and V-7 pass; Jest 15 suites 282/282 plus authz-guard 203/203. V-6 partial: four unauthenticated curls give 401; a signed-in run is impossible with placeholder env. V-8 not runnable: Phase D blocked by pre-existing harness breakage (E-1). Follow-ups E-1 to E-3 |
 | 2026-11-29 | SA code review | Approved with fixes; code approved for QA. RC-1 to RC-8 done; all 12 `execute()` call sites re-read; deviations 1 to 5 approved. Guard spot-check: a 7th sandbox arg turns G-3 red; a `setTimeout(r, 5000)` passes G-1 (F-3, optional). F-1/F-2: doc Last Updated bumps and a stale "uncommitted" before commit. SA ran 9 suites, 210/210 |
 | 2026-11-28 | Implemented, Code Complete (Dev) | On `f2e165fe`. tsc 1841 to 1839 (only the two script TS2345 gone, no new errors); the 6 new and touched suites pass 156/156; `lint:hooks` clean. See Implementation Notes |
