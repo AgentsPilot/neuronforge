@@ -66,10 +66,27 @@ describe('RunAgentRequestSchema', () => {
       use_queue: true,
       use_agentkit: false,
       execution_type: 'test',
-      user_id: 'u-1',
       session_id: 's-1',
     };
     expect(RunAgentRequestSchema.parse(body)).toEqual(body);
+  });
+
+  /*
+   * PROD-1c F8-2. A run's identity is the session user. `user_id` is not a
+   * field of the request, so a body that carries one still parses (the one
+   * sender, an unused hook, sends `null`) and the key never reaches the route.
+   */
+  it('does not declare user_id', () => {
+    expect('user_id' in RunAgentRequestSchema.shape).toBe(false);
+  });
+
+  it.each([
+    ['another user id', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'],
+    ['null', null],
+  ])('drops a body user_id (%s)', (_what, userId) => {
+    const parsed = RunAgentRequestSchema.parse({ agent_id: AGENT, use_queue: true, user_id: userId });
+    expect(parsed).not.toHaveProperty('user_id');
+    expect(parsed).toEqual({ agent_id: AGENT, use_queue: true });
   });
 
   it.each([
