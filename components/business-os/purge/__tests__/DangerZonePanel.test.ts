@@ -13,6 +13,12 @@
  * each surface looks fine in isolation, and nobody opens both at once.
  *
  * This asserts they are byte-identical, so the drift fails CI instead.
+ *
+ * It also holds the support-address pin (SUPPORT_EMAIL_CONFIG SE-13, SA OQ-3,
+ * W-6): the default address is written in one source file, only the server
+ * resolver and the client hook import it, every use reads the resolved value,
+ * no client file imports the server resolver, and the retired names are gone.
+ * Each check has a planted negative control.
  */
 
 import fs from 'fs';
@@ -33,20 +39,40 @@ const LANG_PATH = path.join(
 
 const ROOT = path.join(__dirname, '..', '..', '..', '..');
 const CONTACT_FILE = 'lib/business-os/supportContact.ts';
-const CONTACT_DEFINITION = /export const PLACEHOLDER_ERASURE_CONTACT = '([^']+)';/;
+const CONTACT_DEFINITION = /export const DEFAULT_SUPPORT_EMAIL = '([^']+)';/;
+const RESOLVER_FILE = 'lib/business-os/supportEmail.ts';
+const HOOK_FILE = 'hooks/useSupportEmail.ts';
+
+/** (b) The only files that may name the default: its definition, the server resolver and the client hook. */
+const DEFAULT_READERS = [CONTACT_FILE, RESOLVER_FILE, HOOK_FILE];
 
 /**
- * Files that contain the same address for a reason unrelated to the contact,
- * with why. Not a contact surface; adding one needs SA review.
+ * (c) Every use of the support address (U-1 to U-8), with the text that shows
+ * it reads the resolved value: the resolver (server), the hook (browser), or
+ * the address taken as an argument (the pure builders).
  */
-const ADDRESS_ALLOWED_FILES: Record<string, string> = {
-  'lib/agentkit/v6/translation/NaturalLanguageCorrectionHandler.ts':
-    'example text inside a V6 prompt ("Add CC to …"), predates N2; the V6 pipeline is parked',
+const USE_READ_PATHS: Record<string, string> = {
+  'app/api/contact/route.ts': 'resolveSupportEmail(', // U-1
+  'components/business-os/purge/DangerZonePanel.tsx': 'useSupportEmail(', // U-2
+  'components/business-os/account-deletion/copyLine.tsx': 'useSupportEmail(', // U-3
+  'components/payments/stripeConnectExitCopy.ts': 'supportEmail: string', // U-4, the pure copy
+  'components/payments/StripeConnectStatus.tsx': 'useSupportEmail(', // U-4, its caller
+  'lib/business-os/account-deletion/deletionEmail.ts': 'support: string', // U-5
+  'lib/business-os/data-export/exportRequestedEmail.ts': 'supportEmail: string', // U-6, the builder
+  'lib/business-os/data-export/exportRequestedSend.ts': 'resolveSupportEmail(', // U-6, its caller
+  'lib/business-os/data-export/moduleExportEmails.ts': 'supportEmail: string', // U-7, the builders
+  'lib/business-os/data-export/moduleExportWorker.ts': 'deps.supportEmail()', // U-7, the worker port
+  'lib/business-os/data-export/moduleExportWorkerDeps.ts': 'resolveSupportEmail(', // U-7, its wiring
+  'lib/business-os/billing/planCancelEmail.ts': 'deps.supportEmail()', // U-8, the composer port
+  'lib/business-os/billing/planCancelEmailDeps.ts': 'resolveSupportEmail(', // U-8, its wiring
 };
+
+/** (e) Names retired by SUPPORT_EMAIL_CONFIG (SA OQ-3). */
+const RETIRED_NAMES = ['PLACEHOLDER_ERASURE_CONTACT', 'CONTACT_FORM_INBOX', 'TEMP-ERASURE-CONTACT'];
 
 type Source = { file: string; source: string };
 
-/** Non-test code files under app/, components/ and lib/. */
+/** Non-test code files under app/, components/, lib/ and hooks/. */
 function walk(dir: string): string[] {
   let out: string[] = [];
   for (const name of fs.readdirSync(dir)) {
@@ -58,18 +84,51 @@ function walk(dir: string): string[] {
   return out;
 }
 
-const SOURCES: Source[] = ['app', 'components', 'lib']
+const SOURCES: Source[] = ['app', 'components', 'lib', 'hooks']
   .flatMap((dir) => walk(path.join(ROOT, dir)))
   .map((full) => ({ file: path.relative(ROOT, full).split(path.sep).join('/'), source: fs.readFileSync(full, 'utf-8') }));
 
+const sourceOf = (file: string): string => SOURCES.find((s) => s.file === file)?.source ?? '';
+
+/** (a) Files that define the default. */
 function definitionsOf(sources: Source[]): string[] {
-  return sources.filter(({ source }) => /PLACEHOLDER_ERASURE_CONTACT\s*=/.test(source)).map(({ file }) => file);
+  return sources.filter(({ source }) => /DEFAULT_SUPPORT_EMAIL\s*=/.test(source)).map(({ file }) => file);
 }
 
+/** (a) Files other than the definition that hold the address literal. */
 function filesNamingAddress(sources: Source[], address: string): string[] {
+  return sources.filter(({ file, source }) => file !== CONTACT_FILE && source.includes(address)).map(({ file }) => file);
+}
+
+/** (b) Files that name the default but may not: any import, alias or re-export of it shows the name. */
+function unexpectedDefaultReaders(sources: Source[]): string[] {
   return sources
-    .filter(({ file, source }) => file !== CONTACT_FILE && !(file in ADDRESS_ALLOWED_FILES) && source.includes(address))
+    .filter(({ file, source }) => !DEFAULT_READERS.includes(file) && /\bDEFAULT_SUPPORT_EMAIL\b/.test(source))
     .map(({ file }) => file);
+}
+
+/** (c) Uses that name the default, or no longer show their read path. */
+function usesNotReadingTheSetting(sources: Source[]): string[] {
+  return Object.entries(USE_READ_PATHS)
+    .filter(([file, readPath]) => {
+      const source = sources.find((s) => s.file === file)?.source;
+      return source === undefined || /\bDEFAULT_SUPPORT_EMAIL\b/.test(source) || !source.includes(readPath);
+    })
+    .map(([file]) => file);
+}
+
+const isClientFile = (source: string): boolean => /^\s*['"]use client['"]/.test(source);
+
+/** (d) Client files that import the server resolver. */
+function clientFilesImportingResolver(sources: Source[]): string[] {
+  return sources
+    .filter(({ source }) => isClientFile(source) && /['"]@\/lib\/business-os\/supportEmail['"]/.test(source))
+    .map(({ file }) => file);
+}
+
+/** (e) Files that still name a retired constant or marker. */
+function filesNamingRetiredNames(sources: Source[]): string[] {
+  return sources.filter(({ source }) => RETIRED_NAMES.some((name) => source.includes(name))).map(({ file }) => file);
 }
 
 /**
@@ -143,23 +202,16 @@ describe('DangerZonePanel copy', () => {
     expect(drifted).toEqual([]);
   });
 
-  it('holds a usable erasure contact, in exactly one place, still marked as temporary', () => {
-    // N2. The address was `TODO-ERASURE-CONTACT@example.invalid` — deliberately
-    // fake, so it could not ship unnoticed. It is now the product owner's real
-    // address as an interim unblock, which means the old `.invalid` assertion
-    // would fail for the right reason and the wrong one at the same time.
-    //
-    // Rather than delete the assertion — letting its meaning lapse silently
-    // along with the placeholder — it is re-pointed at the properties that
-    // still matter:
-    //   * the address is real enough to receive mail,
-    //   * it exists in exactly ONE place, so a swap is a one-line change,
-    //   * and it is still findable by a single grep.
-    //
-    // Data export DE-9 (SA C-3) moved the constant, unchanged, to the neutral
-    // lib/business-os/supportContact.ts so the Danger zone and the "Download
-    // my data" control both read it without importing each other. The pin is
-    // now repo-wide (app/, components/, lib/), not this one file.
+  /*
+   * The support address (SUPPORT_EMAIL_CONFIG SE-3, SE-13; SA OQ-3, P-3, W-6).
+   *
+   * History: N2 replaced a deliberately fake placeholder with a real address;
+   * data export DE-9 moved the constant to the neutral supportContact.ts; this
+   * slice made every use read the `support_email` setting, with the constant
+   * as its one code default. The TEMP-ERASURE-CONTACT marker's open item is
+   * closed, so the marker and its check are retired.
+   */
+  it('(a) holds a usable default address, written in exactly one source file', () => {
     const match = contactSource.match(CONTACT_DEFINITION);
     expect(match).not.toBeNull();
 
@@ -167,34 +219,93 @@ describe('DangerZonePanel copy', () => {
     expect(address.length).toBeGreaterThan(5);
     expect(address).toMatch(/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i);
 
-    // Exactly one definition across app/, components/ and lib/ — no second copy to drift.
+    // Exactly one definition across app/, components/, lib/ and hooks/: no second copy to drift.
     expect(definitionsOf(SOURCES)).toEqual([CONTACT_FILE]);
 
-    // The address literal is in no other source file: every surface reads the constant.
+    // The address literal is in no other source file.
     expect(filesNamingAddress(SOURCES, address)).toEqual([]);
+  });
 
-    // The panel reads the constant rather than defining it.
-    expect(panelSource).toMatch(/import \{ PLACEHOLDER_ERASURE_CONTACT \} from '@\/lib\/business-os\/supportContact'/);
+  it('(b) only the server resolver and the client hook read the default', () => {
+    expect(unexpectedDefaultReaders(SOURCES)).toEqual([]);
+    for (const file of [RESOLVER_FILE, HOOK_FILE]) {
+      expect(sourceOf(file)).toMatch(/import \{[^}]*\bDEFAULT_SUPPORT_EMAIL\b[^}]*\} from '@\/lib\/business-os\/supportContact'/);
+    }
+  });
 
-    // Still greppable. The marker lives in the comment, not the address, so the
-    // address stays valid while the reminder survives.
-    expect(contactSource).toContain('TEMP-ERASURE-CONTACT');
+  it('(c) every use (U-1 to U-8) reads the resolved value and never the default', () => {
+    expect(usesNotReadingTheSetting(SOURCES)).toEqual([]);
+    // The panel reads the hook rather than any constant.
+    expect(panelSource).toMatch(/import \{ useSupportEmail \} from '@\/hooks\/useSupportEmail'/);
+  });
+
+  it('(d) no client file imports the server resolver; the resolver is server-only; the hook imports no repository', () => {
+    expect(clientFilesImportingResolver(SOURCES)).toEqual([]);
+    expect(sourceOf(RESOLVER_FILE)).toMatch(/^[\s\S]*?import 'server-only';/);
+    expect(sourceOf(RESOLVER_FILE).indexOf("import 'server-only';")).toBeLessThan(sourceOf(RESOLVER_FILE).indexOf('import {'));
+    expect(isClientFile(sourceOf(HOOK_FILE))).toBe(true);
+    expect(sourceOf(HOOK_FILE)).not.toMatch(/@\/lib\/repositories/);
+    expect(sourceOf(HOOK_FILE)).not.toMatch(/['"]@\/lib\/business-os\/supportEmail['"]/);
+  });
+
+  it('(e) the retired names appear in no source file', () => {
+    expect(filesNamingRetiredNames(SOURCES)).toEqual([]);
   });
 
   it('the scan reaches the sources it pins (not vacuous)', () => {
     expect(SOURCES.length).toBeGreaterThan(500);
-    expect(SOURCES.map((s) => s.file)).toEqual(expect.arrayContaining([CONTACT_FILE, 'components/business-os/purge/DangerZonePanel.tsx']));
+    expect(SOURCES.map((s) => s.file)).toEqual(
+      expect.arrayContaining([CONTACT_FILE, RESOLVER_FILE, HOOK_FILE, 'components/business-os/purge/DangerZonePanel.tsx', ...Object.keys(USE_READ_PATHS)])
+    );
   });
 
-  it('negative controls: a second definition or a pasted address is caught', () => {
+  it('negative controls: each check catches what it pins', () => {
+    // (a) a second definition, or a pasted address.
     const planted = [
-      { file: CONTACT_FILE, source: "export const PLACEHOLDER_ERASURE_CONTACT = 'a@b.co';" },
-      { file: 'components/x/Other.tsx', source: "export const PLACEHOLDER_ERASURE_CONTACT = 'a@b.co';" },
+      { file: CONTACT_FILE, source: "export const DEFAULT_SUPPORT_EMAIL = 'a@b.co';" },
+      { file: 'components/x/Other.tsx', source: "export const DEFAULT_SUPPORT_EMAIL = 'a@b.co';" },
       { file: 'components/y/Mailto.tsx', source: 'const href = "mailto:a@b.co";' },
     ];
     expect(definitionsOf(planted)).toEqual([CONTACT_FILE, 'components/x/Other.tsx']);
     expect(filesNamingAddress(planted, 'a@b.co')).toEqual(['components/x/Other.tsx', 'components/y/Mailto.tsx']);
-    // An allow-listed file is not reported.
-    expect(filesNamingAddress([{ file: Object.keys(ADDRESS_ALLOWED_FILES)[0], source: 'a@b.co' }], 'a@b.co')).toEqual([]);
+
+    // (b) a file outside the two readers that imports, aliases or re-exports the default.
+    expect(
+      unexpectedDefaultReaders([
+        { file: RESOLVER_FILE, source: "import { DEFAULT_SUPPORT_EMAIL } from '@/lib/business-os/supportContact';" },
+        { file: 'components/z/Imports.tsx', source: "import { DEFAULT_SUPPORT_EMAIL } from '@/lib/business-os/supportContact';" },
+        { file: 'lib/z/Alias.ts', source: "import { DEFAULT_SUPPORT_EMAIL as X } from '@/lib/business-os/supportContact';" },
+        { file: 'lib/z/KeyOnly.ts', source: "import { SUPPORT_EMAIL_CONFIG_KEY, parseSupportEmail } from '@/lib/business-os/supportContact';" },
+      ])
+    ).toEqual(['components/z/Imports.tsx', 'lib/z/Alias.ts']);
+
+    // (c) a use that reads the default, or lost its read path, or is missing.
+    const uses = Object.entries(USE_READ_PATHS).map(([file, readPath]) => ({ file, source: `${readPath}` }));
+    expect(usesNotReadingTheSetting(uses)).toEqual([]);
+    const [firstUse, secondUse] = Object.keys(USE_READ_PATHS);
+    expect(
+      usesNotReadingTheSetting([
+        { file: firstUse, source: `${USE_READ_PATHS[firstUse]} DEFAULT_SUPPORT_EMAIL` },
+        { file: secondUse, source: 'const href = CONSTANT;' },
+        ...uses.slice(3),
+      ]).sort()
+    ).toEqual([firstUse, secondUse, Object.keys(USE_READ_PATHS)[2]].sort());
+
+    // (d) a client file importing the resolver; a server file may.
+    expect(
+      clientFilesImportingResolver([
+        { file: 'components/z/Client.tsx', source: "'use client';\nimport { resolveSupportEmail } from '@/lib/business-os/supportEmail';" },
+        { file: 'app/api/z/route.ts', source: "import { resolveSupportEmail } from '@/lib/business-os/supportEmail';" },
+      ])
+    ).toEqual(['components/z/Client.tsx']);
+
+    // (e) a retired name in a comment or a constant.
+    expect(
+      filesNamingRetiredNames([
+        { file: 'lib/z/a.ts', source: '// TEMP-ERASURE-CONTACT' },
+        { file: 'lib/z/b.ts', source: 'export const CONTACT_FORM_INBOX = x;' },
+        { file: 'lib/z/c.ts', source: 'const ok = DEFAULT;' },
+      ])
+    ).toEqual(['lib/z/a.ts', 'lib/z/b.ts']);
   });
 });

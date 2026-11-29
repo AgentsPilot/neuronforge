@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { createLogger } from '@/lib/logger';
 import { htmlToText } from '@/lib/email/htmlToText';
 import { escapeHtml } from '@/lib/email/escapeHtml';
-import { CONTACT_FORM_INBOX } from '@/lib/business-os/supportContact';
+import { resolveSupportEmail } from '@/lib/business-os/supportEmail';
 import { sendEmail } from '@/lib/notifications/emailTransport';
 import { contactMessagesRepository } from '@/lib/repositories/ContactMessagesRepository';
 import { rateLimit, RATE_LIMITS, tooManyRequests } from '@/lib/security/rateLimit';
@@ -85,10 +85,14 @@ export async function POST(request: NextRequest) {
     // One notification, to our own inbox only. The sender is the reply-to
     // address (already a validated email), so a reply reaches them. The
     // shared transport applies the recipient allow-list and never throws.
+    // The inbox is the `support_email` setting, read fresh per submission, with
+    // the code default when it is empty, missing, invalid or unreadable
+    // (SUPPORT_EMAIL_CONFIG U-1). The resolver never throws and logs no address.
+    const teamInbox = (await resolveSupportEmail(requestLogger, { messageId })).address;
     const html = notificationHtml(name, email, message);
     const result = await sendEmail({
       kind: 'transactional',
-      to: [CONTACT_FORM_INBOX],
+      to: [teamInbox],
       replyTo: email,
       subject: CONTACT_NOTIFICATION_SUBJECT,
       html,

@@ -53,8 +53,19 @@ const PROVIDER_VALUE = 'sentinel-provider-value';
 const MODEL_VALUE = 'sentinel-model-value';
 const GENERATION_VALUE = 'sentinel-generation-value';
 const OTHER_VALUE = 'sentinel-other-category-value';
+/** SUPPORT_EMAIL_CONFIG (SA OQ-1, C-9): a reserved example domain only. */
+const SUPPORT_VALUE = 'sentinel-support@team.example';
 
 const ALLOWED = ['agent_creation_ai_provider', 'agent_creation_ai_model'];
+
+/**
+ * Every category the route serves, with its keys. T15 runs over all of them, so
+ * a new category is held to the same invariants the day it is added.
+ */
+const CATEGORIES: Record<string, string[]> = {
+  agent_creation: ALLOWED,
+  support: ['support_email'],
+};
 
 const row = (key: string, value: unknown, category = 'agent_creation') => ({
   id: `id-${key}`,
@@ -70,6 +81,7 @@ const row = (key: string, value: unknown, category = 'agent_creation') => ({
 const ALLOWED_ROWS = [
   row('agent_creation_ai_provider', PROVIDER_VALUE),
   row('agent_creation_ai_model', MODEL_VALUE),
+  row('support_email', SUPPORT_VALUE, 'support'),
 ];
 
 const get = (query: string) =>
@@ -121,6 +133,23 @@ describe('GET /api/system-config — happy paths', () => {
     expect(status).toBe(200);
     expect(body).toEqual({ agent_creation_ai_model: MODEL_VALUE });
     expect(getByKeys).toHaveBeenCalledWith(['agent_creation_ai_model']);
+  });
+
+  it('G-1: the support category queries exactly support_email and returns it flat', async () => {
+    const { status, body } = await call('?category=support');
+
+    expect(status).toBe(200);
+    expect(body).toEqual({ support_email: SUPPORT_VALUE });
+    expect(getByKeys).toHaveBeenCalledTimes(1);
+    expect(getByKeys).toHaveBeenCalledWith(['support_email']);
+  });
+
+  it('G-2: keys mode returns support_email, alone or mixed with the agent creation keys', async () => {
+    expect((await call('?keys=support_email')).body).toEqual({ support_email: SUPPORT_VALUE });
+
+    const { status, body } = await call('?keys=support_email,agent_creation_ai_model');
+    expect(status).toBe(200);
+    expect(body).toEqual({ support_email: SUPPORT_VALUE, agent_creation_ai_model: MODEL_VALUE });
   });
 
   it('T17: duplicate keys are queried once', async () => {
@@ -176,11 +205,12 @@ describe('GET /api/system-config — the allow-list filter', () => {
     expect(body).toEqual({ agent_creation_ai_model: MODEL_VALUE });
   });
 
-  it('T15: allow-list invariants hold, observed through the handler', async () => {
+  it.each(Object.keys(CATEGORIES))('T15 (G-3): allow-list invariants hold for the %s category, observed through the handler', async (category) => {
     // Every key category mode queries is also accepted, unchanged, by keys mode —
     // so the two modes are driven by one list and each key passes the key regex.
-    await call('?category=agent_creation');
+    await call(`?category=${category}`);
     const categoryKeys: string[] = [...getByKeys.mock.calls[0][0]];
+    expect([...categoryKeys].sort()).toEqual([...CATEGORIES[category]].sort());
 
     getByKeys.mockClear();
     await call(`?keys=${categoryKeys.join(',')}`);
@@ -305,12 +335,15 @@ describe('GET /api/system-config — logging hygiene', () => {
   it('T16: no config value and no raw keys param is ever logged; the success line carries userId and counts', async () => {
     const rawKeys = 'agent_creation_ai_model,tokens_per_pilot_credit,agent_generation_ai_model';
     await call('?category=agent_creation');
+    await call('?category=support');
     await call(`?keys=${rawKeys}`);
 
     const logged = JSON.stringify(allLogCalls());
-    for (const value of [PROVIDER_VALUE, MODEL_VALUE, rawKeys, 'tokens_per_pilot_credit']) {
+    // G-4: the support address is never logged either.
+    for (const value of [PROVIDER_VALUE, MODEL_VALUE, SUPPORT_VALUE, rawKeys, 'tokens_per_pilot_credit']) {
       expect(logged).not.toContain(value);
     }
+    expect(logged).not.toContain('@');
 
     const success = mockLog.debug.mock.calls.find(
       ([ctx]) => typeof ctx === 'object' && ctx !== null && 'returnedCount' in ctx,

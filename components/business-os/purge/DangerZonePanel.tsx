@@ -47,8 +47,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Trash2, Mail } from 'lucide-react';
 import { useOptionalLanguage } from '@/lib/business-os/LanguageContext';
-// TEMP-ERASURE-CONTACT: the one definition is in lib/business-os/supportContact.ts.
-import { PLACEHOLDER_ERASURE_CONTACT } from '@/lib/business-os/supportContact';
+import { useSupportEmail } from '@/hooks/useSupportEmail';
 import { DownloadMyDataButton } from '@/components/business-os/data-export/DownloadMyDataButton';
 import { DeleteAccountDrawer, type ClosureRereadResult } from '@/components/business-os/account-deletion/DeleteAccountDrawer';
 import { ClosureNoticeLine, ClosurePendingPanel, type ClosureNotice } from '@/components/business-os/account-deletion/ClosurePendingPanel';
@@ -241,6 +240,10 @@ function useDangerZone(): DangerZone {
  * not the border radius.
  */
 export function ErasureRequestContent({ zone }: { zone?: DangerZone } = {}) {
+  // SUPPORT_EMAIL_CONFIG U-2: the "Contact us" address is the support_email
+  // setting (the code default until it arrives). Called before the early
+  // returns below, so the hook order never changes between renders.
+  const supportEmail = useSupportEmail();
   const { tr, isRTL, language } = useCopy();
   // The host decides (QA E-1: one read per open, so the host can follow it too).
   // No zone, or off, loading, error: this body is exactly today's (export + request channel).
@@ -283,7 +286,7 @@ export function ErasureRequestContent({ zone }: { zone?: DangerZone } = {}) {
 
       <div>
         <a
-          href={`mailto:${PLACEHOLDER_ERASURE_CONTACT}`}
+          href={`mailto:${supportEmail}`}
           className="inline-flex items-center gap-2 px-3 py-2 border border-[var(--v2-border)] text-xs font-medium hover:bg-[var(--v2-surface-hover)]"
           style={{ borderRadius: 'var(--v2-radius-button)' }}
         >

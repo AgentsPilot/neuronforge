@@ -125,6 +125,14 @@ jest.mock('@/lib/repositories/UserPreferencesRepository', () => ({
     findTimezone: async () => ({ data: 'Asia/Jerusalem', error: null }),
   },
 }));
+// SUPPORT_EMAIL_CONFIG U-8: the email's support line reads the support_email
+// setting. No row (`missing`) gives the code default, which is the path these
+// cases mean to take; without this the read would fail and reach the default
+// through `read_error` (an error log line) by accident. A plain function, so a
+// mock reset cannot strip it.
+jest.mock('@/lib/repositories/SystemConfigRepository', () => ({
+  systemConfigRepository: { getByKey: () => Promise.resolve({ data: null, error: null }) },
+}));
 jest.mock('@/lib/business-os/entitlements/planEndingView', () => ({
   readPlanEndingView: async (input: { endsAt: string }) => ({
     kind: 'free_plan',

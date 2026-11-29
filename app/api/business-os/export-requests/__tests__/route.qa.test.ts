@@ -78,6 +78,15 @@ jest.mock('@/lib/repositories/UserPreferencesRepository', () => ({
 const mockClock = jest.fn();
 jest.mock('@/lib/business-os/data-export/ownerClock', () => ({ ownerClock: (...a: unknown[]) => mockClock(...a) }));
 
+// SUPPORT_EMAIL_CONFIG U-6: the "Export requested" send reads the support
+// address from config. No row (`missing`) gives the code default, which is the
+// path these cases mean to take; without this the read would fail and reach
+// the default through `read_error` by accident. A plain function, so a mock
+// reset cannot strip it.
+jest.mock('@/lib/repositories/SystemConfigRepository', () => ({
+  systemConfigRepository: { getByKey: () => Promise.resolve({ data: null, error: null }) },
+}));
+
 const mockSendEmail = jest.fn();
 jest.mock('@/lib/notifications/emailTransport', () => ({
   ...jest.requireActual('@/lib/notifications/emailTransport'),

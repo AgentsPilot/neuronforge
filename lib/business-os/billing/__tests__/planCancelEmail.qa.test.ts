@@ -90,6 +90,8 @@ function harness(opts: { zone?: string | null; language?: string; overrides?: Pa
       return view(endsAt);
     },
     senderAddress: () => SENDER,
+    // SUPPORT_EMAIL_CONFIG U-8: the "Questions?" line's address port.
+    supportEmail: async () => 'help@team.example',
     sendEmail: async (params): Promise<SendEmailResult> => {
       h.sent.push(params);
       return { sent: true, provider: 'resend' };
