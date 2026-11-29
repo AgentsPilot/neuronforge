@@ -890,7 +890,10 @@ describe('AD-1a SC-8 — the tables the SchemaReconciler found on prod are class
     // +1 issue reporting 1.1a (2026-11-27): issue_reports (never, user_id), the problem reports the
     //   account sent us, which a business Reset or Purge must not erase (SA Q1). Migration 20261137.
     //   Counted from 167.
-    expect(baseline.count).toBe(168);
+    // +1 issue reporting 1.3a (2026-11-29): issue_report_outbox (never, user_id), the delivery state of
+    //   the support email of each report, which a business Reset or Purge must not drop. Migration
+    //   20261139. Counted from 168.
+    expect(baseline.count).toBe(169);
   });
 
   it('insight_actions is a user_id-scoped LEAF with full-row snapshot (SA-1(a))', () => {

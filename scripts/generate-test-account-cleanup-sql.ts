@@ -210,18 +210,34 @@ export const INITIAL_FUNCTION_MIGRATION = '20261041_operator_test_account_cleanu
  * Not in FUNCTION_REQUIRED_TABLES (SA O-3 precedent): step B names it only as a
  * VALUES literal and skips it while absent.
  */
-export const FUNCTION_MIGRATION = '20261138_operator_test_account_cleanup_issue_reports';
+/*
+ * 20261140 (issue reporting 1.3a, CR-19): issue_report_outbox, created by
+ * 20261139, joins step B immediately before issue_reports (a child before its
+ * parent, the export jobs precedent). It is removed in the hard delete and in
+ * the anonymise (it is not in KEEP_SET). Its user_id link to the login becomes
+ * a tenancy key the plan knows, so G-10 accepts it, and its report_id link to
+ * issue_reports (issue_report_outbox_report_id_fkey, ON DELETE CASCADE) is
+ * reviewed for G-18 with owner column user_id, so an outbox row of another
+ * account pointing at the report of the target blocks. The constraint name is
+ * the one 20261139 writes explicitly (SA 1.3 RC-7). Chained on 20261138, stamp
+ * e3796cce5c2b37a7. Whether that stamp is live is proven per environment by the
+ * pre-check row 7 (scripts/precheck-issue-report-outbox.sql), never by this
+ * comment. Not in FUNCTION_REQUIRED_TABLES (SA O-3 precedent): step B names it
+ * only as a VALUES literal and skips it while absent.
+ */
+export const FUNCTION_MIGRATION = '20261140_operator_test_account_cleanup_issue_report_outbox';
 /** The applied migration whose function the rollback restores, byte for byte. */
-export const PREVIOUS_FUNCTION_MIGRATION = '20261134_operator_test_account_cleanup_drop_data_exports';
+export const PREVIOUS_FUNCTION_MIGRATION = '20261138_operator_test_account_cleanup_issue_reports';
 /**
  * What this migration changes, for its header (comment lines, no semicolons or
  * apostrophes: the file must stay paste-safe). Rewritten with each new
  * FUNCTION_MIGRATION; the applied files keep their own.
  */
 export const FUNCTION_MIGRATION_PURPOSE: ReadonlyArray<string> = [
-  'Adds issue_reports, created by 20261137, to step B in both modes, the hard delete and the anonymise',
+  'Adds issue_report_outbox, created by 20261139, to step B in both modes, right before issue_reports',
   'Its user_id link to the login becomes a tenancy key the plan knows, so G-10 accepts it',
-  'Step B skips the table while it is absent, so this file does not refuse before 20261137',
+  'Its report_id link to issue_reports is reviewed for G-18 with owner column user_id',
+  'Step B skips the table while it is absent, so this file does not refuse before 20261139',
   'Nothing else in the plan changes. Same 8 argument signature as 20261104',
 ];
 /**
@@ -230,10 +246,10 @@ export const FUNCTION_MIGRATION_PURPOSE: ReadonlyArray<string> = [
  * each new FUNCTION_MIGRATION.
  */
 export const ROLLBACK_CONSEQUENCE: ReadonlyArray<string> = [
-  'The restored 20261134 function does not know issue_reports',
-  'While that table exists, G-10 refuses every check, delete and anonymise on its link to the login (fails closed)',
-  'So run the 20261137 rollback right after this file, or keep this function',
-  'Redeploy a build that pins the 20261134 stamp after running this file'
+  'The restored 20261138 function does not know issue_report_outbox',
+  'While that table exists, G-10 and G-18 refuse every check, delete and anonymise on its two links (fails closed)',
+  'So run the 20261139 rollback right after this file, or keep this function',
+  'Redeploy a build that pins the 20261138 stamp after running this file'
 ];
 export const MIGRATION_FILE = `supabase/migrations/${FUNCTION_MIGRATION}.sql`;
 export const ROLLBACK_FILE = `supabase/SQL Scripts/${FUNCTION_MIGRATION}_rollback.sql`;
@@ -346,7 +362,9 @@ export const FULL_REMOVAL_EXTRAS: ReadonlyArray<{ table: string; reason: string 
   // Module export (MX-1a, migration 20261095). The jobs first: each points at its request (ON DELETE CASCADE).
   { table: 'business_os_export_module_jobs', reason: 'The module jobs of the account export history (MX-1a, XC-7). Removed in both modes: the history goes with the account at stage E.' },
   { table: 'business_os_export_requests', reason: 'The export requests of the account (MX-1a, XC-7). Kept by a business Reset or Purge so the daily limit holds, removed in both modes here.' },
-  // Issue reporting 1.1a (migration 20261137, CR-19). No link points at it in 1.1.
+  // Issue reporting 1.3a (migration 20261139, CR-19). The outbox first: each row points at its report (ON DELETE CASCADE).
+  { table: 'issue_report_outbox', reason: 'The delivery state of the support email of each report of the account (issue reporting 1.3, CR-19). Kept by a business Reset or Purge, removed in both modes here, before its report.' },
+  // Issue reporting 1.1a (migration 20261137, CR-19). Since 1.3a the outbox points at it, reviewed in INBOUND_FOREIGN_KEYS.
   { table: 'issue_reports', reason: 'Problem reports of the account (issue reporting 1.1, CR-19). Kept by a business Reset or Purge, removed in both modes here.' },
   // Agent platform and kernel learning.
   { table: 'agent_configurations', reason: 'Agent platform.' },
@@ -605,6 +623,8 @@ export const INBOUND_FOREIGN_KEYS: ReadonlyArray<readonly [string, string, strin
   ['insight_measurements', 'insight_measurements_insight_id_fkey', 'user_id'],
   ['insights', 'insights_business_fk', 'user_id'],
   ['insights', 'insights_correlation_parent_id_fkey', 'user_id'],
+  // Issue reporting 1.3a (migration 20261139, SA 1.3 RC-7): the name 20261139 writes explicitly.
+  ['issue_report_outbox', 'issue_report_outbox_report_id_fkey', 'user_id'],
   ['kernel_action_log', 'kernel_action_log_execution_id_fkey', 'user_id'],
   ['kernel_action_log', 'kernel_action_log_insight_id_fkey', 'user_id'],
   ['kernel_executions', 'kernel_executions_insight_id_fkey', 'user_id'],

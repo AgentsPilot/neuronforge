@@ -309,14 +309,16 @@ describe('T-7 planned expires (DE-7 for tables, DE-8b for files)', () => {
   // MX-7: -1 (business_os_data_exports dropped): 167 = 38 include + 0 planned + 129 exclude.
   // Issue reporting 1.1a (2026-11-27): +1 issue_reports, include (its own section, CR-19):
   //   168 = 39 include + 0 planned + 129 exclude.
+  // Issue reporting 1.3a (2026-11-29): +1 issue_report_outbox, exclude (operator data: the delivery
+  //   state of the support email): 169 = 39 include + 0 planned + 130 exclude.
   //   A client's refund request. Excluded as ACTIVITY: their words about their
   //   money, not the business's authored content. The refund itself lives in
   //   payment_refunds and is classified on its own terms.
   //   proposal_attachments and proposal_signatures, both excluded: the owner already holds
   //   the attached files, and a signature is evidence about a third party rather than the
   //   business's own authored content.
-  it('no table descriptor is planned (non-vacuous: every one of the 168 is include or exclude)', () => {
-    expect(PURGE_DESCRIPTORS).toHaveLength(168);
+  it('no table descriptor is planned (non-vacuous: every one of the 169 is include or exclude)', () => {
+    expect(PURGE_DESCRIPTORS).toHaveLength(169);
     expect(PURGE_DESCRIPTORS.filter((d) => d.export.kind === 'planned').map((d) => d.table)).toEqual([]);
     expect(PURGE_DESCRIPTORS.every((d) => d.export.kind === 'include' || d.export.kind === 'exclude')).toBe(true);
     expect(PLANNED_TABLES_ALLOWED).toBe(false);
@@ -1395,21 +1397,22 @@ describe('DE-5 M-1 the client-money classifications are pinned', () => {
   // +crm_client_standing (2026-11-18, derived): 168 = 38 include + 0 planned + 130 exclude.
   // MX-7: -1 (business_os_data_exports dropped): 167 = 38 include + 0 planned + 129 exclude.
   // Issue reporting 1.1a (2026-11-27): +1 issue_reports, include (CR-19): 168 = 39 + 0 + 129.
+  // Issue reporting 1.3a (2026-11-29): +1 issue_report_outbox, exclude (operator data): 169 = 39 + 0 + 130.
   //   A client's refund request. Excluded as ACTIVITY: their words about their
   //   money, not the business's authored content. The refund itself lives in
   //   payment_refunds and is classified on its own terms.
   //   proposal_attachments and proposal_signatures, both excluded: the owner already holds
   //   the attached files, and a signature is evidence about a third party rather than the
   //   business's own authored content.
-  it('the classification totals: 168 = 39 include + 0 planned + 129 exclude', () => {
+  it('the classification totals: 169 = 39 include + 0 planned + 130 exclude', () => {
     const kinds = { include: 0, planned: 0, exclude: 0 } as Record<string, number>;
     const bySlice: Record<string, number> = {};
     for (const d of PURGE_DESCRIPTORS) {
       kinds[d.export.kind] += 1;
       if (d.export.kind === 'planned') bySlice[d.export.slice] = (bySlice[d.export.slice] ?? 0) + 1;
     }
-    expect(PURGE_DESCRIPTORS).toHaveLength(168);
-    expect(kinds).toEqual({ include: 39, planned: 0, exclude: 129 });
+    expect(PURGE_DESCRIPTORS).toHaveLength(169);
+    expect(kinds).toEqual({ include: 39, planned: 0, exclude: 130 });
     expect(bySlice).toEqual({});
   });
 

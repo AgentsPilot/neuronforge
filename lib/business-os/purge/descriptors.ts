@@ -1586,8 +1586,18 @@ const EXCLUDED: PurgeDescriptor[] = [
   never('issue_reports', U, ISSUE_REPORTS_EXPORT,
     'Problem reports the account sent us (issue reporting 1.1, CR-19). `never` on purpose: a report is the '
     + "person's support history with the platform, not the business's data, so a business Reset or Purge must "
-    + 'not erase an open report. Keyed to auth.users (ON DELETE CASCADE); no inbound foreign key in 1.1, no '
-    + 'trigger. Removed by step B of the test-account cleanup in both modes (the hard delete and the anonymise).'),
+    + 'not erase an open report. Keyed to auth.users (ON DELETE CASCADE); its only inbound foreign key is '
+    + 'issue_report_outbox.report_id (ON DELETE CASCADE, issue reporting 1.3a). No trigger. Removed by step B of '
+    + 'the test-account cleanup in both modes (the hard delete and the anonymise), after its outbox rows.'),
+  // Issue reporting 1.3a (CR-19, migration 20261139): the delivery state of the support email of each report.
+  never('issue_report_outbox', U,
+    exclude('operator data: the delivery state of the support email of each report',
+      'ids, a kind, a status, attempts and fixed codes, never the message or an email address'),
+    'One row per email owed for a report: the queue the issue report cron drains (issue reporting 1.3). '
+    + 'never for the same reason as its report: a business Reset or Purge must not drop an email still owed '
+    + 'to support. user_id -> auth.users and report_id -> issue_reports, both ON DELETE CASCADE; no inbound '
+    + 'foreign key, no trigger. Holds no customer text. Removed by step B of the test-account cleanup in both '
+    + 'modes (the hard delete and the anonymise), before its report.'),
   never('bos_cron_run_recording', G, exclude(EXPORT_REASON.PLATFORM),
     'One row: when the cron run record was installed. Platform monitoring baseline, no user_id; never purged.'),
 
