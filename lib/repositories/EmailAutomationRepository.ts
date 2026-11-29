@@ -1,5 +1,6 @@
 import { supabaseServer } from '@/lib/supabaseServer';
 import { createLogger } from '@/lib/logger';
+import { safeDbError } from './BusinessOsInviteRepository';
 
 const logger = createLogger({ service: 'EmailAutomationRepository' });
 
@@ -499,8 +500,19 @@ export class EmailSendRepository {
       logger.info({ sendId: data.id, contactId: data.contact_id }, 'Email send record created');
       return { data, error: null };
     } catch (error) {
-      logger.error({ err: error }, 'Failed to create email send record');
-      return { data: null, error: error as Error };
+      /*
+       * Only the SQLSTATE code and message, never the raw error. A NOT NULL or
+       * CHECK violation on this table puts "Failing row contains (...)" in
+       * `details` — the recipient address, the subject and the whole body — and
+       * neither `details` nor those columns are on the logger's redaction list.
+       * The returned error is rebuilt from the same projection so a caller that
+       * logs it cannot reintroduce `details`.
+       */
+      const dbError = safeDbError(error);
+      logger.error({ dbError }, 'Failed to create email send record');
+      const safe = new Error(dbError.message) as Error & { code?: string };
+      if (dbError.code) safe.code = dbError.code;
+      return { data: null, error: safe };
     }
   }
 
