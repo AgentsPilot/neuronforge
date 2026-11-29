@@ -117,6 +117,13 @@ export const AUDIT_ENTITY_OWNER_VISIBILITY = {
   // account, so 'owner' shows it to nobody but that admin, and the owner
   // policy's NOT IN list (and so its migration) is unchanged — as exchange_rate.
   contact_message: 'owner',
+  // Issue reporting slice 1.2b (SA Q2, RC-2): the owner's own report, so
+  // 'owner', and the owner policy's NOT IN list (and its migration) is
+  // unchanged. Only owner-facing events go here (submitted, emailed, notified).
+  // M3 operator data (triage, the recommendation, reviewer decisions) must NOT
+  // be written against 'issue_report': it needs its own 'operator' entity type
+  // and an owner-policy migration.
+  issue_report: 'owner',
 } as const satisfies Record<EntityType, AuditOwnerVisibility>;
 
 /**

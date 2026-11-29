@@ -9,7 +9,7 @@
 // AD-2a: a static import; this reader reads process.env at call time, so no module reset is needed.
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { isAdminBusinessDeleteEnabled, isAccountSelfDeleteEnabled } from '../featureFlags';
+import { isAdminBusinessDeleteEnabled, isAccountSelfDeleteEnabled, isIssueReportingEnabled } from '../featureFlags';
 
 describe('Feature Flags', () => {
   const originalEnv = process.env;
@@ -433,5 +433,33 @@ describe('isAccountSelfDeleteEnabled (data export DE-10b.2, server-only off swit
     expect(source).toContain(`process.env.${NAME}`);
     expect(source).not.toContain(`NEXT_PUBLIC_${NAME}`);
     expect(source).not.toMatch(/function useAccountSelfDelete/);
+  });
+});
+
+describe('isIssueReportingEnabled (issue reporting slice 1.2b, server-only, default off; U-16)', () => {
+  const NAME = 'BUSINESS_OS_ISSUE_REPORTING_ENABLED';
+  const prev = process.env[NAME];
+  afterEach(() => {
+    if (prev === undefined) delete process.env[NAME];
+    else process.env[NAME] = prev;
+  });
+
+  it.each([undefined, '', '   ', 'false', '0', 'yes', 'on', 'enabled'])('is off for %p', (value) => {
+    if (value === undefined) delete process.env[NAME];
+    else process.env[NAME] = value;
+    expect(isIssueReportingEnabled()).toBe(false);
+  });
+
+  // SA correction to U-16: parseBooleanFlag trims and lower-cases, so 'TRUE ' is ON.
+  it.each(['true', '1', 'TRUE ', 'True', ' true', ' 1 '])('is on for %p', (value) => {
+    process.env[NAME] = value;
+    expect(isIssueReportingEnabled()).toBe(true);
+  });
+
+  it('is server-only and not named use… (npm run lint:hooks)', () => {
+    const source = readFileSync(join(__dirname, '..', 'featureFlags.ts'), 'utf-8');
+    expect(source).toContain(`process.env.${NAME}`);
+    expect(source).not.toContain(`NEXT_PUBLIC_${NAME}`);
+    expect(source).not.toMatch(/function useIssueReporting/);
   });
 });

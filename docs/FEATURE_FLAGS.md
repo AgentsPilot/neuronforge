@@ -1,7 +1,7 @@
 # Feature Flags
 
-> **Last Updated**: 2026-11-04
-> **Version**: 1.18.0
+> **Last Updated**: 2026-11-29
+> **Version**: 1.19.0
 
 This document describes the feature flag system used in NeuronForge for gradual rollouts, A/B testing, and feature toggling.
 
@@ -11,6 +11,7 @@ This document describes the feature flag system used in NeuronForge for gradual 
 
 | Date | Version | Author | Changes |
 |------|---------|--------|---------|
+| 2026-11-29 | 1.19.0 | Dev | Added `BUSINESS_OS_ISSUE_REPORTING_ENABLED` (Business OS issue reporting slice 1.2b, milestone M1): the "Report an issue" submit route's switch. Server-only, **default off** (`true` or `1` turn it on, trimmed, any case). Off, `POST /api/business-os/issue-reports` answers 404 before the session is read. Reader `isIssueReportingEnabled()`. Added to code, `.env.example` and the admin environment catalogue only: it is set on no Vercel environment in this slice |
 | 2026-11-04 | 1.18.0 | Dev | `BUSINESS_OS_ACCOUNT_SELF_DELETE_ENABLED` is now the account deletion lifecycle's **request** switch (DL-1b / D6, XC-15). Still server-only, **default off**, exact string `true`. On, `POST /api/business-os/account/delete` records a deletion request (nothing is deleted at once any more); off, it answers 404. The new `POST /api/business-os/account/keep` is **not** behind it (XC-4): an open request can always be kept. No new variable |
 | 2026-10-30 | 1.17.0 | Dev | Removed the module export switch (export redesign MX-3.1, user decision 2026-10-27): its env-table row and its detail section are gone, and so are its reader, its route 404 and its admin environment entry. The per-module export is live for every owner; the variable is removed from Vercel after deploy. The 1.15.0 row below is kept as history |
 | 2026-10-29 | 1.16.1 | Dev | `BUSINESS_OS_PLAN_CANCEL_EMAILS_ENABLED` (account deletion lifecycle D4b / SX-3 part 2) now also gates the daily 3-day "Your plan ends on {date}" reminder cron `/api/cron/bos-plan-cancel-reminders`. No new variable. Needs migration 20261100 before it can send |
@@ -74,6 +75,7 @@ Feature flag functions are defined in:
 | **Business OS: plan cancel emails** | `BUSINESS_OS_PLAN_CANCEL_EMAILS_ENABLED` | **Server only** | `false` (unset = off) | `POST /api/business-os/billing/plan/cancel`, `POST /api/business-os/billing/plan/reactivate` (the email after the action; needs `RESEND_FROM_EMAIL`) |
 | **Business OS: test harness credit tools (TEST ONLY)** | `BUSINESS_OS_TEST_CREDIT_TOOLS_ENABLED` | **Server only** | `false` (unset = off) | `POST /api/admin/business-os/test/take-credits` ("Test credits" tab on `/test-business-os`) |
 | **Business OS: upgrade modal demo page (TEST ONLY)** | `BUSINESS_OS_UPGRADE_MODAL_DEMO_ENABLED` | **Server only** | `false` (unset = off) | `/business-os/upgrade-modal-demo` (linked from the "Upgrade modal" tab on `/test-business-os`) |
+| **Business OS: Report an issue** | `BUSINESS_OS_ISSUE_REPORTING_ENABLED` | **Server only** | `false` (unset = off) | `POST /api/business-os/issue-reports` (slice 1.5 also reads it to show the header button) |
 
 ---
 
@@ -447,6 +449,30 @@ Remove it with the demo, at the latest when UM-F2 wires a real caller.
 ```bash
 # .env.local — on only for the end-of-stream upgrade modal run
 BUSINESS_OS_UPGRADE_MODAL_DEMO_ENABLED=false
+```
+
+---
+
+### Business OS: Report an issue — `BUSINESS_OS_ISSUE_REPORTING_ENABLED`
+
+Issue reporting slice 1.2b ([workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_2_WORKPLAN.md) §9; [requirement](/docs/requirements/BUSINESS_OS_ISSUE_REPORTING_REQUIREMENT.md) CR-14, milestone M1). **Default: off. Server-only.** Reader:
+`isIssueReportingEnabled()` in `lib/utils/featureFlags.ts` (`parseBooleanFlag`: `true` / `1`, trimmed, any case, are on; anything else is off).
+
+| State | What it does |
+|---|---|
+| Off (default) | `POST /api/business-os/issue-reports` answers **404** to every caller, before the session is read: the feature behaves as if it did not exist |
+| On | A signed-in owner can submit a report: validated, limited to 5 per hour and 20 per UTC day per account, stored, audited, answered with its reference number. From slice 1.5 the layout reads it on the server to show the "Report an issue" button |
+
+It climbs the Dark → Staging → Pilot → On ladder (DEVELOPMENT_LIFECYCLE §11).
+Setting it on any Vercel environment is a DevOps change under `env-change-protocol`,
+with a probe that can fail (the 404 turning into a 401 without a session). Slice 1.2b
+sets it nowhere; Staging comes with slice 1.5. A pilot allow-list of accounts is owed
+before it is set on Production. No `NEXT_PUBLIC_` variant exists (pinned by
+`lib/utils/__tests__/featureFlags.test.ts`).
+
+```bash
+# .env.local — on only while working on issue reporting
+BUSINESS_OS_ISSUE_REPORTING_ENABLED=false
 ```
 
 ---
