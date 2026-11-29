@@ -23,9 +23,11 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
+  ISSUE_REPORT_AREA_PATTERN,
   ISSUE_REPORT_CATEGORY_HINTS,
   ISSUE_REPORT_CLOSED_REASONS,
   ISSUE_REPORT_CONTEXT_MAX_BYTES,
+  ISSUE_REPORT_ENVIRONMENT_PATTERN,
   ISSUE_REPORT_INITIAL_STATUS,
   ISSUE_REPORT_MESSAGE_MAX_LENGTH,
   ISSUE_REPORT_PAGE_MAX_LENGTH,
@@ -170,8 +172,9 @@ function checkConstraintProblems(sql: string): string[] {
     'issue_reports_page_shape',
     `(left(page, 1) = '/' AND strpos(page, '?') = 0 AND strpos(page, '#') = 0 AND char_length(page) <= ${ISSUE_REPORT_PAGE_MAX_LENGTH})`
   );
-  expect('issue_reports_area_shape', "(area IS NULL OR area ~ '^[a-z][a-z0-9_-]{0,39}$')");
-  expect('issue_reports_environment_shape', "(environment ~ '^[a-z][a-z-]{1,31}$')");
+  // Slice 1.2b (SA Q9, U-15): the two shape patterns now live in issueReportModel.ts.
+  expect('issue_reports_area_shape', `(area IS NULL OR area ~ '${ISSUE_REPORT_AREA_PATTERN.source}')`);
+  expect('issue_reports_environment_shape', `(environment ~ '${ISSUE_REPORT_ENVIRONMENT_PATTERN.source}')`);
   expect('issue_reports_status_check', `(status IN (${quotedList(ISSUE_REPORT_STATUSES)}))`);
   expect('issue_reports_closed_reason_check', `(closed_reason IS NULL OR closed_reason IN (${quotedList(ISSUE_REPORT_CLOSED_REASONS)}))`);
   expect('issue_reports_closed_shape', "((status = 'closed') = (closed_reason IS NOT NULL))");

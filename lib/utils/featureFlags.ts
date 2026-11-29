@@ -312,6 +312,27 @@ export function isAccountSelfDeleteEnabled(): boolean {
 }
 
 /**
+ * Business OS "Report an issue", milestone M1 (issue reporting slice 1.2b,
+ * workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_2_WORKPLAN.md §9; requirement
+ * CR-14): may a signed-in owner submit a problem report?
+ *
+ * **SERVER-ONLY. Default off** — unset, blank or anything unrecognised is off;
+ * `true` / `1` (trimmed, any case) are on, the lenient parse of the boost
+ * switch, because this guards nothing irreversible. No `NEXT_PUBLIC_` prefix:
+ * slice 1.5 hides the header button from a server read passed down by the
+ * layout, so the client bundle never decides.
+ *
+ * Off: `POST /api/business-os/issue-reports` answers 404 to every caller,
+ * before the session is read. It climbs the Dark → Staging → Pilot → On
+ * ladder; setting it on any Vercel environment is a DevOps change (RC-6).
+ *
+ * @returns {boolean} True only when `BUSINESS_OS_ISSUE_REPORTING_ENABLED` is `true` / `1`
+ */
+export function isIssueReportingEnabled(): boolean {
+  return parseBooleanFlag(process.env.BUSINESS_OS_ISSUE_REPORTING_ENABLED, false);
+}
+
+/**
  * Get all feature flags status.
  *
  * ⚠️ **Debug helper only — it has NO production consumer**, by design. Nothing

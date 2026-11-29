@@ -121,6 +121,8 @@ const GROUP_RULES: readonly GroupRule[] = [
   { prefix: 'BOS_PLAN_', label: 'Business OS Billing' },
   // Credits boost slice 3: BOS_BOOST_CHECKOUT_STARTED (and the 4a/4b boost events to come).
   { prefix: 'BOS_BOOST_', label: 'Business OS Credits Boost' },
+  // Issue reporting slice 1.2b: BOS_ISSUE_REPORT_SUBMITTED (and the later issue report events).
+  { prefix: 'BOS_ISSUE_REPORT_', label: 'Business OS Issue Reports' },
   { prefix: 'AGENTKIT_', label: 'AgentKit' },
   { prefix: 'AIS_', label: 'Agent Intelligence Score' },
   { prefix: 'AI_PRICING_', label: 'AI Pricing' },
