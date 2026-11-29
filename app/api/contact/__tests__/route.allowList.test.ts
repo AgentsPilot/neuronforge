@@ -24,6 +24,15 @@ jest.mock('@supabase/supabase-js', () => ({
   }),
 }));
 
+// The team inbox is the support address, read from config per submission
+// (SUPPORT_EMAIL_CONFIG U-1). With no row set the code default applies
+// (`missing`), which is the path these cases mean to take. The Supabase mock
+// above has no `select` on `from()`, so without this the read would fail and
+// reach the default through `read_error` by accident.
+jest.mock('@/lib/repositories/SystemConfigRepository', () => ({
+  systemConfigRepository: { getByKey: jest.fn().mockResolvedValue({ data: null, error: null }) },
+}));
+
 const mockLogged: unknown[][] = [];
 jest.mock('@/lib/logger', () => {
   const logger: Record<string, unknown> = {};
@@ -33,6 +42,7 @@ jest.mock('@/lib/logger', () => {
 });
 
 import { POST } from '../route';
+import { DEFAULT_SUPPORT_EMAIL } from '@/lib/business-os/supportContact';
 
 const ENV = { ...process.env };
 const VISITOR = 'visitor.person@customer.example';
@@ -72,7 +82,7 @@ describe('POST /api/contact and the recipient guard', () => {
     const response = await post();
     expect(response.status).toBe(200);
     expect((await response.json()).emailSent).toBe(true);
-    expect(recipientsSent()).toEqual([VISITOR, 'support@agentspilot.ai']);
+    expect(recipientsSent()).toEqual([VISITOR, DEFAULT_SUPPORT_EMAIL]);
     expect(mockUpdateEq).toHaveBeenCalled();
   });
 
@@ -91,16 +101,16 @@ describe('POST /api/contact and the recipient guard', () => {
   });
 
   it('production with the list set, visitor not listed: only the team notification goes (SA-E1)', async () => {
-    setEnv('production', 'support@agentspilot.ai');
+    setEnv('production', DEFAULT_SUPPORT_EMAIL);
     const body = await (await post()).json();
-    expect(recipientsSent()).toEqual(['support@agentspilot.ai']);
+    expect(recipientsSent()).toEqual([DEFAULT_SUPPORT_EMAIL]);
     expect(body.emailSent).toBe(false);
   });
 
   it('non-production, both listed: both sent, emailSent true', async () => {
-    setEnv('preview', '@customer.example support@agentspilot.ai');
+    setEnv('preview', `@customer.example ${DEFAULT_SUPPORT_EMAIL}`);
     const body = await (await post()).json();
-    expect(recipientsSent()).toEqual([VISITOR, 'support@agentspilot.ai']);
+    expect(recipientsSent()).toEqual([VISITOR, DEFAULT_SUPPORT_EMAIL]);
     expect(body.emailSent).toBe(true);
   });
 });

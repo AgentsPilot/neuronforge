@@ -7,11 +7,13 @@
  * sent to the address the account had, which the route holds in memory only.
  * Transactional: no unsubscribe header, no `ownerUserId` (the profile is gone).
  *
+ * Pure: the support address is a required argument (SUPPORT_EMAIL_CONFIG U-5,
+ * SA OQ-5). The caller resolves it with `resolveSupportEmail`; this builder
+ * never reads config and never imports the default.
+ *
  * @module lib/business-os/account-deletion/deletionEmail
  */
 
-// TEMP-ERASURE-CONTACT: the one definition is in lib/business-os/supportContact.ts.
-import { PLACEHOLDER_ERASURE_CONTACT } from '@/lib/business-os/supportContact';
 import type { StatementLanguage } from './acknowledgement';
 
 export interface DeletionEmail {
@@ -49,7 +51,7 @@ export function formatDeletionDate(language: StatementLanguage, deletedAt: Date)
   return new Intl.DateTimeFormat(COPY[language].locale, { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }).format(deletedAt);
 }
 
-export function buildDeletionEmail(language: StatementLanguage, deletedAt: Date, support: string = PLACEHOLDER_ERASURE_CONTACT): DeletionEmail {
+export function buildDeletionEmail(language: StatementLanguage, deletedAt: Date, support: string): DeletionEmail {
   const copy = COPY[language];
   const date = formatDeletionDate(language, deletedAt);
   const body = copy.body.replace('{date}', date);

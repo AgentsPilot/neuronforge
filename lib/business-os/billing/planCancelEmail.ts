@@ -46,6 +46,13 @@ import 'server-only';
  * (DR-7); otherwise (left open, or could not tell) the "may still be unpaid"
  * sentence.
  *
+ * ── The support line (SUPPORT_EMAIL_CONFIG U-8) ─────────────────────────────
+ * The "Questions?" address is the resolved `support_email` setting, through the
+ * `supportEmail` port (`resolveSupportEmail` in production, code default as its
+ * fallback). It is read only after the sender gate passes: the platform sender
+ * still gates the send exactly as before (S-9), it just no longer supplies the
+ * address shown. This composer does no config I/O of its own.
+ *
  * ── Logs and audit ──────────────────────────────────────────────────────────
  * Ids, the email kind, the outcome, a reason class, language and its source,
  * the provider. Never an address, a name or a plan name. The transport gets
@@ -150,8 +157,14 @@ export interface PlanCancelEmailDeps {
   findTimezone: (id: string) => Promise<RepositoryResult<string | null>>;
   /** `readPlanEndingView` through the account seam. `null` = unreadable. */
   readEndingView: (userId: string, endsAt: string, locale: SupportedLanguage) => Promise<PlanEndingView | null>;
-  /** `platformSenderAddress`: `undefined` when not configured. */
+  /** `platformSenderAddress`: `undefined` when not configured. Gates the send (S-9). */
   senderAddress: () => string | undefined;
+  /**
+   * The support address of the "Questions?" line (SUPPORT_EMAIL_CONFIG U-8):
+   * `resolveSupportEmail` in production, which never rejects and falls back to
+   * the code default. Read once per email, only after the sender gate passed.
+   */
+  supportEmail: () => Promise<string>;
   sendEmail: (params: SendEmailParams) => Promise<SendEmailResult>;
   /** Builds the button's absolute URL (`platformUrl`). */
   platformUrl: (path: string) => string;
@@ -230,22 +243,26 @@ async function run(input: PlanCancelEmailInput, deps: PlanCancelEmailDeps): Prom
   });
 
   // Fail closed before anything is looked up, composed or sent.
-  let supportAddress: string | undefined;
+  let senderAddress: string | undefined;
   try {
-    supportAddress = deps.senderAddress();
+    senderAddress = deps.senderAddress();
   } catch {
-    supportAddress = undefined;
+    senderAddress = undefined;
   }
-  if (!supportAddress) return notSent(PLAN_CANCEL_EMAIL_NOT_SENT_REASONS.senderNotConfigured);
+  if (!senderAddress) return notSent(PLAN_CANCEL_EMAIL_NOT_SENT_REASONS.senderNotConfigured);
 
   // DR-6: never an empty date.
   if (!input.date) return notSent(PLAN_CANCEL_EMAIL_NOT_SENT_REASONS.noDate);
 
-  const [identity, profileLanguage, preferredLanguage, zone] = await Promise.all([
+  // U-8: the support address is read beside the other lookups, under the same
+  // deadline. The port never rejects by contract; if one ever did, the line
+  // keeps the sender address it showed before, rather than failing the email.
+  const [identity, profileLanguage, preferredLanguage, zone, supportAddress] = await Promise.all([
     settle(() => deps.findUserIdentity(input.userId), LOOKUP_FAILED),
     settle(() => deps.findProfileLanguage(input.userId), LOOKUP_FAILED),
     settle(() => deps.findPreferredLanguage(input.userId), LOOKUP_FAILED),
     settle(() => deps.findTimezone(input.userId), LOOKUP_FAILED),
+    settle(() => deps.supportEmail(), senderAddress),
   ]);
 
   if (identity.error) return notSent(PLAN_CANCEL_EMAIL_NOT_SENT_REASONS.recipientLookupFailed);

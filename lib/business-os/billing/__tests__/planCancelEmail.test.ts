@@ -6,7 +6,13 @@
  * the no-date rule, the recipient and language sources, the timezone rule
  * (the email's day is the drawer's day), the view handling, the deadline,
  * that it never throws, and that no address reaches a log or an audit row.
+ *
+ * SUPPORT_EMAIL_CONFIG U-8: the "Questions?" line shows the `supportEmail`
+ * port's address, not the sender; the sender still gates the send.
  */
+
+import { readFileSync } from 'fs';
+import { join } from 'path';
 
 import { formatAccountDay } from '@/components/business-os/settings/planUpgradeCopy';
 import type { PlanEndingView } from '@/lib/business-os/entitlements/planEndingView';
@@ -26,6 +32,8 @@ import {
 const USER = '11111111-1111-4111-8111-111111111111';
 const OWNER = 'owner@example.com';
 const SENDER = 'notifications@agentspilot.ai';
+/** U-8: what the fake support port answers (a reserved example domain). */
+const SUPPORT = 'help@team.example';
 // 23:30 UTC on 30 Nov is already 1 Dec in Jerusalem: the zone decides the day.
 const ENDS = '2026-11-30T23:30:00.000Z';
 
@@ -46,10 +54,12 @@ interface Harness {
   audits: PlanCancelEmailAuditEntry[];
   logs: Array<{ level: string; context: Record<string, unknown>; message: string }>;
   calls: string[];
+  /** U-8: reads of the support port, kept apart from `calls` so the lookup order pins are unchanged. */
+  supportReads: number;
 }
 
 function harness(overrides: Partial<PlanCancelEmailDeps> = {}): Harness {
-  const h: Harness = { sent: [], audits: [], logs: [], calls: [], deps: undefined as unknown as PlanCancelEmailDeps };
+  const h: Harness = { sent: [], audits: [], logs: [], calls: [], supportReads: 0, deps: undefined as unknown as PlanCancelEmailDeps };
   const log = (level: string) => (context: Record<string, unknown>, message: string) => {
     h.logs.push({ level, context, message });
   };
@@ -76,6 +86,10 @@ function harness(overrides: Partial<PlanCancelEmailDeps> = {}): Harness {
       return FREE_VIEW;
     },
     senderAddress: () => SENDER,
+    supportEmail: async () => {
+      h.supportReads += 1;
+      return SUPPORT;
+    },
     sendEmail: async (params): Promise<SendEmailResult> => {
       h.sent.push(params);
       return { sent: true, provider: 'resend' };
@@ -135,7 +149,9 @@ describe('happy path', () => {
     expect(params).not.toHaveProperty('replyTo');
     expect(params).not.toHaveProperty('ownerUserId');
     expect(params.html).toContain(`https://app.example.test${PLAN_CANCEL_EMAIL_ACTION_PATH}`);
-    expect(params.text).toContain(SENDER);
+    // U-8: the support line is the support setting, no longer the sender.
+    expect(params.text).toContain(SUPPORT);
+    expect(params.text).not.toContain(SENDER);
     expect(h.audits).toEqual([
       {
         action: 'BOS_PLAN_CANCEL_EMAIL_SENT',
@@ -361,6 +377,64 @@ describe('the view (C-9, DR-11)', () => {
     // A stored end that will not format drops the paragraph; it is never shown as open-ended.
     expect(afterFromView({ kind: 'back_to_plan', endsAt: ENDS, planName: 'X', until: 'garbage', loses: [] }, 'en', 'UTC')).toBeNull();
     expect(afterFromView({ kind: 'unknown', endsAt: ENDS }, 'en', 'UTC')).toBeNull();
+  });
+});
+
+describe('the support line reads support_email (SUPPORT_EMAIL_CONFIG U-8)', () => {
+  it.each(['cancelled', 'ended_now', 'kept', 'reminder'] as const)('%s: the "Questions?" line shows the configured address, text and HTML, read once', async (event) => {
+    const h = harness();
+    expect(await sendPlanCancelEmail(input({ event }), h.deps)).toEqual({ outcome: 'sent' });
+    const [params] = h.sent;
+    expect(params.text).toContain(SUPPORT);
+    expect(params.html).toContain(SUPPORT);
+    expect(`${params.text} ${params.html}`).not.toContain(SENDER);
+    expect(h.supportReads).toBe(1);
+  });
+
+  it('the sender-not-configured refusal is unchanged, and the support address is never read', async () => {
+    const h = harness({ senderAddress: () => undefined });
+    expect(await sendPlanCancelEmail(input(), h.deps)).toEqual({ outcome: 'not_sent', reason: 'sender_not_configured' });
+    expect(h.supportReads).toBe(0);
+    expect(h.calls).toEqual([]);
+    expect(h.sent).toEqual([]);
+    expect(h.audits).toHaveLength(1);
+    expect(h.audits[0]).toMatchObject({ action: 'BOS_PLAN_CANCEL_EMAIL_NOT_SENT', details: { outcome: 'not_sent', reason: 'sender_not_configured' } });
+    const errors = h.logs.filter((line) => line.level === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0].context).toMatchObject({ alert: true, reason: 'sender_not_configured' });
+  });
+
+  it('a sender that throws is refused the same way, and the support address is never read', async () => {
+    const h = harness({
+      senderAddress: () => {
+        throw new Error('env unreadable');
+      },
+    });
+    expect(await sendPlanCancelEmail(input(), h.deps)).toEqual({ outcome: 'not_sent', reason: 'sender_not_configured' });
+    expect(h.supportReads).toBe(0);
+    expect(h.sent).toEqual([]);
+  });
+
+  it('a support port that breaks its never-rejects contract still sends, with the sender line as before', async () => {
+    const h = harness({
+      supportEmail: async () => {
+        throw new Error('port broke');
+      },
+    });
+    expect(await sendPlanCancelEmail(input(), h.deps)).toEqual({ outcome: 'sent' });
+    expect(h.sent[0].text).toContain(SENDER);
+  });
+
+  it('no support address reaches a log or an audit row', async () => {
+    const h = harness();
+    await sendPlanCancelEmail(input(), h.deps);
+    expect(JSON.stringify({ logs: h.logs, audits: h.audits })).not.toContain(SUPPORT);
+  });
+
+  it('the composer stays free of config I/O: it imports neither the default nor the resolver', () => {
+    const source = readFileSync(join(__dirname, '..', 'planCancelEmail.ts'), 'utf-8');
+    expect(source).not.toContain('business-os/supportContact');
+    expect(source).not.toContain('business-os/supportEmail');
   });
 });
 

@@ -68,6 +68,8 @@ function harness(overrides: Partial<PlanCancelEmailDeps> = {}) {
       return VIEW;
     },
     senderAddress: () => SENDER,
+    // SUPPORT_EMAIL_CONFIG U-8: the "Questions?" line's address port.
+    supportEmail: async () => 'help@team.example',
     sendEmail: async (params): Promise<SendEmailResult> => {
       sent.push(params);
       return { sent: true, provider: 'resend' };

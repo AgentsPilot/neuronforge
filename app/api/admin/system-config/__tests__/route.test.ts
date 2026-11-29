@@ -55,10 +55,17 @@ import * as route from '../route';
  * and in this suite it was a real request to the placeholder Supabase URL.
  * `AuditTrailService` builds its own client with `createClient`, so mocking
  * `@/lib/supabaseServer` does not stop it. See tests/jest-no-network.ts.
+ *
+ * Since SUPPORT_EMAIL_CONFIG (SE-8, SA OQ-6) the route audits every key it
+ * writes, so this suite asserts on the entries with its own `jest.fn()`s, as
+ * tests/helpers/silentAuditTrail.ts directs (W-5). `log` returns a resolved
+ * promise: a bare jest.fn() would make the route's `.catch` throw. The route
+ * reaches only `getInstance().log`.
  */
-jest.mock('@/lib/services/AuditTrailService', () =>
-  jest.requireActual('@/tests/helpers/silentAuditTrail')
-);
+const mockAuditLog = jest.fn();
+jest.mock('@/lib/services/AuditTrailService', () => ({
+  AuditTrailService: { getInstance: () => ({ log: (...a: unknown[]) => mockAuditLog(...a) }) },
+}));
 
 const ADMIN = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', email: 'admin@example.com' };
 const SETTINGS = [{ key: 'payment_grace_period_days', value: 7, category: 'billing' }];
@@ -98,6 +105,8 @@ beforeEach(() => {
   isAdmin.mockResolvedValue(true);
   getAll.mockResolvedValue({ data: SETTINGS, error: null });
   setMultiple.mockResolvedValue({ data: [], error: null });
+  mockAuditLog.mockReset();
+  mockAuditLog.mockResolvedValue(undefined);
 });
 
 describe('admin gate (T0-1)', () => {
@@ -343,6 +352,166 @@ describe('PUT validation and reserved keys (T0-2)', () => {
 
     expect(response.status).toBe(500);
     expect(JSON.stringify(body)).not.toContain('permission denied');
+  });
+});
+
+describe('support_email value rule (SUPPORT_EMAIL_CONFIG SE-7, SA C-4, W-3)', () => {
+  const CONFIGURED = 'name@team.example';
+
+  it.each([
+    ['a comma list', 'a@team.example, b@team.example'],
+    ['a semicolon list', 'a@team.example;b@team.example'],
+    ['a display name', 'Team <name@team.example>'],
+    ['surrounding text', 'mail name@team.example please'],
+    ['a number', 42],
+    ['null', null],
+    ['an object', { address: CONFIGURED }],
+  ])('A-1 refuses %s with 400, names the key not the value, writes and audits nothing', async (_label, value) => {
+    const response = await route.PUT(putRequest({ updates: { support_email: value } }));
+    const text = await response.text();
+
+    expect(response.status).toBe(400);
+    expect(JSON.parse(text)).toEqual({
+      success: false,
+      error: 'support_email must be one email address, or empty to use the default.',
+    });
+    expect(text).not.toContain('@');
+    expect(JSON.stringify(logs)).not.toContain('@');
+    expect(setMultiple).not.toHaveBeenCalled();
+    expect(mockAuditLog).not.toHaveBeenCalled();
+  });
+
+  it('A-2 refuses the whole PUT when an invalid address is mixed with a valid other key', async () => {
+    const response = await route.PUT(
+      putRequest({ updates: { payment_grace_period_days: 7, support_email: 'not-an-address' } })
+    );
+
+    expect(response.status).toBe(400);
+    expect(setMultiple).not.toHaveBeenCalled();
+    expect(mockAuditLog).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['empty', ''],
+    ['whitespace-only', '   '],
+  ])('A-3 saves an %s value as an empty string (returns to the default)', async (_label, value) => {
+    const response = await route.PUT(putRequest({ updates: { support_email: value } }));
+
+    expect(response.status).toBe(200);
+    expect(setMultiple).toHaveBeenCalledWith({ support_email: '' });
+  });
+
+  it('A-4 saves a padded valid address trimmed, keeps the other keys, and logs no address', async () => {
+    const response = await route.PUT(
+      putRequest({ updates: { payment_grace_period_days: 7, support_email: `  ${CONFIGURED} ` } })
+    );
+
+    expect(response.status).toBe(200);
+    expect(setMultiple).toHaveBeenCalledWith({ payment_grace_period_days: 7, support_email: CONFIGURED });
+    expect(JSON.stringify(logs)).not.toContain('@');
+  });
+
+  it.each([
+    ['a mixed-case variant, invalid value', { Support_Email: 'a@team.example; b@team.example' }],
+    ['a mixed-case variant, valid value', { Support_Email: CONFIGURED }],
+    ['an upper-case variant, valid value', { SUPPORT_EMAIL: CONFIGURED }],
+    ['a variant beside the exact key', { support_email: CONFIGURED, SUPPORT_EMAIL: CONFIGURED }],
+  ])('A-5 refuses %s of the key name (stored but never read)', async (_label, updates) => {
+    const response = await route.PUT(putRequest({ updates }));
+    const text = await response.text();
+
+    expect(response.status).toBe(400);
+    expect(JSON.parse(text)).toEqual({
+      success: false,
+      error: 'Write the support email key as exactly support_email.',
+    });
+    expect(text).not.toContain('@');
+    expect(JSON.stringify(logs)).not.toContain('@');
+    expect(setMultiple).not.toHaveBeenCalled();
+    expect(mockAuditLog).not.toHaveBeenCalled();
+  });
+
+  it('A-9 a non-admin PUT with support_email is refused by requireAdmin and writes nothing (SE-6)', async () => {
+    isAdmin.mockResolvedValue(false);
+
+    const response = await route.PUT(putRequest({ updates: { support_email: CONFIGURED } }));
+
+    expect(response.status).toBe(403);
+    expect(setMultiple).not.toHaveBeenCalled();
+    expect(mockAuditLog).not.toHaveBeenCalled();
+  });
+});
+
+describe('audit of a successful PUT (SUPPORT_EMAIL_CONFIG SE-8, SA OQ-6)', () => {
+  /** Lets the non-blocking audit chain (and any `.catch`) settle. */
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  it('A-6 records one SYSTEM_CONFIG_CHANGED entry per key written, key names only', async () => {
+    const request = putRequest({
+      updates: { payment_grace_period_days: 9, support_email: 'name@team.example' },
+    });
+
+    const response = await route.PUT(request);
+    await settle();
+
+    expect(response.status).toBe(200);
+    expect(mockAuditLog).toHaveBeenCalledTimes(2);
+    const entries = mockAuditLog.mock.calls.map((call) => call[0] as Record<string, unknown>);
+    expect(entries.map((entry) => entry.entityId).sort()).toEqual(['payment_grace_period_days', 'support_email']);
+    for (const entry of entries) {
+      expect(entry).toMatchObject({
+        action: 'SYSTEM_CONFIG_CHANGED',
+        entityType: 'settings',
+        userId: ADMIN.id,
+        actorId: ADMIN.id,
+        resourceName: 'System configuration',
+        severity: 'info',
+        details: { operation: 'update' },
+      });
+      expect(entry.request).toBe(request);
+    }
+    const serialised = JSON.stringify(entries.map((entry) => ({ ...entry, request: undefined })));
+    expect(serialised).not.toContain('@');
+    expect(serialised).not.toMatch(/:9[,}]/);
+  });
+
+  it('A-7 still answers 200 when the audit write rejects, with one Pino error line', async () => {
+    mockAuditLog.mockRejectedValue(new Error('audit_trail unreachable'));
+
+    const response = await route.PUT(putRequest({ updates: { payment_grace_period_days: 7 } }));
+    await settle();
+
+    expect(response.status).toBe(200);
+    const auditErrors = logs.filter((line) => line.level === 'error' && line.msg === 'Audit failed (non-blocking)');
+    expect(auditErrors).toHaveLength(1);
+  });
+
+  it('A-8 records nothing when the write fails', async () => {
+    setMultiple.mockResolvedValue({ data: null, error: new Error('relation does not exist') });
+
+    const response = await route.PUT(putRequest({ updates: { payment_grace_period_days: 7 } }));
+    await settle();
+
+    expect(response.status).toBe(500);
+    expect(mockAuditLog).not.toHaveBeenCalled();
+  });
+
+  it('A-8 records nothing when signed out (401) or not an admin (403)', async () => {
+    getUser.mockResolvedValue(null);
+    expect((await route.PUT(putRequest({ updates: { payment_grace_period_days: 7 } }))).status).toBe(401);
+
+    getUser.mockResolvedValue(ADMIN);
+    isAdmin.mockResolvedValue(false);
+    expect((await route.PUT(putRequest({ updates: { payment_grace_period_days: 7 } }))).status).toBe(403);
+
+    await settle();
+    expect(mockAuditLog).not.toHaveBeenCalled();
+  });
+
+  it('A-8 records nothing on a 400', async () => {
+    expect((await route.PUT(putRequest({ updates: { bos_llm_area_chat: {} } }))).status).toBe(400);
+    await settle();
+    expect(mockAuditLog).not.toHaveBeenCalled();
   });
 });
 

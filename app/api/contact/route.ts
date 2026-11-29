@@ -5,7 +5,7 @@ import nodemailer from 'nodemailer';
 import { createLogger } from '@/lib/logger';
 import { htmlToText } from '@/lib/email/htmlToText';
 import { escapeHtml } from '@/lib/email/escapeHtml';
-import { CONTACT_FORM_INBOX } from '@/lib/business-os/supportContact';
+import { resolveSupportEmail } from '@/lib/business-os/supportEmail';
 import {
   checkOutboundRecipients,
   refusalLogFields,
@@ -72,7 +72,7 @@ export async function POST(request: NextRequest) {
       logger.info({ ...refusalLogFields(verdict), messageId: savedMessage.id, send }, RECIPIENT_REFUSED_MESSAGE);
       return false;
     };
-    const TEAM_INBOX = CONTACT_FORM_INBOX;
+    const TEAM_INBOX = (await resolveSupportEmail(logger, { messageId: savedMessage.id })).address;
     try {
       const transporter = nodemailer.createTransport({
         service: 'gmail',

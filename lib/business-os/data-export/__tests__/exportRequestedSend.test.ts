@@ -24,7 +24,15 @@ jest.mock('@/lib/repositories/UserPreferencesRepository', () => ({
 const mockClock = jest.fn();
 jest.mock('@/lib/business-os/data-export/ownerClock', () => ({ ownerClock: (...a: unknown[]) => mockClock(...a) }));
 
+// SUPPORT_EMAIL_CONFIG U-6: the support address is read from config through the
+// real resolver; the read is mocked at the repository seam.
+const mockGetByKey = jest.fn();
+jest.mock('@/lib/repositories/SystemConfigRepository', () => ({
+  systemConfigRepository: { getByKey: (...a: unknown[]) => mockGetByKey(...a) },
+}));
+
 import type { Logger } from '@/lib/logger';
+import { DEFAULT_SUPPORT_EMAIL, SUPPORT_EMAIL_CONFIG_KEY } from '@/lib/business-os/supportContact';
 import { EXPORT_REQUESTED_EMAIL_TIMEOUT_MS, sendExportRequestedEmail } from '../exportRequestedSend';
 
 const OWNER = '11111111-1111-4111-8111-111111111111';
@@ -47,6 +55,7 @@ beforeEach(() => {
   mockFindById.mockReset().mockResolvedValue({ data: { requested_at: '2026-10-27T10:05:00.000Z' }, error: null });
   mockLanguage.mockReset().mockResolvedValue({ data: 'en', error: null });
   mockClock.mockReset().mockResolvedValue({ timezone: 'UTC', isSet: false });
+  mockGetByKey.mockReset().mockResolvedValue({ data: null, error: null });
 });
 
 describe('sendExportRequestedEmail (T-S1)', () => {
@@ -103,6 +112,33 @@ describe('sendExportRequestedEmail (T-S1)', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it.each(['owner', 'admin'] as const)('U-6 %s: the email carries the configured support address, read once for the fixed key', async (origin) => {
+    mockGetByKey.mockResolvedValue({ data: { key: SUPPORT_EMAIL_CONFIG_KEY, value: 'name@team.example' }, error: null });
+
+    expect(await sendExportRequestedEmail(args(origin), log)).toBe('sent');
+    const sent = mockSendEmail.mock.calls[0][0];
+    expect(sent.text).toContain('name@team.example');
+    expect(sent.html).toContain('mailto:name@team.example');
+    expect(sent.text).not.toContain(DEFAULT_SUPPORT_EMAIL);
+    expect(mockGetByKey).toHaveBeenCalledTimes(1);
+    expect(mockGetByKey).toHaveBeenCalledWith(SUPPORT_EMAIL_CONFIG_KEY);
+    expect(JSON.stringify(logged)).not.toContain('name@team.example');
+  });
+
+  it.each([
+    ['missing', () => Promise.resolve({ data: null, error: null })],
+    ['read_error (returned)', () => Promise.resolve({ data: null, error: new Error('connection refused') })],
+    ['read_error (rejected)', () => Promise.reject(new Error('socket hang up'))],
+  ])('U-6 %s: the email still sends, with the default support address, and no address is logged', async (_label, impl) => {
+    mockGetByKey.mockImplementation(impl);
+
+    expect(await sendExportRequestedEmail(args(), log)).toBe('sent');
+    const sent = mockSendEmail.mock.calls[0][0];
+    expect(sent.text).toContain(DEFAULT_SUPPORT_EMAIL);
+    expect(sent.html).toContain(`mailto:${DEFAULT_SUPPORT_EMAIL}`);
+    expect(JSON.stringify(logged)).not.toContain(DEFAULT_SUPPORT_EMAIL);
   });
 
   it('an unreadable language or request time still sends, in English, with a warn; the address is never logged', async () => {

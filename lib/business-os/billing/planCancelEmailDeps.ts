@@ -33,6 +33,11 @@ import 'server-only';
  *     billing row's account (never input). Its audit is written non-blocking
  *     with `.catch` (a cron has no request), and the pass flushes once at the
  *     end, bounded (`flushPlanCancelReminderAudit`).
+ *
+ * SUPPORT_EMAIL_CONFIG U-8: the "Questions?" line's address comes from the
+ * global `support_email` setting through `resolveSupportEmail` (never throws,
+ * falls back to the code default), for both wirings. The sender gate is
+ * unchanged: `senderAddress` still decides whether the email may be sent.
  */
 
 import type { NextRequest } from 'next/server';
@@ -40,6 +45,7 @@ import type { NextRequest } from 'next/server';
 import { AUDIT_FLUSH_TIMEOUT_MS, logAndFlush, type AuditFlushLogger } from '@/lib/audit/boundedAuditFlush';
 import { AUDIT_EVENTS } from '@/lib/audit/events';
 import { readPlanEndingView } from '@/lib/business-os/entitlements/planEndingView';
+import { resolveSupportEmail, type SupportEmailLogger } from '@/lib/business-os/supportEmail';
 import { platformSenderAddress, sendEmail } from '@/lib/notifications/emailTransport';
 import { authAccountRepository } from '@/lib/repositories/AuthAccountRepository';
 import { businessOsBillingAccountRepository } from '@/lib/repositories/BusinessOsBillingAccountRepository';
@@ -58,8 +64,22 @@ import {
   type PlanCancelEmailOutcome,
 } from './planCancelEmail';
 
+/**
+ * The support address port (U-8). The plan-cancel logger type has no debug
+ * level, which the resolver's two expected fallbacks (`missing`, `empty`) use;
+ * a Pino logger has one, so it is called when present. No address is logged.
+ */
+function supportEmailPort(logger: PlanCancelEmailLogger): () => Promise<string> {
+  const log: SupportEmailLogger = {
+    debug: (context, message) => (logger as Partial<SupportEmailLogger>).debug?.(context, message),
+    warn: (context, message) => logger.warn(context, message),
+    error: (context, message) => logger.error(context, message),
+  };
+  return async () => (await resolveSupportEmail(log)).address;
+}
+
 /** The lookups, view, sender and transport both wirings share. Every read is keyed on the id the composer passes. */
-function sharedPorts(accountId: string): Omit<PlanCancelEmailDeps, 'audit' | 'logger'> {
+function sharedPorts(accountId: string, logger: PlanCancelEmailLogger): Omit<PlanCancelEmailDeps, 'audit' | 'logger'> {
   return {
     isEnabled: isPlanCancelEmailsEnabled,
     findUserIdentity: (id) => authAccountRepository.findUserIdentity(id),
@@ -68,6 +88,7 @@ function sharedPorts(accountId: string): Omit<PlanCancelEmailDeps, 'audit' | 'lo
     findTimezone: (id) => userPreferencesRepository.findTimezone(id),
     readEndingView: (_userId, endsAt, locale) => readPlanEndingView({ accountId, endsAt, locale }),
     senderAddress: () => platformSenderAddress(),
+    supportEmail: supportEmailPort(logger),
     sendEmail,
     platformUrl,
   };
@@ -83,7 +104,7 @@ export function buildPlanCancelEmailDeps(context: {
 }): PlanCancelEmailDeps {
   return {
     // The view reads the account the route already resolved through the seam (`resolveAccountId(user.id)`): one source (SA code review).
-    ...sharedPorts(context.accountId),
+    ...sharedPorts(context.accountId, context.logger),
     audit: (entry) =>
       logAndFlush(
         {
@@ -149,7 +170,7 @@ export function buildPlanCancelReminderEmailDeps(context: {
   logger: PlanCancelEmailLogger;
 }): PlanCancelEmailDeps {
   return {
-    ...sharedPorts(context.accountId),
+    ...sharedPorts(context.accountId, context.logger),
     audit: async (entry) => {
       AuditTrailService.getInstance()
         .log({

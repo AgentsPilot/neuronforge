@@ -23,7 +23,9 @@
 // the support contact in any body (requirement §12).
 //
 // PURE and DETERMINISTIC: no I/O, no logger, no clock. The same input gives
-// the same bytes, which a re-sent notice under one key needs (T-M8).
+// the same bytes, which a re-sent notice under one key needs (T-M8). The
+// support address is part of the input (SUPPORT_EMAIL_CONFIG U-7, SA OQ-5):
+// the worker resolves it once per run, so this file never reads config.
 //
 // No backslash + hex escape anywhere in this file (lib/ is scanned by Tailwind,
 // PR #180): the isolate characters are built from their code points.
@@ -35,7 +37,6 @@ import {
   type ExportEmailLanguage,
 } from '@/lib/business-os/data-export/exportRequestedEmail';
 import { MODULE_JOB_FAILURE_CODES } from '@/lib/business-os/data-export/moduleExportSending';
-import { PLACEHOLDER_ERASURE_CONTACT } from '@/lib/business-os/supportContact';
 import { FALLBACK_TIMEZONE } from '@/lib/scheduling/businessTime';
 
 export type { ExportEmailLanguage };
@@ -54,6 +55,8 @@ export interface ModulePartEmailInput extends OwnerClockFacts {
   requestedAt: Date;
   /** Fixed once per job (SA Q-3), so every part and every re-send says the same. */
   producedAt: Date;
+  /** The "not you?" line's address (SUPPORT_EMAIL_CONFIG U-7), resolved once per worker run. */
+  supportEmail: string;
 }
 
 export interface ModuleNoticeEmailInput extends OwnerClockFacts {
@@ -61,6 +64,8 @@ export interface ModuleNoticeEmailInput extends OwnerClockFacts {
   moduleId: string;
   failureCode: string;
   requestedAt: Date;
+  /** The "too large, contact support" address (SUPPORT_EMAIL_CONFIG U-7), resolved once per worker run. */
+  supportEmail: string;
 }
 
 export interface ModuleExportEmail {
@@ -225,8 +230,8 @@ function sentence(template: string, text: Record<string, string>, html: Record<s
   return { text: fill(template, text), html: fill(escapeHtml(template), html) };
 }
 
-const supportLink = (): string => {
-  const support = escapeHtml(PLACEHOLDER_ERASURE_CONTACT);
+const supportLink = (address: string): string => {
+  const support = escapeHtml(address);
   return `<a href="mailto:${support}">${support}</a>`;
 };
 
@@ -248,13 +253,13 @@ export function buildModulePartEmail(input: ModulePartEmailInput): ModuleExportE
   const split = input.total > 1 ? sentence(copy.partSplit, { total }, { total }) : null;
   const notYou = EXPORT_REQUESTED_EMAIL_COPY[input.language].notYou;
 
-  const textLines = [attached.text, '', dates.text, ...(split ? ['', split.text] : []), '', copy.filesNotIncluded, '', fill(notYou, { support: PLACEHOLDER_ERASURE_CONTACT }), ''];
+  const textLines = [attached.text, '', dates.text, ...(split ? ['', split.text] : []), '', copy.filesNotIncluded, '', fill(notYou, { support: input.supportEmail }), ''];
   const html = wrapHtml(input.language, [
     attached.html,
     dates.html,
     ...(split ? [split.html] : []),
     escapeHtml(copy.filesNotIncluded),
-    fill(escapeHtml(notYou), { support: supportLink() }),
+    fill(escapeHtml(notYou), { support: supportLink(input.supportEmail) }),
   ]);
 
   return { subject: fill(copy.partSubject, { module: name, n, total }), html, text: textLines.join('\n') };
@@ -284,7 +289,7 @@ export function buildModuleNoticeEmail(input: ModuleNoticeEmailInput): ModuleExp
       break;
     case 'too_large':
       subjectTemplate = copy.tooLargeSubject;
-      body = [sentence(copy.tooLarge, { support: PLACEHOLDER_ERASURE_CONTACT }, { support: supportLink() })];
+      body = [sentence(copy.tooLarge, { support: input.supportEmail }, { support: supportLink(input.supportEmail) })];
       break;
     case 'not_available':
       subjectTemplate = copy.failedSubject;
