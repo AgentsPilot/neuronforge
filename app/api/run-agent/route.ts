@@ -14,6 +14,7 @@ import { updateAgentIntensityMetrics } from '@/lib/utils/updateAgentIntensity'
 import type { AgentExecutionData } from '@/lib/types/intensity'
 import { WorkflowPilot } from '@/lib/pilot'
 import type { Agent as PilotAgent } from '@/lib/pilot/types'
+import { WorkflowError } from '@/lib/pilot/types'
 import { RunAgentRequestSchema } from '@/lib/validation/run-agent-schema'
 import { auditLog } from '@/lib/services/AuditTrailService'
 import { CreditService } from '@/lib/services/CreditService'
@@ -82,7 +83,7 @@ export async function POST(req: Request) {
   // Get authenticated user
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
   }
 
   /*
@@ -127,9 +128,10 @@ export async function POST(req: Request) {
     use_queue = false, // Default to immediate execution for backward compatibility
     use_agentkit = false, // NEW: Default to false (use old system)
     execution_type, // NEW: Track if this is test mode from AgentSandbox
-    user_id: provided_user_id,
     session_id: provided_session_id, // NEW: For SSE correlation
   } = parsed.data
+  // There is no body `user_id`: every write below is made as `user.id`, the
+  // session user (PROD-1c F8-2). The schema strips the key.
 
   // Create request-scoped logger with correlation context
   const correlationId = provided_session_id || uuidv4()
@@ -332,9 +334,29 @@ export async function POST(req: Request) {
           logger.warn('Pilot disabled - falling back to AgentKit');
           // Fall through to AgentKit execution below
         } else {
+          /*
+           * Which messages the owner sees (PROD-1c F8-2, SA D-4 (c), RC-2).
+           *
+           * Only the engine's own errors (`WorkflowError` and its subclasses)
+           * are shown. Anything else, such as a database error or a TypeError,
+           * is internal, so the client gets the fixed sentence and the raw text
+           * goes only to development `details`.
+           *
+           * That is safe because of one invariant of `WorkflowPilot.execute()`:
+           * the only WorkflowErrors that escape it are the ones thrown BEFORE
+           * the execution exists. They are pilot disabled (handled above), no
+           * steps, parser and pre-flight validation, and the execution-quota
+           * message from StateManager. All of them describe the owner's own
+           * agent or account. Errors thrown while a step runs can carry plugin
+           * or database text, and `execute()` returns those inside its result
+           * instead of throwing them. If `execute()` is ever changed to rethrow
+           * step errors, this allowlist must narrow with it.
+           */
+          const isEngineError = error instanceof WorkflowError;
           return NextResponse.json({
             success: false,
-            error: error.message || 'Workflow pilot execution failed',
+            error: isEngineError && error.message ? error.message : 'Workflow pilot execution failed',
+            details: process.env.NODE_ENV === 'development' ? error?.message : undefined,
             pilot: true,
           }, { status: 500 });
         }
@@ -418,7 +440,8 @@ export async function POST(req: Request) {
       logger.error({ err: error }, 'AgentKit execution failed')
       return NextResponse.json({
         success: false,
-        error: error.message || 'AgentKit execution failed',
+        error: 'AgentKit execution failed',
+        details: process.env.NODE_ENV === 'development' ? error?.message : undefined,
         agentkit: true
       }, { status: 500 })
     }
@@ -831,15 +854,17 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: 'Cannot execute inactive agent' }, { status: 400 })
       }
 
-      const executionUserId = provided_user_id || user.id
-
       // Check if agent is already running using repository
       const { data: runningExecutions, error: runningError } = await executionRepository.findRunningByAgentId(agent_id)
 
       if (runningError) {
         logger.error({ err: runningError }, 'Error checking running executions')
         return NextResponse.json(
-          { error: 'Failed to check agent status', details: runningError.message },
+          {
+            success: false,
+            error: 'Failed to check agent status',
+            details: process.env.NODE_ENV === 'development' ? runningError.message : undefined,
+          },
           { status: 500 }
         )
       }
@@ -859,7 +884,7 @@ export async function POST(req: Request) {
       const scheduledAt = new Date().toISOString()
       const { data: execution, error: executionError } = await executionRepository.create({
         agent_id: agent.id,
-        user_id: executionUserId,
+        user_id: user.id,
         execution_type: 'manual',
         scheduled_at: scheduledAt,
         status: 'pending',
@@ -877,15 +902,21 @@ export async function POST(req: Request) {
       if (executionError || !execution) {
         logger.error({ err: executionError }, 'Failed to create execution record')
         return NextResponse.json(
-          { error: 'Failed to create execution record', details: executionError?.message },
+          {
+            success: false,
+            error: 'Failed to create execution record',
+            details: process.env.NODE_ENV === 'development' ? executionError?.message : undefined,
+          },
           { status: 500 }
         )
       }
 
-      // Add job to queue - FIXED: Use correct function name and parameters
+      // Add job to queue - FIXED: Use correct function name and parameters.
+      // The queue consumer runs the job as the user named here, so it must be
+      // the session user (PROD-1c F8-2).
       const { jobId, executionId } = await addManualExecution(
         agent.id,          // agentId
-        executionUserId,   // userId
+        user.id,           // userId: the session user, never a request value
         execution.id,      // executionId
         input_variables,   // inputVariables
         override_user_prompt // overrideUserPrompt
@@ -913,8 +944,11 @@ export async function POST(req: Request) {
         logger.error({ err: queueError }, 'Failed to queue agent job')
         return NextResponse.json(
           {
+            success: false,
             error: 'Failed to queue agent execution',
-            details: queueError instanceof Error ? queueError.message : 'Unknown error',
+            details: process.env.NODE_ENV === 'development'
+              ? (queueError instanceof Error ? queueError.message : 'Unknown error')
+              : undefined,
           },
           { status: 500 }
         )
@@ -1197,7 +1231,11 @@ export async function GET(request: Request) {
     if (error) {
       logger.error({ err: error, agentId: agent_id, executionId: execution_id }, 'Failed to fetch execution status')
       return NextResponse.json(
-        { error: 'Failed to fetch execution status', details: error.message },
+        {
+          success: false,
+          error: 'Failed to fetch execution status',
+          details: process.env.NODE_ENV === 'development' ? error.message : undefined,
+        },
         { status: 500 }
       );
     }
@@ -1214,7 +1252,13 @@ export async function GET(request: Request) {
     logger.error({ err: error }, 'GET handler error')
     // Always return valid JSON, never HTML
     return NextResponse.json(
-      { error: 'Internal server error', message: error instanceof Error ? error.message : String(error) },
+      {
+        success: false,
+        error: 'Internal server error',
+        details: process.env.NODE_ENV === 'development'
+          ? (error instanceof Error ? error.message : String(error))
+          : undefined,
+      },
       { status: 500 }
     );
   }

@@ -183,7 +183,9 @@ describe('QA — the service-role swaps keep user scoping (tenant-isolation-guar
     const args = [...src.matchAll(/creditService\.\w+\(\s*([\w.]+)/g)].map((m) => m[1]);
     expect(args.length).toBeGreaterThan(0);
     expect(args.every((a) => a === 'user.id')).toBe(true);
-    // The body does carry `user_id: provided_user_id`; it must never be the source.
+    // A body `user_id` must never be the source. Since PROD-1c F8-2 the route
+    // reads none at all (pinned by app/api/run-agent/__tests__/runAgentBoundary.guard.test.ts);
+    // these two stay as a second net for the credit calls.
     expect(src).not.toMatch(/creditService\.\w+\(\s*provided_user_id/);
     expect(src).not.toMatch(/creditService\.\w+\(\s*executionUserId/);
   });

@@ -17,6 +17,11 @@
  * The field types are deliberately as loose as the routes' own use of them, so
  * no caller that works today gets a new 400. Only `agent_id` is required (D-2).
  *
+ * PROD-1c F8-2: `user_id` is not declared either. A run's identity is the
+ * session user and nothing else, so a body `user_id` is stripped like any other
+ * undeclared key. `app/api/run-agent/__tests__/runAgentBoundary.guard.test.ts`
+ * pins that the route never reads one.
+ *
  * No server imports here: a test imports this file directly, and a `route.ts`
  * cannot export a schema.
  */
@@ -33,8 +38,6 @@ export const RunAgentRequestSchema = z.object({
   use_agentkit: z.boolean().optional(),
   /** Values in use: `manual`, `run`, `test`. */
   execution_type: z.string().optional(),
-  /** `lib/hooks/useAgentExecution.ts` sends `null`. */
-  user_id: z.string().nullish(),
   /** Used for SSE correlation with /api/run-agent-stream. */
   session_id: z.string().optional(),
 });

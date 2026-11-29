@@ -17,8 +17,10 @@
 -- operator_private does not.
 --   1. The trigger on auth.users that runs our signup bootstrap function (P19).
 --      The function itself comes with the dump.
---   2. The five storage bucket rows, configuration only (P20). No object is
+--   2. The four storage bucket rows, configuration only (P20). No object is
 --      copied. Values are those the tracked migrations set on staging.
+--      business-data-exports is not carried: MX-7 retired it (migration
+--      20261135, then deleted in the Storage dashboard), so staging has four.
 --   3. The bos_cron_run_recording row (OQ-15 class b, an initialisation row).
 --      It re-runs the migration's own DEFAULT VALUES insert, so production
 --      records its own install time, never staging's.
@@ -67,7 +69,7 @@ CREATE TRIGGER create_user_settings_trigger
   FOR EACH ROW
   EXECUTE FUNCTION public.create_user_settings();
 
--- 2. The five buckets, with the configuration the tracked migrations left on
+-- 2. The four buckets, with the configuration the tracked migrations left on
 -- staging (sizes in bytes). The contact-documents MIME list is the creating
 -- migration's list plus the three types 20261058 added; P20 compares the
 -- types sorted, so their order here does not matter.
@@ -92,8 +94,6 @@ VALUES
          'image/tiff',
          'image/heic',
          'image/heif']::text[]),
-  ('business-data-exports', 'business-data-exports', false, 52428800,
-   ARRAY['application/zip']::text[]),
   ('business-purge-snapshots', 'business-purge-snapshots', false, 524288000,
    ARRAY['application/json']::text[]);
 
@@ -104,8 +104,8 @@ BEGIN
   IF (SELECT pg_catalog.count(*)
       FROM storage.buckets AS bkt
       WHERE bkt.id IN ('avatars', 'website-images', 'contact-documents',
-                       'business-data-exports', 'business-purge-snapshots')) <> 5 THEN
-    RAISE EXCEPTION USING MESSAGE = 'refused, nothing was applied: the five bucket rows did not all land';
+                       'business-purge-snapshots')) <> 4 THEN
+    RAISE EXCEPTION USING MESSAGE = 'refused, nothing was applied: the four bucket rows did not all land';
   END IF;
 END
 $buckets$;

@@ -539,16 +539,25 @@ const STAGING_EVENT_TRIGGERS = [
 ];
 
 /**
- * The five buckets: id, public, size limit in bytes. All five are in tracked
- * migrations. Pinned here because a private bucket must never come out public.
+ * The four buckets after-schema.sql carries: id, public, size limit in bytes.
+ * All four are in tracked migrations. Pinned here because a private bucket must
+ * never come out public.
  */
 const BUCKETS: ReadonlyArray<readonly [string, boolean, number]> = [
   ['avatars', true, 4194304],
   ['website-images', true, 5242880],
   ['contact-documents', false, 52428800],
-  ['business-data-exports', false, 52428800],
   ['business-purge-snapshots', false, 524288000],
 ];
+
+/**
+ * Bucket ids retired on staging and not carried, which before-schema.sql's guard
+ * still refuses on. business-data-exports went in MX-7 (migration 20261135, then
+ * deleted in the Storage dashboard). A production project that holds one would
+ * fail P20 against staging, so refusing it before anything is applied keeps the
+ * guard failing closed, and leaves before-schema.sql unchanged.
+ */
+const RETIRED_BUCKET_IDS: readonly string[] = ['business-data-exports'];
 
 const squash = (s: string) => s.replace(/\s+/g, ' ').trim();
 
@@ -655,8 +664,8 @@ export function auditBeforeSchema(raw: string): string[] {
   if ((guard.match(/deptype = 'e'/g) ?? []).length < 5) problems.push('guard: an object check lost its extension-member exclusion');
   const buckets = /FROM storage\.buckets AS bkt\s+WHERE bkt\.id IN \(([^)]*)\)/.exec(guard);
   const guardIds = [...(buckets?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]).sort();
-  if (JSON.stringify(guardIds) !== JSON.stringify(BUCKETS.map((b) => b[0]).sort())) {
-    problems.push(`guard: does not refuse on exactly our five bucket ids (found ${guardIds.join(',') || 'none'})`);
+  if (JSON.stringify(guardIds) !== JSON.stringify([...BUCKETS.map((b) => b[0]), ...RETIRED_BUCKET_IDS].sort())) {
+    problems.push(`guard: does not refuse on exactly our four bucket ids and the retired one (found ${guardIds.join(',') || 'none'})`);
   }
   const expectedSet = /IF event_trigger_names IS DISTINCT FROM ARRAY\[([^\]]*)\]::text\[\] THEN/.exec(guard);
   const names = [...(expectedSet?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
@@ -749,7 +758,7 @@ export function auditAfterSchema(raw: string): string[] {
   }
   if (/\bUPDATE\b|\bCOPY\b/i.test(deep.bare)) problems.push('a data statement other than the two inserts');
 
-  // The five buckets (P20): ids equal names, and the public flag and size are pinned.
+  // The four buckets (P20): ids equal names, and the public flag and size are pinned.
   const bucketStmt = /INSERT INTO storage\.buckets \(id, name, public, file_size_limit, allowed_mime_types\)\s+VALUES([\s\S]*?);/.exec(top.code)?.[1] ?? '';
   const rows = [...bucketStmt.matchAll(/\('([a-z-]+)', '([a-z-]+)', (true|false), (\d+),\s*ARRAY\[[^\]]+\]::text\[\]\)/g)];
   const found = rows.map((m) => [m[1], m[3] === 'true', Number(m[4])] as const);
@@ -758,9 +767,13 @@ export function auditAfterSchema(raw: string): string[] {
     problems.push(`buckets: expected ${BUCKETS.map((b) => b.join(':')).join(',')}, found ${found.map((b) => b.join(':')).join(',') || 'none'}`);
   }
   const landed = doBlock(deep.code, 'buckets');
-  const landedIds = [...(/WHERE bkt\.id IN \(([^)]*)\)\) <> 5 THEN\s+RAISE EXCEPTION/.exec(landed)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]).sort();
+  const landedIds = [...(new RegExp(`WHERE bkt\\.id IN \\(([^)]*)\\)\\) <> ${BUCKETS.length} THEN\\s+RAISE EXCEPTION`).exec(landed)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]).sort();
   if (JSON.stringify(landedIds) !== JSON.stringify(BUCKETS.map((b) => b[0]).sort())) {
-    problems.push('buckets: the five rows are not counted after the insert');
+    problems.push('buckets: the four rows are not counted after the insert');
+  }
+  // A retired bucket is never carried, in the insert or in the count (MX-7).
+  for (const id of RETIRED_BUCKET_IDS) {
+    if (top.code.includes(`'${id}'`) || landed.includes(`'${id}'`)) problems.push(`buckets: the retired bucket ${id} is carried`);
   }
 
   // OQ-15 class (b): the migration's own statement, never a copy of a value.
@@ -999,7 +1012,8 @@ describe('the fragment audits can fail', () => {
     ['the auth.users trigger check removed', (s) => s.replace("WHERE trg.tgrelid = 'auth.users'::regclass", 'WHERE trg.tgrelid = 0'), /guard: does not refuse on a trigger on auth\.users/],
     ['the refusal downgraded to a notice', (s) => s.replace('IF pg_catalog.cardinality(refusals) > 0 THEN\n    RAISE EXCEPTION', 'IF pg_catalog.cardinality(refusals) > 0 THEN\n    RAISE NOTICE'), /guard: does not refuse on the refusal raises/],
     ['an extension-member exclusion dropped', (s) => s.replace(/\n      AND NOT EXISTS \(SELECT 1 FROM pg_catalog\.pg_depend AS dep\n\s+WHERE dep\.classid = 'pg_catalog\.pg_class'::regclass\n\s+AND dep\.objid = rel\.oid AND dep\.deptype = 'e'\)/, ''), /guard: an object check lost its extension-member exclusion/],
-    ['a bucket id dropped from the guard', (s) => s.replace("WHERE bkt.id IN ('avatars', ", 'WHERE bkt.id IN ('), /guard: does not refuse on exactly our five bucket ids/],
+    ['a bucket id dropped from the guard', (s) => s.replace("WHERE bkt.id IN ('avatars', ", 'WHERE bkt.id IN ('), /guard: does not refuse on exactly our four bucket ids and the retired one/],
+    ['the retired bucket id dropped from the guard', (s) => s.replace("'business-data-exports', 'business-purge-snapshots')\n  ) THEN", "'business-purge-snapshots')\n  ) THEN"), /guard: does not refuse on exactly our four bucket ids and the retired one/],
     ['an event trigger name dropped', (s) => s.replace("'pgrst_ddl_watch', 'pgrst_drop_watch']::text[] THEN", "'pgrst_ddl_watch']::text[] THEN"), /event triggers: the guard expects/],
     ['the automatic-RLS trigger allowed', (s) => s.replace("ARRAY[\n       'issue_graphql_placeholder'", "ARRAY[\n       'ensure_rls', 'issue_graphql_placeholder'"), /event triggers: the guard expects/],
     ['the event trigger names unsorted', (s) => s.replace('ORDER BY evt.evtname::text COLLATE "C"', 'ORDER BY evt.evtname::text'), /guard: does not refuse on event trigger names sorted/],
@@ -1039,9 +1053,13 @@ describe('the fragment audits can fail', () => {
     ['a ROLLBACK at the end', (s) => `${s}ROLLBACK;\n`, /transaction control ROLLBACK/],
     ['the trigger made BEFORE INSERT', (s) => s.replace('AFTER INSERT ON auth.users', 'BEFORE INSERT ON auth.users'), /trigger: expected exactly/],
     ['the trigger function unqualified', (s) => s.replace('EXECUTE FUNCTION public.create_user_settings()', 'EXECUTE FUNCTION create_user_settings()'), /unqualified name after EXECUTE FUNCTION: create_user_settings/],
-    ['a bucket dropped', (s) => s.replace(/  \('business-data-exports'[\s\S]*?ARRAY\['application\/zip'\]::text\[\]\),\n/, ''), /buckets: expected/],
+    ['a bucket dropped', (s) => s.replace(/  \('website-images'[\s\S]*?ARRAY\['image\/jpeg', 'image\/png', 'image\/gif', 'image\/webp'\]::text\[\]\),\n/, ''), /buckets: expected/],
     ['a private bucket made public', (s) => s.replace("('business-purge-snapshots', 'business-purge-snapshots', false,", "('business-purge-snapshots', 'business-purge-snapshots', true,"), /buckets: expected/],
-    ['the bucket count removed', (s) => s.replace(/DO \$buckets\$[\s\S]*?\$buckets\$;\n/, ''), /buckets: the five rows are not counted/],
+    ['the bucket count removed', (s) => s.replace(/DO \$buckets\$[\s\S]*?\$buckets\$;\n/, ''), /buckets: the four rows are not counted/],
+    // MX-7: staging has four buckets; the retired one must not come back.
+    ['the retired bucket put back in the insert', (s) => s.replace("  ('business-purge-snapshots', 'business-purge-snapshots', false,", "  ('business-data-exports', 'business-data-exports', false, 52428800,\n   ARRAY['application/zip']::text[]),\n  ('business-purge-snapshots', 'business-purge-snapshots', false,"), /buckets: expected[\s\S]*buckets: the retired bucket business-data-exports is carried/],
+    ['the bucket count left at five', (s) => s.replace("'business-purge-snapshots')) <> 4 THEN", "'business-purge-snapshots')) <> 5 THEN"), /buckets: the four rows are not counted/],
+    ['the retired bucket put back in the count', (s) => s.replace("'business-purge-snapshots')) <> 4 THEN", "'business-data-exports', 'business-purge-snapshots')) <> 4 THEN"), /buckets: the four rows are not counted[\s\S]*buckets: the retired bucket business-data-exports is carried/],
     ['ON CONFLICT added to the bucket insert', (s) => s.replace("ARRAY['application/json']::text[]);", "ARRAY['application/json']::text[])\nON CONFLICT (id) DO NOTHING;"), /silent no-op: ON CONFLICT/],
     ['the initialisation row removed', (s) => s.replace('INSERT INTO public.bos_cron_run_recording DEFAULT VALUES;\n', ''), /bos_cron_run_recording: the initialisation row/],
     ['the initialisation row copied with a value', (s) => s.replace('INSERT INTO public.bos_cron_run_recording DEFAULT VALUES;', "INSERT INTO public.bos_cron_run_recording (id, installed_at) VALUES (1, '2026-01-01');"), /bos_cron_run_recording: the initialisation row/],
