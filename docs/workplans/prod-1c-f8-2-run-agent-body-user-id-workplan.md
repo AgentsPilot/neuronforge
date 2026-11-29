@@ -571,7 +571,12 @@ No bug, and no High or Medium item, is open. The two edge cases are Low and do n
 
 ## Commit Info
 
-[RM will populate this section]
+| Item | Value |
+|---|---|
+| Branch | `fix/run-agent-body-user-id` |
+| Slice commit | `12f17b8c` |
+| Merge of `origin/main` | `901cb625` |
+| PR | [#716](https://github.com/AgentsPilot/neuronforge/pull/716), not merged, auto-merge off |
 
 ---
 
@@ -585,3 +590,4 @@ No bug, and no High or Medium item, is open. The two edge cases are Low and do n
 | 2026-11-29 | SA code review | APPROVED WITH FIXES. RC-1 to RC-8 verified in code. D-4 (c) safety confirmed; DV-1 to DV-3 accepted; the `lib/pilot` failures are the 5 quarantined suites. CR-1 (doc text, RC-8) blocks the commit; CR-2 (guard anchoring) is optional. Code approved for QA |
 | 2026-11-29 | CR-1 applied (SA) | Doc-only RC-8 pass on §3, §9 F-1, the typecheck ruling, the F-1 core claim and the Implementation Notes opening. Each now points to the billing follow-up slice (tracked privately) |
 | 2026-11-29 | QA | Full QA: PASS, no bugs. Build exit 0, `typecheck:bos-llm` 0 new, touched Jest 143/143, `test:authz-guard` 203/203, `lib/pilot` failures = the 5 quarantined suites. Dev-server curl: the 401 is exactly `{"success":false,"error":"Unauthorized"}`; GET errors are dev-guarded. The run page's quota match is preserved. V6 Compile 13/18 and Phase A 8/4/1 skip, no change from this slice; Phase D not runnable (pre-existing). Two Low edge cases recorded |
+| 2026-11-29 | Committed (RM) | Slice commit `12f17b8c` on `fix/run-agent-body-user-id`; `origin/main` merged in as `901cb625` (no conflicts); after the merge the slice suites pass 91/91 and `test:authz-guard` 203/203. PR #716 opened against `main`, not merged, auto-merge off |
