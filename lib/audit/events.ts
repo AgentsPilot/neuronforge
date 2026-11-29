@@ -103,6 +103,10 @@ export const AUDIT_EVENTS = {
   PLUGIN_DISCONNECTED: 'PLUGIN_DISCONNECTED',
   PLUGIN_RECONNECTED: 'PLUGIN_RECONNECTED',
   PLUGIN_AUTH_FAILED: 'PLUGIN_AUTH_FAILED',
+  // A plugin OAuth callback was refused before any token was exchanged, because
+  // the callback did not agree with the authenticated session about whose
+  // connection it was (or there was no session at all).
+  PLUGIN_AUTH_REFUSED: 'PLUGIN_AUTH_REFUSED',
   PLUGIN_PERMISSION_GRANTED: 'PLUGIN_PERMISSION_GRANTED',
   PLUGIN_PERMISSION_REVOKED: 'PLUGIN_PERMISSION_REVOKED',
   PLUGIN_TESTER_EXECUTE: 'PLUGIN_TESTER_EXECUTE', // A plugin action was run via the /test-plugins-v2 Form Tester
@@ -479,6 +483,21 @@ export const AUDIT_EVENTS = {
   // when the rate save carries `origin`; its details are a superset of that
   // event's (oldValue / newValue / unchanged, plus origin and the server gap).
   EXCHANGE_RATE_SUGGESTION_ACCEPTED: 'EXCHANGE_RATE_SUGGESTION_ACCEPTED',
+
+  // ==========================================
+  // CONTACT-FORM INBOX (admin-only, server-written)
+  // ==========================================
+  // An admin changed one contact-form message's status and/or notes
+  // (PATCH /api/admin/messages/[id]). Entity type 'contact_message', id = the
+  // message uuid; user_id = actor = the admin (the row has no owner account).
+  // Written with logAndFlush after the update succeeded. changes.after carries
+  // the new status when it changed; details are exactly { fields, correlationId }.
+  // Never the sender's name, address, message text or the notes.
+  CONTACT_MESSAGE_UPDATED: 'CONTACT_MESSAGE_UPDATED',
+  // An admin deleted one contact-form message and its replies
+  // (DELETE /api/admin/messages/[id]). Same entity and actor rules as above.
+  // Written only when a row was deleted; details are exactly { correlationId }.
+  CONTACT_MESSAGE_DELETED: 'CONTACT_MESSAGE_DELETED',
 
   // ==========================================
   // BUSINESS OS PLAN BILLING (owner-initiated, server-written)
@@ -1004,6 +1023,14 @@ export const EVENT_METADATA: Record<string, EventMetadata> = {
     complianceFlags: ['SOC2'],
     description: 'Plugin disconnected',
   },
+  // Catalogued so it is visible in the admin filter: `getEventMetadata` falls
+  // back to severity `info` with NO compliance flags for an unknown action, so
+  // an uncatalogued refusal would be recorded and then never surface.
+  [AUDIT_EVENTS.PLUGIN_AUTH_REFUSED]: {
+    severity: 'warning',
+    complianceFlags: ['SOC2'],
+    description: 'Plugin OAuth callback refused (identity did not come from the session)',
+  },
   [AUDIT_EVENTS.PLUGIN_TESTER_EXECUTE]: {
     severity: 'warning',
     complianceFlags: ['SOC2'],
@@ -1360,6 +1387,18 @@ export const EVENT_METADATA: Record<string, EventMetadata> = {
     severity: 'info',
     complianceFlags: ['SOC2'],
     description: 'Suggested exchange rate accepted by an admin',
+  },
+  // Contact-form inbox: info for a status or notes change; warning for a delete,
+  // which cannot be undone and takes the message's replies with it.
+  [AUDIT_EVENTS.CONTACT_MESSAGE_UPDATED]: {
+    severity: 'info',
+    complianceFlags: ['SOC2'],
+    description: 'Contact-form message status or notes changed by an admin',
+  },
+  [AUDIT_EVENTS.CONTACT_MESSAGE_DELETED]: {
+    severity: 'warning',
+    complianceFlags: ['SOC2'],
+    description: 'Contact-form message deleted by an admin',
   },
   // Slice 5a: a champion's friend invites (FR-28 to FR-32, F5a-13).
   [AUDIT_EVENTS.BOS_FRIEND_INVITE_CREATED]: {

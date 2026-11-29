@@ -2,10 +2,33 @@
  * Unit tests for GoogleDrivePluginExecutor — 9 actions
  */
 
+/*
+ * PROD-1b.3: every logger call is recorded, so the share guard's cases can
+ * prove no address or Google error body reaches a log line. Only
+ * `createLogger` is replaced; the module's other exports stay real.
+ */
+const mockLogged: Array<{ level: string; args: unknown[] }> = [];
+jest.mock('@/lib/logger', () => {
+  const actual = jest.requireActual('@/lib/logger');
+  const make = (): Record<string, unknown> => {
+    const logger: Record<string, unknown> = {};
+    for (const level of ['trace', 'debug', 'info', 'warn', 'error', 'fatal']) {
+      logger[level] = (...args: unknown[]) => mockLogged.push({ level, args });
+    }
+    logger.child = () => logger;
+    return logger;
+  };
+  return { ...actual, createLogger: () => make() };
+});
+
 import { GoogleDrivePluginExecutor } from '@/lib/server/google-drive-plugin-executor';
+import { SHARE_REFUSED_MESSAGE } from '@/lib/email/recipientAllowList';
 import { createTestExecutor, expectSuccessResult, expectErrorResult, expectFetchCalledWith } from '../common/test-helpers';
 import { mockFetchSuccess, mockFetchError, mockFetchSequence, restoreFetch, getAllFetchCalls } from '../common/mock-fetch';
 import { runStandardErrorScenarios } from '../common/error-scenarios';
+import { createMockUserConnections } from '../common/mock-user-connections';
+import { createMockConnection } from '../common/mock-connection';
+import { createTestPluginManager } from '../common/mock-plugin-manager';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -699,6 +722,373 @@ describe('GoogleDrivePluginExecutor', () => {
 
         expectErrorResult(result);
       });
+    });
+  });
+});
+
+// ─── PROD-1b.3 (E-10): Drive share notifications, workplan 10.1 ────────────
+describe('GoogleDrivePluginExecutor — PROD-1b.3 share guard', () => {
+  let executor: GoogleDrivePluginExecutor;
+
+  /*
+   * The guard is on under Jest (no VERCEL_ENV). The list holds one domain;
+   * `example.com` itself is not on it, so UNLISTED is refused.
+   */
+  const ALLOWLIST = '@team.example.com';
+  const LISTED_A = 'tester.one@team.example.com';
+  const LISTED_B = 'tester.two@team.example.com';
+  const LISTED_GROUP = 'testers@team.example.com';
+  const UNLISTED = 'outsider@example.com';
+  const UNLISTED_GROUP = 'everyone@example.com';
+  const FILE_ID = 'file-share-1';
+  const PERMISSIONS_URL = `https://www.googleapis.com/drive/v3/files/${FILE_ID}/permissions`;
+  /* Today's metadata read, copied from getFileMetadata so an equality check can pin it. */
+  const METADATA_FIELDS =
+    'id, name, mimeType, size, createdTime, modifiedTime, description, owners, lastModifyingUser, webViewLink, webContentLink, iconLink, thumbnailLink, parents, shared, starred, trashed, version, originalFilename, fileExtension, md5Checksum, headRevisionId, sharingUser, capabilities';
+  const METADATA_URL = (() => {
+    const url = new URL(`https://www.googleapis.com/drive/v3/files/${FILE_ID}`);
+    url.searchParams.set('fields', METADATA_FIELDS);
+    return url.toString();
+  })();
+  /* Text only Google's body holds, so a test can prove the body went nowhere. */
+  const GOOGLE_BODY_MARKER = 'Bad Request. User message';
+  const KEPT_SENTENCE = 'Recipients earlier in the list keep their access.';
+
+  const definition = JSON.parse(
+    fs.readFileSync(path.join(process.cwd(), 'lib', 'plugins', 'definitions', 'google-drive-plugin-v2.json'), 'utf8')
+  ) as { actions: { share_file: { output_guidance: { common_errors: Record<string, string> } } } };
+  const COMMON_ERRORS = definition.actions.share_file.output_guidance.common_errors;
+
+  const fileMetadata = { id: FILE_ID, name: 'Plan.doc', mimeType: 'text/plain', webViewLink: 'https://drive.google.com/file/d/file-share-1/view' };
+  /* Modelled on Google's documented invalidSharingRequest example, which names the address. */
+  const googleError = (status: number, reason: string, address: string) => ({
+    error: {
+      code: status,
+      message: `${GOOGLE_BODY_MARKER}: "${address} could not be shared with."`,
+      errors: [{ domain: 'global', reason, message: `${GOOGLE_BODY_MARKER}: "${address} could not be shared with."` }],
+    },
+  });
+
+  const calls = () => getAllFetchCalls();
+  const methodOf = (c: { options?: RequestInit }) => String(c.options?.method ?? 'GET').toUpperCase();
+  const methods = () => calls().map(methodOf);
+  const bodyText = (c: { options?: RequestInit }) => String(c.options?.body ?? '');
+  const logsAt = (level: string) => mockLogged.filter((l) => l.level === level);
+
+  /*
+   * An Error's `message` and `stack` are not own enumerable properties, so plain
+   * JSON drops them; the base executor logs the thrown error as `{ err }`.
+   */
+  const serialise = (value: unknown): string =>
+    JSON.stringify(value, (_key, v: unknown) => (v instanceof Error ? { message: v.message, stack: v.stack } : v));
+
+  /*
+   * P-1: no info/warn/error line carries an address or Google's body text.
+   * Debug is left out: the base executor's pre-existing normalisation line logs
+   * a string parameter at debug (workplan O-5), and production logs at info.
+   */
+  const expectNothingPersonalLogged = () => {
+    const text = serialise(mockLogged.filter((l) => l.level !== 'debug' && l.level !== 'trace').map((l) => l.args));
+    for (const needle of ['example.com', GOOGLE_BODY_MARKER, 'could not be shared']) expect(text).not.toContain(needle);
+  };
+
+  const expectRefused = (result: Awaited<ReturnType<GoogleDrivePluginExecutor['executeAction']>>) => {
+    expectSuccessResult(result);
+    expect(calls()).toHaveLength(0);
+    expect(result.data.allowlist_suppressed).toBe(true);
+    expect(result.data.status).toBe('not_shared');
+    expect(result.data.permission_ids).toEqual([]);
+    expect(result.data.shared_with).toEqual([]);
+    expect(result.data.sharedWith).toEqual([]);
+    expect(result.data.file_id).toBe(FILE_ID);
+  };
+
+  const refusalLine = () => logsAt('warn').find((l) => l.args[1] === SHARE_REFUSED_MESSAGE);
+  const failureLine = () => logsAt('error').find((l) => l.args[1] === 'Drive share failed for one recipient');
+
+  const share = (params: Record<string, unknown>) =>
+    executor.executeAction(USER_ID, 'share_file', { file_id: FILE_ID, role: 'reader', ...params });
+
+  const asProduction = (list?: string) => {
+    process.env.VERCEL_ENV = 'production';
+    if (list === undefined) delete process.env.EMAIL_RECIPIENT_ALLOWLIST;
+    else process.env.EMAIL_RECIPIENT_ALLOWLIST = list;
+  };
+
+  let envBefore: NodeJS.ProcessEnv;
+
+  beforeAll(async () => {
+    const ctx = await createTestExecutor(GoogleDrivePluginExecutor, PLUGIN_KEY);
+    executor = ctx.executor;
+  });
+
+  beforeEach(() => {
+    envBefore = { ...process.env };
+    delete process.env.VERCEL_ENV;
+    process.env.EMAIL_RECIPIENT_ALLOWLIST = ALLOWLIST;
+    mockLogged.length = 0;
+  });
+
+  afterEach(() => {
+    restoreFetch();
+    process.env = envBefore;
+  });
+
+  describe('user and group shares', () => {
+    it('S-1 two listed addresses: shared exactly as today (happy path)', async () => {
+      mockFetchSequence([{ body: { id: 'perm-a' } }, { body: { id: 'perm-b' } }, { body: fileMetadata }]);
+      const result = await share({ permission_type: 'user', email_addresses: [LISTED_A, LISTED_B] });
+
+      expectSuccessResult(result);
+      expect(calls().map((c) => c.url)).toEqual([PERMISSIONS_URL, PERMISSIONS_URL, METADATA_URL]);
+      expect(methods()).toEqual(['POST', 'POST', 'GET']);
+      expect(bodyText(calls()[0])).toBe(`{"type":"user","role":"reader","emailAddress":"${LISTED_A}"}`);
+      expect(bodyText(calls()[1])).toBe(`{"type":"user","role":"reader","emailAddress":"${LISTED_B}"}`);
+      expect(result.data.permission_ids).toEqual(['perm-a', 'perm-b']);
+      expect(result.data.allowlist_suppressed).toBeUndefined();
+      expect(refusalLine()).toBeUndefined();
+    });
+
+    it('S-2 one listed and one unlisted: nothing shared, counts-only warn (failure path)', async () => {
+      mockFetchSuccess({ id: 'perm-x' });
+      const result = await share({ permission_type: 'user', email_addresses: [LISTED_A, UNLISTED] });
+
+      expectRefused(result);
+      expect(refusalLine()?.args[0]).toEqual({
+        action: 'share_file',
+        permissionType: 'user',
+        reason: 'recipient_not_allowed',
+        isProduction: false,
+        recipientCount: 2,
+        refusedCount: 1,
+      });
+      expectNothingPersonalLogged();
+    });
+
+    it('S-3 every address unlisted: refused', async () => {
+      mockFetchSuccess({ id: 'perm-x' });
+      expectRefused(await share({ permission_type: 'user', email_addresses: [UNLISTED, 'another@example.com'] }));
+    });
+
+    it('S-4 guard on and the list unset: refused as allowlist_unset', async () => {
+      delete process.env.EMAIL_RECIPIENT_ALLOWLIST;
+      mockFetchSuccess({ id: 'perm-x' });
+      expectRefused(await share({ permission_type: 'user', email_addresses: [LISTED_A] }));
+      expect(refusalLine()?.args[0]).toEqual(expect.objectContaining({ reason: 'allowlist_unset' }));
+    });
+
+    it('S-5 an unlisted group address: refused', async () => {
+      mockFetchSuccess({ id: 'perm-x' });
+      expectRefused(await share({ permission_type: 'group', email_addresses: [UNLISTED_GROUP] }));
+      expect(refusalLine()?.args[0]).toEqual(expect.objectContaining({ permissionType: 'group' }));
+      expectNothingPersonalLogged();
+    });
+
+    it('S-6 a listed group address: one POST with type group, then the metadata read', async () => {
+      mockFetchSequence([{ body: { id: 'perm-g' } }, { body: fileMetadata }]);
+      const result = await share({ permission_type: 'group', email_addresses: [LISTED_GROUP] });
+
+      expectSuccessResult(result);
+      expect(methods()).toEqual(['POST', 'GET']);
+      expect(bodyText(calls()[0])).toBe(`{"type":"group","role":"reader","emailAddress":"${LISTED_GROUP}"}`);
+      expect(result.data.allowlist_suppressed).toBeUndefined();
+    });
+
+    it('S-7 an element that is not a string: refused as unparseable (fail closed)', async () => {
+      mockFetchSuccess({ id: 'perm-x' });
+      expectRefused(await share({ permission_type: 'user', email_addresses: [LISTED_A, 42] }));
+      expect(refusalLine()?.args[0]).toEqual(expect.objectContaining({ reason: 'unparseable_recipient' }));
+    });
+
+    it('S-8 one element joining a listed and an unlisted address: refused (the check splits it)', async () => {
+      mockFetchSuccess({ id: 'perm-x' });
+      expectRefused(await share({ permission_type: 'user', email_addresses: [`${LISTED_A}, ${UNLISTED}`] }));
+      expectNothingPersonalLogged();
+    });
+
+    it('S-9 email_addresses given as one unlisted string: refused', async () => {
+      mockFetchSuccess({ id: 'perm-x' });
+      expectRefused(await share({ permission_type: 'user', email_addresses: UNLISTED }));
+    });
+
+    it('S-10 an empty list: as today, only the metadata read, nothing flagged', async () => {
+      mockFetchSuccess(fileMetadata);
+      const result = await share({ permission_type: 'user', email_addresses: [] });
+
+      expectSuccessResult(result);
+      expect(methods()).toEqual(['GET']);
+      expect(result.data.permission_ids).toEqual([]);
+      expect(result.data.allowlist_suppressed).toBeUndefined();
+      expect(refusalLine()).toBeUndefined();
+    });
+  });
+
+  describe('production and the other share types', () => {
+    it('S-11 production with the list absent: byte-identical requests, no warn', async () => {
+      asProduction();
+      mockFetchSequence([{ body: { id: 'perm-a' } }, { body: { id: 'perm-b' } }, { body: fileMetadata }]);
+      const result = await share({ permission_type: 'user', email_addresses: [LISTED_A, UNLISTED] });
+
+      expectSuccessResult(result);
+      expect(calls().map((c) => c.url)).toEqual([PERMISSIONS_URL, PERMISSIONS_URL, METADATA_URL]);
+      expect(methods()).toEqual(['POST', 'POST', 'GET']);
+      expect(bodyText(calls()[0])).toBe(`{"type":"user","role":"reader","emailAddress":"${LISTED_A}"}`);
+      expect(bodyText(calls()[1])).toBe(`{"type":"user","role":"reader","emailAddress":"${UNLISTED}"}`);
+      expect(result.data.allowlist_suppressed).toBeUndefined();
+      expect(logsAt('warn')).toEqual([]);
+    });
+
+    it('S-12 production with the list set: the same switch refuses an unlisted address', async () => {
+      asProduction(ALLOWLIST);
+      mockFetchSuccess({ id: 'perm-x' });
+      expectRefused(await share({ permission_type: 'user', email_addresses: [UNLISTED] }));
+      expect(refusalLine()?.args[0]).toEqual(expect.objectContaining({ isProduction: true }));
+    });
+
+    it('S-13 anyone, with an unlisted address in email_addresses: unchanged, carries no address', async () => {
+      mockFetchSequence([{ body: { id: 'perm-any' } }, { body: fileMetadata }]);
+      const result = await share({ permission_type: 'anyone', email_addresses: [UNLISTED] });
+
+      expectSuccessResult(result);
+      expect(methods()).toEqual(['POST', 'GET']);
+      expect(bodyText(calls()[0])).toBe('{"type":"anyone","role":"reader"}');
+      expect(result.data.permission_id).toBe('perm-any');
+      expect(result.data.allowlist_suppressed).toBeUndefined();
+    });
+
+    it('S-14 domain: one POST carrying no address', async () => {
+      mockFetchSequence([{ body: { id: 'perm-dom' } }, { body: fileMetadata }]);
+      await share({ permission_type: 'domain' });
+      expect(methods()).toEqual(['POST', 'GET']);
+      expect(bodyText(calls()[0])).toBe('{"type":"domain","role":"reader"}');
+    });
+
+    it('S-15 user with no email_addresses: the single-permission call carries no address', async () => {
+      mockFetchSequence([{ body: { id: 'perm-u' } }, { body: fileMetadata }]);
+      await share({ permission_type: 'user' });
+      expect(methods()).toEqual(['POST', 'GET']);
+      expect(bodyText(calls()[0])).toBe('{"type":"user","role":"reader"}');
+    });
+
+    it('S-16 specific_users with an unlisted address: no request carries the address (O-1 pinned, not fixed)', async () => {
+      mockFetchSequence([{ body: { id: 'perm-legacy' } }, { body: fileMetadata }]);
+      await share({ permission_type: 'specific_users', email_addresses: [UNLISTED] });
+      for (const call of calls()) {
+        expect(bodyText(call)).not.toContain('emailAddress');
+        expect(bodyText(call)).not.toContain(UNLISTED);
+        expect(call.url).not.toContain(UNLISTED);
+        expect(call.url).not.toContain(encodeURIComponent(UNLISTED));
+      }
+    });
+  });
+
+  describe('a Google failure partway through the list', () => {
+    it('E-1 a 400 naming the address: address-free result and log, earlier recipients noted', async () => {
+      mockFetchSequence([{ body: { id: 'perm-a' } }, { status: 400, body: googleError(400, 'invalidSharingRequest', LISTED_B) }]);
+      const result = await share({ permission_type: 'user', email_addresses: [LISTED_A, LISTED_B] });
+
+      expectErrorResult(result);
+      const shown = `${result.error ?? ''} ${result.message ?? ''}`;
+      for (const needle of [LISTED_A, LISTED_B, 'example.com', GOOGLE_BODY_MARKER, 'could not be shared']) {
+        expect(shown).not.toContain(needle);
+      }
+      expect(result.message).toContain(KEPT_SENTENCE);
+      expect(failureLine()?.args[0]).toEqual({
+        action: 'share_file',
+        permissionType: 'user',
+        status: 400,
+        reason: 'invalidSharingRequest',
+        position: 2,
+        recipientCount: 2,
+        createdCount: 1,
+      });
+      expectNothingPersonalLogged();
+    });
+
+    it('E-2 the same on production with the list absent: the privacy fix applies everywhere', async () => {
+      asProduction();
+      mockFetchSequence([{ body: { id: 'perm-a' } }, { status: 400, body: googleError(400, 'invalidSharingRequest', UNLISTED) }]);
+      const result = await share({ permission_type: 'user', email_addresses: [LISTED_A, UNLISTED] });
+
+      expectErrorResult(result);
+      const shown = `${result.error ?? ''} ${result.message ?? ''}`;
+      for (const needle of ['example.com', GOOGLE_BODY_MARKER]) expect(shown).not.toContain(needle);
+      expect(failureLine()?.args[0]).toEqual(expect.objectContaining({ status: 400, position: 2, createdCount: 1 }));
+      expectNothingPersonalLogged();
+    });
+
+    it('E-3 a 401: no refresh-and-retry rerun of the loop, auth_failed text as today', async () => {
+      /*
+       * SA condition 1: its own executor. The shared harness's refreshToken hands
+       * back the refused token, so the base executor would report rather than
+       * retry, and this test could not fail. Here a refresh yields a NEW token,
+       * so a retry, if the message were framed for it, would really run.
+       */
+      const pluginManager = await createTestPluginManager();
+      const userConnections = createMockUserConnections(PLUGIN_KEY);
+      userConnections.refreshToken = jest
+        .fn()
+        .mockResolvedValue(createMockConnection(PLUGIN_KEY, { access_token: 'mock-access-token-refreshed' }));
+      userConnections.recordDeadGrant = jest.fn().mockResolvedValue(undefined);
+      const retryable = new GoogleDrivePluginExecutor(userConnections, pluginManager);
+
+      mockFetchSequence([{ body: { id: 'perm-a' } }, { status: 401, body: googleError(401, 'authError', LISTED_B) }]);
+      const result = await retryable.executeAction(USER_ID, 'share_file', {
+        file_id: FILE_ID,
+        permission_type: 'user',
+        email_addresses: [LISTED_A, LISTED_B],
+      });
+
+      expectErrorResult(result);
+      expect(calls()).toHaveLength(2);
+      expect(userConnections.refreshToken).not.toHaveBeenCalled();
+      expect(result.message).toBe(COMMON_ERRORS.auth_failed);
+    });
+
+    it('E-4 a body that is not JSON: reason unknown, no body text anywhere', async () => {
+      mockFetchSequence([{ body: { id: 'perm-a' } }, { status: 400, body: `<html>${GOOGLE_BODY_MARKER} ${LISTED_B}</html>` }]);
+      const result = await share({ permission_type: 'user', email_addresses: [LISTED_A, LISTED_B] });
+
+      expectErrorResult(result);
+      expect(failureLine()?.args[0]).toEqual(expect.objectContaining({ reason: 'unknown' }));
+      expect(result.message).not.toContain(GOOGLE_BODY_MARKER);
+      expectNothingPersonalLogged();
+    });
+
+    it('E-5 a reason that is not a plain word: unknown', async () => {
+      mockFetchSequence([{ body: { id: 'perm-a' } }, { status: 400, body: googleError(400, LISTED_B, LISTED_B) }]);
+      const result = await share({ permission_type: 'user', email_addresses: [LISTED_A, LISTED_B] });
+
+      expect(failureLine()?.args[0]).toEqual(expect.objectContaining({ reason: 'unknown' }));
+      expect(result.message).not.toContain(LISTED_B);
+    });
+
+    it('E-5b a long real-shape reason code is kept', async () => {
+      const longReason = 'cannotShareTeamDriveTopFolderWithAnyoneOrDomains';
+      expect(longReason.length).toBeGreaterThan(40);
+      mockFetchSequence([{ body: { id: 'perm-a' } }, { status: 403, body: googleError(403, longReason, LISTED_B) }]);
+      await share({ permission_type: 'user', email_addresses: [LISTED_A, LISTED_B] });
+
+      expect(failureLine()?.args[0]).toEqual(expect.objectContaining({ reason: longReason }));
+    });
+
+    it('E-6 a 403: permission_denied text as today (the mapper still sees the status)', async () => {
+      mockFetchSequence([{ body: { id: 'perm-a' } }, { status: 403, body: googleError(403, 'insufficientFilePermissions', LISTED_B) }]);
+      const result = await share({ permission_type: 'user', email_addresses: [LISTED_A, LISTED_B] });
+
+      expectErrorResult(result);
+      expect(result.message).toBe(COMMON_ERRORS.permission_denied);
+    });
+
+    it('E-7 a failure at the first address: nothing created, no "keep their access" sentence', async () => {
+      mockFetchSequence([{ status: 400, body: googleError(400, 'invalidSharingRequest', LISTED_A) }]);
+      const result = await share({ permission_type: 'user', email_addresses: [LISTED_A, LISTED_B] });
+
+      expectErrorResult(result);
+      expect(calls()).toHaveLength(1);
+      expect(failureLine()?.args[0]).toEqual(expect.objectContaining({ position: 1, createdCount: 0 }));
+      expect(result.message).not.toContain('keep their access');
+      expectNothingPersonalLogged();
     });
   });
 });

@@ -18,6 +18,17 @@ export { AiPriceProposalRepository, aiPriceProposalRepository } from './AiPriceP
 export { AiPriceApplyRepository, aiPriceApplyRepository } from './AiPriceApplyRepository';
 export { BoostPackRepository, boostPackRepository } from './BoostPackRepository';
 export { ExchangeRatesRepository, exchangeRatesRepository } from './ExchangeRatesRepository';
+// Contact-form inbox. Server-only, service role on purpose (no owner column):
+// see the header of the file.
+export { ContactMessagesRepository, contactMessagesRepository } from './ContactMessagesRepository';
+export type {
+  ContactMessageStatus,
+  ContactMessageRow,
+  MessageReplyRow,
+  ContactMessageWithReplies,
+  CreateContactMessageInput,
+  UpdateContactMessageInput,
+} from './types';
 export { AgentConfigurationRepository, agentConfigurationRepository } from './AgentConfigurationRepository';
 export { AgentStatsRepository, agentStatsRepository } from './AgentStatsRepository';
 export { AgentLogsRepository, agentLogsRepository } from './AgentLogsRepository';
@@ -346,6 +357,14 @@ export { BusinessOsAccountLineageRepository, businessOsAccountLineageRepository 
 // repository and their types went with the table that migration 20261135 drops.
 export { BusinessOsDataExportJobRepository } from './BusinessOsDataExportJobRepository';
 export type { DataExportDeletionFacts } from './BusinessOsDataExportJobRepository';
+// Issue reporting slice 1.1b: the problem reports of an account. Server-only,
+// service role (no client write grant), every method scoped by user_id.
+export {
+  IssueReportRepository,
+  issueReportRepository,
+  ISSUE_REPORT_COLUMNS,
+  ISSUE_REPORT_ERROR,
+} from './IssueReportRepository';
 
 // Types
 export type {
@@ -405,6 +424,9 @@ export type {
   // Exchange rates (admin-maintained platform table) types
   ExchangeRateRow,
   ExchangeRateHistoryRow,
+  // Issue reporting (slice 1.1b) types
+  IssueReport,
+  CreateIssueReportInput,
 } from './types';
 
 export { AgentStatusEnum, STATUS_TRANSITIONS } from './types';

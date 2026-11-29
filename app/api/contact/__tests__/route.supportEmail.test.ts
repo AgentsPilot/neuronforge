@@ -1,30 +1,43 @@
 /**
  * U-1: the contact route's team notification goes to the `support_email`
  * config value, with `DEFAULT_SUPPORT_EMAIL` as the fallback
- * (SUPPORT_EMAIL_CONFIG SE-2, SE-4, SE-11, SA C-7). The real route and the
- * real resolver run; the config read is mocked at the repository seam, the
- * transport and the message insert are mocked as in route.allowList.test.ts.
+ * (SUPPORT_EMAIL_CONFIG SE-2, SE-4, SA C-7). The real route and the real
+ * resolver run; the config read is mocked at the repository seam, and the
+ * limiter, the message repository and the shared transport are mocked as in
+ * route.test.ts. The recipient allow-list now lives in the shared transport
+ * (contact inbox standard), so it is that module's tests, not these.
  *
  * Reserved example domains only; the default is imported, never retyped.
  */
 
 import { NextRequest } from 'next/server';
 
-const mockSendMail = jest.fn().mockResolvedValue({ messageId: 'g-1' });
-jest.mock('nodemailer', () => ({
-  __esModule: true,
-  default: { createTransport: jest.fn(() => ({ sendMail: mockSendMail })) },
+const mockLogged: unknown[][] = [];
+jest.mock('@/lib/logger', () => {
+  const logger: Record<string, unknown> = {};
+  for (const level of ['info', 'warn', 'error', 'debug']) logger[level] = (...args: unknown[]) => mockLogged.push(args);
+  logger.child = () => logger;
+  return { createLogger: () => logger };
+});
+
+jest.mock('@/lib/security/rateLimit', () => ({
+  RATE_LIMITS: { create: { limit: 10, failureLimit: 10, windowSeconds: 900 } },
+  rateLimit: jest.fn().mockResolvedValue({ allowed: true, hits: 1, degraded: false }),
+  tooManyRequests: () => new Response(null, { status: 429 }),
 }));
 
-const mockInsertSingle = jest.fn();
-const mockUpdateEq = jest.fn().mockResolvedValue({ error: null });
-jest.mock('@supabase/supabase-js', () => ({
-  createClient: () => ({
-    from: () => ({
-      insert: () => ({ select: () => ({ single: mockInsertSingle }) }),
-      update: () => ({ eq: mockUpdateEq }),
-    }),
-  }),
+const mockCreate = jest.fn();
+const mockMarkSent = jest.fn();
+jest.mock('@/lib/repositories/ContactMessagesRepository', () => ({
+  contactMessagesRepository: {
+    createFromContactForm: (...args: unknown[]) => mockCreate(...args),
+    markEmailSent: (...args: unknown[]) => mockMarkSent(...args),
+  },
+}));
+
+const mockSendEmail = jest.fn();
+jest.mock('@/lib/notifications/emailTransport', () => ({
+  sendEmail: (...args: unknown[]) => mockSendEmail(...args),
 }));
 
 const mockGetByKey = jest.fn();
@@ -32,40 +45,11 @@ jest.mock('@/lib/repositories/SystemConfigRepository', () => ({
   systemConfigRepository: { getByKey: (...args: unknown[]) => mockGetByKey(...args) },
 }));
 
-const mockCheck = jest.fn();
-jest.mock('@/lib/email/recipientAllowList', () => {
-  const actual = jest.requireActual('@/lib/email/recipientAllowList');
-  return {
-    ...actual,
-    checkOutboundRecipients: (...args: unknown[]) => {
-      mockCheck(...args);
-      return actual.checkOutboundRecipients(...args);
-    },
-  };
-});
-
-const mockLogged: unknown[][] = [];
-jest.mock('@/lib/logger', () => {
-  const logger: Record<string, unknown> = {};
-  for (const level of ['info', 'warn', 'error', 'debug']) logger[level] = (...args: unknown[]) => mockLogged.push(args);
-  logger.child = () => logger;
-  return { createLogger: () => logger, logger };
-});
-
 import { POST } from '../route';
 import { DEFAULT_SUPPORT_EMAIL, SUPPORT_EMAIL_CONFIG_KEY } from '@/lib/business-os/supportContact';
 
-const ENV = { ...process.env };
 const VISITOR = 'visitor.person@customer.example';
 const CONFIGURED = 'name@team.example';
-
-function setEnv(vercelEnv: string | undefined, list: string | undefined): void {
-  process.env = { ...ENV };
-  delete process.env.VERCEL_ENV;
-  delete process.env.EMAIL_RECIPIENT_ALLOWLIST;
-  if (vercelEnv !== undefined) process.env.VERCEL_ENV = vercelEnv;
-  if (list !== undefined) process.env.EMAIL_RECIPIENT_ALLOWLIST = list;
-}
 
 function configRow(value: unknown) {
   return { data: { key: SUPPORT_EMAIL_CONFIG_KEY, value }, error: null };
@@ -75,136 +59,104 @@ function post(): Promise<Response> {
   return POST(
     new NextRequest('http://localhost/api/contact', {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: 'Visitor', email: VISITOR, message: 'Hello there' }),
     })
   );
 }
 
-const sent = () => mockSendMail.mock.calls.map((call) => call[0] as { to: string; replyTo?: string });
-const recipientsSent = (): string[] => sent().map((mail) => mail.to);
+const sentTo = (): string[][] => mockSendEmail.mock.calls.map((call) => (call[0] as { to: string[] }).to);
 
-/** One read, for the fixed key, after the insert; no address logged. */
+/** One read, for the fixed key, after the save; no address logged. */
 function expectReadAfterSaveAndNoAddressLogged(): void {
   expect(mockGetByKey).toHaveBeenCalledTimes(1);
   expect(mockGetByKey).toHaveBeenCalledWith(SUPPORT_EMAIL_CONFIG_KEY);
-  expect(mockGetByKey.mock.invocationCallOrder[0]).toBeGreaterThan(mockInsertSingle.mock.invocationCallOrder[0]);
+  expect(mockGetByKey.mock.invocationCallOrder[0]).toBeGreaterThan(mockCreate.mock.invocationCallOrder[0]);
   const logged = JSON.stringify(mockLogged);
   expect(logged).not.toContain(CONFIGURED);
   expect(logged).not.toContain(DEFAULT_SUPPORT_EMAIL);
 }
 
-/** SE-11: the guard runs once per send, and the notification check names the resolved address. */
-function expectGuardOncePerSend(teamInbox: string): void {
-  expect(mockCheck).toHaveBeenCalledTimes(2);
-  expect(mockCheck.mock.calls.map((call) => call[0])).toEqual([[VISITOR], [teamInbox]]);
-}
-
 beforeEach(() => {
   mockLogged.length = 0;
-  mockInsertSingle.mockResolvedValue({ data: { id: 'msg-1' }, error: null });
+  mockCreate.mockResolvedValue({ data: { id: 'msg-1' }, error: null });
+  mockMarkSent.mockResolvedValue({ data: true, error: null });
+  mockSendEmail.mockResolvedValue({ sent: true, provider: 'resend' });
 });
 
 afterEach(() => {
-  process.env = { ...ENV };
   jest.clearAllMocks();
   mockGetByKey.mockReset();
 });
 
 describe('POST /api/contact team notification goes to the support address from config (U-1)', () => {
-  it('production, key set: the notification goes to the configured address; confirmation and reply-to unchanged', async () => {
-    setEnv('production', undefined);
+  it('key set: the one notification goes to the configured address, reply-to unchanged', async () => {
     mockGetByKey.mockResolvedValue(configRow(CONFIGURED));
 
     const response = await post();
-    const body = await response.json();
 
     expect(response.status).toBe(200);
-    expect(body).toMatchObject({ success: true, messageId: 'msg-1', emailSent: true });
-    expect(recipientsSent()).toEqual([VISITOR, CONFIGURED]);
-    expect(sent()[1].replyTo).toBe(VISITOR);
-    expectGuardOncePerSend(CONFIGURED);
+    expect((await response.json()).emailSent).toBe(true);
+    expect(sentTo()).toEqual([[CONFIGURED]]);
+    expect(mockSendEmail.mock.calls[0][0]).toMatchObject({ replyTo: VISITOR });
     expectReadAfterSaveAndNoAddressLogged();
   });
 
-  it('production, key missing: the notification goes to the default', async () => {
-    setEnv('production', undefined);
+  it('key missing: the notification goes to the default', async () => {
     mockGetByKey.mockResolvedValue({ data: null, error: null });
 
-    const response = await post();
+    await post();
 
-    expect(response.status).toBe(200);
-    expect(recipientsSent()).toEqual([VISITOR, DEFAULT_SUPPORT_EMAIL]);
-    expectGuardOncePerSend(DEFAULT_SUPPORT_EMAIL);
+    expect(sentTo()).toEqual([[DEFAULT_SUPPORT_EMAIL]]);
     expectReadAfterSaveAndNoAddressLogged();
   });
 
-  it.each([[''], ['   '], [null]])('production, key empty (%j): the notification goes to the default', async (value) => {
-    setEnv('production', undefined);
+  it.each([[''], ['   '], [null]])('key empty (%j): the notification goes to the default', async (value) => {
     mockGetByKey.mockResolvedValue(configRow(value));
 
     await post();
 
-    expect(recipientsSent()).toEqual([VISITOR, DEFAULT_SUPPORT_EMAIL]);
+    expect(sentTo()).toEqual([[DEFAULT_SUPPORT_EMAIL]]);
     expectReadAfterSaveAndNoAddressLogged();
   });
 
   it.each([
     ['returns an error', () => Promise.resolve({ data: null, error: new Error('connection refused') })],
     ['rejects', () => Promise.reject(new Error('socket hang up'))],
-  ])('production, the read %s: saved, 200, notification to the default', async (_label, impl) => {
-    setEnv('production', undefined);
+  ])('the read %s: saved, 200, notification to the default', async (_label, impl) => {
     mockGetByKey.mockImplementation(impl);
 
     const response = await post();
-    const body = await response.json();
 
     expect(response.status).toBe(200);
-    expect(body).toMatchObject({ success: true, messageId: 'msg-1', emailSent: true });
-    expect(mockInsertSingle).toHaveBeenCalledTimes(1);
-    expect(recipientsSent()).toEqual([VISITOR, DEFAULT_SUPPORT_EMAIL]);
+    expect((await response.json()).emailSent).toBe(true);
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(sentTo()).toEqual([[DEFAULT_SUPPORT_EMAIL]]);
     expectReadAfterSaveAndNoAddressLogged();
   });
 
   it.each([
     ['a list', 'a@team.example, b@team.example'],
     ['a display name', 'Team <name@team.example>'],
+    ['a line break', 'name@team.example\r\nBcc: x@team.example'],
     ['not a string', 42],
-  ])('production, an invalid value (%s): the notification goes to the default', async (_label, value) => {
-    setEnv('production', undefined);
+  ])('an invalid value (%s): the notification goes to the default', async (_label, value) => {
     mockGetByKey.mockResolvedValue(configRow(value));
 
     await post();
 
-    expect(recipientsSent()).toEqual([VISITOR, DEFAULT_SUPPORT_EMAIL]);
+    expect(sentTo()).toEqual([[DEFAULT_SUPPORT_EMAIL]]);
     expectReadAfterSaveAndNoAddressLogged();
     expect(JSON.stringify(mockLogged)).not.toContain('team.example');
   });
 
-  it('non-production, the configured address is allow-listed: the notification is sent to it', async () => {
-    setEnv('preview', CONFIGURED);
-    mockGetByKey.mockResolvedValue(configRow(CONFIGURED));
-
-    const body = await (await post()).json();
-
-    expect(recipientsSent()).toEqual([CONFIGURED]);
-    expect(body.emailSent).toBe(false);
-    expectGuardOncePerSend(CONFIGURED);
-    expectReadAfterSaveAndNoAddressLogged();
-  });
-
-  it('non-production, the configured address is not allow-listed: refused as today, message saved, counts only', async () => {
-    setEnv('preview', 'someone@other.example');
-    mockGetByKey.mockResolvedValue(configRow(CONFIGURED));
+  it('the save fails: no config read and nothing sent', async () => {
+    mockCreate.mockResolvedValue({ data: null, error: new Error('db down') });
 
     const response = await post();
-    const body = await response.json();
 
-    expect(response.status).toBe(200);
-    expect(body).toMatchObject({ success: true, messageId: 'msg-1', emailSent: false });
-    expect(mockInsertSingle).toHaveBeenCalledTimes(1);
-    expect(mockSendMail).not.toHaveBeenCalled();
-    expect(mockLogged.filter((args) => args[1] === 'Email not sent: recipient not on the allow-list')).toHaveLength(2);
-    expectGuardOncePerSend(CONFIGURED);
-    expectReadAfterSaveAndNoAddressLogged();
+    expect(response.status).toBe(500);
+    expect(mockGetByKey).not.toHaveBeenCalled();
+    expect(mockSendEmail).not.toHaveBeenCalled();
   });
 });

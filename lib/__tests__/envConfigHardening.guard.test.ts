@@ -21,9 +21,10 @@
  * G-7 every email send site is registered, with its number of sends and its
  *     number of recipient checks pinned, so a new send path or a new send in a
  *     known file cannot skip `checkOutboundRecipients` (PROD-1b, A7).
- * G-9 every test or debug route answers 404 in production to anyone but an
- *     admin: it awaits `testSurfaceRouteGate` (lib/security/testSurfaceGate.ts)
- *     first in every handler, or is exempt with a check it still has. Every
+ * G-9 every test or debug route answers 404 on every deployment to anyone but
+ *     an admin (PROD-1c F-2; production only before it): it awaits
+ *     `testSurfaceRouteGate` (lib/security/testSurfaceGate.ts) first in every
+ *     handler, or is exempt with a check it still has. Every
  *     `app/test-*` page segment awaits `testSurfacePageGate` first in its
  *     layout, and every render entry point under it is a client component,
  *     because a layout gate is defence in depth, not the boundary (PROD-1c,
@@ -137,6 +138,18 @@ const EMAIL_PROVIDER_PATTERNS: RegExp[] = [
   /(?:from\s*|require\(\s*|import\(\s*)['"`](?:nodemailer|resend|@sendgrid\/[A-Za-z0-9_.-]+|postmark|mailgun\.js|mailgun-js|@aws-sdk\/client-ses|@aws-sdk\/client-sesv2)['"`]/g,
   /api[.](?:sendgrid[.]com|mailgun[.]net|postmarkapp[.]com|brevo[.]com)/g,
 ];
+/*
+ * PROD-1b.3, SA ruling D-7 (an explicit scope addition, kept separate so it can
+ * be removed whole): the person-sharing calls of the other installed storage
+ * plugins, which mail the person by default. Zero hits today. Graph's
+ * drive-item invite (`/items/<id>/invite`; the path-addressed `root:…:/invite`
+ * form is not counted, a recorded residual) and Dropbox's add-member calls.
+ */
+const OTHER_STORAGE_SHARE_PATTERNS: RegExp[] = [
+  /\/items\/[^\s'"`/]+\/invite(?=['"`?])/g,
+  /sharing\/add_(?:file|folder)_member(?![A-Za-z0-9_])/g,
+];
+
 /** A call that sends mail, or asks a provider to. Counted and pinned per file. */
 const EMAIL_DISPATCH_PATTERNS: RegExp[] = [
   /[.]sendMail\(/g,
@@ -161,6 +174,18 @@ const EMAIL_DISPATCH_PATTERNS: RegExp[] = [
   /\/(?:me|users\/[^\s'"`/]+|groups\/[^\s'"`/]+)\/(?:events|calendars?|calendarGroups)(?=['"`/?])/g,
   /* PROD-1b.2: Graph's message send (a draft) and reply, which send at once. `replyAll` has its own pattern above. */
   /\/messages\/[^\s'"`/]+\/(?:send|reply)(?=['"`?])/g,
+  /*
+   * PROD-1b.3: a Drive permissions path. Google emails each person or group a
+   * file is shared with, so every path is counted, the revoke too, so a future
+   * update (which can transfer ownership and mail the new owner) is seen.
+   * `/files/`, one segment (a template id counts once), `/permissions`.
+   */
+  /\/files\/[^\s'"`/]+\/permissions(?=['"`/?])/g,
+  /* PROD-1b.3: the parameter that turns Drive's share notification on or off. Either value is reviewed. */
+  /(?<![A-Za-z0-9_])sendNotificationEmail(?![A-Za-z0-9_])/g,
+  /* PROD-1b.3, SA condition 2: the googleapis client form, which no path pattern sees. A concatenated path is a residual. */
+  /(?<![A-Za-z0-9_])permissions[.](?:create|update)\(/g,
+  ...OTHER_STORAGE_SHARE_PATTERNS,
 ];
 /** Supabase Auth mailers (N-1): registered with zero checks, so a new one is reviewed rather than unseen (SA condition 9). */
 const EMAIL_AUTH_SENDER_PATTERNS: RegExp[] = [/(?<![A-Za-z0-9_])(?:inviteUserByEmail|resetPasswordForEmail|signInWithOtp)\(/g];
@@ -173,7 +198,7 @@ const EMAIL_CHECK_PATTERNS: RegExp[] = [/(?<![A-Za-z0-9_])(?:checkOutboundRecipi
  * deployed files (SA condition 13). Every pattern below contains one of these.
  */
 const EMAIL_PREFILTER =
-  /nodemailer|resend|sendgrid|postmark|mailgun|client-ses|brevo|sendMail|messages[./]send|drafts[./]send|replyAll|[/]forward|sendUpdates|sendNotifications|inviteUserByEmail|resetPasswordForEmail|signInWithOtp|checkOutboundRecipients|isRecipientGuardOn|[/](?:me|users[/][^/'"`\s]+|groups[/][^/'"`\s]+)[/](?:events|calendar)|[/]messages[/][^/'"`\s]+[/](?:send|reply)/;
+  /nodemailer|resend|sendgrid|postmark|mailgun|client-ses|brevo|sendMail|messages[./]send|drafts[./]send|replyAll|[/]forward|sendUpdates|sendNotifications|inviteUserByEmail|resetPasswordForEmail|signInWithOtp|checkOutboundRecipients|isRecipientGuardOn|[/](?:me|users[/][^/'"`\s]+|groups[/][^/'"`\s]+)[/](?:events|calendar)|[/]messages[/][^/'"`\s]+[/](?:send|reply)|[/]files[/][^/'"`\s]+[/]permissions|sendNotificationEmail|permissions[.](?:create|update)|[/]items[/][^/'"`\s]+[/]invite|add_(?:file|folder)_member/;
 
 interface EmailSendSite {
   reason: string;
@@ -193,7 +218,6 @@ const EMAIL_SEND_SITES: Record<string, EmailSendSite> = {
     dispatch: 3,
     checks: 1,
   },
-  'app/api/contact/route.ts': { reason: 'E-2 the contact form, its own Gmail transport: one check inline at each send', dispatch: 2, checks: 2 },
   'lib/server/gmail-plugin-executor.ts': {
     reason: 'E-3 to E-5 send_email, reply_to_email, send_draft (refused whenever the guard is on)',
     dispatch: 3,
@@ -210,7 +234,8 @@ const EMAIL_SEND_SITES: Record<string, EmailSendSite> = {
   'lib/plugins/google-mail/sendEmailDraft.ts': { reason: 'E-7 the legacy Gmail helper', dispatch: 1, checks: 1 },
   'lib/server/google-calendar-plugin-executor.ts': {
     reason: 'E-8 Google invitations: sendUpdates=none whenever an attendee is refused, and on every guarded delete',
-    dispatch: 4,
+    // 5: PROD-1 S3.3c reads `sendUpdates` once to alert only when Google would have mailed someone. No new send.
+    dispatch: 5,
     checks: 3,
   },
   'lib/client/auth-actions.ts': {
@@ -218,6 +243,13 @@ const EMAIL_SEND_SITES: Record<string, EmailSendSite> = {
     dispatch: 0,
     checks: 0,
     authSenders: 1,
+  },
+  'lib/server/google-drive-plugin-executor.ts': {
+    reason:
+      'E-10 share_file (PROD-1b.3): user and group shares are refused whole when any address is refused, checked once before the ' +
+      'first permissions call. Drive permission paths 3 (user/group create, anyone/domain create, which carries no address, revoke). Checks 1',
+    dispatch: 3,
+    checks: 1,
   },
 };
 
@@ -236,7 +268,10 @@ const RENDER_ENTRY = /^(?:page|template|default|loading|error|not-found)\.(?:tsx
 /** Test-surface routes with their own, still-present check instead of the gate. */
 const TEST_SURFACE_EXEMPT: Record<string, { reason: string; stillHas: RegExp[] }> = {
   'app/api/website/analytics/test/route.ts': {
-    reason: 'T-12: answers 404 everywhere but development, which is stricter than the gate',
+    reason:
+      'T-12: answers 403 on every built deployment (Vercel and a local next start build with NODE_ENV=production); ' +
+      'in next dev it needs a sign-in, not an admin, so it is NOT stricter than the gate there. ' +
+      'Outside the approved F-2 list (T-3 to T-10); nothing calls it, a deletion candidate (F-2 workplan section 10)',
     stillHas: [/process\.env\.NODE_ENV !== 'development'/],
   },
   'app/api/admin/business-os/test/plan-test-clock/route.ts': {
@@ -661,7 +696,7 @@ describe('environment configuration hardening guards', () => {
   });
 });
 
-describe('G-9 the test and debug surface is gated in production (PROD-1c, A6)', () => {
+describe('G-9 the test and debug surface is gated on every deployment (PROD-1c, A6, F-2)', () => {
   let surface: TestSurface;
   const read = (rel: string): string => normalise(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
 
@@ -670,7 +705,7 @@ describe('G-9 the test and debug surface is gated in production (PROD-1c, A6)', 
   });
 
   it('G-9 R1 finds the surface (floors, so a broken walk cannot pass vacuously)', () => {
-    expect(surface.routes.length).toBeGreaterThanOrEqual(13);
+    expect(surface.routes.length).toBeGreaterThanOrEqual(11);
     expect(surface.pageDirs.length).toBeGreaterThanOrEqual(2);
   });
 
@@ -943,6 +978,63 @@ describe('G-6 and G-7 matchers (self-tests)', () => {
     for (const line of ["'/me/events'", '`/users/${id}/events`', '`/groups/${id}/calendar/events`', '`/me/messages/${id}/send`']) {
       expect(EMAIL_PREFILTER.test(line)).toBe(true);
     }
+  });
+
+  // PROD-1b.3: Drive share notifications (E-10), and the SDK form (SA condition 2).
+  const DRIVE_SHARE_FORMS: Array<[string, string]> = [
+    ['the Drive permissions template', 'fetch(`${this.googleApisUrl}/drive/v3/files/${fileId}/permissions`, {'],
+    ['a permissions path with a query', 'fetch(`${base}/files/${id}/permissions?fields=id`)'],
+    ['a permission by id', "fetch(`${base}/files/${id}/permissions/${permissionId}`, { method: 'DELETE' })"],
+    ['the notification parameter', "url.searchParams.set('sendNotificationEmail', 'false');"],
+    ['the client create', 'await drive.permissions.create({ fileId, requestBody })'],
+    ['the client update', 'await this.drive.permissions.update({ fileId, permissionId })'],
+  ];
+
+  it.each(DRIVE_SHARE_FORMS)('G-7 counts %s once, in LF and CRLF (PROD-1b.3)', (_label, line) => {
+    for (const text of both(`// a\n${line}\n// b`)) expect(countHits(text, EMAIL_DISPATCH_PATTERNS)).toBe(1);
+  });
+
+  it.each([
+    'description: `3) Plugin authentication/permissions`,',
+    "if (parameters.include_permissions) {",
+    "fields += ', permissions(id, type, emailAddress, role)';",
+    "url += '?$expand=permissions';",
+    'const page = await drive.permissions.list({ fileId });',
+    'await drive.permissions.delete({ fileId, permissionId });',
+    'const created = createPermissions(role);',
+    'rolePermissions.create(x)',
+    'const sendNotificationEmailDefault = true;',
+  ])('G-7 ignores the Drive lookalike %p (PROD-1b.3)', (line) => {
+    for (const text of both(line)) {
+      expect(countHits(text, [...EMAIL_PROVIDER_PATTERNS, ...EMAIL_DISPATCH_PATTERNS, ...EMAIL_AUTH_SENDER_PATTERNS, ...EMAIL_CHECK_PATTERNS])).toBe(0);
+    }
+  });
+
+  it('G-7 the prefilter admits every new PROD-1b.3 form', () => {
+    for (const [, line] of DRIVE_SHARE_FORMS) expect(EMAIL_PREFILTER.test(line)).toBe(true);
+  });
+
+  // PROD-1b.3, SA ruling D-7: the other storage plugins. Kept separate so declining D-7 removes this block whole.
+  const OTHER_STORAGE_SHARE_FORMS: Array<[string, string]> = [
+    ['the Graph drive-item invite', "graph(`/me/drive/items/${itemId}/invite`, 'POST', body)"],
+    ['the Dropbox file member add', "rpc('sharing/add_file_member', args)"],
+    ['the Dropbox folder member add', 'rpc(`${base}/2/sharing/add_folder_member`, args)'],
+  ];
+
+  it.each(OTHER_STORAGE_SHARE_FORMS)('G-7 counts %s once, in LF and CRLF (D-7)', (_label, line) => {
+    for (const text of both(`// a\n${line}\n// b`)) expect(countHits(text, OTHER_STORAGE_SHARE_PATTERNS)).toBe(1);
+    for (const text of both(line)) expect(countHits(text, EMAIL_DISPATCH_PATTERNS)).toBe(1);
+  });
+
+  it.each(["router.push('/invite');", "platformUrl('/invite')", "fetch('/api/business-os/invites', { method: 'POST' })"])(
+    'G-7 ignores the invite lookalike %p (D-7)',
+    (line) => {
+      for (const text of both(line)) expect(countHits(text, EMAIL_DISPATCH_PATTERNS)).toBe(0);
+    }
+  );
+
+  it('G-7 the prefilter admits every D-7 form', () => {
+    for (const [, line] of OTHER_STORAGE_SHARE_FORMS) expect(EMAIL_PREFILTER.test(line)).toBe(true);
   });
 });
 
