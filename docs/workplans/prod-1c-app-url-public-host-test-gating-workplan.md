@@ -1,6 +1,6 @@
 # Workplan: PROD-1c, One App Address, a Configured Public-Site Host, and a Gated Test Surface (A3 + A4 + A6)
 
-> **Last Updated**: 2026-11-28
+> **Last Updated**: 2026-11-29
 
 **Developer:** Dev
 **Requirement:** Production build-out, Workstream A, items A3, A4 and A6 (the private environments strategy doc, untracked; the approved scope is quoted in section 1)
@@ -754,7 +754,7 @@ There is no migration, and nothing writes data. Each PR reverts on its own.
 | # | Observation | Proposed owner |
 |---|---|---|
 | F-1 | 9 browser share-link builders use `window.location.origin` instead of `platformOrigin()` (section 3.5). Correct on the canonical host; 12 `console.*` in those files | Follow-up slice |
-| F-2 | T-5, T-6 and T-9 stay unauthenticated on **Preview** deployments (the gate covers production only, as approved). T-9 spends LLM money attributed to `'system'` for any caller who can reach a preview | TL: add sign-in or remove. **User approved sign-in on Preview / staging (2026-11-27): a separate follow-up slice after A-1 merges, not in A-1** (16.1). **Extended by OQ-6 (2026-11-27):** the whole test surface is admin-only on every deployment. See the [F-2 workplan](/docs/workplans/prod-1c-f2-admin-only-test-surfaces-workplan.md). **✅ Merged as PR #703 (2026-11-28)** |
+| F-2 | T-5, T-6 and T-9 stay unauthenticated on **Preview** deployments (the gate covers production only, as approved). T-9 spends LLM money attributed to `'system'` for any caller who can reach a preview | TL: add sign-in or remove. **User approved sign-in on Preview / staging (2026-11-27): a separate follow-up slice after A-1 merges, not in A-1** (16.1). **Extended by OQ-6 (2026-11-27):** the whole test surface is admin-only on every deployment. See the [F-2 workplan](/docs/workplans/prod-1c-f2-admin-only-test-surfaces-workplan.md). **✅ Merged as PR #703 (2026-11-28)**. T-9 was then deleted in F-2 FU-1 (2026-11-29), see the [FU-1 workplan](/docs/workplans/prod-1c-fu1-delete-t9-direct-generation-workplan.md) |
 | F-3 | V1 Slack strategy: reads the variable at import; allows a loopback popup origin | Deprecated system; with its removal |
 | F-4 | Two outbound `User-Agent` strings name a retired domain (H-6) | Small fix, `marketingOrigin()` |
 | F-5 | A generated catalogue description gives a retired short-link domain as its example (H-7). The source is a database comment | With the next catalogue regeneration |
@@ -1184,3 +1184,4 @@ The CPU row is the comparable one. All three suites ran in this worktree, which 
 | 2026-11-27 | OQ-6 decided; F-2 extended (Dev, F-2 slice) | The user decided OQ-6: the test surface (the two pages and T-3 to T-10) is admin-only on every deployment, with production unchanged. F-2 carries it, in its own workplan, [prod-1c-f2-admin-only-test-surfaces-workplan.md](/docs/workplans/prod-1c-f2-admin-only-test-surfaces-workplan.md). Pointers only: the §16.1 OQ-6 row and the §19 F-2 row |
 | 2026-11-27 | F-8 slice pointer added (Dev) | F-8 is built in its own slice, `docs/workplans/prod-1c-f8-delete-run-debugger-workplan.md` (branch `fix/f8-delete-run-debugger`): T-5 and T-6 deleted with the debugger UI. The 16.1 and section 19 F-8 rows now point at it. Everything else here is the record of A-1 and is unchanged |
 | 2026-11-28 | F-2 merged (TL) | F-2 merged to `main` as PR #703. The section 19 F-2 row says so; the detail is in the F-2 workplan section 14 |
+| 2026-11-29 | F-2 FU-1 pointer added (Dev) | T-9 (`app/api/v6/test-direct-generation/route.ts`) is deleted in its own slice, `docs/workplans/prod-1c-fu1-delete-t9-direct-generation-workplan.md`. The section 19 F-2 row points there; the section 5 inventory and the QA rows are left as the record |
