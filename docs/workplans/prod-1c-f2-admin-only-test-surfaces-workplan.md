@@ -7,7 +7,7 @@
 **Branch:** `fix/prod-1c-f2-admin-only-test-surfaces` (created by RM from `main` at `05732d73`, the A-1 merge, PR #694; confirmed by Dev with `git branch --show-current` before writing this file)
 **Baseline read:** `05732d73`. Every file:line below is from that commit, checked in this worktree
 **Date:** 2026-11-27
-**Status:** Code complete (section 8.1), waiting on SA code review against B-1 to B-5. B-6 (the user acknowledges C-1 / C-2) gates the merge. Nothing committed
+**Status:** ✅ Merged to `main` as PR #703 on 2026-11-28 (section 14). B-6 acknowledged on the PR; N-6 checked (section 14). FU-1 (delete T-9) runs as its own slice
 
 ## Overview
 
@@ -719,13 +719,19 @@ authz-guard:      Test Suites: 2 passed, 2 total; Tests: 203 passed, 203 total
 ### Final status
 
 - [x] All F-2 acceptance criteria pass. No bug open; one Low comment-only edge case. Ready for commit from QA's side.
-- [ ] Before merge (unchanged): B-6, the user's acknowledgment of C-1 and C-2; N-6, the read-only admin check of each database the harness is used against.
+- [x] Before merge: B-6, the user's acknowledgment of C-1 and C-2 (posted on PR #703 on his instruction, 2026-11-28); N-6, the read-only admin check of each database the harness is used against (section 14).
 
 ---
 
 ## 14. Commit Info
 
-*(RM to populate.)*
+| Item | Value |
+|---|---|
+| Branch | `fix/prod-1c-f2-admin-only-test-surfaces`, from `main` at `05732d73` |
+| Commits | `3c818e7b` fix(security): require an admin on test surfaces on every deployment (PROD-1c F-2); `0802c7d2` docs: record PROD-1c F-2 admin-only test surfaces |
+| PR | #703, merged to `main` 2026-11-28 through the merge queue, all 12 checks green. Both commits confirmed on `origin/main` |
+| B-6 | The user's acknowledgment of C-1 and C-2 is posted in the PR conversation, on his instruction |
+| N-6 | Read-only, 2026-11-28. Development database: both testers (Barak and Offir) have an active `admin_users` row bound to an existing account. Production database: the `admin_users` table is not created there yet, so the check is owed again once that database is set up. Production does not render the harness anyway (A-1) |
 
 ---
 
@@ -740,3 +746,4 @@ authz-guard:      Test Suites: 2 passed, 2 total; Tests: 203 passed, 203 total
 | 2026-11-27 | FU-1 decided by the user (Dev, via TL) | T-9 is to be deleted in a later follow-up slice, not in F-2; F-2 still builds its gate, error format and attribution. Recorded in F2-D12 and FU-1. Since T-9 is being deleted, no Zod slice for it is owed (SA N-9) |
 | 2026-11-28 | QA report: PASS (QA) | TL's three Low edits (SA comments 1 to 3) recorded and checked; the widened allow-list regex goes red on each injected import form. Build exit 0 (430 s, no OOM). §9 item 7 probe, cookie-less, on this branch and on the `05732d73` baseline in production, preview and no-Vercel modes: production identical before and after (= A-1 FR-3); preview and no-Vercel flip from marker present / each route's own answer to `noindex` + no marker / JSON 404 for T-3 to T-10, T-5 and T-6 included. 369 / 369 affected tests, `test:authz-guard` 203 / 203. No bug; one Low stale comment in `paymentHold.test.ts:294-298`. B-6 and N-6 still gate the merge |
 | 2026-11-27 | Implementation (Dev) | Built as approved, under B-1 to B-5 and N-1 to N-4, N-7, N-8 (section 8.1). Gate: environment branch deleted, import allow-list and no-environment pins. Route table on three deployments with per-row structural edits only (coordinated with F-8; section 6). T-9: own `requireAdmin` before the body, admin id at all three call sites proven through `POST`, generic error with `details` in development only, catch logs `{ err }`. Four mutation proofs red then restored (23, 13, 3, 7). 369 / 369 affected tests, `test:authz-guard` 203 / 203, full gate no new failure, typecheck clean for touched files, build exit 0. Not committed |
+| 2026-11-28 | Merged; commit info and N-6 recorded (TL) | The user approved the diff; RM committed `3c818e7b` and `0802c7d2` and opened PR #703, merged the same day with all checks green. B-6 acknowledgment posted on the PR. N-6: both testers are admins in the development database; the production database has no `admin_users` table yet, so it is checked again once that database is set up (section 14) |
