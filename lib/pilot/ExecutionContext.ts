@@ -137,7 +137,7 @@ export class ExecutionContext implements IExecutionContext {
   private scatterExplicitShapeRequired: boolean = false;
 
   // Per-execution resource bundle (Phase 6 — Tier 1 Fix #3).
-  // Holds stepEmitter, debugRunId, shadowAgent, checkpointManager, resumeOrchestrator,
+  // Holds stepEmitter, shadowAgent, checkpointManager, resumeOrchestrator,
   // executionProtection, executionSummaryCollector. Previously stuffed onto
   // WorkflowPilot via `(this as any).X`. Now request-scoped — concurrent
   // executions cannot corrupt each other's resources.

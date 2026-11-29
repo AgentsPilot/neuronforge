@@ -1,6 +1,6 @@
 # Workplan: PROD-1c F-8, Delete the Broken Run Debugger
 
-> **Last Updated**: 2026-11-27
+> **Last Updated**: 2026-11-28
 
 **Developer:** Dev
 **Requirement:** Follow-up F-8 of PROD-1c A-1. The approved scope is quoted in section 1. Background: [PROD-1c A-1 workplan](/docs/workplans/prod-1c-app-url-public-host-test-gating-workplan.md) § 13.1 (typecheck row), § 16.1 (F-8 row), § 19 (F-8 row), and "SA Code Review (2026-11-27)" item 5
@@ -299,6 +299,8 @@ Deleted files do not count; for the record, `hooks/useDebugStream.ts` has 6 and 
 ---
 
 ## 12. Observed, out of scope
+
+> **2026-11-28:** F8-1, F8-2 and F8-3 are taken by [the F8-1 workplan](/docs/workplans/prod-1c-f8-1-run-agent-debugmode-workplan.md) (branch `fix/run-agent-debugmode`).
 
 | # | Observation | Proposed owner |
 |---|---|---|
@@ -646,3 +648,4 @@ dev server :3019: /test-plugins-v2 200, POST /api/debug/control 404, GET /api/de
 | 2026-11-27 | Implemented, Code Complete (Dev) | 6 files deleted, the guide archived, 5 files modified, per the SA rulings (D-4 as overruled). Page 5853 → 5570 lines; `addDebugLog` 170 → 153, `uuidv4` 9 → 7, alternation 59 → 0. G-9 R1 shown red at floor 13 (received 11), green at 11. Jest: `testSurfaceRoutes` 28 cases, only the known F-9 Windows failures (3). Typecheck after-run, build and render check left to the main session. Not committed |
 | 2026-11-27 | SA code review | Code approved for QA. B-4 passed: typecheck 1846 → 1837, the 9 removed errors are exactly the debug-route ones, no new error. Still pending from the main session: B-5 (build) and B-7 (render). B-1, B-2, B-3, B-6 and B-8 checked independently: the diff matches section 4; the page invariants hold; D-4 is honoured; D-5 is clean under `-w`; Jest gives 142/142 (28 + 114). Two Low, non-blocking doc nits: C-1, bump the A-1 workplan's Last Updated; C-2, correct a changelog bullet's wording |
 | 2026-11-27 | QA: PASS | C-1 and C-2 verified. The diff is exactly the planned set. Jest: 375/378 (only the 3 known F-9). Per suite: 28, 114, 119. `lint:hooks` clean. G-9 shown red at floor 13 (received 11) with a reversible edit, then restored. `executeAgent` is byte-identical to `05732d73`, and the sandbox body lost only `debugMode`/`debugRunId`. No importer of a deleted file. Both debug URLs give 404 on the dev server. The typecheck re-diff shows no new error. No defects |
+| 2026-11-28 | Follow-ups F8-1 to F8-3 taken | By the [F8-1 workplan](/docs/workplans/prod-1c-f8-1-run-agent-debugmode-workplan.md); note added at the top of section 12 |
