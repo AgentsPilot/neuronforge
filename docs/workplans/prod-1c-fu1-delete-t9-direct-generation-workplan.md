@@ -250,7 +250,12 @@ V-5  G-9 route count: 9642e5c8 = 11, branch = 10
 
 ## Commit Info
 
-*(RM to populate.)*
+| Item | Value |
+|---|---|
+| Branch | `fix/prod-1c-fu1-delete-t9` |
+| Commit | `ba4809c8` refactor: delete unused test route POST /api/v6/test-direct-generation (PROD-1c FU-1) |
+| Merge of `origin/main` | `6abaf412` (main at `7ca69b23`; one Change History conflict in the A-1 workplan, both sides kept) |
+| PR | [#714](https://github.com/AgentsPilot/neuronforge/pull/714), not merged; the merge waits for the user's approval |
 
 ---
 
@@ -260,3 +265,4 @@ V-5  G-9 route count: 9642e5c8 = 11, branch = 10
 |---|---|---|
 | 2026-11-28 | Workplan created (Dev) | Baseline `f2e165fe`. No caller; no import orphaned; G-9 surface 11 → 10. Five decisions for SA (D-1 to D-5). No code changed |
 | 2026-11-29 | Implementation (Dev) | On `fix/prod-1c-fu1-delete-t9`, baseline `9642e5c8`; file:lines re-derived (N-1), `WorkflowPostValidator` wording per N-4, doc headers per N-3. T-9 route and test deleted; `testSurfaceRoutes` row, import and `WorkflowPostValidator` mock removed, `providerFactory` mock kept with its reason (D-2); G-9 R1 floor 10; four docs updated. V-1 191 / 191 passed, V-5 red then restored. V-2 to V-4 owed. Not committed |
+| 2026-11-29 | Committed and PR opened (RM) | Commit `ba4809c8`, merge of `origin/main` `6abaf412`, PR #714. Not on auto-merge |
