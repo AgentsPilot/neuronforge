@@ -51,6 +51,13 @@ export const RECIPIENT_REFUSED_MESSAGE = 'Email not sent: recipient not on the a
 export const CALENDAR_NOTICE_SUPPRESSED_MESSAGE = 'Calendar notifications suppressed: attendee not on the email allow-list';
 export const CALENDAR_CHANGE_REFUSED_MESSAGE = 'Calendar event not changed: attendee not on the email allow-list';
 
+/**
+ * File sharing (PROD-1b.3), provider-neutral. A storage provider emails the
+ * person it shares with, so a share to anyone not on the list is not made at
+ * all: "Email not sent" would understate it, because nobody gains access either.
+ */
+export const SHARE_REFUSED_MESSAGE = 'Not shared: recipient not on the email allow-list';
+
 export interface ParsedRecipientAllowList {
   addresses: ReadonlySet<string>;
   domains: ReadonlySet<string>;

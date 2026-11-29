@@ -4,8 +4,42 @@ import { UserPluginConnections } from './user-plugin-connections';
 import { PluginManagerV2 } from './plugin-manager-v2';
 import { ExecutionResult } from '@/lib/types/plugin-types';
 import { GoogleBasePluginExecutor } from './google-base-plugin-executor';
+import {
+  checkOutboundRecipients,
+  recipientsOf,
+  refusalLogFields,
+  SHARE_REFUSED_MESSAGE,
+} from '@/lib/email/recipientAllowList';
 
 const pluginName = 'google-drive'; // Current plugin key
+
+/** Google's reason codes are camelCase words; the longest real ones run past 40 characters. */
+const SHARE_REASON_SHAPE = /^[A-Za-z0-9]{1,64}$/;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * Google's reason code for a failed share, or `unknown` (PROD-1b.3).
+ *
+ * Only the code survives, and only when it is a plain word: Google's error body
+ * can name the person being shared with (its documented `invalidSharingRequest`
+ * message does) or the file, so the body itself is never logged or thrown. A
+ * value of letters and digits cannot hold an address.
+ */
+function shareFailureReason(body: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return 'unknown';
+  }
+  const error = isRecord(parsed) ? parsed.error : undefined;
+  const errors = isRecord(error) ? error.errors : undefined;
+  const first = Array.isArray(errors) ? errors[0] : undefined;
+  const reason = isRecord(first) ? first.reason : undefined;
+  return typeof reason === 'string' && SHARE_REASON_SHAPE.test(reason) ? reason : 'unknown';
+}
 
 export class GoogleDrivePluginExecutor extends GoogleBasePluginExecutor {
   constructor(userConnections: UserPluginConnections, pluginManager: PluginManagerV2) {
@@ -877,7 +911,40 @@ export class GoogleDrivePluginExecutor extends GoogleBasePluginExecutor {
     if (parameters.email_addresses && Array.isArray(parameters.email_addresses)) {
       // For user/group type, we need to create individual permissions
       if (permissionType === 'user' || permissionType === 'group') {
+        /*
+         * PROD-1b.3 (A7): Google emails every person or group a file is shared
+         * with, so the whole list is checked once, before the first request. If
+         * any address is refused, nothing is shared: a share whose mail was
+         * silenced would still give that person access from a guarded
+         * environment. An empty list creates nothing and mails nobody, and the
+         * check refuses an empty list, so it is only asked about a real one.
+         * With the guard off the check allows at once, so these requests are
+         * exactly as before.
+         */
+        if (parameters.email_addresses.length > 0) {
+          const verdict = checkOutboundRecipients(recipientsOf(parameters.email_addresses));
+          if (!verdict.allowed) {
+            this.logger.warn({ action: 'share_file', permissionType, ...refusalLogFields(verdict) }, SHARE_REFUSED_MESSAGE);
+            return {
+              allowlist_suppressed: true,
+              status: 'not_shared',
+              note: 'Not shared: this environment only shares with addresses on its email allow-list.',
+              permission_ids: [],
+              file_id: fileId,
+              web_view_link: null,
+              shared_with: [],
+              shared_at: null,
+              permissionIds: [],
+              fileId: fileId,
+              webViewLink: null,
+              sharedWith: [],
+              sharedAt: null
+            };
+          }
+        }
+
         const permissionIds: string[] = [];
+        const recipientCount: number = parameters.email_addresses.length;
 
         for (const email of parameters.email_addresses) {
           const userPermission = {
@@ -897,9 +964,35 @@ export class GoogleDrivePluginExecutor extends GoogleBasePluginExecutor {
           });
 
           if (!response.ok) {
-            const errorData = await response.text();
-            this.logger.error({ err: errorData }, `DEBUG: Failed to share with ${email}:`, errorData);
-            throw new Error(`Failed to share file with ${email}: ${response.status} - ${errorData}`);
+            /*
+             * PROD-1b.3 (question c): no address and no Google body, on every
+             * environment. Only the status, Google's reason code and counts.
+             *
+             * The status stays in the text so the Google error mapper still
+             * reads 401, 403, 404, 429 and 400 as before. It is deliberately
+             * NOT written in the `… failed: NNN` frame: that frame is what the
+             * base executor's refresh-and-retry reads, and a retry would rerun
+             * this loop and share again with the people already done. No count
+             * goes in the text either, because the mapper looks for those
+             * status numbers anywhere in it.
+             */
+            const reason = shareFailureReason(await response.text());
+            // One id is kept per success, so the failing address is the next one.
+            const createdCount = permissionIds.length;
+            this.logger.error(
+              {
+                action: 'share_file',
+                permissionType,
+                status: response.status,
+                reason,
+                position: createdCount + 1,
+                recipientCount,
+                createdCount
+              },
+              'Drive share failed for one recipient'
+            );
+            const kept = createdCount > 0 ? ' Recipients earlier in the list keep their access.' : '';
+            throw new Error(`Failed to share file with a recipient: ${response.status} (${reason}).${kept}`);
           }
 
           const permissionData = await response.json();
