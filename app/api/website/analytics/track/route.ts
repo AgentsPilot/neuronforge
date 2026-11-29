@@ -108,6 +108,8 @@ export async function POST(request: NextRequest) {
     // Null when the IP is unknown, never a synthesised per-request value. The
     // previous fallback hashed a timestamp, which minted a brand-new "unique
     // visitor" on every single request and inflated the count without limit.
+    // Also null when IP_HASH_SALT is not configured: hashIP has no fallback
+    // salt and logs the gap itself. The view is still recorded either way.
     const ipHash = ip ? hashIP(ip) : null;
 
     const result = await analyticsRepo.trackPageView({

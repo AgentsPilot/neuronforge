@@ -1,7 +1,7 @@
 # Feature Flags
 
 > **Last Updated**: 2026-11-29
-> **Version**: 1.19.0
+> **Version**: 1.20.0
 
 This document describes the feature flag system used in NeuronForge for gradual rollouts, A/B testing, and feature toggling.
 
@@ -11,6 +11,7 @@ This document describes the feature flag system used in NeuronForge for gradual 
 
 | Date | Version | Author | Changes |
 |------|---------|--------|---------|
+| 2026-11-29 | 1.20.0 | Dev | Listed `IP_HASH_SALT` (PROD-1 P1). **An env secret, not a flag**, listed here because operators look here. Server-only. `hashIP()` no longer falls back to a constant: unset or blank, a page view is stored with no visitor hash and one error naming the variable is logged; the beacon still answers 200. Required on Production and Preview in the environment catalogue; each environment gets its own value, and developers set their own in `.env.local` |
 | 2026-11-29 | 1.19.0 | Dev | Added `BUSINESS_OS_ISSUE_REPORTING_ENABLED` (Business OS issue reporting slice 1.2b, milestone M1): the "Report an issue" submit route's switch. Server-only, **default off** (`true` or `1` turn it on, trimmed, any case). Off, `POST /api/business-os/issue-reports` answers 404 before the session is read. Reader `isIssueReportingEnabled()`. Added to code, `.env.example` and the admin environment catalogue only: it is set on no Vercel environment in this slice |
 | 2026-11-04 | 1.18.0 | Dev | `BUSINESS_OS_ACCOUNT_SELF_DELETE_ENABLED` is now the account deletion lifecycle's **request** switch (DL-1b / D6, XC-15). Still server-only, **default off**, exact string `true`. On, `POST /api/business-os/account/delete` records a deletion request (nothing is deleted at once any more); off, it answers 404. The new `POST /api/business-os/account/keep` is **not** behind it (XC-4): an open request can always be kept. No new variable |
 | 2026-10-30 | 1.17.0 | Dev | Removed the module export switch (export redesign MX-3.1, user decision 2026-10-27): its env-table row and its detail section are gone, and so are its reader, its route 404 and its admin environment entry. The per-module export is live for every owner; the variable is removed from Vercel after deploy. The 1.15.0 row below is kept as history |
@@ -489,6 +490,20 @@ The raw value is stretched with HKDF and keys the HMAC of the email stored in ev
 | Set | Writes the receipt with the fingerprint and `fingerprint_key_version` |
 
 Set it in Vercel **Production and Preview**. Store a copy in the password manager: a lost or changed key makes older receipts unsearchable by email. Never commit it.
+
+---
+
+### Env secret (not a flag): visitor IP hash salt — `IP_HASH_SALT`
+
+PROD-1 P1 ([workplan](/docs/workplans/prod-1-required-env-ip-salt-workplan.md)). **Not a flag: a secret. Server-only.** One reader:
+`hashIP()` in `lib/repositories/WebsiteAnalyticsRepository.ts`, called by the public page-view beacon `POST /api/website/analytics/track` and the development-only seed route. It salts the hash of a visitor's IP, so analytics counts unique visitors without storing an IP.
+
+| State | What a page view does |
+|---|---|
+| Unset, empty or whitespace only | The view is recorded with **no** visitor hash (`ip_hash` null), and one `error` naming the variable is logged per server process. The beacon still answers 200. There is **no fallback salt** |
+| Set | The view is recorded with the salted hash |
+
+The environment catalogue marks it **required on Production and Preview** and optional on a developer machine. Give each environment its own newly generated random value (at least 32 characters; this is a procedure, the code checks no length), and never copy one between environments. **Developers:** add your own `IP_HASH_SALT` to `.env.local` if you test website analytics locally; without it every local view is stored with no visitor hash, and the seed route's synthetic visitors all count as one. Changing the value later splits visitor continuity: a returning visitor gets a new hash. Never commit it.
 
 ---
 
