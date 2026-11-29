@@ -155,3 +155,124 @@ export function tooManyRequests(windowSeconds: number): Response {
     }
   );
 }
+
+/*
+ * ─────────────────────────────────────────────────────────────────────────────
+ * PER-ACCOUNT ALLOWANCES
+ *
+ * The limiter above counts a stranger by address. A signed-in route that must
+ * cap what one ACCOUNT does (issue reporting, OQ-S6) counts the account
+ * instead: the same account on two networks shares one count, and two accounts
+ * behind one gateway never share one. The function takes no request, so it
+ * cannot read a header: "no IP part" is structural, not a convention.
+ *
+ * The account id is hashed into the key, as the address is above, so the raw
+ * id never sits in the counter table or a log line. That makes the key a
+ * PSEUDONYM, not anonymous: anyone holding the list of account ids can
+ * recompute it. Treat the rows accordingly.
+ *
+ * Windows are fixed, like the counter itself (20261047): `window_start` is the
+ * database's now() floored to the window in epoch seconds, so a 3600-second
+ * window is the clock hour and an 86400-second window is the UTC calendar day,
+ * which is not the user's local day.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+
+/** One per-account allowance: requests per fixed window. */
+export interface AccountRateLimitRule {
+  limit: number;
+  windowSeconds: number;
+}
+
+export interface AccountRateLimitOutcome extends RateLimitOutcome {
+  /**
+   * Seconds until this window closes: the route's `Retry-After`. Always at
+   * least 1 and at most `windowSeconds`.
+   */
+  retryAfterSeconds: number;
+}
+
+/** The longest per-account window: one day, the counter's prune horizon. */
+const MAX_ACCOUNT_WINDOW_SECONDS = 86400;
+
+/** The account as a key component: a pseudonym, see the note above. */
+function accountKey(userId: string): string {
+  return createHash('sha256').update(userId).digest('hex').slice(0, 32);
+}
+
+/**
+ * Count one request against an ACCOUNT's allowance in one fixed window.
+ *
+ * Call it after validation and before the effect, once per window. The key is
+ * `ok:{route}:{windowSeconds}:{accountKey}`. The window segment is there on
+ * purpose: from 00:00 to 00:59 UTC an hour window and a day window floor to the
+ * same instant, so with one key the two calls would land on the same row and
+ * count each other's hits.
+ *
+ * Fails open, as `rateLimit` does: a degraded counter passes through as
+ * `allowed: true, degraded: true`. No warn is added here for that case, because
+ * the repository already logs it with the key.
+ *
+ * A blank `userId` throws rather than answering `allowed: false`: it is a
+ * caller bug (the id comes from a verified session), and a refusal would reach
+ * the user as a rate-limit message, which is the wrong one. Blank ids would
+ * also all share one bucket if they were counted.
+ *
+ * An invalid rule throws too, before anything is counted: the window must be a
+ * whole number of seconds from 1 to 86400 and the limit a positive integer.
+ * Outside that, `retryAfterSeconds` stops meaning anything (a 0 window gives
+ * NaN, a fraction a fractional Retry-After), the database rejects a
+ * non-positive window (the repository would degrade, so the call would be
+ * allowed), and a window longer than a day outlives the counter's one-day
+ * prune, which would reset its live row.
+ *
+ * Both throws are caller bugs. The route calls this inside its try/catch, so
+ * a throw becomes its generic 500.
+ *
+ * `now` is injectable so the window edges can be tested.
+ */
+export async function rateLimitAccount(
+  route: string,
+  userId: string,
+  rule: AccountRateLimitRule,
+  now: () => number = Date.now
+): Promise<AccountRateLimitOutcome> {
+  if (typeof userId !== 'string' || userId.trim() === '') {
+    throw new Error('rateLimitAccount: a non-blank userId is required');
+  }
+  if (
+    !Number.isInteger(rule.windowSeconds) ||
+    rule.windowSeconds < 1 ||
+    rule.windowSeconds > MAX_ACCOUNT_WINDOW_SECONDS ||
+    !Number.isInteger(rule.limit) ||
+    rule.limit < 1
+  ) {
+    throw new Error('rateLimitAccount: invalid rule (windowSeconds 1 to 86400, limit a positive integer)');
+  }
+
+  const verdict = await rateLimitRepository.hit(
+    `ok:${route}:${rule.windowSeconds}:${accountKey(userId)}`,
+    rule.windowSeconds,
+    rule.limit
+  );
+
+  if (!verdict.allowed) {
+    // The route, the window and the count; never the account or its key. The
+    // route's own log line carries the user id where it is needed.
+    logger.warn(
+      { route, windowSeconds: rule.windowSeconds, hits: verdict.hits, limit: rule.limit },
+      'Account rate limit exceeded'
+    );
+  }
+
+  // The same flooring the database uses, so this points at the real end of
+  // the window. Server and database clocks differ by seconds at most.
+  const elapsed = Math.floor(now() / 1000) % rule.windowSeconds;
+
+  return {
+    allowed: verdict.allowed,
+    hits: verdict.hits,
+    degraded: Boolean(verdict.degraded),
+    retryAfterSeconds: rule.windowSeconds - elapsed,
+  };
+}
