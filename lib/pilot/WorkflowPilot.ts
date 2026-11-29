@@ -53,7 +53,6 @@ import { WorkflowOrchestrator } from '@/lib/orchestration';
 import { PilotConfigService } from './PilotConfigService';
 import { StructuralRepairEngine } from './shadow/StructuralRepairEngine';
 import { StepCache } from './StepCache';
-import { DebugSessionManager } from '@/lib/debug/DebugSessionManager';
 import { WorkflowValidator } from './WorkflowValidator';
 import { ShadowAgent } from './shadow/ShadowAgent';
 import { CheckpointManager } from './shadow/CheckpointManager';
@@ -157,7 +156,7 @@ export class WorkflowPilot {
   }
 
   /**
-   * Execute workflow with optional calibration/debug modes
+   * Execute workflow, optionally in a calibration mode
    *
    * @param agent - The agent configuration with pilot_steps
    * @param userId - User ID for authentication and logging
@@ -165,8 +164,14 @@ export class WorkflowPilot {
    * @param inputValues - Runtime input values matching agent.input_schema
    * @param sessionId - Optional session ID for tracking
    * @param stepEmitter - Optional callbacks for step lifecycle events
-   * @param debugMode - Enable debug logging
-   * @param providedDebugRunId - Optional debug run ID
+   * @param _removedDebugMode - **Unused placeholder. Do not delete.** Was the
+   *   caller-controlled debug switch, removed in PROD-1c F8-1. Positions 7 and 8
+   *   are load-bearing: deleting them shifts every later argument by two, and
+   *   `lib/execution/scheduledAgentRunner.ts` would then pass 'production' as
+   *   `calibrationOwnerEmail` with no type error. They go away only in the slice
+   *   that moves positions 7+ into an options object.
+   *   `lib/pilot/__tests__/noCallerControlledDebugPath.guard.test.ts` pins this.
+   * @param _removedDebugRunId - **Unused placeholder. Do not delete.** See above.
    * @param providedExecutionId - Optional execution ID (for resume)
    * @param runMode - Execution mode affecting error handling behavior:
    *   - 'production': Stop on first error, throw exceptions (default)
@@ -185,8 +190,8 @@ export class WorkflowPilot {
       onStepCompleted?: (stepId: string, stepName: string) => void;
       onStepFailed?: (stepId: string, stepName: string, error: string) => void;
     },
-    debugMode?: boolean,
-    providedDebugRunId?: string,
+    _removedDebugMode?: boolean,
+    _removedDebugRunId?: string,
     providedExecutionId?: string,
     runMode?: 'calibration' | 'production' | 'batch_calibration',
     calibrationRound?: number,
@@ -197,30 +202,9 @@ export class WorkflowPilot {
     // Generate sessionId if not provided (must be UUID format for database)
     const finalSessionId = sessionId || crypto.randomUUID();
 
-    // Create debug session if debug mode is enabled
-    let debugRunId: string | null = null;
-    if (debugMode) {
-      console.log(`🐛 [WorkflowPilot] Debug mode enabled, providedDebugRunId: ${providedDebugRunId}`);
-
-      // Use provided debugRunId if available, otherwise generate new one
-      debugRunId = providedDebugRunId || crypto.randomUUID();
-      console.log(`🐛 [WorkflowPilot] Using debugRunId: ${debugRunId} ${providedDebugRunId ? '(from frontend)' : '(generated)'}`);
-
-      // Create or get the session (idempotent)
-      const existingSession = DebugSessionManager.getSession(debugRunId);
-      if (!existingSession) {
-        DebugSessionManager.createSession(debugRunId, agent.id, userId);
-        console.log(`🐛 [WorkflowPilot] Created debug session: ${debugRunId}`);
-      } else {
-        console.log(`🐛 [WorkflowPilot] Using existing debug session: ${debugRunId}`);
-      }
-    } else {
-      console.log(`🐛 [WorkflowPilot] Debug mode is NOT enabled (debugMode=${debugMode})`);
-    }
-
-    // Phase 6 — Tier 1 Fix #3: stepEmitter and debugRunId are per-execution
-    // resources. They will be written onto `context.scope` after the
-    // ExecutionContext is created (~line 401). We hold them locally until then.
+    // Phase 6 — Tier 1 Fix #3: stepEmitter is a per-execution
+    // resource. It will be written onto `context.scope` after the
+    // ExecutionContext is created (~line 401). We hold it locally until then.
     // (Previously stuffed onto `(this as any)` here — that pattern was unsafe
     // for concurrent execute() calls on a shared WorkflowPilot instance.)
 
@@ -542,7 +526,6 @@ export class WorkflowPilot {
     // method args. Writing onto `context.scope` instead of `(this as any)`
     // keeps these per-execution rather than per-instance.
     context.scope.stepEmitter = stepEmitter;
-    context.scope.debugRunId = debugRunId;
 
     // Register workflow data schema for runtime validation (Phase 5).
     // Phase 6 — Post-audit cleanup (G3): type-guarded access so a malformed
@@ -927,12 +910,6 @@ export class WorkflowPilot {
       // This ensures user reviews all calibration results (including hardcoded values) before approving
       console.log(`🔍 [WorkflowPilot] Agent will remain in calibration mode until user approves via UI`);
 
-      // Cleanup debug session
-      if (debugRunId) {
-        DebugSessionManager.cleanup(debugRunId);
-        console.log(`🐛 [WorkflowPilot] Debug session cleaned up: ${debugRunId}`);
-      }
-
       // Cleanup in-memory checkpoints
       // Phase 6 — Tier 1 Fix #3: now lives on context.scope
       const cpManager = context.scope.checkpointManager;
@@ -1017,8 +994,6 @@ export class WorkflowPilot {
         completedStepIds: context.completedSteps,
         failedStepIds: context.failedSteps,
         skippedStepIds: context.skippedSteps,
-        // Include debugRunId if debug mode was enabled
-        debugRunId: debugRunId || undefined,
         // Orchestration metrics (Phase 4)
         orchestrationMetrics: orchestrationMetrics ? {
           totalTokensUsed: orchestrationMetrics.totalTokensUsed,
@@ -1076,12 +1051,6 @@ export class WorkflowPilot {
         } catch (shadowReactivateErr) {
           console.error('[ShadowAgent] Reactivation failed (non-blocking):', shadowReactivateErr);
         }
-      }
-
-      // Cleanup debug session
-      if (debugRunId) {
-        DebugSessionManager.cleanup(debugRunId);
-        console.log(`🐛 [WorkflowPilot] Debug session cleaned up after failure: ${debugRunId}`);
       }
 
       // Cleanup in-memory checkpoints
@@ -1393,33 +1362,6 @@ export class WorkflowPilot {
 
     // Phase 6 — Tier 1 Fix #3: per-execution resources now live on context.scope
     const stepEmitter = context.scope.stepEmitter;
-    const debugRunId = context.scope.debugRunId;
-
-    // Emit debug step_start event
-    if (debugRunId) {
-      console.log(`🐛 [DEBUG] debugRunId is set: ${debugRunId}, emitting step_start for ${stepDef.name}`);
-      DebugSessionManager.emitEvent(debugRunId, {
-        type: 'step_start',
-        stepId: stepDef.id,
-        stepName: stepDef.name,
-        data: {
-          stepType: stepDef.type,
-          config: stepDef,
-          stepIndex: context.completedSteps.length
-        }
-      });
-
-      // Add delay to give time to click pause
-      console.log(`⏱️  [DEBUG] Waiting 5 seconds before step execution to allow pause testing...`);
-      await new Promise(resolve => setTimeout(resolve, 5000));
-
-      // Check if paused before executing
-      console.log(`🔍 [DEBUG] Checking pause state before executing step ${stepDef.name}...`);
-      await DebugSessionManager.checkPause(debugRunId);
-      console.log(`✅ [DEBUG] Pause check complete, proceeding with step execution`);
-    } else {
-      console.log(`⚠️  [DEBUG] debugRunId is NOT set, skipping pause checkpoints`);
-    }
 
     // Emit step started event (both local and global)
     if (stepEmitter?.onStepStarted) {
@@ -1764,22 +1706,6 @@ export class WorkflowPilot {
         output.metadata
       );
 
-      // Emit debug step_complete event with real data
-      if (debugRunId) {
-        DebugSessionManager.emitEvent(debugRunId, {
-          type: 'step_complete',
-          stepId: stepDef.id,
-          stepName: stepDef.name,
-          data: {
-            output: output.data,
-            duration: output.metadata.executionTime || 0,
-            plugin: output.plugin,
-            action: output.action,
-            metadata: output.metadata
-          }
-        });
-      }
-
       // Emit step completed event
       if (stepEmitter?.onStepCompleted) {
         stepEmitter.onStepCompleted(stepDef.id, stepDef.name);
@@ -1793,22 +1719,6 @@ export class WorkflowPilot {
       });
     } else {
       console.error(`  ✗ Failed: ${output.metadata.error}`);
-
-      // Emit debug step_failed event
-      if (debugRunId) {
-        DebugSessionManager.emitEvent(debugRunId, {
-          type: 'step_failed',
-          stepId: stepDef.id,
-          stepName: stepDef.name,
-          error: output.metadata.error || 'Unknown error',
-          data: {
-            duration: output.metadata.executionTime || 0,
-            plugin: output.plugin,
-            action: output.action,
-            errorCode: output.metadata.errorCode
-          }
-        });
-      }
 
       // Emit step failed event
       if (stepEmitter?.onStepFailed) {
@@ -1928,21 +1838,6 @@ export class WorkflowPilot {
                   );
 
                   // Emit success events for the repaired step
-                  if (debugRunId) {
-                    DebugSessionManager.emitEvent(debugRunId, {
-                      type: 'step_complete',
-                      stepId: stepDef.id,
-                      stepName: stepDef.name,
-                      data: {
-                        output: reOutput.data,
-                        duration: reOutput.metadata.executionTime || 0,
-                        plugin: reOutput.plugin,
-                        action: reOutput.action,
-                        metadata: reOutput.metadata,
-                        repaired: true
-                      }
-                    });
-                  }
                   if (stepEmitter?.onStepCompleted) {
                     stepEmitter.onStepCompleted(stepDef.id, stepDef.name);
                   }
@@ -2161,7 +2056,7 @@ export class WorkflowPilot {
       );
 
       // Phase 6 — Tier 1 Fix #3: inherit the full execution scope (by reference)
-      // from the parent. Sub-workflow steps share stepEmitter, debugRunId,
+      // from the parent. Sub-workflow steps share stepEmitter,
       // shadowAgent, checkpointManager, resumeOrchestrator, executionProtection,
       // and executionSummaryCollector with the outer execution.
       subContext.scope = parentContext.scope;

@@ -308,7 +308,8 @@ describe('ExecutionContext — strict variable resolution', () => {
       );
 
       expect(ctx.scope).toBeDefined();
-      expect(ctx.scope.debugRunId).toBeNull();
+      // PROD-1c F8-1: the caller-controlled debug run id is gone from the scope.
+      expect(ctx.scope).not.toHaveProperty('debugRunId');
       expect(ctx.scope.executionSummaryCollector).toBeNull();
       expect(ctx.scope.shadowAgent).toBeNull();
       expect(ctx.scope.executionProtection).toBeNull();
@@ -379,7 +380,7 @@ describe('ExecutionContext — strict variable resolution', () => {
         'session-test',
       );
 
-      ctx.scope.debugRunId = 'debug-123';
+      ctx.scope.memoryLoadFailed = { reason: 'error', message: 'probe' };
 
       const cloned = ctx.clone();
       expect(cloned.scope).toBe(ctx.scope); // identity equal, not just structurally equal
@@ -395,9 +396,9 @@ describe('ExecutionContext — strict variable resolution', () => {
       const cloned = ctx.clone();
 
       // Mutate on parent AFTER clone
-      ctx.scope.debugRunId = 'after-clone';
+      ctx.scope.memoryLoadFailed = { reason: 'error', message: 'after-clone' };
 
-      expect(cloned.scope.debugRunId).toBe('after-clone');
+      expect(cloned.scope.memoryLoadFailed?.message).toBe('after-clone');
     });
 
     // The point of this fix: two distinct contexts have isolated scopes.
@@ -416,11 +417,11 @@ describe('ExecutionContext — strict variable resolution', () => {
         'session-b',
       );
 
-      ctxA.scope.debugRunId = 'debug-A';
-      ctxB.scope.debugRunId = 'debug-B';
+      ctxA.scope.memoryLoadFailed = { reason: 'error', message: 'probe-A' };
+      ctxB.scope.memoryLoadFailed = { reason: 'error', message: 'probe-B' };
 
-      expect(ctxA.scope.debugRunId).toBe('debug-A');
-      expect(ctxB.scope.debugRunId).toBe('debug-B');
+      expect(ctxA.scope.memoryLoadFailed?.message).toBe('probe-A');
+      expect(ctxB.scope.memoryLoadFailed?.message).toBe('probe-B');
       // Sanity: scope objects are distinct references
       expect(ctxA.scope).not.toBe(ctxB.scope);
     });

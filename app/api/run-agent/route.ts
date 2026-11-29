@@ -14,6 +14,7 @@ import { updateAgentIntensityMetrics } from '@/lib/utils/updateAgentIntensity'
 import type { AgentExecutionData } from '@/lib/types/intensity'
 import { WorkflowPilot } from '@/lib/pilot'
 import type { Agent as PilotAgent } from '@/lib/pilot/types'
+import { RunAgentRequestSchema } from '@/lib/validation/run-agent-schema'
 import { auditLog } from '@/lib/services/AuditTrailService'
 import { CreditService } from '@/lib/services/CreditService'
 import {
@@ -30,20 +31,6 @@ export const runtime = 'nodejs'
 
 // Create route-level logger
 const routeLogger = createLogger({ module: 'API', route: '/api/run-agent' })
-
-interface RunAgentRequest {
-  agent_id: string;
-  input_variables?: Record<string, any>;
-  override_user_prompt?: string;
-  execution_id?: string;
-  use_queue?: boolean; // New: whether to use queue-based execution
-  use_agentkit?: boolean; // NEW: Use OpenAI AgentKit for execution
-  execution_type?: string; // NEW: 'manual' (test mode) vs other types
-  user_id?: string; // For queue-based execution
-  session_id?: string; // NEW: For SSE correlation - pass to WorkflowPilot
-  debugMode?: boolean; // NEW: Enable debug mode for step-by-step execution
-  debugRunId?: string; // NEW: Pre-generated debug run ID from frontend
-}
 
 /**
  * Enhanced POST handler supporting both immediate and queue-based execution
@@ -90,7 +77,48 @@ function withSchemaDefaults(
 }
 
 export async function POST(req: Request) {
-  const body: RunAgentRequest = await req.json()
+  const supabase = await createAuthenticatedServerClient()
+
+  // Get authenticated user
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  if (authError || !user) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  /*
+   * The body is read only after auth, and through the Zod schema (CLAUDE.md
+   * rule 2). PROD-1c F8-1: it used to be a plain typed cast, so `debugMode` /
+   * `debugRunId` reached the engine from any caller. The schema does not
+   * declare them, and Zod drops undeclared keys, so both are now inert. Until
+   * the body has parsed there is no session id to correlate on, so this logger
+   * gets a fresh one and never logs a body value.
+   */
+  const parseLogger = routeLogger.child({ method: 'POST', correlationId: uuidv4(), userId: user.id })
+
+  let rawBody: unknown
+  try {
+    rawBody = await req.json()
+  } catch {
+    parseLogger.warn({ issues: [{ code: 'invalid_json', path: [] }] }, 'Invalid run-agent request body')
+    return NextResponse.json(
+      { success: false, error: 'Invalid request', details: process.env.NODE_ENV === 'development' ? 'Request body is not valid JSON' : undefined },
+      { status: 400 }
+    )
+  }
+
+  const parsed = RunAgentRequestSchema.safeParse(rawBody)
+  if (!parsed.success) {
+    // Paths and codes only: an issue's message can quote the value it refused.
+    parseLogger.warn(
+      { issues: parsed.error.issues.map(({ code, path }) => ({ code, path })) },
+      'Invalid run-agent request body'
+    )
+    return NextResponse.json(
+      { success: false, error: 'Invalid request', details: process.env.NODE_ENV === 'development' ? parsed.error.flatten() : undefined },
+      { status: 400 }
+    )
+  }
+
   const {
     agent_id,
     input_variables = {},
@@ -101,17 +129,7 @@ export async function POST(req: Request) {
     execution_type, // NEW: Track if this is test mode from AgentSandbox
     user_id: provided_user_id,
     session_id: provided_session_id, // NEW: For SSE correlation
-    debugMode = false, // NEW: Enable debug mode for step-by-step execution
-    debugRunId // NEW: Pre-generated debug run ID from frontend
-  } = body
-
-  const supabase = await createAuthenticatedServerClient()
-
-  // Get authenticated user
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
-  if (authError || !user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
+  } = parsed.data
 
   // Create request-scoped logger with correlation context
   const correlationId = provided_session_id || uuidv4()
@@ -266,10 +284,6 @@ export async function POST(req: Request) {
         const sessionId = provided_session_id || uuidv4();
         logger.debug({ sessionId, fromRequest: !!provided_session_id }, 'Session ID set');
 
-        if (debugMode) {
-          logger.debug({ debugRunId }, 'Debug mode enabled for pilot execution');
-        }
-
         // Execute using WorkflowPilot
         const pilot = new WorkflowPilot(supabase);
         // Transform agent to convert null to undefined for type compatibility with pilot types
@@ -301,8 +315,8 @@ export async function POST(req: Request) {
           inputValues,
           sessionId,
           undefined, // stepEmitter
-          debugMode, // Pass debugMode to enable debugging
-          debugRunId, // Pass pre-generated debugRunId from frontend
+          undefined, // position 7: unused placeholder since PROD-1c F8-1 (was the debug switch)
+          undefined, // position 8: unused placeholder since PROD-1c F8-1 (was the debug run id)
           execution_id, // Pass frontend-generated execution ID for calibration polling
           execution_type === 'test' ? 'calibration' : 'production' // Map test mode to calibration type
         );
@@ -742,7 +756,6 @@ export async function POST(req: Request) {
       return NextResponse.json({
         success: normalizedResult.success,
         message: normalizedResult.response,
-        debugRunId: executionType === 'pilot' ? executionResult.debugRunId : undefined,
         data: executionType === 'pilot' ? {
           agent_id: agent.id,
           agent_name: agent.agent_name,

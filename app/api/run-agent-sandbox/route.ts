@@ -9,31 +9,12 @@ import { createLogger } from '@/lib/logger'
 import { WorkflowPilot } from '@/lib/pilot'
 import { preparePluginTokens } from '@/lib/services/PluginTokenService'
 import type { Agent, WorkflowStep, InputSchema, OutputSchema } from '@/lib/pilot/types'
+import { RunAgentSandboxRequestSchema } from '@/lib/validation/run-agent-schema'
 
 export const runtime = 'nodejs'
 
 // Create route-level logger
 const routeLogger = createLogger({ module: 'API', route: '/api/run-agent-sandbox' })
-
-interface SandboxRequest {
-  // Agent definition (inline, not from DB)
-  agent_name: string;
-  pilot_steps: WorkflowStep[];
-  plugins_required?: string[];
-
-  // Optional agent fields
-  system_prompt?: string;
-  user_prompt?: string;
-  input_schema?: InputSchema[];
-  output_schema?: OutputSchema[];
-
-  // Execution params
-  input_variables?: Record<string, any>;
-
-  // Debug mode (optional)
-  debugMode?: boolean;
-  debugRunId?: string;
-}
 
 /**
  * POST handler for sandbox workflow execution
@@ -57,50 +38,59 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  // === PARSE REQUEST ===
-  const body: SandboxRequest = await req.json()
+  // === PARSE + VALIDATE REQUEST ===
+  // Zod (CLAUDE.md rule 2). PROD-1c F8-1: the body used to be a plain typed
+  // cast, so `debugMode` / `debugRunId` reached the engine. The schema does not
+  // declare them and Zod drops undeclared keys. One correlation id for the
+  // whole request: this route has no session id to correlate on.
+  const correlationId = uuidv4()
+  const parseLogger = routeLogger.child({ method: 'POST', correlationId, userId: user.id })
+
+  let rawBody: unknown
+  try {
+    rawBody = await req.json()
+  } catch {
+    parseLogger.warn({ issues: [{ code: 'invalid_json', path: [] }] }, 'Invalid sandbox request body')
+    return NextResponse.json(
+      { success: false, error: 'Invalid request', details: process.env.NODE_ENV === 'development' ? 'Request body is not valid JSON' : undefined },
+      { status: 400 }
+    )
+  }
+
+  const parsed = RunAgentSandboxRequestSchema.safeParse(rawBody)
+  if (!parsed.success) {
+    // Paths and codes only: an issue's message can quote the value it refused.
+    parseLogger.warn(
+      { issues: parsed.error.issues.map(({ code, path }) => ({ code, path })) },
+      'Invalid sandbox request body'
+    )
+    return NextResponse.json(
+      { success: false, error: 'Invalid request', details: process.env.NODE_ENV === 'development' ? parsed.error.flatten() : undefined },
+      { status: 400 }
+    )
+  }
+
   const {
     agent_name,
-    pilot_steps,
-    plugins_required = [],
+    plugins_required,
     system_prompt,
-    user_prompt = '',
-    input_schema,
-    output_schema,
-    input_variables = {},
-    debugMode = false,
-    debugRunId,
-  } = body
+    user_prompt,
+    input_variables,
+  } = parsed.data
+  // CLAUDE.md rule 6: the engine owns the DSL and schema shapes and validates
+  // them itself. The Zod schema checks only that each is an array, so a second
+  // copy of those shapes here cannot drift from the engine's.
+  const pilot_steps = parsed.data.pilot_steps as WorkflowStep[]
+  const input_schema = parsed.data.input_schema as InputSchema[] | undefined
+  const output_schema = parsed.data.output_schema as OutputSchema[] | undefined
 
   // Create request-scoped logger with correlation context
-  const correlationId = uuidv4()
-  const logger = routeLogger.child({
-    method: 'POST',
-    correlationId,
-    userId: user.id,
+  const logger = parseLogger.child({
     agentName: agent_name,
-    stepCount: pilot_steps?.length || 0,
-    debugMode,
+    stepCount: pilot_steps.length,
   })
 
   logger.info('Sandbox execution request received')
-
-  // === VALIDATION ===
-  if (!agent_name?.trim()) {
-    logger.warn('Validation failed: agent_name is required')
-    return NextResponse.json(
-      { error: 'agent_name is required' },
-      { status: 400 }
-    )
-  }
-
-  if (!pilot_steps || !Array.isArray(pilot_steps) || pilot_steps.length === 0) {
-    logger.warn('Validation failed: pilot_steps must be a non-empty array')
-    return NextResponse.json(
-      { error: 'pilot_steps must be a non-empty array' },
-      { status: 400 }
-    )
-  }
 
   // === BUILD IN-MEMORY AGENT ===
   // Use a valid UUID format (StateManager requires valid UUID for database operations)
@@ -152,9 +142,7 @@ export async function POST(req: Request) {
       user_prompt,
       input_variables,
       sessionId,
-      undefined, // stepEmitter
-      debugMode,
-      debugRunId
+      undefined // stepEmitter
     )
 
     const executionTime = Date.now() - startTime
@@ -190,7 +178,6 @@ export async function POST(req: Request) {
         skippedStepIds: result.skippedStepIds || [],
       },
       pluginTokens: pluginTokenResult,
-      debugRunId: result.debugRunId,
       error: result.error,
     })
 

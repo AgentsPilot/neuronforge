@@ -167,7 +167,6 @@ async function main(): Promise<void> {
     undefined,
     undefined,
     undefined,
-    undefined,
     'production'
   );
 
