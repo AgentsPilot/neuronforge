@@ -380,6 +380,8 @@ export type {
   ExecutionStatus,
   ExecutionLogs,
   ExecutionTokensUsed,
+  ExecutionStatusRecord,
+  CreateExecutionInput,
   TokenUsage,
   // Shared agent types
   SharedAgent,
