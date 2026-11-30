@@ -2312,7 +2312,28 @@ describe('20261140: issue_report_outbox joins step B (issue reporting 1.3a)', ()
 
   it('the checker carries the md5 of the committed body as an operator gate, names the step B row and the G-18 row, and can fail before the paste', () => {
     const md5 = createHash('md5').update(bodyOf(migration140Sql)).digest('hex');
-    expect(CHECKER).toContain(`AND pg_catalog.md5(p.prosrc) = '${md5}')`);
+    // Issue reporting 1.3b task 11a (SA S-1): the gate reads CRLF as LF before it hashes. On the
+    // 1.3a apply a Windows clipboard paste stored CRLF in prosrc and failed this row alone. A lone
+    // CR (which Postgres reads as a line end) still fails. The committed body is LF, so the hash
+    // is the one it always was.
+    expect(md5).toBe('79331c2428909afa2acd9927d5c7f1f3');
+    expect(bodyOf(migration140Sql)).not.toContain('\r');
+    expect(CHECKER).toContain(
+      `AND pg_catalog.md5(pg_catalog.replace(p.prosrc, pg_catalog.chr(13) || pg_catalog.chr(10), pg_catalog.chr(10))) = '${md5}')`,
+    );
+    expect(CHECKER).not.toContain('pg_catalog.md5(p.prosrc)');
+    expect(CHECKER).not.toContain(`pg_catalog.chr(13), '')`);
+    // Non-vacuous: a CRLF copy of the body hashes differently, so without the replace it would FAIL;
+    // with it, the CRLF copy maps back to the committed hash.
+    const body = bodyOf(migration140Sql);
+    const crlfBody = body.split('\n').join('\r\n');
+    expect(createHash('md5').update(crlfBody).digest('hex')).not.toBe(md5);
+    expect(createHash('md5').update(crlfBody.split('\r\n').join('\n')).digest('hex')).toBe(md5);
+    // A lone CR survives the replace, so it still fails the gate.
+    const loneCrBody = body.replace('\n', '\r');
+    expect(createHash('md5').update(loneCrBody.split('\r\n').join('\n')).digest('hex')).not.toBe(md5);
+    expect(CHECKER).toContain('-- Row 10 is an operator gate. ok proves the exact committed body. It reads CRLF line endings as LF');
+    expect(CHECKER).toContain('-- Paste from the Raw view of the file in the PR.');
     expect(CHECKER).toContain(`'operator gate. md5 of the body is ${md5}, the committed 20261140 body'`);
     expect(CHECKER).toContain(`position('${STAMP_140}' in p.prosrc) > 0`);
     expect(CHECKER).toContain(`NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc AS p WHERE p.oid = (SELECT fn.oid FROM fn) AND position('${STAMP_138}' in p.prosrc) > 0)`);

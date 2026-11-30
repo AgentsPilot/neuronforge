@@ -103,10 +103,23 @@ describe('the body schema: page (U-13, SA RC-1)', () => {
     }
   });
 
-  it('accepts 32, 126 and 128 and above (the control range ends where it should)', () => {
-    for (const code of [32, 126, 128, 160, 0x5d0]) {
+  it('accepts 32, 126 and the code points above the C1 range (the control range ends where it should)', () => {
+    // Slice 1.3b (SA 1.3 RC-10): 128 to 159 (C1) are now refused by the shared
+    // invisible code point table, so 160 is the first accepted code above 126.
+    for (const code of [32, 126, 160, 0x5d0]) {
       expect([code, parse(valid({ page: `/business-os/${ch(code)}` })).success]).toEqual([code, true]);
     }
+  });
+
+  it('refuses the invisible and direction-changing code points of the shared table in page (slice 1.3b, RC-10)', () => {
+    for (const code of [0x80, 0x9f, 0x61c, 0x200b, 0x200f, 0x2028, 0x2029, 0x202e, 0x2060, 0x2066, 0x2069, 0xfeff]) {
+      expect([code, parse(valid({ page: `/business-os/${ch(code)}crm` })).success]).toEqual([code, false]);
+    }
+  });
+
+  it('a right-to-left mark in the message is still accepted (RC-10 checks the page only)', () => {
+    const result = parse(valid({ message: `The invoice ${ch(0x200f)}total${ch(0x200f)} is wrong` }));
+    expect(result.success).toBe(true);
   });
 
   it('hasControlCharacter finds a control character at any position and passes ordinary text', () => {

@@ -3,6 +3,14 @@
  * BUSINESS_OS_ISSUE_REPORTING_SLICE_1_2_WORKPLAN.md §14 R-1 to R-27, with the
  * 1.1b carry-overs CO-1 to CO-4 and SA D-1).
  *
+ * Slice 1.3b (BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md §10.1, §10.2,
+ * §18.6; CO-3): the store is `createWithSupportEmail` (the report and its
+ * support-email outbox row in one transaction), so R-3, R-4, R-9, R-20, R-24
+ * and R-25 moved to it and `create` is referenced nowhere. RC-10: every range
+ * of the shared invisible code point table is refused in `page` (a 400 before
+ * anything is counted or stored), while a Hebrew message holding a right-to-
+ * left mark is still accepted.
+ *
  * Mocked at their seams: the session (`getUser`), the flag, the account
  * limiter, the repository, the bounded audit flush and the logger. No
  * database, no network. The schema, the area map and the environment reader
@@ -34,9 +42,11 @@ jest.mock('@/lib/security/rateLimit', () => ({
   rateLimitAccount: (...a: unknown[]) => mockRateLimitAccount(...a),
 }));
 
-const mockCreate = jest.fn();
+const mockStore = jest.fn();
 jest.mock('@/lib/repositories/IssueReportRepository', () => ({
-  issueReportRepository: { create: (...a: unknown[]) => mockCreate(...a) },
+  // Slice 1.3b (SA Q4): the only write method. `create` no longer exists, so a
+  // route that still called it would throw and fail every happy-path test.
+  issueReportRepository: { createWithSupportEmail: (...a: unknown[]) => mockStore(...a) },
 }));
 
 const mockLogAndFlush = jest.fn();
@@ -66,8 +76,11 @@ const loggerMock = jest.requireMock('@/lib/logger') as {
   __root: Record<string, jest.Mock>;
 };
 
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { POST } from '../route';
 import { AUDIT_EVENTS } from '@/lib/audit/events';
+import { ISSUE_REPORT_INVISIBLE_CODE_POINT_RANGES } from '@/lib/business-os/issue-reports/issueReportInvisibleCodePoints';
 import {
   ISSUE_REPORT_RATE_LIMIT_ROUTE,
   ISSUE_REPORT_RATE_LIMITS,
@@ -131,7 +144,7 @@ beforeEach(() => {
   mockFlag.mockReturnValue(true);
   mockGetUser.mockResolvedValue(USER);
   mockRateLimitAccount.mockResolvedValue(allowed());
-  mockCreate.mockImplementation(async (input: Record<string, unknown>) => ({ data: storedRow(input), error: null }));
+  mockStore.mockImplementation(async (input: Record<string, unknown>) => ({ data: storedRow(input), error: null }));
   mockLogAndFlush.mockResolvedValue(undefined);
 });
 
@@ -151,7 +164,7 @@ describe('gates: flag and session', () => {
     expect(response.headers.get('cache-control')).toContain('no-store');
     expect(mockGetUser).not.toHaveBeenCalled();
     expect(mockRateLimitAccount).not.toHaveBeenCalled();
-    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockStore).not.toHaveBeenCalled();
   });
 
   it('R-2 no session: 401 unauthorized; the limiter and the repository are never called', async () => {
@@ -160,19 +173,19 @@ describe('gates: flag and session', () => {
     expect(response.status).toBe(401);
     expect(await read(response)).toEqual({ success: false, code: 'unauthorized', error: 'Unauthorized' });
     expect(mockRateLimitAccount).not.toHaveBeenCalled();
-    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockStore).not.toHaveBeenCalled();
     expect(mockLogAndFlush).not.toHaveBeenCalled();
   });
 });
 
 describe('happy path', () => {
-  it('R-3 201 with the reference; create gets exactly the session id and the server context; no-store', async () => {
+  it('R-3 201 with the reference; createWithSupportEmail gets exactly the session id and the server context; no-store', async () => {
     const response = await POST(post(validBody()));
     expect(response.status).toBe(201);
     expect(await read(response)).toEqual({ success: true, data: { reference: REFERENCE } });
     expect(response.headers.get('cache-control')).toContain('no-store');
-    expect(mockCreate).toHaveBeenCalledTimes(1);
-    expect(mockCreate.mock.calls[0][0]).toEqual({
+    expect(mockStore).toHaveBeenCalledTimes(1);
+    expect(mockStore.mock.calls[0][0]).toEqual({
       userId: USER.id,
       message: MESSAGE_SENTINEL,
       categoryHint: 'bug',
@@ -191,16 +204,16 @@ describe('happy path', () => {
     expect(mockRateLimitAccount.mock.calls[0][1]).toBe(USER.id);
   });
 
-  it('R-4 no categoryHint: create gets categoryHint null; 201', async () => {
+  it('R-4 no categoryHint: createWithSupportEmail gets categoryHint null; 201', async () => {
     const response = await POST(post({ message: MESSAGE_SENTINEL, page: PAGE_SENTINEL }));
     expect(response.status).toBe(201);
-    expect(mockCreate.mock.calls[0][0].categoryHint).toBeNull();
+    expect(mockStore.mock.calls[0][0].categoryHint).toBeNull();
   });
 
   it('R-9 a padded 10-character message is stored trimmed', async () => {
     const response = await POST(post(validBody({ message: '  0123456789  ' })));
     expect(response.status).toBe(201);
-    expect(mockCreate.mock.calls[0][0].message).toBe('0123456789');
+    expect(mockStore.mock.calls[0][0].message).toBe('0123456789');
   });
 
   it('R-13 5,000 astral characters (10,000 UTF-16 units) are accepted: code points are counted', async () => {
@@ -222,7 +235,7 @@ describe('the body cannot name a user or a recipient (CR-1, CR-2, CO-1)', () => 
     expect(body.code).toBe('invalid_input');
     expect(body.details).toBeUndefined();
     expect(mockRateLimitAccount).not.toHaveBeenCalled();
-    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockStore).not.toHaveBeenCalled();
   });
 
   it.each(['area', 'environment', 'email', 'to', 'recipient', 'reference', 'status'])(
@@ -230,7 +243,7 @@ describe('the body cannot name a user or a recipient (CR-1, CR-2, CO-1)', () => 
     async (key) => {
       const response = await POST(post(validBody({ [key]: 'x' })));
       expect(response.status).toBe(400);
-      expect(mockCreate).not.toHaveBeenCalled();
+      expect(mockStore).not.toHaveBeenCalled();
     }
   );
 });
@@ -255,7 +268,7 @@ describe('invalid input', () => {
     expect(response.status).toBe(400);
     expect((await read(response)).code).toBe('invalid_input');
     expect(mockRateLimitAccount).not.toHaveBeenCalled();
-    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockStore).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -268,7 +281,7 @@ describe('invalid input', () => {
     expect(response.status).toBe(400);
     expect((await read(response)).code).toBe('invalid_input');
     expect(mockRateLimitAccount).not.toHaveBeenCalled();
-    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockStore).not.toHaveBeenCalled();
   });
 
   it('R-16 in development the 400 carries the Zod details; outside it never does', async () => {
@@ -295,7 +308,7 @@ describe('invalid input', () => {
     expect(response.status).toBe(413);
     expect(await read(response)).toEqual({ success: false, code: 'payload_too_large', error: 'Request body too large' });
     expect(mockRateLimitAccount).not.toHaveBeenCalled();
-    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockStore).not.toHaveBeenCalled();
   });
 
   it('R-17 the cap counts UTF-8 bytes, not characters: 22,000 three-byte characters are over it', async () => {
@@ -337,7 +350,7 @@ describe('rate limit (CR-4, SR-8)', () => {
     expect(response.headers.get('cache-control')).toContain('no-store');
     expect(mockRateLimitAccount).toHaveBeenCalledTimes(1);
     expect(mockRateLimitAccount.mock.calls[0][2]).toEqual(ISSUE_REPORT_RATE_LIMITS.hourly);
-    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockStore).not.toHaveBeenCalled();
     expect(mockLogAndFlush).not.toHaveBeenCalled();
   });
 
@@ -350,7 +363,7 @@ describe('rate limit (CR-4, SR-8)', () => {
     expect(body.retryAfterSeconds).toBe(40000);
     expect(response.headers.get('retry-after')).toBe('40000');
     expect(mockRateLimitAccount).toHaveBeenCalledTimes(2);
-    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockStore).not.toHaveBeenCalled();
   });
 
   it('R-19 the refusal is logged with the window, hits and limit', async () => {
@@ -367,7 +380,7 @@ describe('rate limit (CR-4, SR-8)', () => {
       .mockResolvedValueOnce(allowed());
     const response = await POST(post(validBody()));
     expect(response.status).toBe(201);
-    expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(mockStore).toHaveBeenCalledTimes(1);
     const warns = loggerMock.__calls.filter((c) => c.level === 'warn');
     expect(warns).toHaveLength(1);
     expect(warns[0].args[0]).toEqual({ userId: USER.id, window: 'hourly', code: 'rate_limit_degraded' });
@@ -380,14 +393,14 @@ describe('rate limit (CR-4, SR-8)', () => {
     const body = await read(response);
     expect(body).toEqual({ success: false, code: 'internal_error', error: 'Internal server error' });
     expect(JSON.stringify(body)).not.toContain(DB_SENTINEL);
-    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockStore).not.toHaveBeenCalled();
   });
 });
 
 describe('failures never leak detail (CO-3)', () => {
   it('R-20 the repository returns an error: 500 issue_report_not_stored, no details, no sentinel; only its code is logged', async () => {
     const error = Object.assign(new Error(DB_SENTINEL), { code: 'XX000' });
-    mockCreate.mockResolvedValueOnce({ data: null, error });
+    mockStore.mockResolvedValueOnce({ data: null, error });
     const response = await POST(post(validBody()));
     expect(response.status).toBe(500);
     const body = await read(response);
@@ -401,7 +414,7 @@ describe('failures never leak detail (CO-3)', () => {
 
   it('R-20 in development the store failure carries its message as details', async () => {
     env.NODE_ENV = 'development';
-    mockCreate.mockResolvedValueOnce({ data: null, error: new Error(DB_SENTINEL) });
+    mockStore.mockResolvedValueOnce({ data: null, error: new Error(DB_SENTINEL) });
     const body = await read(await POST(post(validBody())));
     expect(body.details).toBe(DB_SENTINEL);
   });
@@ -426,7 +439,7 @@ describe('logs, audit, area, environment, correlation id', () => {
     await POST(post(validBody()));
     mockRateLimitAccount.mockResolvedValueOnce(refused(10));
     await POST(post(validBody()));
-    mockCreate.mockResolvedValueOnce({ data: null, error: Object.assign(new Error('x'), { code: 'XX000' }) });
+    mockStore.mockResolvedValueOnce({ data: null, error: Object.assign(new Error('x'), { code: 'XX000' }) });
     await POST(post(validBody()));
     await POST(post(validBody({ message: 'short' })));
     expect(loggerMock.__calls.length).toBeGreaterThan(0);
@@ -498,14 +511,14 @@ describe('logs, audit, area, environment, correlation id', () => {
     env.VERCEL_ENV = 'preview';
     env.VERCEL_GIT_COMMIT_REF = 'main';
     await POST(post(validBody({ page: '/business-os/crm/contacts/:id' })));
-    expect(mockCreate.mock.calls[0][0]).toMatchObject({ area: 'crm', environment: 'staging' });
+    expect(mockStore.mock.calls[0][0]).toMatchObject({ area: 'crm', environment: 'staging' });
 
     await POST(post(validBody({ page: '/business-os/settings' })));
-    expect(mockCreate.mock.calls[1][0]).toMatchObject({ area: null, environment: 'staging' });
+    expect(mockStore.mock.calls[1][0]).toMatchObject({ area: null, environment: 'staging' });
 
     env.VERCEL_GIT_COMMIT_REF = 'feature/x';
     await POST(post(validBody({ page: '/business-os/money' })));
-    expect(mockCreate.mock.calls[2][0]).toMatchObject({ area: 'payments', environment: 'preview' });
+    expect(mockStore.mock.calls[2][0]).toMatchObject({ area: 'payments', environment: 'preview' });
   });
 
   it('R-27 an incoming x-correlation-id is the one bound to the child logger', async () => {
@@ -517,5 +530,115 @@ describe('logs, audit, area, environment, correlation id', () => {
     await POST(post(validBody()));
     const bound = loggerMock.__childArgs[0] as { correlationId: string };
     expect(bound.correlationId).toMatch(/^[0-9a-f-]{36}$/);
+  });
+});
+
+describe('slice 1.3b: the store-first write (§10.1, §10.2, CO-3)', () => {
+  const ROUTE_SOURCE = readFileSync(join(__dirname, '..', 'route.ts'), 'utf8');
+
+  it('R-3 the route calls createWithSupportEmail and references create nowhere (SA Q4)', () => {
+    expect(ROUTE_SOURCE).toContain('issueReportRepository.createWithSupportEmail(');
+    expect(ROUTE_SOURCE).not.toMatch(/issueReportRepository[.]create[(]/);
+    expect(ROUTE_SOURCE).not.toContain('.create(');
+  });
+
+  it('R-3 one store call per accepted report, with exactly the six allow-listed keys', async () => {
+    await POST(post(validBody()));
+    expect(mockStore).toHaveBeenCalledTimes(1);
+    expect(Object.keys(mockStore.mock.calls[0][0]).sort()).toEqual(['area', 'categoryHint', 'environment', 'message', 'page', 'userId']);
+  });
+
+  it('R-24 the audit entityId and reference are the ones the new method returned', async () => {
+    mockStore.mockImplementationOnce(async (input: Record<string, unknown>) => ({
+      data: { ...storedRow(input), id: OTHER, reference: 'R-ABCDEFGH' },
+      error: null,
+    }));
+    const response = await POST(post(validBody()));
+    expect(await read(response)).toEqual({ success: true, data: { reference: 'R-ABCDEFGH' } });
+    const [entry] = mockLogAndFlush.mock.calls[0];
+    expect(entry).toMatchObject({ entityId: OTHER, resourceName: 'R-ABCDEFGH', details: { reference: 'R-ABCDEFGH' } });
+  });
+
+  it('R-20 the new method answering no row and no error is still the 500, with no audit', async () => {
+    mockStore.mockResolvedValueOnce({ data: null, error: null });
+    const response = await POST(post(validBody()));
+    expect(response.status).toBe(500);
+    expect((await read(response)).code).toBe('issue_report_not_stored');
+    expect(mockLogAndFlush).not.toHaveBeenCalled();
+  });
+
+  it('nothing is stored over the limit: R-18 / R-19 / R-23 never reach createWithSupportEmail', async () => {
+    mockRateLimitAccount.mockResolvedValueOnce(refused(10));
+    await POST(post(validBody()));
+    mockRateLimitAccount.mockResolvedValueOnce(allowed()).mockResolvedValueOnce(refused(10, 21));
+    await POST(post(validBody()));
+    await POST(post(validBody({ message: '          ' })));
+    expect(mockStore).not.toHaveBeenCalled();
+  });
+});
+
+describe('slice 1.3b: invisible code points in page are refused (SA 1.3 RC-10, §18.6)', () => {
+  /** Every code point the table names, the ends of each range and one inside it. */
+  const SAMPLES: number[] = [];
+  for (const [first, last] of ISSUE_REPORT_INVISIBLE_CODE_POINT_RANGES) {
+    for (const codePoint of new Set([first, Math.floor((first + last) / 2), last])) SAMPLES.push(codePoint);
+  }
+
+  it('the table is the one the §14.4 list names', () => {
+    expect(ISSUE_REPORT_INVISIBLE_CODE_POINT_RANGES.map(([first, last]) => [first.toString(16), last.toString(16)])).toEqual([
+      ['80', '9f'],
+      ['61c', '61c'],
+      ['200b', '200d'],
+      ['200e', '200f'],
+      ['2028', '2029'],
+      ['202a', '202e'],
+      ['2060', '2060'],
+      ['2066', '2069'],
+      ['feff', 'feff'],
+    ]);
+  });
+
+  it.each(SAMPLES.map((codePoint) => [codePoint.toString(16).toUpperCase().padStart(4, '0'), codePoint]))(
+    'U+%s in page: 400 invalid_input, nothing counted or stored',
+    async (_hex, codePoint) => {
+      const page = `/business-os/crm${String.fromCodePoint(codePoint as number)}contacts`;
+      const response = await POST(post(validBody({ page })));
+      expect(response.status).toBe(400);
+      expect((await read(response)).code).toBe('invalid_input');
+      expect(mockRateLimitAccount).not.toHaveBeenCalled();
+      expect(mockStore).not.toHaveBeenCalled();
+    }
+  );
+
+  it('the code points either side of each range are still accepted in page', async () => {
+    const neighbours = [0x7e, 0xa0, 0x61b, 0x61d, 0x200a, 0x2027, 0x202f, 0x205f, 0x2061, 0x2065, 0x206a, 0xfefe, 0xff00];
+    for (const codePoint of neighbours) {
+      const response = await POST(post(validBody({ page: `/business-os/crm/${String.fromCodePoint(codePoint)}` })));
+      expect([codePoint.toString(16), response.status]).toEqual([codePoint.toString(16), 201]);
+    }
+  });
+
+  it('a Hebrew message holding a right-to-left mark (U+200F) is still accepted and stored as written', async () => {
+    const RLM = String.fromCodePoint(0x200f);
+    const message = `${String.fromCodePoint(0x05d4, 0x05d7, 0x05e9, 0x05d1, 0x05d5, 0x05df)} ${RLM}INV-42${RLM} ${String.fromCodePoint(0x05dc, 0x05d0)} ${String.fromCodePoint(0x05e0, 0x05e9, 0x05de, 0x05e8)}`;
+    const response = await POST(post(validBody({ message })));
+    expect(response.status).toBe(201);
+    expect(mockStore.mock.calls[0][0].message).toBe(message);
+    expect(mockStore.mock.calls[0][0].message).toContain(RLM);
+  });
+
+  it('the route predicate and the email encoder read the same range table (source test)', () => {
+    const root = join(__dirname, '..', '..', '..', '..', '..');
+    const submit = readFileSync(join(root, 'lib', 'business-os', 'issue-reports', 'issueReportSubmit.ts'), 'utf8');
+    const template = readFileSync(join(root, 'lib', 'email', 'templates', 'issue-report-support.ts'), 'utf8');
+    const TABLE_MODULE = "from '@/lib/business-os/issue-reports/issueReportInvisibleCodePoints'";
+    expect(submit).toContain(TABLE_MODULE);
+    expect(submit).toContain('!hasIssueReportInvisibleCodePoint(value)');
+    expect(template).toContain(TABLE_MODULE);
+    expect(template).toContain('markIssueReportInvisibleCodePoints(');
+    // Neither keeps a private copy of a range.
+    for (const source of [submit, template]) {
+      expect(source).not.toMatch(/0x202[aAeE]|0x206[69]|0x[fF][eE][fF][fF]/);
+    }
   });
 });

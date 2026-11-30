@@ -1,13 +1,17 @@
 /**
  * IssueReportRepository (issue reporting slice 1.1b; workplan
- * BUSINESS_OS_ISSUE_REPORTING_SLICE_1_1_WORKPLAN.md §3, §7, §8; SA RC-7, RC-8, Q5).
+ * BUSINESS_OS_ISSUE_REPORTING_SLICE_1_1_WORKPLAN.md §3, §7, §8; SA RC-7, RC-8, Q5;
+ * slice 1.3b: BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md §9.1, §18.2 I-1 to I-8, SA Q4).
  *
  * A recording SupabaseClient is injected through the constructor, so each test
- * pins the exact query: the explicit insert payload (RC-8), the reference
- * retry on `issue_reports_reference_key` only (§3), the tenant filter (id AND
- * user_id) on the read, and that invalid input never reaches the database.
- * `@/lib/supabaseServer` is mocked so the default singleton reaches nothing.
- * No network.
+ * pins the exact call: the store-first RPC `issue_report_submit` with its
+ * explicit seven-key payload (I-1, I-2), the reference retry on
+ * `issue_reports_reference_key` only (I-4 to I-7), the tenant filter (id AND
+ * user_id) on the read, and that invalid input never reaches the database
+ * (I-3). `@/lib/supabaseServer` is mocked so the default singleton reaches
+ * nothing. No network.
+ *
+ * No backslash escape appears in this file: NUL is built with String.fromCharCode.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -29,6 +33,7 @@ import {
   ISSUE_REPORT_COLUMNS,
   ISSUE_REPORT_CREATE_MAX_ATTEMPTS,
   ISSUE_REPORT_ERROR,
+  ISSUE_REPORT_SUBMIT_FUNCTION,
   IssueReportRepository,
   issueReportRepository,
 } from '../IssueReportRepository';
@@ -53,10 +58,8 @@ function client(...results: Result[]) {
   builder.then = (resolve: (value: unknown) => void) => resolve(take());
   const c = {
     from: (table: string) => (calls.push({ method: 'from', args: [table] }), builder),
-    rpc: (name: string, params: unknown) => {
-      calls.push({ method: 'rpc', args: [name, params] });
-      return Promise.resolve(take());
-    },
+    // As PostgREST: rpc returns a filter builder, so `.single()` chains on it.
+    rpc: (name: string, params: unknown) => (calls.push({ method: 'rpc', args: [name, params] }), builder),
   } as unknown as SupabaseClient;
   return { c, calls };
 }
@@ -79,6 +82,7 @@ const REPORT = '44444444-4444-4444-8444-444444444444';
 const T = '2026-11-27T10:00:00.000Z';
 const SECRET_MESSAGE = 'The invoice page crashes when I press save with my card 4242';
 const SECRET_PAGE = '/business-os/clients/very-private-client-name';
+const NUL = String.fromCharCode(0);
 
 function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -112,7 +116,8 @@ const input = (overrides: Partial<CreateIssueReportInput> & Record<string, unkno
     ...overrides,
   }) as CreateIssueReportInput;
 
-const inserts = (calls: Call[]) => calls.filter((c) => c.method === 'insert').map((c) => c.args[0] as Record<string, unknown>);
+const rpcs = (calls: Call[]) => calls.filter((c) => c.method === 'rpc');
+const payloads = (calls: Call[]) => rpcs(calls).map((c) => c.args[1] as Record<string, unknown>);
 const eqs = (calls: Call[]) => calls.filter((c) => c.method === 'eq').map((c) => c.args);
 const dbCalls = (calls: Call[]) => calls.filter((c) => c.method === 'from' || c.method === 'rpc');
 
@@ -126,55 +131,66 @@ beforeEach(() => {
   logged.length = 0;
 });
 
-describe('IssueReportRepository.create', () => {
-  it('happy path: inserts exactly the allow-listed fields plus the generated reference, and returns the parsed row', async () => {
+describe('IssueReportRepository.createWithSupportEmail (slice 1.3b, store first)', () => {
+  it('I-1 calls issue_report_submit once with exactly the seven keys in order; p_user_id is input.userId; returns the parsed row', async () => {
     const { c, calls } = client({ data: row({ reference: 'R-0Z0ZAJV1' }), error: null });
     const { gen } = refs('R-0Z0ZAJV1');
-    const result = await new IssueReportRepository(c, gen).create(input());
+    const result = await new IssueReportRepository(c, gen).createWithSupportEmail(input());
 
     expect(result.error).toBeNull();
     expect(result.data).toMatchObject({ id: REPORT, user_id: OWNER, reference: 'R-0Z0ZAJV1', status: 'submitted' });
 
-    expect(calls[0]).toEqual({ method: 'from', args: ['issue_reports'] });
-    const [payload] = inserts(calls);
-    // RC-8: the keys exactly, in the order the repository builds them.
-    expect(Object.keys(payload)).toEqual(['user_id', 'reference', 'message', 'category_hint', 'page', 'area', 'environment']);
+    expect(ISSUE_REPORT_SUBMIT_FUNCTION).toBe('issue_report_submit');
+    expect(dbCalls(calls)).toHaveLength(1);
+    const [call] = rpcs(calls);
+    expect(call.args[0]).toBe('issue_report_submit');
+    const payload = call.args[1] as Record<string, unknown>;
+    // RC-8 of 1.1: the keys exactly, in the function's parameter order.
+    expect(Object.keys(payload)).toEqual([
+      'p_user_id',
+      'p_reference',
+      'p_message',
+      'p_category_hint',
+      'p_page',
+      'p_area',
+      'p_environment',
+    ]);
     expect(payload).toEqual({
-      user_id: OWNER,
-      reference: 'R-0Z0ZAJV1',
-      message: SECRET_MESSAGE,
-      category_hint: 'bug',
-      page: SECRET_PAGE,
-      area: 'clients',
-      environment: 'production',
+      p_user_id: OWNER,
+      p_reference: 'R-0Z0ZAJV1',
+      p_message: SECRET_MESSAGE,
+      p_category_hint: 'bug',
+      p_page: SECRET_PAGE,
+      p_area: 'clients',
+      p_environment: 'production',
     });
-    expect(calls.find((x) => x.method === 'select')?.args).toEqual([ISSUE_REPORT_COLUMNS]);
     expect(calls.some((x) => x.method === 'single')).toBe(true);
-    // SA Q5: report-only, no outbox write and no RPC.
-    expect(dbCalls(calls)).toEqual([{ method: 'from', args: ['issue_reports'] }]);
+    // SA Q4: no direct table write remains; the function writes both rows.
+    expect(calls.some((x) => x.method === 'from' || x.method === 'insert')).toBe(false);
   });
 
-  it('an optional hint and area left out are written as NULL', async () => {
+  it('an optional hint and area left out are passed as NULL', async () => {
     const { c, calls } = client({ data: row({ category_hint: null, area: null }), error: null });
-    const result = await new IssueReportRepository(c, refs('R-7K3M9Q2X').gen).create(
+    const result = await new IssueReportRepository(c, refs('R-7K3M9Q2X').gen).createWithSupportEmail(
       input({ categoryHint: undefined, area: undefined }),
     );
     expect(result.error).toBeNull();
-    expect(inserts(calls)[0]).toMatchObject({ category_hint: null, area: null });
+    expect(payloads(calls)[0]).toMatchObject({ p_category_hint: null, p_area: null });
   });
 
   it('the default generator gives a reference that matches the DB CHECK pattern', async () => {
     const { c, calls } = client({ data: row(), error: null });
-    await new IssueReportRepository(c).create(input());
-    const reference = inserts(calls)[0].reference as string;
+    await new IssueReportRepository(c).createWithSupportEmail(input());
+    const reference = payloads(calls)[0].p_reference as string;
     expect(ISSUE_REPORT_REFERENCE_PATTERN.test(reference)).toBe(true);
   });
 
-  it('drops an injected user_id, id, status, reference, context, screenshot_path, problem_id and timestamps (tenant isolation step 7)', async () => {
+  it('I-2 an injected id, status, user_id, reference, context, screenshot_path, problem_id, timestamp or recipient never reaches the RPC payload', async () => {
     const { c, calls } = client({ data: row(), error: null });
-    await new IssueReportRepository(c, refs('R-7K3M9Q2X').gen).create(
+    await new IssueReportRepository(c, refs('R-7K3M9Q2X').gen).createWithSupportEmail(
       input({
         user_id: OTHER,
+        p_user_id: OTHER,
         id: REPORT,
         status: 'resolved',
         reference: 'R-ZZZZZZZZ',
@@ -183,62 +199,85 @@ describe('IssueReportRepository.create', () => {
         problem_id: REPORT,
         created_at: T,
         updated_at: T,
+        recipient: 'someone@example.com',
       }),
     );
-    const [payload] = inserts(calls);
-    expect(payload.user_id).toBe(OWNER);
-    expect(payload.reference).toBe('R-7K3M9Q2X');
-    for (const key of ['id', 'status', 'context', 'screenshot_path', 'problem_id', 'created_at', 'updated_at', 'userId']) {
+    const [payload] = payloads(calls);
+    expect(payload.p_user_id).toBe(OWNER);
+    expect(payload.p_reference).toBe('R-7K3M9Q2X');
+    expect(Object.keys(payload)).toHaveLength(7);
+    expect(JSON.stringify(payload)).not.toContain(OTHER);
+    expect(JSON.stringify(payload)).not.toContain('someone@example.com');
+    for (const key of ['id', 'status', 'user_id', 'userId', 'context', 'screenshot_path', 'problem_id', 'created_at', 'updated_at', 'reference']) {
       expect(payload).not.toHaveProperty(key);
     }
   });
 
-  it('retries once on a collision on issue_reports_reference_key, with a fresh reference, then succeeds', async () => {
+  it('I-4 retries once on a collision on issue_reports_reference_key, with a fresh reference, then succeeds', async () => {
     const { c, calls } = client({ data: null, error: collision() }, { data: row({ reference: 'R-BBBBBBBB' }), error: null });
     const { gen, handed } = refs('R-AAAAAAAA', 'R-BBBBBBBB');
-    const result = await new IssueReportRepository(c, gen).create(input());
+    const result = await new IssueReportRepository(c, gen).createWithSupportEmail(input());
 
     expect(result.error).toBeNull();
     expect(result.data?.reference).toBe('R-BBBBBBBB');
     expect(handed).toEqual(['R-AAAAAAAA', 'R-BBBBBBBB']);
-    expect(inserts(calls).map((p) => p.reference)).toEqual(['R-AAAAAAAA', 'R-BBBBBBBB']);
+    expect(payloads(calls).map((p) => p.p_reference)).toEqual(['R-AAAAAAAA', 'R-BBBBBBBB']);
+    // The whole store-first call is repeated: one call is one transaction, so nothing partial is left.
+    expect(rpcs(calls).every((call) => call.args[0] === 'issue_report_submit')).toBe(true);
   });
 
-  it(`stops after ${ISSUE_REPORT_CREATE_MAX_ATTEMPTS} collisions in total and returns an error without throwing`, async () => {
+  it(`I-5 stops after ${ISSUE_REPORT_CREATE_MAX_ATTEMPTS} collisions in total and returns an error without throwing`, async () => {
     expect(ISSUE_REPORT_CREATE_MAX_ATTEMPTS).toBe(3);
     const { c, calls } = client({ data: null, error: collision() });
     const { gen, handed } = refs('R-AAAAAAAA', 'R-BBBBBBBB', 'R-CCCCCCCC', 'R-DDDDDDDD');
-    const result = await new IssueReportRepository(c, gen).create(input());
+    const result = await new IssueReportRepository(c, gen).createWithSupportEmail(input());
 
     expect(result.data).toBeNull();
     expect(result.error).toBeInstanceOf(Error);
     expect((result.error as Error & { code?: string }).code).toBe('23505');
-    expect(inserts(calls)).toHaveLength(3);
+    expect(rpcs(calls)).toHaveLength(3);
     expect(handed).toEqual(['R-AAAAAAAA', 'R-BBBBBBBB', 'R-CCCCCCCC']);
-    expect(logged.some((entry) => entry[0] === 'error' && entry[2] === 'reference_collision_exhausted')).toBe(true);
+    const exhausted = logged.find((entry) => entry[0] === 'error' && entry[2] === 'reference_collision_exhausted');
+    expect(exhausted).toBeDefined();
+    // Ids only: the method, the account, the attempt, the duration and the reduced error.
+    const fields = exhausted?.[1] as Record<string, unknown>;
+    expect(Object.keys(fields).sort()).toEqual(['attempt', 'duration', 'err', 'method', 'userId']);
   });
 
-  it('a 23505 on another constraint is not retried', async () => {
-    const { c, calls } = client({ data: null, error: { ...collision('issue_reports_pkey'), details: 'Key (id)=(x) already exists.' } });
-    const result = await new IssueReportRepository(c, refs('R-AAAAAAAA', 'R-BBBBBBBB').gen).create(input());
+  it.each([
+    ['the outbox report-and-kind key', 'issue_report_outbox_report_kind_key'],
+    ['the outbox idempotency key', 'issue_report_outbox_idempotency_key_key'],
+    ['the outbox primary key', 'issue_report_outbox_pkey'],
+    ['the report primary key', 'issue_reports_pkey'],
+  ])('I-6 a 23505 on %s is not retried', async (_name, constraint) => {
+    const { c, calls } = client({ data: null, error: { ...collision(constraint), details: 'Key (id)=(x) already exists.' } });
+    const result = await new IssueReportRepository(c, refs('R-AAAAAAAA', 'R-BBBBBBBB').gen).createWithSupportEmail(input());
     expect(result.data).toBeNull();
     expect((result.error as Error & { code?: string }).code).toBe('23505');
-    expect(inserts(calls)).toHaveLength(1);
+    expect(rpcs(calls)).toHaveLength(1);
   });
 
-  it('error path: another database error returns { data: null, error } after one attempt, with no details copied', async () => {
+  it('I-7 another database error returns { data: null, error } after one attempt, with no details copied', async () => {
     const { c, calls } = client({ data: null, error: { code: '23514', message: 'violates check constraint', details: 'Failing row contains (secret)' } });
-    const result = await new IssueReportRepository(c, refs('R-AAAAAAAA').gen).create(input());
+    const result = await new IssueReportRepository(c, refs('R-AAAAAAAA').gen).createWithSupportEmail(input());
     expect(result.data).toBeNull();
     expect(result.error?.message).toBe('violates check constraint');
     expect((result.error as Error & { code?: string }).code).toBe('23514');
     expect(result.error).not.toHaveProperty('details');
-    expect(inserts(calls)).toHaveLength(1);
+    expect(rpcs(calls)).toHaveLength(1);
+  });
+
+  it.each(['42883', '42501'])('I-7 a missing function or grant (%s) returns once and is not retried', async (code) => {
+    const { c, calls } = client({ data: null, error: { code, message: `error ${code}` } });
+    const result = await new IssueReportRepository(c, refs('R-AAAAAAAA', 'R-BBBBBBBB').gen).createWithSupportEmail(input());
+    expect(result.data).toBeNull();
+    expect((result.error as Error & { code?: string }).code).toBe(code);
+    expect(rpcs(calls)).toHaveLength(1);
   });
 
   it('a row of an unexpected shape is an error, not a wrong object', async () => {
     const { c } = client({ data: row({ status: 'archived' }), error: null });
-    const result = await new IssueReportRepository(c, refs('R-7K3M9Q2X').gen).create(input());
+    const result = await new IssueReportRepository(c, refs('R-7K3M9Q2X').gen).createWithSupportEmail(input());
     expect(result.data).toBeNull();
     expect(result.error).toBeInstanceOf(Error);
   });
@@ -247,7 +286,7 @@ describe('IssueReportRepository.create', () => {
     const { c, calls } = client({ data: row(), error: null });
     const result = await new IssueReportRepository(c, () => {
       throw new Error('no entropy');
-    }).create(input());
+    }).createWithSupportEmail(input());
     expect(result.data).toBeNull();
     expect(result.error?.message).toBe('no entropy');
     expect(dbCalls(calls)).toHaveLength(0);
@@ -256,18 +295,21 @@ describe('IssueReportRepository.create', () => {
   it.each<[string, Record<string, unknown>]>([
     ['an empty message', { message: '' }],
     ['a message over 5000 characters', { message: 'x'.repeat(5001) }],
+    ['a NUL in the message', { message: `The invoice${NUL} total is wrong` }],
     ['a category outside the chips', { categoryHint: 'complaint' }],
     ['a page without a leading slash', { page: 'business-os' }],
     ['a page with a query string', { page: '/business-os?token=abc' }],
     ['a page with a fragment', { page: '/business-os#top' }],
+    ['a NUL in the page', { page: `/business-os${NUL}` }],
     ['a page over 512 characters', { page: `/${'a'.repeat(512)}` }],
     ['an area of the wrong shape', { area: 'Clients' }],
     ['an environment of the wrong shape', { environment: 'PROD' }],
     ['a missing environment', { environment: undefined }],
     ['a user id that is not a uuid', { userId: 'not-a-uuid' }],
-  ])('invalid input (%s) returns invalid_input and makes no database call', async (_name, overrides) => {
+    ['a missing user id', { userId: undefined }],
+  ])('I-3 invalid input (%s) returns invalid_input and makes no RPC call', async (_name, overrides) => {
     const { c, calls } = client({ data: row(), error: null });
-    const result = await new IssueReportRepository(c, refs('R-7K3M9Q2X').gen).create(input(overrides));
+    const result = await new IssueReportRepository(c, refs('R-7K3M9Q2X').gen).createWithSupportEmail(input(overrides));
     expect(result.data).toBeNull();
     expect((result.error as Error & { code?: string }).code).toBe(ISSUE_REPORT_ERROR.INVALID);
     expect(dbCalls(calls)).toHaveLength(0);
@@ -277,16 +319,18 @@ describe('IssueReportRepository.create', () => {
     const { c, calls } = client({ data: row(), error: null });
     // 5000 astral characters: 10000 UTF-16 units, 5000 code points.
     const message = String.fromCodePoint(0x1f600).repeat(5000);
-    const result = await new IssueReportRepository(c, refs('R-7K3M9Q2X').gen).create(input({ message }));
+    const result = await new IssueReportRepository(c, refs('R-7K3M9Q2X').gen).createWithSupportEmail(input({ message }));
     expect(result.error).toBeNull();
-    expect(inserts(calls)).toHaveLength(1);
+    expect(rpcs(calls)).toHaveLength(1);
   });
 
-  it('logs carry ids and the reference only, never the message or the page (CR-7)', async () => {
+  it('I-8 logs carry ids and the reference only, never the message or the page (CR-7)', async () => {
     const { c } = client({ data: null, error: collision() }, { data: row(), error: null });
-    await new IssueReportRepository(c, refs('R-AAAAAAAA', 'R-7K3M9Q2X').gen).create(input());
+    await new IssueReportRepository(c, refs('R-AAAAAAAA', 'R-7K3M9Q2X').gen).createWithSupportEmail(input());
     const { c: c2 } = client({ data: null, error: { code: 'XX000', message: 'boom' } });
-    await new IssueReportRepository(c2, refs('R-AAAAAAAA').gen).create(input());
+    await new IssueReportRepository(c2, refs('R-AAAAAAAA').gen).createWithSupportEmail(input());
+    const { c: c3 } = client({ data: null, error: collision() });
+    await new IssueReportRepository(c3, refs('R-AAAAAAAA', 'R-BBBBBBBB', 'R-CCCCCCCC').gen).createWithSupportEmail(input());
 
     expect(logged.length).toBeGreaterThan(0);
     const text = JSON.stringify(logged.map((entry) => entry.map((part) => (part instanceof Error ? part.message : part))));
@@ -348,9 +392,10 @@ describe('IssueReportRepository.findByIdForUser', () => {
 });
 
 describe('IssueReportRepository surface', () => {
-  it('has exactly the two methods 1.2 to 1.5 call, and a singleton', () => {
+  it('has exactly the two methods 1.2 to 1.5 call, and a singleton; create is gone (SA 1.3 Q4)', () => {
     const methods = Object.getOwnPropertyNames(IssueReportRepository.prototype).filter((name) => name !== 'constructor');
-    expect(methods.sort()).toEqual(['create', 'findByIdForUser']);
+    expect(methods.sort()).toEqual(['createWithSupportEmail', 'findByIdForUser']);
+    expect(methods).not.toContain('create');
     expect(issueReportRepository).toBeInstanceOf(IssueReportRepository);
   });
 });

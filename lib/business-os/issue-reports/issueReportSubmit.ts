@@ -30,6 +30,7 @@ import {
   ISSUE_REPORT_MESSAGE_MIN_LENGTH,
   ISSUE_REPORT_PAGE_MAX_LENGTH,
 } from '@/lib/business-os/issue-reports/issueReportModel';
+import { hasIssueReportInvisibleCodePoint } from '@/lib/business-os/issue-reports/issueReportInvisibleCodePoints';
 
 /** U+0000. Postgres `text` cannot hold it, so it is refused before the insert (CO-2). */
 const NUL = String.fromCharCode(0);
@@ -57,9 +58,13 @@ export function hasControlCharacter(value: string): boolean {
  * - `message`: NUL refused; trimmed at both ends (inner line breaks and
  *   spacing kept), then 10 to 5,000 code points. The trimmed text is stored.
  * - `categoryHint`: optional; null or absent means no chip.
- * - `page`: starts with `/`, no `?`, no `#`, no control character (RC-1), at
- *   most 512 code points. Not trimmed: a leading space fails the `/` rule.
- *   Record ids are not replaced here (SA Q5: the browser does it in 1.5).
+ * - `page`: starts with `/`, no `?`, no `#`, no control character (RC-1), no
+ *   invisible or direction-changing code point (slice 1.3b, SA 1.3 RC-10: the
+ *   shared table of `issueReportInvisibleCodePoints.ts`, which the support
+ *   email's encoder reads too), at most 512 code points. Not trimmed: a
+ *   leading space fails the `/` rule. Record ids are not replaced here (SA Q5:
+ *   the browser does it in 1.5). The message is NOT checked against that
+ *   table: a right-to-left mark is ordinary in Hebrew text.
  */
 export const issueReportSubmitBodySchema = z
   .object({
@@ -81,6 +86,7 @@ export const issueReportSubmitBodySchema = z
         !value.includes('?') &&
         !value.includes('#') &&
         !hasControlCharacter(value) &&
+        !hasIssueReportInvisibleCodePoint(value) &&
         codePoints(value) <= ISSUE_REPORT_PAGE_MAX_LENGTH,
       { message: 'page' }
     ),

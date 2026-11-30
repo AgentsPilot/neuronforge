@@ -1,8 +1,8 @@
 -- 20261140 checker, ship drill step 6 (docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md section 7.2). Read-only, one SELECT
 -- Run after 20261139 and 20261140. It returns 10 rows. Every row must say ok, row 10 included. Any FAIL row: paste the output back before the merge
 -- Run it once BEFORE the 20261140 paste too. Rows 5, 6, 7, 8 and 10 must read FAIL then, which proves this checker can fail
--- Row 10 is an operator gate. ok proves the exact committed body. A FAIL there is resolved before the merge
--- by comparing the pasted bytes and their line endings with the PR head, and is never ignored
+-- Row 10 is an operator gate. ok proves the exact committed body. It reads CRLF line endings as LF, so a paste that stored them still passes (a lone CR still fails)
+-- Paste from the Raw view of the file in the PR. A FAIL there is resolved before the merge by comparing the pasted bytes with the PR head, and is never ignored
 -- The function is shared, so from the 20261139 paste until the build pinning 71c74095ae26b328 is live every path that calls it refuses
 -- (fails closed, deletes nothing). Before the 20261140 paste it refuses on G-10 and G-18, after it every caller refuses on the stamp
 -- The paths are the admin Danger Zone check and delete, the admin delete and anonymise path (runCleanupDelete, runAccountAnonymise)
@@ -50,7 +50,7 @@ checks AS (
     pg_catalog.to_regclass('public.issue_report_outbox') IS NOT NULL
   UNION ALL
   SELECT 10, 'operator gate. md5 of the body is 79331c2428909afa2acd9927d5c7f1f3, the committed 20261140 body',
-    EXISTS (SELECT 1 FROM pg_catalog.pg_proc AS p WHERE p.oid = (SELECT fn.oid FROM fn) AND pg_catalog.md5(p.prosrc) = '79331c2428909afa2acd9927d5c7f1f3')
+    EXISTS (SELECT 1 FROM pg_catalog.pg_proc AS p WHERE p.oid = (SELECT fn.oid FROM fn) AND pg_catalog.md5(pg_catalog.replace(p.prosrc, pg_catalog.chr(13) || pg_catalog.chr(10), pg_catalog.chr(10))) = '79331c2428909afa2acd9927d5c7f1f3')
 )
 SELECT checks.ord, checks.check_name, CASE WHEN checks.passed THEN 'ok' ELSE 'FAIL' END AS status
 FROM checks
