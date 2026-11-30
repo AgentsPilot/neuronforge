@@ -602,7 +602,7 @@ Execute agents and inspect the execution result.
 #### 5.2 Execution Configuration
 - **Input Variables Editor**: JSON textarea for agent input parameters
 - **Override User Prompt**: Optional field to override the agent's default prompt
-- **Use AgentKit Toggle**: Switch between AgentKit and Pilot execution engines
+- **Engine**: not chosen here. A saved agent runs on the engine the server's `pilot_enabled` config selects, as on every other screen (PROD-1c F8-3). Sandbox mode runs the pilot engine
 
 #### 5.3 Standard Execution
 - **Execute Agent**: Runs the agent normally with selected parameters
@@ -714,7 +714,6 @@ Present on all tabs:
 - agentOverridePrompt: string
 - agentExecutionResult: any
 - isExecutingAgent: boolean
-- useAgentKit: boolean
 - agentsList: Array<{id, agent_name, status, pilot_steps?, workflow_steps?}>
 // Selected agent state
 - selectedAgentDetails: any
@@ -1272,5 +1271,5 @@ For issues or questions about the Test Page:
 
 ---
 
-**Last Updated:** November 27, 2026 (Agent Execution tab: run debugger removed, PROD-1c F-8)
+**Last Updated:** November 30, 2026 (Agent Execution tab: engine toggle removed, PROD-1c F8-3)
 **Maintained By:** NeuronForge Development Team
