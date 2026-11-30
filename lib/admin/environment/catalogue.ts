@@ -356,7 +356,8 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
   secret('BOOKING_TOKEN_SECRET', 'tokens', 'Signs the links in client emails (booking management, quotes, invoices, portal); when unset the code falls back to the older shared signing secret.', exp('R', 'R', 'O')),
   secret('CONSENT_TOKEN_SECRET', 'tokens', 'Signs consent confirmation links; when unset the code falls back to the older shared signing secret.'),
   secret('NEXTAUTH_SECRET', 'tokens', 'An older shared signing secret, used only when a link-signing secret above is not set.'),
-  secret('IP_HASH_SALT', 'tokens', 'Salt for hashing visitor IP addresses, so analytics never stores a raw IP.'),
+  // PROD-1 P1: required where real visitors arrive; the code has no fallback salt.
+  secret('IP_HASH_SALT', 'tokens', 'Salt for hashing visitor IP addresses, so analytics never stores a raw IP. When unset no visitor hash is stored and an error is logged.', exp('R', 'R', 'O')),
   secret('DELETION_RECEIPT_FINGERPRINT_KEY', 'tokens', 'Keys the email fingerprint stored in deletion receipts; without it admin deletions are refused.'),
 
   // 11. Feature switches

@@ -197,6 +197,18 @@ describe('environment catalogue', () => {
     });
   });
 
+  it('PROD-1 P1 the IP hash salt is a server secret, required on Production and Preview, optional locally', () => {
+    // hashIP has no fallback salt any more, so wherever real visitors arrive the
+    // salt must be set; a developer machine may leave it unset (no hash stored).
+    const entry = ENVIRONMENT_CATALOGUE.find((e) => e.name === 'IP_HASH_SALT');
+    expect(entry).toMatchObject({
+      sensitivity: 'secret',
+      scope: 'server',
+      group: 'tokens',
+      expectedIn: { production: 'required', preview: 'required', local: 'optional' },
+    });
+  });
+
   it('K-8 the boost test-accounts count agrees with the checkout reader (QA-3, SA Q4-9)', () => {
     const entry = ENVIRONMENT_CATALOGUE.find((e) => e.name === 'BUSINESS_OS_CREDITS_BOOST_TEST_ACCOUNTS');
     expect(entry).toMatchObject({ sensitivity: 'personal', personalKind: 'list-boost-accounts' });
