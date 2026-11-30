@@ -36,6 +36,8 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 
 import { blankStringLiterals, matchParen, stripComments } from '@/tests/helpers/source-scan';
+import { ExecutionRepository } from '@/lib/repositories/ExecutionRepository';
+import { RunAgentRequestSchema } from '@/lib/validation/run-agent-schema';
 
 const ROOT = join(__dirname, '..', '..', '..', '..');
 const read = (rel: string): string => readFileSync(join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -158,6 +160,102 @@ describe(`${ROUTE}: no raw error text outside development`, () => {
 
   it('the 401 has the standard shape', () => {
     expect(src).toContain("NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })");
+  });
+});
+
+/*
+ * PROD-1c F8-3.
+ *
+ *   B-6  The engine is chosen by server config only. Every name the route
+ *        takes from `parsed.data` is a field the schema declares (the schema
+ *        test pins that list), and `pilotEnabled` is read alone: it is
+ *        assigned once and tested once, as `if (pilotEnabled) {`.
+ *   B-7  Every method the route calls on an `ExecutionRepository` exists on the
+ *        class. `eb223116` deleted three while the route still called them,
+ *        and no CI job type-checks this file, so a test has to say it. The
+ *        receivers are found from every `= new ExecutionRepository(`, and the
+ *        calls found must include a floor of known methods, so the check
+ *        cannot pass by matching nothing (SA C-5).
+ *   B-8  `GET` checks the session, inside its `try`, before it builds any
+ *        repository.
+ */
+describe(`${ROUTE}: the engine and the execution record (F8-3)`, () => {
+  it('B-6 every name taken from parsed.data is a declared field', () => {
+    const at = scaffold.indexOf('} = parsed.data');
+    expect(at).toBeGreaterThan(-1);
+    expect(scaffold.indexOf('} = parsed.data', at + 1)).toBe(-1);
+    const open = scaffold.lastIndexOf('const {', at);
+    const names = src
+      .slice(open + 'const {'.length, at)
+      .split(',')
+      .map((part) => part.split(/[:=]/)[0].trim())
+      .filter(Boolean);
+    expect(names.length).toBeGreaterThan(3);
+    const declared = Object.keys(RunAgentRequestSchema.shape);
+    expect(names.filter((n) => !declared.includes(n))).toEqual([]);
+    expect(src).not.toMatch(/parsed\.data\.\w/);
+  });
+
+  // SA CR-1: nothing reaches the route around the schema. The raw body is read
+  // once, and its only use is the parse.
+  it('B-6 the raw body is read once and used only by the schema parse', () => {
+    expect(scaffold.match(/\breq\.json\(/g) ?? []).toHaveLength(1);
+    const lines = scaffold.split('\n');
+    // Every use of the request object, so a second read (`req.clone()`,
+    // `req.text()`, `req.body`) cannot be added beside the one above.
+    // Matched on the scaffold, so a string cannot hide a use; shown from `src`.
+    const srcLines = src.split('\n');
+    const reqUses = lines
+      .map((line, i) => (/\breq\b/.test(line) ? srcLines[i].trim() : null))
+      .filter((line): line is string => line !== null);
+    expect(reqUses).toEqual([
+      'export async function POST(req: Request) {',
+      'rawBody = await req.json()',
+      "ip_address: req.headers.get('x-forwarded-for') || 'unknown',",
+    ]);
+    const uses = lines.filter((line) => /\brawBody\b/.test(line)).map((line) => line.trim());
+    expect(uses).toEqual([
+      'let rawBody: unknown',
+      'rawBody = await req.json()',
+      'const parsed = RunAgentRequestSchema.safeParse(rawBody)',
+    ]);
+  });
+
+  it('B-6 pilotEnabled is read alone', () => {
+    // The whole source line of each use, so nothing can be added beside it.
+    const lines = scaffold.split('\n');
+    const uses = lines.filter((line) => /\bpilotEnabled\b/.test(line)).map((line) => line.trim());
+    expect(uses).toEqual(['const pilotEnabled = await systemConfigRepository.getBoolean(', 'if (pilotEnabled) {']);
+  });
+
+  it('B-7 every ExecutionRepository method the route calls exists', () => {
+    const receivers = [...scaffold.matchAll(/(\w+)\s*=\s*new ExecutionRepository\(/g)].map((m) => m[1]);
+    expect(receivers.length).toBeGreaterThan(0);
+
+    const called = new Set<string>();
+    for (const receiver of receivers) {
+      for (const m of scaffold.matchAll(new RegExp(`\\b${receiver}\\.(\\w+)\\s*\\(`, 'g'))) called.add(m[1]);
+    }
+    expect([...called]).toEqual(
+      expect.arrayContaining(['create', 'findRunningByAgentId', 'findForStatusQuery', 'updateLogs', 'findById'])
+    );
+
+    const proto = ExecutionRepository.prototype as unknown as Record<string, unknown>;
+    expect([...called].filter((name) => typeof proto[name] !== 'function')).toEqual([]);
+  });
+
+  it('B-8 GET checks the session inside its try, before building a repository', () => {
+    const get = src.slice(src.indexOf('export async function GET('));
+    const tryAt = get.indexOf('try {');
+    const authAt = get.indexOf('auth.getUser()');
+    const repoAt = get.indexOf('new ExecutionRepository(');
+    expect(tryAt).toBeGreaterThan(-1);
+    expect(authAt).toBeGreaterThan(tryAt);
+    expect(repoAt).toBeGreaterThan(authAt);
+    expect(get.slice(authAt, repoAt)).toContain(
+      "NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })"
+    );
+    expect(get.slice(repoAt)).toMatch(/findForStatusQuery\(\{\s*userId: user\.id,/);
   });
 });
 

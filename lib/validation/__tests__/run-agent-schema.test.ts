@@ -12,6 +12,7 @@
 import {
   RunAgentRequestSchema,
   RunAgentSandboxRequestSchema,
+  RunAgentStatusQuerySchema,
 } from '@/lib/validation/run-agent-schema';
 
 const AGENT = 'a1b2c3d4-0000-4000-8000-000000000001';
@@ -37,8 +38,23 @@ const CALLER_BODIES: Array<[string, Record<string, unknown>]> = [
   ['lib/hooks/useAgentExecution.ts', { agent_id: AGENT, use_queue: true, user_id: null }],
   [
     'app/test-plugins-v2/page.tsx',
-    { agent_id: AGENT, input_variables: {}, override_user_prompt: 'p', execution_type: 'test', use_agentkit: false },
+    { agent_id: AGENT, input_variables: {}, override_user_prompt: 'p', execution_type: 'test' },
   ],
+];
+
+/**
+ * Every field the schema declares (PROD-1c F8-3). The route reads only these,
+ * so this list is the whole of what a request can say. The engine is chosen by
+ * server config, and nothing here names it.
+ */
+const DECLARED_FIELDS = [
+  'agent_id',
+  'execution_id',
+  'execution_type',
+  'input_variables',
+  'override_user_prompt',
+  'session_id',
+  'use_queue',
 ];
 
 describe('RunAgentRequestSchema', () => {
@@ -64,11 +80,19 @@ describe('RunAgentRequestSchema', () => {
       override_user_prompt: 'p',
       execution_id: 'e-1',
       use_queue: true,
-      use_agentkit: false,
       execution_type: 'test',
       session_id: 's-1',
     };
     expect(RunAgentRequestSchema.parse(body)).toEqual(body);
+  });
+
+  it('declares exactly the known fields, none of them about the engine (F8-3)', () => {
+    expect(Object.keys(RunAgentRequestSchema.shape).sort()).toEqual(DECLARED_FIELDS);
+  });
+
+  it.each(CALLER_BODIES)('parses the body %s sends to declared fields only', (_caller, body) => {
+    const parsed = RunAgentRequestSchema.parse(body);
+    for (const key of Object.keys(parsed)) expect(DECLARED_FIELDS).toContain(key);
   });
 
   /*
@@ -103,6 +127,23 @@ describe('RunAgentRequestSchema', () => {
   it('refuses a body that is not an object', () => {
     expect(RunAgentRequestSchema.safeParse(null).success).toBe(false);
     expect(RunAgentRequestSchema.safeParse([]).success).toBe(false);
+  });
+});
+
+describe('RunAgentStatusQuerySchema (GET, PROD-1c F8-3)', () => {
+  const query = (qs: string) => RunAgentStatusQuerySchema.safeParse(Object.fromEntries(new URLSearchParams(qs)));
+
+  it.each([
+    ['the history call (components/agents/AgentList.tsx)', `agent_id=${AGENT}&limit=5`],
+    ['the running-badge poll (components/agents/AgentList.tsx)', `agent_id=${AGENT}&status_only=true`],
+    ['a lookup by execution id', 'execution_id=e-1'],
+  ])('accepts %s', (_what, qs) => {
+    expect(query(qs).success).toBe(true);
+  });
+
+  it('strips limit instead of refusing it (SA C-3): the server keeps its own limit', () => {
+    const parsed = query(`agent_id=${AGENT}&limit=5`);
+    expect(parsed.success && parsed.data).toEqual({ agent_id: AGENT });
   });
 });
 
