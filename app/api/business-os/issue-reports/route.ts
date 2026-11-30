@@ -10,14 +10,20 @@
 //   1. flag off -> 404, before the session is read (SA Q6);
 //   2. getUser(): the account is `user.id` and nothing else (CR-1);
 //   3. raw body over 64 KiB -> 413, never parsed (SA Q7); bad JSON -> 400;
-//   4. strict Zod body (a `userId`, `user_id`, `area`, `email`, ... key is a 400: CR-2);
+//   4. strict Zod body (a `userId`, `user_id`, `area`, `email`, ... key is a 400: CR-2;
+//      since slice 1.3b a `page` holding an invisible or direction-changing
+//      code point is a 400 too, SA 1.3 RC-10);
 //   5. per-account limit: the hourly window, then the daily one only if the
 //      hourly one allowed (SA Q3 b). Counted after Zod and before the store
 //      (CR-4), so an invalid body never spends an allowance and a refused
 //      attempt is never stored. Inside the try, so a limiter throw is the
 //      generic 500 (SA D-1). Fails open on a degraded counter, as the limiter does;
 //   6. area from the fixed route map, environment from the deployment role;
-//   7. store through the repository (service role; `user_id` from the session);
+//   7. store through the repository (service role; `user_id` from the session).
+//      Since slice 1.3b (workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md
+//      §10, CR-6) the report and its support-email outbox row are stored
+//      together, in one transaction, by `createWithSupportEmail`; the email is
+//      sent later by the outbox drain, never by this route;
 //   8. BOS_ISSUE_REPORT_SUBMITTED through logAndFlush (bounded, never rejects: SA Q11);
 //   9. 201 `{ success: true, data: { reference } }`.
 //
@@ -25,7 +31,7 @@
 // INSERT grant (SR-2), so the repository writes as the service role. No
 // caller-supplied id is acted on (the route targets no existing row), the
 // body is an explicit allow-list (`.strict()`), and the repository builds its
-// insert field by field with `user_id` from `user.id`.
+// RPC payload field by field with `p_user_id` from `user.id`.
 //
 // Never logged (CR-7): the message, the page, the body, the session email, any
 // header. `area` is the safe summary of the page. Outside development no
@@ -57,7 +63,7 @@ const logger = createLogger({ module: 'BusinessOsIssueReportsAPI' });
 // The limiter hashes with Node crypto.
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-// One auth read, two counter calls, one insert and one bounded audit flush.
+// One auth read, two counter calls, one store-first call and one bounded audit flush.
 export const maxDuration = 10;
 
 const NO_STORE = 'no-store, no-cache, must-revalidate';
@@ -185,8 +191,10 @@ export async function POST(request: NextRequest) {
     const area = issueReportAreaOf(page);
     const environment = issueReportEnvironment();
 
-    // 7. Store. The repository sets user_id from `userId` and builds the insert field by field.
-    const created = await issueReportRepository.create({ userId, message, categoryHint, page, area, environment });
+    // 7. Store first (CR-6): the report and its support-email outbox row in one
+    // transaction. The repository sets p_user_id from `userId` and builds the
+    // RPC payload field by field.
+    const created = await issueReportRepository.createWithSupportEmail({ userId, message, categoryHint, page, area, environment });
     if (created.error || !created.data) {
       const errorCode = (created.error as (Error & { code?: string }) | null)?.code ?? null;
       requestLogger.error({ userId, code: CODES.NOT_STORED, errorCode }, 'Issue report could not be stored');

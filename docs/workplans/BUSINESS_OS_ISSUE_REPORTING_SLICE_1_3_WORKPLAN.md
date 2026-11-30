@@ -1,14 +1,14 @@
 # Workplan: Business OS Issue Reporting — Slice 1.3 Support Email Through the Durable Outbox
 
-> **Last Updated**: 2026-11-29
+> **Last Updated**: 2026-11-30
 
 **Developer:** Dev
 **Requirement:** [BUSINESS_OS_ISSUE_REPORTING_REQUIREMENT.md](/docs/requirements/BUSINESS_OS_ISSUE_REPORTING_REQUIREMENT.md), slice **1.3**, with CR-2, CR-5, CR-6, CR-7, CR-8, CR-9, CR-15, CR-17, CR-18, CR-19, SR-4, SR-5, SR-9, SR-10, SR-11, OQ-S1, OQ-S5, OQ-S10
 **Previous slices:** [1.1 workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_1_WORKPLAN.md) (1.1a #700, 1.1b #702), [1.2 workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_2_WORKPLAN.md) (1.2a #713; 1.2b #715, in the merge queue)
 **Date:** 2026-11-29
-**Status:** 1.3a Code Complete, awaiting SA code review. SA workplan review: Approved with changes, RC-1 to RC-13 applied (see the table under SA Review Notes). Barak decided the split (three PRs) and Q1, Q8 and Q10 on 2026-11-29 (see [Barak's Decisions](#baraks-decisions-2026-11-29)). 1.3b and 1.3c not started.
+**Status:** 1.3b Code Complete, awaiting SA code review. 1.3a merged (PR #718, merge commit `0798243e`) and migrations 20261139 / 20261140 applied to the development database. SA workplan review: Approved with changes, RC-1 to RC-13 applied (see the table under SA Review Notes). Barak decided the split (three PRs) and Q1, Q8 and Q10 on 2026-11-29 (see [Barak's Decisions](#baraks-decisions-2026-11-29)). 1.3c not started.
 **Planned against:** `feature/bos-issue-reporting-1-2b` (PR #715), which holds the full 1.2b code. SA re-checked every file against `origin/main` `9ba7a890` (#715 merged), so the planned-against tree equals `main`.
-**Branch:** 1.3a: `feature/bos-issue-reporting-1-3a`, cut by RM from `origin/main` `9ba7a890`. 1.3b and 1.3c each get their own `feature/bos-issue-reporting-1-3x` branch when they start.
+**Branch:** 1.3a: `feature/bos-issue-reporting-1-3a`, cut by RM from `origin/main` `9ba7a890`. 1.3b: `feature/bos-issue-reporting-1-3b`, cut from `origin/main` `0798243e` (1.3a merged). 1.3c gets its own `feature/bos-issue-reporting-1-3c` branch when it starts.
 
 ## Overview
 
@@ -888,6 +888,7 @@ S-3 to S-6 need a report on Staging, so the flag must be on there: **Barak appro
 | b | `lib/business-os/issue-reports/issueReportSupportConfig.ts` (+ test) | create | Address and sender readers, allow-list check (RC-2) |
 | b | `lib/email/__tests__/platformBranding.test.ts` | modify | Allowed importer |
 | b | `lib/admin/environment/catalogue.ts` (+ its tests if they count entries), `docs/feature_flags.md` | modify | The new variable |
+| b | `scripts/check-test-account-cleanup-issue-report-outbox-migration.sql`, `scripts/__tests__/testAccountCleanupSql.test.ts` | modify | Task 11a: checker B row 10 ignores carriage returns |
 | c | `lib/repositories/IssueReportOutboxRepository.ts` (+ test), `lib/repositories/index.ts`, `lib/repositories/types.ts` | create / modify | Outbox repository |
 | c | `lib/business-os/issue-reports/issueReportOutboxDrain.ts` (+ test, + the D-15 source guard) | create | The runner |
 | c | `lib/repositories/__tests__/authAccountRepository.callers.guard.test.ts`, `lib/repositories/AuthAccountRepository.ts` (header comment only) | modify | New caller of `findUserIdentity` |
@@ -996,13 +997,14 @@ Ordered by Barak's three sub-slices; each ends at SA code review, QA, Barak's di
 - ✅ 4. Generator change; regenerated (stamp `71c74095ae26b328`); checker B (10 rows); pins of §7.2
 - ✅ 5. Descriptor, baseline, invariant, export totals, ownership registry (the reconciler needs no change)
 - ✅ 6. Targeted tests; typecheck of touched files; hand over
-- [ ] 7. Apply (main session / DO): pre-check, prove the checkers fail, Barak pastes A then B, checkers, advisors, record
+- ✅ 7. Apply (main session / DO): pre-check, prove the checkers fail, Barak pastes A then B, checkers, advisors, record. 1.3a merged in PR #718 (`0798243e`); 20261139 and 20261140 applied to the development database. Checker B row 10 failed on that apply only because the paste stored CRLF in `prosrc`; task 11a makes the gate ignore carriage returns
 
-**1.3b — Store-first write + email content and config** (old b + c)
-- [ ] 8. `createWithSupportEmail`; `create` removed (SA Q4); repository tests I-1 to I-8
-- [ ] 9. Route step 7; R-3, R-4, R-9, R-20, R-24, R-25 moved; §10.2 re-asserted; the EC-1 refusal in `page` with the shared range table (RC-10)
-- [ ] 10. Config reader with the allow-list check (RC-2) and its tests; catalogue entry; feature flags doc row
-- [ ] 11. Template with the §14.4 encoding, the RC-3 wording and the deterministic render (RC-4); E-1 to E-8; platform branding guard
+**1.3b — Store-first write + email content and config** (old b + c; branch `feature/bos-issue-reporting-1-3b`)
+- ✅ 8. `createWithSupportEmail`; `create` removed (SA Q4); repository tests I-1 to I-8. Calls `issue_report_submit` with the seven keys in parameter order, `.single()`, the row schema; the 23505 retry is unchanged and only for `issue_reports_reference_key` (a 23505 on any outbox key is not retried). The input schema also refuses NUL in the message and the page, so I-3's NUL case never reaches the RPC. `CreateIssueReportInput` doc comment updated
+- ✅ 9. Route step 7; R-3, R-4, R-9, R-20, R-24, R-25 moved; §10.2 re-asserted; the EC-1 refusal in `page` with the shared range table (RC-10). The table is `lib/business-os/issue-reports/issueReportInvisibleCodePoints.ts` (pure, numeric ranges, no regex, no backslash); `issueReportSubmitBodySchema` refuses its code points in `page` only. The 1.2b unit test that accepted 128 in `page` now accepts 160 instead (128 to 159 are C1, refused by RC-10). Route tests: every range (ends and middle) a 400 with nothing counted or stored, each neighbour still a 201, a Hebrew message with an RLM a 201, and a source test that the route predicate and the email encoder import the same table
+- ✅ 10. Config reader with the allow-list check (RC-2) and its tests; catalogue entry; feature flags doc row. `lib/business-os/issue-reports/issueReportSupportConfig.ts` (`supportEmailConfig()`): address unset, then shape (character loop, exactly one bare printable-ASCII address, not on `.invalid`), then `checkOutboundRecipients`, then `platformSenderAddress()`; `from` is `AgentPilot <sender>`. D-14 source test included (no import of `supportContact.ts` / `supportEmail.ts`, never names the `support_email` setting, no address literal, one literal `process.env` read inside the function)
+- ✅ 11. Template with the §14.4 encoding, the RC-3 wording and the deterministic render (RC-4); E-1 to E-8; platform branding guard. `lib/email/templates/issue-report-support.ts` exports `renderIssueReportSupportEmail`, `buildIssueReportSupportSubject`, `formatIssueReportTime` and `issueReportAccountEmailState` (the drain in 1.3c sets `replyTo` only for `usable`). A malformed reference, hint or time throws a fixed error that carries no report value
+- ✅ 11a. (carry-over from the 1.3a apply) Checker B row 10 compares `md5(replace(prosrc, chr(13), ''))` against the same `79331c2428909afa2acd9927d5c7f1f3` (the committed body is LF, so the hash is unchanged, recomputed by the pin), and its header says the gate ignores carriage returns and to paste from the PR's Raw view. The checker is hand-written, not generated, so only the pin in `scripts/__tests__/testAccountCleanupSql.test.ts` moved (with a non-vacuous CRLF control). Six older hand-written cleanup checkers still use the plain `md5(p.prosrc)` gate and were left alone: `check-test-account-cleanup-{account-closures, drop-data-exports, export-requests, issue-reports, meeting-links, meeting-replaces}-migration.sql`
 
 **1.3c — Drain, cron, Jobs & queues, environment, sign-off** (old d + e)
 - [ ] 12. `IssueReportOutboxRepository` with `hasDue` (RC-1) and the RC-8 fallback; O-1 to O-4; barrel and types
@@ -1263,6 +1265,57 @@ Conditions:
 
 #### Code Approved for QA: Yes, once F-1 to F-3 are made
 
+### SA Code Review (1.3b)
+
+**Code Review by SA — 2026-11-30**
+**Status:** ✅ Code Approved (no conditions; three Low suggestions, none blocking)
+
+Reviewed the uncommitted diff on `feature/bos-issue-reporting-1-3b` against `origin/main` `0798243e`: 14 modified files and 6 new ones (§25 tasks 8 to 11 and 11a). Checked against §9.1, §10, §14, §15.1, §16, §18.2, §18.4, §18.6, RC-2, RC-3, RC-4, RC-10, Q4, Q6, Q7 and D-14.
+
+#### What was verified
+
+| Area | Result |
+|---|---|
+| Task 8, repository (`new-repository`, `tenant-isolation-guard`) | `createWithSupportEmail` calls `issue_report_submit` with the seven keys built field by field in parameter order, and `p_user_id` comes from the parsed `userId` only. `.single()` is followed by the row schema. The retry is unchanged and fires only when the message or details name `issue_reports_reference_key`. None of the three outbox constraint names contains that string, so a 23505 on any of them is not retried (I-6 pins all three). `create` is gone and no caller of it remains in `app/`, `lib/` or `scripts/`. Logs carry `method`, ids, the reference, the attempt and the duration only (I-8 uses sentinels). Results are `{ data, error }` and the method never throws. |
+| Task 9, route | Only step 7 and the header comment changed: flag, session, size cap, both windows, area, environment, audit and 201 are untouched. The RC-10 refusal sits in the existing `page` refinement, so the page is refused as a 400 before anything is counted or stored. The message is not checked against the table. |
+| Shared table | `issueReportInvisibleCodePoints.ts` is pure: it has no imports, uses numeric ranges, and has no regex or backslash. Its ranges match §14.4 exactly. Both readers import it, and a source test pins that. |
+| Task 10, config (D-14, RC-2) | Reads `BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL` at call time and has no default. It never imports `supportContact.ts` or `supportEmail.ts`, never names the `support_email` setting, and a source test pins all of that. The shape check is a character loop. The pure `checkOutboundRecipients` runs before the sender check. `platformSenderAddress()` fails closed and is never the transport's default sender. A refusal returns a code and never the value, and the module does no logging. |
+| Task 11, template (RC-3, RC-4, Q7) | The subject is built from the format-checked reference and the enum hint only, and is at most 50 characters. Every value is escaped once where it enters the markup. Markers are applied to the page in both the HTML and the text part. The message sits in `<bdi dir="auto">`. The `.invalid` and none states are worded per RC-3 and Q7, and the reply line appears only for a usable address. No `href`. It reads no clock and no random value, and its errors are fixed strings with no report value. Uses platform branding and is registered in the branding guard. |
+| Catalogue, FEATURE_FLAGS | The entry matches §15.1 word for word. The doc row has no value and no default. |
+| CLAUDE.md | No `console.*` in any touched source file. Zod at both boundaries (route body and repository input). No hardcoded address or model. No backslash in any new `lib/` source file (counted: 0 in each). |
+| Public-repo rule | The tracked text describes designs and guarantees. It describes no existing weakness and names no ID, key or secret location. |
+| Tests (run by SA) | 14 touched suites, 734 / 734. All of `lib/email`: 37 suites, 651 / 651. |
+| Typecheck (run by SA) | `tsc --noEmit` ran to completion (diagnostics printed, no OOM) and reported **0 errors in the touched files**. All of its errors are pre-existing ones in other files. |
+
+#### Rulings on the Dev's deviations
+
+| # | Deviation | Ruling |
+|---|---|---|
+| D1 | NUL refused for `message` and `page` in the repository input schema | **Approved.** I-3 asks for it, and it keeps a NUL away from a `text` parameter even if a caller other than the route ever arrives. |
+| D2 | The template imports the email transport for `isInvalidDomainRecipient` | **Approved for 1.3b.** Its behaviour is pure: it is a function of its input with no I/O. The import costs nothing at runtime because the only caller (the 1.3c drain) loads the transport anyway, and four other modules already import the predicate from there. The cost is in the tests (they must mock `@/lib/supabaseServer`), and that is acceptable. Extracting the predicate is optional; see S-2. |
+| D3 | Config check order: address shape, then allow-list, then sender | **Approved.** This is the §15.1 order. Checking the address first means the most specific operator fault is reported first, and D-5 treats every code the same way. |
+| D4 | `.env.example` not updated | **Approved.** §15.1 did not ask for it, the variable has no default to document, and `.env.example` does not list its neighbours either (`RESEND_FROM_EMAIL`, `EMAIL_RECIPIENT_ALLOWLIST`). The catalogue and FEATURE_FLAGS are the record. |
+| D5 | `issueReportSubmit.test.ts`: "accepts 128" became 160 | **Approved.** This follows directly from RC-10: 128 to 159 are C1 and are now refused. The new test refuses both ends of every range, so the boundary is still pinned from both sides. |
+| — | Six older hand-written cleanup checkers still use plain `md5(p.prosrc)` | **Fine. Leave them.** They are outside 1.3b. Their gate is stricter, not weaker, and their header instruction ("compare the pasted bytes ... never ignored") already covers a CRLF-only FAIL. If one is reused for a Staging or Production apply, align it then, in that apply's PR (S-3). |
+
+#### Task 11a: does ignoring carriage returns weaken the operator gate?
+
+**Not in any meaningful way.** The gate is there to catch a pasted body that differs from the committed one by accident. A CRLF paste only puts a CR before an LF. SA scanned the whole 20261140 file and found **no quoted literal that spans a line**, so every CR a paste adds is whitespace between tokens, and the stored function behaves exactly as the committed body does. Hashing the CR-stripped text therefore proves the same thing the strict hash proved, without failing on Windows. The committed body is LF (pinned), the hash is unchanged (pinned), and the test proves that a CRLF copy would fail without the strip, so the change is not vacuous. The gate can still fail before the paste, because the 20261138 body hashes differently.
+
+The one theoretical loss is a **lone** CR. The Postgres scanner treats a lone CR as a line end (it ends a `--` comment, for example), and `replace(prosrc, chr(13), '')` would hide one. A clipboard does not produce a lone CR, so this is outside what the gate guards against. S-1 closes it at no cost.
+
+#### Code Review Comments
+
+None at High or Medium.
+
+#### Optimisation Suggestions (Low, none blocking)
+
+1. **S-1** `scripts/check-test-account-cleanup-issue-report-outbox-migration.sql:53`: normalise rather than strip, with `pg_catalog.md5(pg_catalog.replace(p.prosrc, pg_catalog.chr(13) || pg_catalog.chr(10), pg_catalog.chr(10)))`. This passes the CRLF paste exactly as the current form does, and still fails on a lone CR. If adopted, the pin and the header line in `scripts/__tests__/testAccountCleanupSql.test.ts:398`/`:403` move with it. Dev's choice. Approved as written too.
+2. **S-2** `lib/email/templates/issue-report-support.ts:64`: when the transport is next touched for another reason, move `isInvalidDomainRecipient` into a small pure module (for example under `lib/email/`) and re-export it from `emailTransport.ts`, so the existing importers stay unchanged. The template and the config reader could then import it without pulling in the repositories, and the template tests could drop their `supabaseServer` mock. Not for 1.3b. Making that change here would edit a security-relevant file the slice does not otherwise need.
+3. **S-3** The six older checkers (Dev's list under task 11a): when any of them is next reused for an apply, give it the same carriage-return handling in that apply's PR, so a Windows paste does not raise a false FAIL there.
+
+#### Code Approved for QA: Yes
+
 ---
 
 ## QA Testing Report
@@ -1350,6 +1403,90 @@ Tree check after the probes: sha256 24 / 24 OK; git diff sha256 146c9510...4e05 
 - [x] All acceptance criteria for 1.3a pass. Ready for the ship drill: the user applies A, then checker A, then B, then checker B, with the pre-check run first and both checkers proven to FAIL first
 - [ ] Issues found — Dev must address before commit
 
+### QA Report — 2026-11-30 (1.3b)
+
+**QA — 2026-11-30**
+**Test mode:** full
+**Strategy used:** A (Jest unit and source tests; the route through mocked seams). Added a scratch edge-case suite and a mutation harness, both kept outside the repo. Each mutant was a scratch copy wired in through a scratch Jest config `moduleNameMapper`, so no repo file was edited.
+**Focus:** api, schema, security (§10, §14, §15.1, §18.2, §18.4, §18.6, task 11a)
+**Skipped:** Running checker B against the development database (not available to QA). DB-level behaviour belongs to 1.3a and its apply.
+**Input source:** prompt keywords from the main session
+
+Worktree: `feature/bos-issue-reporting-1-3b` on base `0798243e`. QA edited nothing except this section. The `git status` and `git diff` fingerprints matched before and after the probes.
+
+#### Results
+
+| Item | Tested? | Result | Notes |
+|---|---|---|---|
+| Touched suites | ✅ | Pass | 18 suites, 891 / 891: route 82, IssueReportRepository 39, issue-reports `__tests__` 159 (Submit 58, SupportConfig 39, InvisibleCodePoints 7, Model 24, Area 31), template 27, platformBranding 15, environment 138 (catalogue 33, drift guard 26, classify 67, serialisation 12), migration text 44 + 30, cleanup SQL 274, eventAudience 21, Tailwind escape guard 6. Wider run (all of `lib/email`, `lib/audit`, `lib/admin/environment` and the above): 68 suites, 1,617 / 1,617 |
+| I-1 seven keys in order, `p_user_id` from input | ✅ | Pass | Mutants REP-3 (key order swapped) and REP-6 (user id read from a second field) were caught by I-1 and I-2 |
+| I-2 injected fields dropped | ✅ | Pass | REP-6 caught |
+| I-3 invalid input, no RPC call | ✅ | Pass | REP-4 (NUL let through in the message) caught |
+| I-4 to I-7 retry on 23505 only for the reference key, at most 3 attempts | ✅ | Pass | REP-1 (retry on any 23505) caught by all three I-6 outbox-key tests. REP-2 (one extra attempt) caught by I-5 |
+| I-8 no message or page in logs | ✅ | Pass | REP-5 (message added to the success log) caught |
+| §10.1 moved R-3, R-4, R-9, R-20, R-24, R-25 | ✅ | Pass | All six moved to `createWithSupportEmail`. The mock exposes only that method, so a leftover `create(` would throw. A source test pins that `.create(` is absent from the route |
+| §10.2 re-asserted guarantees | ✅ | Pass | R-5 and R-6 unchanged. R-18, R-19 and R-23 never reach the store. R-20 and R-21 give no details outside development. R-22 sentinels unchanged |
+| §18.6 / RC-10: page refused for every range, Hebrew RLM message accepted, one shared table | ✅ | Pass | Route: both ends and the middle of every range return 400 with nothing counted, and each neighbour returns 201. Mutant SUB-1 (predicate removed) failed 20 tests. INV-1 (one range dropped) and INV-2 (end made exclusive) were each caught |
+| E-1 subject | ✅ | Pass | Pattern is pinned. The builder takes only two arguments. A reference with a newline or in lower case throws (scratch) |
+| E-2 escaping | ✅ | Pass | TPL-1 (page not escaped) and TPL-4 (message not escaped) caught. Scratch: area and environment are escaped too, and a literal `&amp;` becomes `&amp;amp;` (escaped once, correct) |
+| E-3 EC-1 encoding | ✅ | Pass | TPL-2 caught. Scratch: all **51** code points of the table are refused by the schema and rendered as `[U+XXXX]` in both parts, and no raw one survives |
+| E-4 message isolate | ✅ | Pass | TPL-5 (`bdi dir="auto"` replaced by a span) caught. Scratch: a Hebrew message with RLM, RLE, PDF, RLO and PDI is accepted, and every one of those characters in the HTML lies inside the isolate |
+| E-5 platform branding | ✅ | Pass | Template is listed in the branding guard |
+| E-6 no link | ✅ | Pass | No `href` in the usable, none or closed variants |
+| E-7 none / closed / usable wording | ✅ | Pass | TPL-3 (reply line shown for a closed account) and TPL-6 (`.invalid` shown as an address) caught. Scratch: `a@deleted.invalid.` (trailing dot) and `A@X.INVALID` read as closed |
+| E-8 deterministic | ✅ | Pass | Two renders from distinct input objects are byte-equal (Buffer compare). The clock, `Math.random` and the attempt number cannot reach the output. See EC-B below |
+| §15.1 config, RC-2, D-14 | ✅ | Pass | Mutants CFG-1 (`.invalid` accepted), CFG-2 (allow-list skipped), CFG-4 (empty label accepted) and CFG-5 (sender check skipped) were all caught. CFG-3 survived (see EC-A). Scratch results: display name, comma list, space list, semicolon, tab, quoted local part, trailing dot, `..`, missing local part, dotless domain, `.invalid` / `.INVALID`, empty or unset, and an address the allow-list does not list are all refused with the correct code. Surrounding whitespace is trimmed and accepted. Upper case is accepted (the allow-list compares case-insensitively) |
+| Task 11a | ✅ | Pass | Row 10 is `md5(replace(prosrc, chr(13), ''))`. Recomputed independently from both the worktree and `origin/main` (body between the `$operator_cleanup$` tags): `79331c2428909afa2acd9927d5c7f1f3`, with no CR in the body, and a CRLF copy hashes the same after the strip. The file is LF on disk and the `.gitattributes` line is present. The pin has a non-vacuous CRLF control |
+| No `console.*`; no message, page or email in logs | ✅ | Pass | 0 `console.*` in the 7 touched source files. The repository logs `method`, ids, reference, attempt and duration. `toError` keeps `message` and `code` only, never `details`, which carries row values. The submit function's own RAISE text is fixed. The config and the template do not log |
+| `lib/__tests__/supabaseFetch.test.ts` 1 failure | ✅ | **Pre-existing, unrelated** | Failing test: "more generous in development". Expected 60000, received 20000. The test file, `lib/supabaseFetch.ts`, `jest.config.js`, `tests/` and `package.json` are byte-identical to `origin/main`, and the test imports nothing this slice touches. The cause is local: the test sets `NODE_ENV` with `Object.defineProperty(process.env, …)` without `writable` or `enumerable`, which local Node v22.19.0 rejects outside Jest (`ERR_INVALID_OBJECT_DEFINE_PROPERTY`). It fails the same way on clean main on this machine |
+
+#### Mutation probes (scratch copies; no repo file edited)
+
+| Probe | Caught? | By |
+|---|---|---|
+| INV-1 drop the U+2066..2069 range | ✅ | table pins (2 suites), encoder test, 4 failures |
+| INV-2 range end exclusive | ✅ | 12 failures |
+| SUB-1 page predicate removed | ✅ | 20 failures (schema + route) |
+| TPL-1 page not escaped / TPL-4 message not escaped | ✅ | E-2 |
+| TPL-2 page markers skipped | ✅ | E-3 |
+| TPL-3 reply line for closed / TPL-6 `.invalid` treated as usable | ✅ | E-7 (2 and 3 failures) |
+| TPL-5 isolate removed | ✅ | E-4 |
+| CFG-1 / CFG-2 / CFG-4 / CFG-5 | ✅ | config suite |
+| **CFG-3 comma removed from the refused set** | ❌ survived | see EC-A |
+| REP-1 … REP-6 | ✅ | I-1, I-2, I-3, I-5, I-6, I-8 |
+
+#### Issues Found
+
+##### Bugs (must fix before commit)
+
+None.
+
+##### Performance Issues (should fix)
+
+None.
+
+##### Edge Cases (nice to fix, none blocks)
+
+1. **EC-A (Low, test gap): the comma and semicolon refusals are not pinned on their own.** File: `lib/business-os/issue-reports/__tests__/issueReportSupportConfig.test.ts:95-96`. The cases "two addresses with a comma" and "with a semicolon" also contain two `@`, so the double-`@` rule refuses them first. Deleting `,` from `REFUSED_CODES` (`issueReportSupportConfig.ts`) leaves all 39 tests green. Today the behaviour is correct: `a,b@team.example` is refused. Add a single-`@` case such as `a,b@team.example` and `a;b@team.example`.
+2. **EC-B (Low, a note for 1.3c, not 1.3b): the rendered HTML depends on `NEXT_PUBLIC_APP_URL`** (the wordmark URL comes from `platformEmailBranding`). The render is deterministic within one deployment, but if that variable, or `RESEND_FROM_EMAIL` in the `from` header, changes between two attempts of one row, the payload under the same idempotency key differs. That gives `invalid_idempotent_request`, which §11.4 treats as final. The 1.3c drain or the §15.3 steps should say that a change to either variable while rows are `processing` or retrying can turn one row `failed`, and the D-9 mapping should log it clearly.
+3. **EC-C (Info):** the repository input schema refuses NUL in `page` but not the RC-10 code points. This is by design: the route is the only caller and refuses them, and the template marks them as defence in depth. If a second caller ever arrives, it should go through `issueReportSubmitBodySchema` or the shared predicate.
+
+#### Test Outputs / Logs
+
+```text
+Touched suites: Test Suites: 18 passed / Tests: 891 passed
+Wider run:      Test Suites: 68 passed, 68 total / Tests: 1617 passed, 1617 total
+Scratch edge suite: 31 / 31 passed ("code points checked 51")
+Task 11a md5 (worktree and origin/main body): 79331c2428909afa2acd9927d5c7f1f3, CR: false, CR-stripped CRLF copy: same
+supabaseFetch.test.ts: 1 failed, 7 passed (unchanged from origin/main; local Node v22.19.0 defineProperty on process.env)
+Mutants: 20 killed, 1 survived (CFG-3)
+```
+
+#### Final Status
+
+- [x] All 1.3b acceptance criteria pass. **Verdict: Pass with notes.** No bug. EC-A is a Low test gap that Dev may close before commit, EC-B is a note carried into 1.3c, and EC-C is informational
+- [ ] Issues found — Dev must address before commit
+
 ---
 
 ## Commit Info
@@ -1370,3 +1507,5 @@ Tree check after the probes: sha256 24 / 24 OK; git diff sha256 146c9510...4e05 
 | 2026-11-29 | SA code review (1.3a) | Approved with conditions F-1 to F-3: P-9 also proves `service_role` INSERT and SELECT on `issue_reports` (INVOKER needs them); CR-4 gains the Q10 clause; §7.3 and the checker B header name every path the refusal window covers. Every gate row confirmed able to fail; both md5 values recomputed; 20261140 diff against 20261138 is the outbox rows, the G-10 key, the G-18 link and the stamp only. `.gitattributes` +9 kept (new files only). Apply order A → B → merge → deploy ruled right, with its conditions. Tests: 38 suites, 1,587 / 1,587; number guard 6 / 6 |
 | 2026-11-29 | SA code review fixes F-1 to F-3 made (Dev) | F-1: pre-check row 9 now also proves `service_role` holds INSERT and SELECT on `public.issue_reports` (still 9 rows), and the migration post-condition raises if either grant is missing (in-transaction, no row-count change); checker A is unchanged, since its scope is the objects 20261139 creates and its 19-row count is pinned. F-2: requirement CR-4 gains the Q10 clause (no per-account email cap in the MVP; the OQ-S7 dispatch caps stay). F-3: §7.3 and the checker B header name every path the window covers: the admin Danger Zone check and delete, `runCleanupDelete` / `runAccountAnonymise`, and the self-service deletion (`unavailable` / `function_out_of_date`). Text test gains three assertions |
 | 2026-11-29 | QA (1.3a) | Pass with notes. Suites: 44 / 44 text test; 2,063 / 2,063 scripts + purge + export; 192 / 192 migration and guard tests; 1,386 / 1,386 account deletion and cleanup; only the known Windows failures (3 suites, 6 tests, files unchanged from `main`). Static SQL read: columns, CHECKs, claim, reaper and submit sound. Every gate row can fail. Scripts are read-only and paste-safe. Rollbacks exact, with md5 values recomputed. The 20261140 diff is as expected and its body md5 is recomputed. 12 of 12 mutation probes caught, tree restored by sha256. No bugs. Edge cases EC-1 to EC-5, two of them for 1.3c |
+| 2026-11-30 | Slice 1.3b built | On `feature/bos-issue-reporting-1-3b` from `origin/main` `0798243e` (1.3a merged in #718, both migrations applied to the development database). Tasks 8 to 11 and 11a: `IssueReportRepository.createWithSupportEmail` calls `issue_report_submit` (the report and its support-email outbox row in one transaction) and `create` is removed (SA Q4); the route's step 7 uses it, with R-3, R-4, R-9, R-20, R-24 and R-25 moved; the shared invisible code point table (`issueReportInvisibleCodePoints.ts`) refuses those code points in `page` at the route and marks them in the email (RC-10); `supportEmailConfig()` reads `BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL` with no default and checks the allow-list before anything is claimed (RC-2), with the D-14 source test; the catalogue entry and the FEATURE_FLAGS row; the platform template `issue-report-support.ts` with the §14.4 encoding, the RC-3 wording and a deterministic render (RC-4), E-1 to E-8, and the platform branding guard; checker B row 10 now ignores carriage returns (task 11a). Nothing calls the template or the config reader yet (1.3c). No migration, no environment change |
+| 2026-11-30 | 1.3b review fixes | SA code review Approved (S-1 to S-3 Low); QA Pass with notes, no bugs. Applied SA S-1: checker B row 10 now reads CRLF as LF before it hashes (`replace(prosrc, chr(13) \|\| chr(10), chr(10))`), so a lone CR still fails; pin updated with a CRLF and a lone-CR control. Main session ran the new row 10 expression read-only on the development database: the old form false, the new form true, no lone CR. Applied QA EC-A: comma and semicolon cases with a single at sign added to the config test. Carried to 1.3c (QA EC-B): the logo URL (`NEXT_PUBLIC_APP_URL`) and the sender (`RESEND_FROM_EMAIL`) are part of the payload under one idempotency key, so changing either between two attempts of a row ends it `failed` with `invalid_idempotent_request`; the 1.3c drain or its §15.3 steps say so. SA S-2 and S-3 deferred as ruled |

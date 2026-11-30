@@ -11,15 +11,22 @@
 // which run with no user session, can read. The user_id filter on every
 // method is the tenant boundary (CLAUDE.md rule 4, tenant-isolation-guard):
 //
-// - `create` parses an explicit allow-list with Zod and builds the insert
-//   field by field (RC-8). `user_id` comes from `input.userId`, which the
-//   caller takes from the session; an `id`, `status`, `reference`, `context`,
-//   `screenshot_path`, `problem_id` or timestamp in the input is dropped.
+// - `createWithSupportEmail` (slice 1.3b; workplan
+//   BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md §9.1, §5.1; CR-6) parses
+//   an explicit allow-list with Zod and calls `public.issue_report_submit`
+//   (migration 20261139), which stores the report AND its support-email
+//   outbox row in one transaction: both rows or neither (store first). The
+//   RPC payload is built field by field (RC-8 of 1.1); `p_user_id` comes from
+//   `input.userId`, which the caller takes from the session; an `id`,
+//   `status`, `reference`, `context`, `screenshot_path`, `problem_id` or
+//   timestamp in the input is dropped. The function's seven parameters are
+//   themselves the allow-list (tenant-isolation-guard step 3).
 // - `findByIdForUser` takes (id, userId) and filters both, so another
 //   account's id matches nothing (tenant-isolation-guard step 6).
 //
-// `create` is report-only (SA Q5): no outbox row. Slice 1.3 owns the atomic
-// report-plus-outbox write and keeps the reference retry around it.
+// The 1.1b `create` (report only, no outbox row) is REMOVED (SA 1.3 Q4): a
+// write path that stores a report without its email row would let a later
+// caller skip the outbox. The reference retry moved with it, unchanged.
 //
 // Exactly two methods: the ones slices 1.2 to 1.5 call. Each later method
 // arrives with the slice that calls it (workplan §7 "Not added").
@@ -59,8 +66,18 @@ export const ISSUE_REPORT_COLUMNS =
 /** The UNIQUE constraint on `reference`; only a collision on it is retried (§3). */
 export const ISSUE_REPORT_REFERENCE_CONSTRAINT = 'issue_reports_reference_key';
 
-/** Attempts in total for one `create` when the reference collides (§3). */
+/** Attempts in total for one `createWithSupportEmail` when the reference collides (§3). */
 export const ISSUE_REPORT_CREATE_MAX_ATTEMPTS = 3;
+
+/**
+ * The store-first function of migration 20261139 (slice 1.3 §5.1): stores the
+ * report and its support-email outbox row in one transaction and returns the
+ * stored report. EXECUTE is granted to `service_role` only.
+ */
+export const ISSUE_REPORT_SUBMIT_FUNCTION = 'issue_report_submit';
+
+/** U+0000. Postgres `text` cannot hold it, so it is refused before the RPC (I-3). */
+const NUL = String.fromCharCode(0);
 
 /** The typed error codes callers branch on. */
 export const ISSUE_REPORT_ERROR = {
@@ -102,7 +119,10 @@ const createSchema = z.object({
   userId: uuid,
   message: z
     .string()
-    .refine((value) => codePoints(value) >= 1 && codePoints(value) <= ISSUE_REPORT_MESSAGE_MAX_LENGTH),
+    .refine(
+      (value) =>
+        !value.includes(NUL) && codePoints(value) >= 1 && codePoints(value) <= ISSUE_REPORT_MESSAGE_MAX_LENGTH,
+    ),
   categoryHint: z.enum(ISSUE_REPORT_CATEGORY_HINTS).nullable().optional(),
   page: z
     .string()
@@ -111,6 +131,7 @@ const createSchema = z.object({
         value.startsWith('/') &&
         !value.includes('?') &&
         !value.includes('#') &&
+        !value.includes(NUL) &&
         codePoints(value) <= ISSUE_REPORT_PAGE_MAX_LENGTH,
     ),
   // SA Q9 (slice 1.2b): the one copy of each CHECK pattern lives in the model module.
@@ -136,7 +157,7 @@ function coded(code: string, message: string): Error & { code: string } {
 
 /**
  * True only for a unique violation on the reference constraint (§3). Any other
- * 23505 (there is none today) is not a reference collision and is not retried.
+ * 23505 (since 1.3: the outbox keys) is not a reference collision and is not retried.
  * PostgREST names the constraint in `message`; `details` is checked too in case
  * a client puts it there. Neither is ever logged.
  */
@@ -166,13 +187,16 @@ export class IssueReportRepository {
   }
 
   /**
-   * Store a new report with status `submitted` and a fresh reference (§7).
-   * `input.userId` must be the session user. On a collision on
-   * `issue_reports_reference_key` it retries with a fresh reference, up to
-   * ISSUE_REPORT_CREATE_MAX_ATTEMPTS attempts in total; any other error, or the
-   * last collision, returns { data: null, error }.
+   * Store a new report with status `submitted` and a fresh reference, together
+   * with its `pending` support-email outbox row, in one transaction (slice 1.3
+   * §5.1, §9.1; CR-6). `input.userId` must be the session user. On a collision
+   * on `issue_reports_reference_key` it retries with a fresh reference, up to
+   * ISSUE_REPORT_CREATE_MAX_ATTEMPTS attempts in total; a 23505 on any other
+   * constraint (an outbox key included) is not retried. Any other error, or
+   * the last collision, returns { data: null, error }. Returns the stored report.
    */
-  async create(input: CreateIssueReportInput): Promise<RepositoryResult<IssueReport>> {
+  async createWithSupportEmail(input: CreateIssueReportInput): Promise<RepositoryResult<IssueReport>> {
+    const method = 'createWithSupportEmail';
     const parsed = createSchema.safeParse(input);
     if (!parsed.success) {
       return { data: null, error: coded(ISSUE_REPORT_ERROR.INVALID, 'Invalid input: issue report') };
@@ -189,40 +213,39 @@ export class IssueReportRepository {
       } catch (err) {
         const safe = toError(err);
         this.logger.error(
-          { err: safe, method: 'create', userId: value.userId, attempt, duration: Date.now() - startTime },
+          { err: safe, method, userId: value.userId, attempt, duration: Date.now() - startTime },
           'Failed to generate an issue report reference',
         );
         return { data: null, error: safe };
       }
 
       try {
-        // RC-8: built field by field from the parsed allow-list, never a spread.
+        // RC-8 of 1.1: built field by field from the parsed allow-list, in the
+        // function's parameter order, never a spread. p_user_id is the session user.
         const { data, error } = await this.supabase
-          .from('issue_reports')
-          .insert({
-            user_id: value.userId,
-            reference,
-            message: value.message,
-            category_hint: value.categoryHint ?? null,
-            page: value.page,
-            area: value.area ?? null,
-            environment: value.environment,
+          .rpc(ISSUE_REPORT_SUBMIT_FUNCTION, {
+            p_user_id: value.userId,
+            p_reference: reference,
+            p_message: value.message,
+            p_category_hint: value.categoryHint ?? null,
+            p_page: value.page,
+            p_area: value.area ?? null,
+            p_environment: value.environment,
           })
-          .select(ISSUE_REPORT_COLUMNS)
           .single();
 
         if (error) {
           if (isReferenceCollision(error)) {
             if (attempt < ISSUE_REPORT_CREATE_MAX_ATTEMPTS) {
               this.logger.warn(
-                { method: 'create', userId: value.userId, reference, attempt },
+                { method, userId: value.userId, reference, attempt },
                 'Issue report reference collided, retrying with a fresh one',
               );
               continue;
             }
             const safe = toError(error);
             this.logger.error(
-              { err: safe, method: 'create', userId: value.userId, attempt, duration: Date.now() - startTime },
+              { err: safe, method, userId: value.userId, attempt, duration: Date.now() - startTime },
               'reference_collision_exhausted',
             );
             return { data: null, error: safe };
@@ -232,15 +255,15 @@ export class IssueReportRepository {
 
         const row: IssueReport = issueReportRowSchema.parse(data);
         this.logger.info(
-          { method: 'create', id: row.id, userId: value.userId, reference: row.reference, duration: Date.now() - startTime },
-          'Issue report created',
+          { method, id: row.id, userId: value.userId, reference: row.reference, attempt, duration: Date.now() - startTime },
+          'Issue report stored with its support email',
         );
         return { data: row, error: null };
       } catch (err) {
         const safe = toError(err);
         this.logger.error(
-          { err: safe, method: 'create', userId: value.userId, attempt, duration: Date.now() - startTime },
-          'Failed to create the issue report',
+          { err: safe, method, userId: value.userId, attempt, duration: Date.now() - startTime },
+          'Failed to store the issue report',
         );
         return { data: null, error: safe };
       }

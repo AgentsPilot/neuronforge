@@ -1456,10 +1456,13 @@ export interface IssueReport {
 }
 
 /**
- * What `IssueReportRepository.create` accepts (workplan §7): the explicit
- * allow-list, nothing else. `userId` is the SESSION user, never request input
- * (CR-1, SR-2). The id, status, reference, context, screenshot path, problem
- * link and timestamps are never taken from the caller.
+ * What `IssueReportRepository.createWithSupportEmail` accepts (slice 1.1
+ * workplan §7; slice 1.3 workplan §9.1, SA Q4: it replaced the 1.1b `create`,
+ * so the only write path stores the report together with its support-email
+ * outbox row): the explicit allow-list, nothing else. `userId` is the SESSION
+ * user, never request input (CR-1, SR-2). The id, status, reference, context,
+ * screenshot path, problem link, timestamps and any recipient are never taken
+ * from the caller.
  */
 export interface CreateIssueReportInput {
   userId: string;

@@ -137,6 +137,9 @@ describe('who uses the platform branding', () => {
     // D4a (account deletion lifecycle SX-3): the plan cancelled / ended / continues
     // emails, an AgentPilot billing message to the owner, from the system sender.
     'lib/email/templates/plan-cancel.ts',
+    // Issue reporting slice 1.3b (workplan §14, E-5): the support email of a
+    // problem report, a platform message to our own support mailbox.
+    'lib/email/templates/issue-report-support.ts',
   ]);
 
   function walk(dir: string, out: string[]): void {
