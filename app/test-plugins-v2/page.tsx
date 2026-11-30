@@ -888,7 +888,6 @@ export default function TestPluginsPage() {
   const [agentOverridePrompt, setAgentOverridePrompt] = useState('');
   const [agentExecutionResult, setAgentExecutionResult] = useState<any>(null);
   const [isExecutingAgent, setIsExecutingAgent] = useState(false);
-  const [useAgentKit, setUseAgentKit] = useState(true);
   const [agentsList, setAgentsList] = useState<Array<{id: string; agent_name: string; status: string; pilot_steps?: any[]; workflow_steps?: any[]}>>([]);
 
   // Selected agent state (Agent Execution tab)
@@ -2359,7 +2358,7 @@ export default function TestPluginsPage() {
           input_variables: parsedInputs,
           override_user_prompt: agentOverridePrompt || undefined,
           execution_type: 'test',
-          use_agentkit: useAgentKit,
+          // The engine is chosen by server config (PROD-1c F8-3), as for every screen.
         }),
       });
 
@@ -5016,21 +5015,6 @@ export default function TestPluginsPage() {
                   resize: 'vertical'
                 }}
               />
-            </div>
-
-            {/* Execution Options */}
-            <div style={{ marginBottom: '15px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              {/* Use AgentKit - only show in DB mode */}
-              {!sandboxMode && (
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={useAgentKit}
-                    onChange={(e) => setUseAgentKit(e.target.checked)}
-                  />
-                  <span>Use AgentKit execution (recommended for standard runs)</span>
-                </label>
-              )}
             </div>
 
             {/* Action Buttons - Standard Mode */}

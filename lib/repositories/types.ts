@@ -282,6 +282,25 @@ export interface Execution {
   created_at?: string;
 }
 
+/**
+ * A new `agent_executions` row (PROD-1c F8-3). `user_id` is required: the row
+ * belongs to the caller, and the owner insert policy refuses any other value.
+ */
+export interface CreateExecutionInput {
+  agent_id: string;
+  user_id: string;
+  execution_type: 'manual' | 'scheduled';
+  status: ExecutionStatus;
+  scheduled_at: string;
+  started_at?: string;
+  completed_at?: string;
+  execution_duration_ms?: number;
+  error_message?: string | null;
+  logs?: ExecutionLogs;
+  cron_expression?: string | null;
+  progress?: number;
+}
+
 // Lightweight execution record for status polling (GET handler)
 export interface ExecutionStatusRecord {
   id: string;

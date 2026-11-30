@@ -5,9 +5,15 @@ import { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger, Logger } from '@/lib/logger';
 import type {
   Execution,
+  CreateExecutionInput,
+  ExecutionStatusRecord,
   TokenUsage,
   AgentRepositoryResult,
 } from './types';
+
+/** The columns a status poll needs. Kept narrow: the poll runs every 10 s. */
+const STATUS_COLUMNS =
+  'id, agent_id, execution_type, status, progress, scheduled_at, started_at, completed_at, error_message, execution_duration_ms, retry_count';
 
 export class ExecutionRepository {
   private supabase: SupabaseClient;
@@ -214,6 +220,130 @@ export class ExecutionRepository {
     } catch (error) {
       const duration = Date.now() - startTime;
       methodLogger.error({ err: error, duration }, 'Failed to update execution logs');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /*
+   * PROD-1c F8-3. The three methods below were removed in `eb223116` while
+   * `app/api/run-agent/route.ts` still called them. They are restored here
+   * with a `user_id` scope the originals did not have (CLAUDE.md rule 4). The
+   * route's guard `runAgentBoundary.guard.test.ts` (B-7) pins that every
+   * method the route calls exists on this class.
+   */
+
+  /**
+   * Create an execution record owned by `input.user_id`.
+   * An empty `user_id` is refused before any query: the row must have an owner.
+   */
+  async create(input: CreateExecutionInput): Promise<AgentRepositoryResult<Execution>> {
+    const methodLogger = this.logger.child({
+      method: 'create',
+      agentId: input.agent_id,
+      userId: input.user_id,
+      executionType: input.execution_type,
+    });
+    const startTime = Date.now();
+
+    if (!input.user_id) {
+      methodLogger.warn('Refused an execution record with no user_id');
+      return { data: null, error: new Error('user_id is required') };
+    }
+
+    try {
+      const { data, error } = await this.supabase
+        .from('agent_executions')
+        .insert({
+          agent_id: input.agent_id,
+          user_id: input.user_id,
+          execution_type: input.execution_type,
+          status: input.status,
+          scheduled_at: input.scheduled_at,
+          started_at: input.started_at,
+          completed_at: input.completed_at,
+          execution_duration_ms: input.execution_duration_ms,
+          error_message: input.error_message ?? null,
+          logs: input.logs ?? null,
+          cron_expression: input.cron_expression ?? null,
+          progress: input.progress ?? 0,
+        })
+        .select('*')
+        .single();
+
+      if (error) throw error;
+
+      methodLogger.info({ executionId: data.id, duration: Date.now() - startTime }, 'Execution record created');
+      return { data, error: null };
+    } catch (error) {
+      methodLogger.error({ err: error, duration: Date.now() - startTime }, 'Failed to create execution record');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The caller's pending or running executions of one agent.
+   */
+  async findRunningByAgentId(agentId: string, userId: string): Promise<AgentRepositoryResult<Execution[]>> {
+    const methodLogger = this.logger.child({ method: 'findRunningByAgentId', agentId, userId });
+
+    try {
+      const { data, error } = await this.supabase
+        .from('agent_executions')
+        .select('*')
+        .eq('agent_id', agentId)
+        .eq('user_id', userId)
+        .in('status', ['pending', 'running'])
+        .limit(5);
+
+      if (error) throw error;
+
+      methodLogger.debug({ count: data?.length || 0 }, 'Found running executions');
+      return { data: data || [], error: null };
+    } catch (error) {
+      methodLogger.error({ err: error }, 'Failed to find running executions');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The caller's executions for a status poll: one by id, or the latest of one
+   * agent. With neither id it returns nothing rather than listing every row the
+   * client can see.
+   */
+  async findForStatusQuery(options: {
+    userId: string;
+    executionId?: string;
+    agentId?: string;
+    limit?: number;
+  }): Promise<AgentRepositoryResult<ExecutionStatusRecord[]>> {
+    const { userId, executionId, agentId, limit } = options;
+    const methodLogger = this.logger.child({ method: 'findForStatusQuery', userId, executionId, agentId });
+
+    if (!userId || (!executionId && !agentId)) {
+      methodLogger.debug('No user or no id given, nothing to fetch');
+      return { data: [], error: null };
+    }
+
+    try {
+      let query = this.supabase
+        .from('agent_executions')
+        .select(STATUS_COLUMNS)
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false });
+
+      if (executionId) {
+        query = query.eq('id', executionId);
+      } else if (agentId) {
+        query = query.eq('agent_id', agentId).limit(limit || 5);
+      }
+
+      const { data, error } = await query;
+      if (error) throw error;
+
+      methodLogger.debug({ count: data?.length || 0 }, 'Fetched execution status');
+      return { data: (data || []) as ExecutionStatusRecord[], error: null };
+    } catch (error) {
+      methodLogger.error({ err: error }, 'Failed to fetch execution status');
       return { data: null, error: error as Error };
     }
   }

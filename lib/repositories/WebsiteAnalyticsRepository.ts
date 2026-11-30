@@ -102,10 +102,48 @@ export interface RepositoryResult<T> {
 // ==================== HELPER FUNCTIONS ====================
 
 /**
- * Hash IP address for privacy-safe unique visitor tracking
+ * Set once the missing-salt error has been logged, so a misconfigured
+ * deployment logs it once per process rather than on every page view.
  */
-export function hashIP(ip: string, salt?: string): string {
-  const saltValue = salt || process.env.IP_HASH_SALT || 'default-salt';
+let missingSaltReported = false;
+
+/** Test-only: lets each test see the first missing-salt error again. */
+export function resetMissingIpHashSaltReportForTests(): void {
+  missingSaltReported = false;
+}
+
+/** Blank (unset, empty or whitespace-only) counts as absent. */
+function nonBlank(value: string | undefined): string | undefined {
+  return value !== undefined && value.trim() !== '' ? value : undefined;
+}
+
+/**
+ * Hash an IP address for privacy-safe unique visitor tracking.
+ *
+ * Returns `null` when no salt is configured, and the caller stores no hash.
+ *
+ * THERE IS NO FALLBACK SALT, ON PURPOSE. This used to fall back to a constant
+ * when `IP_HASH_SALT` was unset. A constant in public source protects nothing:
+ * the hash of any address can be recomputed with it. A missing salt now stores
+ * no visitor hash and logs one error naming the variable, so the page view is
+ * still recorded and the public site is never affected, while the gap is loud
+ * (PROD-1 workplan D-8). `IP_HASH_SALT` is required on Production and Preview
+ * in the environment catalogue.
+ *
+ * A blank explicit `salt` counts as absent, the same as a blank variable. A
+ * non-blank salt is used exactly as given, so a given salt hashes as it did
+ * before. No minimum length is enforced in code (SA B-7).
+ */
+export function hashIP(ip: string, salt?: string): string | null {
+  const saltValue = nonBlank(salt) ?? nonBlank(process.env.IP_HASH_SALT);
+  if (saltValue === undefined) {
+    if (!missingSaltReported) {
+      missingSaltReported = true;
+      // The variable's NAME only: never a value, a length or a hash of one.
+      logger.error({ variable: 'IP_HASH_SALT' }, 'IP hash salt not configured; storing no IP hash');
+    }
+    return null;
+  }
   return crypto
     .createHash('sha256')
     .update(ip + saltValue)
