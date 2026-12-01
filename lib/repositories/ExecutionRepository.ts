@@ -31,21 +31,29 @@ export class ExecutionRepository {
   }
 
   /**
-   * Find all executions for an agent
-   * By default, excludes calibration runs (run_mode = 'calibration')
+   * The caller's executions of one agent.
+   * By default, excludes calibration runs (run_mode = 'calibration').
+   * An empty `userId` is refused before any query (CLAUDE.md rule 4).
    */
   async findByAgentId(
     agentId: string,
+    userId: string,
     options?: { limit?: number; offset?: number; orderBy?: 'started_at' | 'completed_at'; ascending?: boolean; includeCalibration?: boolean }
   ): Promise<AgentRepositoryResult<Execution[]>> {
-    const methodLogger = this.logger.child({ method: 'findByAgentId', agentId });
+    const methodLogger = this.logger.child({ method: 'findByAgentId', agentId, userId });
     const startTime = Date.now();
+
+    if (!userId) {
+      methodLogger.warn('Refused a read with no userId');
+      return { data: null, error: new Error('userId is required') };
+    }
 
     try {
       let query = this.supabase
         .from('agent_executions')
         .select('*')
         .eq('agent_id', agentId)
+        .eq('user_id', userId)
         .order(options?.orderBy || 'started_at', { ascending: options?.ascending ?? false });
 
       // Exclude calibration runs by default (only show production runs)
@@ -75,14 +83,21 @@ export class ExecutionRepository {
   }
 
   /**
-   * Find a single execution by ID
+   * One of the caller's executions, by id. Another user's execution reads as
+   * not found. An empty `userId` is refused before any query (CLAUDE.md rule 4).
    */
-  async findById(id: string): Promise<AgentRepositoryResult<Execution>> {
+  async findById(id: string, userId: string): Promise<AgentRepositoryResult<Execution>> {
+    if (!userId) {
+      this.logger.warn({ method: 'findById', executionId: id }, 'Refused a read with no userId');
+      return { data: null, error: new Error('userId is required') };
+    }
+
     try {
       const { data, error } = await this.supabase
         .from('agent_executions')
         .select('*')
         .eq('id', id)
+        .eq('user_id', userId)
         .single();
 
       if (error) throw error;
@@ -93,28 +108,17 @@ export class ExecutionRepository {
   }
 
   /**
-   * Count executions for an agent
+   * The caller's token usage for a batch of executions.
+   * An empty `userId` is refused before any query (CLAUDE.md rule 4).
    */
-  async countByAgentId(agentId: string): Promise<AgentRepositoryResult<number>> {
-    try {
-      const { count, error } = await this.supabase
-        .from('agent_executions')
-        .select('*', { count: 'exact', head: true })
-        .eq('agent_id', agentId);
-
-      if (error) throw error;
-      return { data: count || 0, error: null };
-    } catch (error) {
-      return { data: 0, error: error as Error };
-    }
-  }
-
-  /**
-   * Batch fetch token usage for multiple executions
-   */
-  async getTokenUsageByExecutionIds(executionIds: string[]): Promise<AgentRepositoryResult<TokenUsage[]>> {
-    const methodLogger = this.logger.child({ method: 'getTokenUsageByExecutionIds' });
+  async getTokenUsageByExecutionIds(executionIds: string[], userId: string): Promise<AgentRepositoryResult<TokenUsage[]>> {
+    const methodLogger = this.logger.child({ method: 'getTokenUsageByExecutionIds', userId });
     const startTime = Date.now();
+
+    if (!userId) {
+      methodLogger.warn('Refused a read with no userId');
+      return { data: null, error: new Error('userId is required') };
+    }
 
     try {
       if (executionIds.length === 0) {
@@ -126,7 +130,8 @@ export class ExecutionRepository {
       const { data, error } = await this.supabase
         .from('token_usage')
         .select('id, execution_id, input_tokens, output_tokens, activity_type')
-        .in('execution_id', executionIds);
+        .in('execution_id', executionIds)
+        .eq('user_id', userId);
 
       if (error) throw error;
 
@@ -145,8 +150,8 @@ export class ExecutionRepository {
    * Get token usage grouped by execution ID
    * Returns a Map for easy lookup
    */
-  async getTokenUsageMapByExecutionIds(executionIds: string[]): Promise<AgentRepositoryResult<Map<string, TokenUsage[]>>> {
-    const { data, error } = await this.getTokenUsageByExecutionIds(executionIds);
+  async getTokenUsageMapByExecutionIds(executionIds: string[], userId: string): Promise<AgentRepositoryResult<Map<string, TokenUsage[]>>> {
+    const { data, error } = await this.getTokenUsageByExecutionIds(executionIds, userId);
 
     if (error || !data) {
       return { data: null, error };
@@ -164,50 +169,28 @@ export class ExecutionRepository {
   }
 
   /**
-   * Get recent executions for an agent with status filter
+   * Patch one of the caller's execution rows after the run completes (token
+   * usage, execution metadata). Another user's row is not updated. An empty
+   * `userId` is refused before any query (CLAUDE.md rule 4).
    */
-  async findRecentByAgentId(
-    agentId: string,
-    options?: { limit?: number; status?: Execution['status'] }
-  ): Promise<AgentRepositoryResult<Execution[]>> {
-    try {
-      let query = this.supabase
-        .from('agent_executions')
-        .select('*')
-        .eq('agent_id', agentId)
-        .order('started_at', { ascending: false });
-
-      if (options?.status) {
-        query = query.eq('status', options.status);
-      }
-
-      if (options?.limit) {
-        query = query.limit(options.limit);
-      }
-
-      const { data, error } = await query;
-      if (error) throw error;
-      return { data: data || [], error: null };
-    } catch (error) {
-      return { data: null, error: error as Error };
-    }
-  }
-
-  /**
-   * Update execution logs with additional metadata
-   * Used to update token usage, execution metadata, and other fields after execution completes
-   */
-  async updateLogs(executionId: string, logs: Partial<Execution>): Promise<AgentRepositoryResult<Execution>> {
-    const methodLogger = this.logger.child({ method: 'updateLogs', executionId });
+  async updateLogs(executionId: string, userId: string, logs: Partial<Execution>): Promise<AgentRepositoryResult<Execution>> {
+    const methodLogger = this.logger.child({ method: 'updateLogs', executionId, userId });
     const startTime = Date.now();
 
+    if (!userId) {
+      methodLogger.warn('Refused an update with no userId');
+      return { data: null, error: new Error('userId is required') };
+    }
+
     try {
-      methodLogger.debug({ logs }, 'Updating execution logs');
+      // Field names only: the patch can carry the run's output.
+      methodLogger.debug({ fields: Object.keys(logs) }, 'Updating execution logs');
 
       const { data, error } = await this.supabase
         .from('agent_executions')
         .update(logs)
         .eq('id', executionId)
+        .eq('user_id', userId)
         .select()
         .single();
 

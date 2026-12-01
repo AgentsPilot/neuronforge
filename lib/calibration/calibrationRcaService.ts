@@ -106,8 +106,8 @@ export async function generateCalibrationRca(
     if (executionId) {
       try {
         const execRepo = new ExecutionRepository(supabase);
-        const { data: execution } = await execRepo.findById(executionId);
-        // Not owner-scoped — verify ownership when the column is present.
+        const { data: execution } = await execRepo.findById(executionId, userId);
+        // The read is owner-scoped; the check below is kept as a second guard.
         if (execution && (!execution.user_id || execution.user_id === userId)) {
           executionErrorMessage = execution.error_message ?? null;
         }
