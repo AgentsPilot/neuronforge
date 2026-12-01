@@ -133,6 +133,7 @@ describe('R-12: the column allow-lists (C7-12, OP-2)', () => {
       daily_briefing_sends: ['id', 'user_id', 'status', 'attempts', 'claimed_at', 'created_at', 'next_attempt_at', 'briefing_date', 'timezone'],
       lead_responses: ['id', 'user_id', 'status', 'attempts', 'claimed_at', 'created_at', 'next_attempt_at', 'kind'],
       insight_actions: ['id', 'user_id', 'status', 'attempts', 'claimed_at', 'created_at', 'next_attempt_at', 'kind'],
+      issue_report_outbox: ['id', 'user_id', 'status', 'attempts', 'claimed_at', 'created_at', 'next_attempt_at', 'kind'],
     });
   });
 
@@ -331,7 +332,8 @@ describe('R-7: rows are mapped field by field', () => {
     expect(item).toMatchObject({ id: 'item-1', userId: 'user-1', status: 'failed', attempts: 2, claimedAt: '2026-10-04T11:00:00.000Z', createdAt: '2026-10-04T09:00:00.000Z' });
     const spec = ADMIN_QUEUE_SPECS[queue];
     expect(item.scheduledAt).toBe(spec.hasScheduledAt ? '2026-10-04T08:00:00.000Z' : null);
-    expect(item.kind).toBe(queue === 'payment_reminders' ? 'overdue' : queue === 'lead_responses' || queue === 'insight_actions' ? 'chase' : null);
+    const hasKind = queue === 'lead_responses' || queue === 'insight_actions' || queue === 'issue_report_outbox';
+    expect(item.kind).toBe(queue === 'payment_reminders' ? 'overdue' : hasKind ? 'chase' : null);
     expect(item.briefingDate).toBe(queue === 'daily_briefing_sends' ? '2026-10-04' : null);
     expect(item.timezone).toBe(queue === 'daily_briefing_sends' ? 'Asia/Jerusalem' : null);
   });

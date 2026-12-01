@@ -30,6 +30,7 @@ export const DRAIN_QUEUE_IDS = [
   'daily_briefing_sends',
   'lead_responses',
   'insight_actions',
+  'issue_report_outbox',
 ] as const satisfies readonly BosQueueId[];
 
 interface DrainCountKey {
@@ -65,6 +66,19 @@ export const DRAIN_COUNT_KEYS: Readonly<Record<BosQueueId, readonly DrainCountKe
     { key: 'sent', label: 'sent' },
     { key: 'skipped', label: 'skipped' },
     { key: 'failed', label: 'failed' },
+  ],
+  // Issue reporting slice 1.3c: the §12 counts of the `issue-reports` job, with its labels.
+  issue_report_outbox: [
+    { key: 'reaped', label: 'recovered from a dead run' },
+    { key: 'claimed', label: 'picked up' },
+    { key: 'sent', label: 'sent' },
+    { key: 'retried', label: 'to be tried again' },
+    { key: 'failed', label: 'failed (refused, not retried)' },
+    { key: 'deadLettered', label: 'dead-lettered (out of attempts)' },
+    { key: 'skipped', label: 'skipped (report or account gone)' },
+    { key: 'leaseLost', label: 'taken over by another run' },
+    { key: 'configured', label: 'support address ready (1 = yes)' },
+    { key: 'notConfigured', label: 'reports waiting for a support address (1 = yes)' },
   ],
 };
 

@@ -356,7 +356,7 @@ interface KpiTileBase {
    * or absent: the tile has no figure yet, so no value line (Finance F-5).
    */
   value?: string | null;
-  /** K-3 / K-8 sub-line, e.g. "at least: 1 of 5 queues could not be checked". */
+  /** K-3 / K-8 sub-line, e.g. "at least: 1 of 6 queues could not be checked". */
   sub?: string | null;
   /**
    * A second line, under the status row: the reason the status is what it is

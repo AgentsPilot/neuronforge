@@ -20,9 +20,10 @@
 //     row on the server first; `ownerUserId` is ALWAYS that row's own
 //     `user_id`, never a request value, and the write names both keys (`id`
 //     AND `user_id`). The patch is a frozen per-queue constant, copied, never
-//     built from input. No upsert, and no trigger exists on the five tables
-//     (workplan §6.2, run live by the user), so none of the scope-defeating
-//     three applies.
+//     built from input. No upsert, and no trigger exists on the six tables
+//     (workplan §6.2, run live by the user; for `issue_report_outbox`,
+//     migration 20261139's post-condition refuses one), so none of the
+//     scope-defeating three applies.
 //   - ONE COMPARE-AND-SET UPDATE (§D.1, C7-3): it matches `id`, `user_id`,
 //     the expected `status` and `attempts`, plus `claimed_at IS NULL` when the
 //     expected status is the in-progress one (C7-2: an orphaned row only, in
@@ -64,7 +65,7 @@ export interface AdminActionContext {
 
 /**
  * The exact patch per queue (C7-6). Frozen at both levels and never built from
- * input. The payment tables have no `skip_reason`; the other three record why.
+ * input. The payment tables have no `skip_reason`; the other four record why.
  * Nothing else is touched: the error text stays for diagnosis, and the claim,
  * attempts, retry time and owner are never written.
  */
@@ -74,6 +75,7 @@ export const ADMIN_QUEUE_CANCEL_PATCH: Readonly<Record<BosQueueId, Readonly<Reco
   daily_briefing_sends: Object.freeze({ status: 'skipped', skip_reason: 'cancelled_by_admin' }),
   lead_responses: Object.freeze({ status: 'skipped', skip_reason: 'cancelled_by_admin' }),
   insight_actions: Object.freeze({ status: 'skipped', skip_reason: 'cancelled_by_admin' }),
+  issue_report_outbox: Object.freeze({ status: 'skipped', skip_reason: 'cancelled_by_admin' }),
 });
 
 /**
@@ -82,7 +84,7 @@ export const ADMIN_QUEUE_CANCEL_PATCH: Readonly<Record<BosQueueId, Readonly<Reco
  * the claim cleared: a runner-failed reminder keeps its stale claim
  * (`PaymentReminderRepository.updateStatus` does not clear it), and the next
  * claim overwrites both anyway. `next_attempt_at` is NULL (due at once) on
- * the three non-reminder queues (OP-5); the reminder's is the server-computed
+ * the four non-reminder queues (OP-5); the reminder's is the server-computed
  * next sending-hours time, added by the method. Nothing else is written: not
  * `attempts` (one retry = one more try), not the error text, skip reason,
  * payload, anchors, `sent_at` or the owner. No payment_automations entry (C7-5).
@@ -92,6 +94,10 @@ export const ADMIN_QUEUE_RETRY_PATCH: Readonly<Record<RetryableQueueId, Readonly
   daily_briefing_sends: Object.freeze({ status: 'pending', claimed_by: null, claimed_at: null, next_attempt_at: null }),
   lead_responses: Object.freeze({ status: 'pending', claimed_by: null, claimed_at: null, next_attempt_at: null }),
   insight_actions: Object.freeze({ status: 'pending', claimed_by: null, claimed_at: null, next_attempt_at: null }),
+  // Issue reporting slice 1.3c (SA Q5): `attempts` is kept, so a retried dead
+  // letter gets exactly one more try (the drain dead-letters it again on a
+  // retryable failure). The idempotency key is never written.
+  issue_report_outbox: Object.freeze({ status: 'pending', claimed_by: null, claimed_at: null, next_attempt_at: null }),
 });
 
 /** Queue → table. Pinned equal to ADMIN_QUEUE_SPECS[q].table by test (OP-8). */
@@ -101,6 +107,7 @@ export const ADMIN_QUEUE_ACTION_TABLES: Readonly<Record<BosQueueId, string>> = O
   daily_briefing_sends: 'daily_briefing_sends',
   lead_responses: 'lead_responses',
   insight_actions: 'insight_actions',
+  issue_report_outbox: 'issue_report_outbox',
 });
 
 export interface CancelQueueItemInput {

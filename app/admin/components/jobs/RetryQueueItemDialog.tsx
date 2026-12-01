@@ -5,8 +5,9 @@
  * FR-Q3, FR-Q7; SA C7-13, OP-13, W7C-12; workplan §2.8).
  *
  * A retry ADDS one more send attempt to a real client (or, for the morning
- * briefing, to the business owner), so the dialog says plainly what can go
- * wrong before it asks for a reason: if an earlier attempt was actually
+ * briefing, to the business owner; for a problem report email, to our own
+ * support mailbox), so the dialog says plainly what can go wrong before it
+ * asks for a reason: if an earlier attempt was actually
  * delivered but not recorded, the recipient may get it twice.
  *
  * The only request in this file: one POST, to the action route, with exactly
@@ -59,9 +60,14 @@ const logger = clientLogger.child({ module: 'AdminRetryQueueItemDialog' });
 const REASON_MIN = 3;
 const REASON_MAX = 500;
 
-/** Who could receive a send twice: the briefing goes to the business owner, the rest to a client. */
+/**
+ * Who could receive a send twice: the briefing goes to the business owner, a
+ * problem report email to our own support mailbox, the rest to a client.
+ */
 function recipientOf(queueId: BosQueueId): string {
-  return queueId === 'daily_briefing_sends' ? 'the business owner' : 'the client';
+  if (queueId === 'daily_briefing_sends') return 'the business owner';
+  if (queueId === 'issue_report_outbox') return 'the support mailbox';
+  return 'the client';
 }
 
 /**
@@ -90,6 +96,9 @@ function nextStep(queueId: BosQueueId, due: QueueItemView['due']): string {
       return 'It is sent on the next lead-replies run (every 5 minutes), after the queue checks again that the business still allows it and that it still applies (for example, the lead has not booked).';
     case 'insight_actions':
       return 'It is sent on the next run (every 15 minutes), after the queue checks the daily limit and the invoice or booking again.';
+    case 'issue_report_outbox':
+      // Issue reporting slice 1.3c, SA Q5: both directions of the key window, and the conflict case.
+      return 'It is sent to the support mailbox on the next problem report emails run (every 5 minutes). Within about an hour of an earlier attempt that was actually delivered, the email provider recognises the same item and does not send a second copy; after that, a second copy may arrive in the support mailbox. An item that failed with an idempotency conflict meets the same conflict again while the provider still remembers the first attempt, so wait before trying it again.';
     default:
       // Payment automations are never retried; the list never offers this dialog there.
       return 'Items on this queue are never re-sent from here.';

@@ -365,6 +365,15 @@ export {
   ISSUE_REPORT_COLUMNS,
   ISSUE_REPORT_ERROR,
 } from './IssueReportRepository';
+// Issue reporting slice 1.3c: the support-email outbox. Server-only, service
+// role; the claim, due check and reaper are cross-account by design (a queue
+// runner), every write a compare-and-set on the claimed row.
+export {
+  IssueReportOutboxRepository,
+  issueReportOutboxRepository,
+  ISSUE_REPORT_OUTBOX_COLUMNS,
+  ISSUE_REPORT_OUTBOX_ERROR,
+} from './IssueReportOutboxRepository';
 
 // Types
 export type {
@@ -429,6 +438,8 @@ export type {
   // Issue reporting (slice 1.1b) types
   IssueReport,
   CreateIssueReportInput,
+  // Issue reporting (slice 1.3c) types
+  IssueReportOutboxRow,
 } from './types';
 
 export { AgentStatusEnum, STATUS_TRANSITIONS } from './types';

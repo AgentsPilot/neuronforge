@@ -157,12 +157,14 @@ describe('E-2 equivalence: the decision allows ⇔ the CAS bound holds on the ro
 });
 
 describe('E-3 RETRY_ANCHOR_COLUMN', () => {
-  it('names exactly the four retryable queues, each with its own anchor column', () => {
+  it('names exactly the five retryable queues, each with its own anchor column', () => {
     expect(RETRY_ANCHOR_COLUMN).toEqual({
       payment_reminders: 'scheduled_at',
       daily_briefing_sends: 'briefing_date',
       lead_responses: 'created_at',
       insight_actions: 'created_at',
+      // Issue reporting slice 1.3c (SA Q5): 72 h from when the report was queued, as insights.
+      issue_report_outbox: 'created_at',
     });
     const retryable = BOS_QUEUES.map((q) => q.id).filter((q) => RETRY_FROM_STATUSES[q].length > 0);
     expect(Object.keys(RETRY_ANCHOR_COLUMN).sort()).toEqual([...retryable].sort());

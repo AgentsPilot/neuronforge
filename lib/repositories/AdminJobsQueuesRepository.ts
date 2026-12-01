@@ -24,7 +24,8 @@
 //     ONLY inside filters, compared with fixed markers (SC-9(d)).
 //   - Methods never throw: they return `{ data, error }`.
 //
-// The five queue tables are READ ONLY here; nothing about them changes (A-6).
+// The six queue tables are READ ONLY here; nothing about them changes (A-6).
+// The sixth, `issue_report_outbox`, arrived with issue reporting slice 1.3c.
 // One single-item read for the slice 7b action route
 // (`readQueueItemAllAccounts`); this repository still writes nothing. The one
 // write to a queue row lives in AdminQueueActionsRepository.
@@ -42,7 +43,8 @@ export type AdminQueueId =
   | 'payment_automations'
   | 'daily_briefing_sends'
   | 'lead_responses'
-  | 'insight_actions';
+  | 'insight_actions'
+  | 'issue_report_outbox';
 
 /** The fixed text every reaper writes when it dead-letters a row. Compared, never shown. */
 export const DEAD_LETTER_MARKER = 'dead-letter: max attempts';
@@ -137,6 +139,20 @@ export const ADMIN_QUEUE_SPECS: Readonly<Record<AdminQueueId, QueueSpec>> = {
     windowColumn: 'created_at',
     claimCitation: 'claim_due_insight_actions, supabase/migrations/20260917_insight_actions.sql:167-168',
   },
+  // Issue reporting slice 1.3c (workplan §13): the lead replies status set, a
+  // 90 s lease, dead letter = `failed` + the marker, no guardrail markers.
+  issue_report_outbox: {
+    table: 'issue_report_outbox',
+    inProgress: 'processing',
+    known: ['pending', 'processing', 'sent', 'skipped', 'failed'],
+    hasScheduledAt: false,
+    deadLetterStatus: 'failed',
+    deadLetterByMarker: true,
+    skippedStatus: 'skipped',
+    guardrailMarkers: [],
+    windowColumn: 'created_at',
+    claimCitation: 'claim_due_issue_report_outbox, supabase/migrations/20261139_issue_report_outbox.sql:176-177',
+  },
 };
 
 /**
@@ -150,6 +166,7 @@ export const ADMIN_QUEUE_ITEM_COLUMNS: Readonly<Record<AdminQueueId, readonly st
   daily_briefing_sends: ['id', 'user_id', 'status', 'attempts', 'claimed_at', 'created_at', 'next_attempt_at', 'briefing_date', 'timezone'],
   lead_responses: ['id', 'user_id', 'status', 'attempts', 'claimed_at', 'created_at', 'next_attempt_at', 'kind'],
   insight_actions: ['id', 'user_id', 'status', 'attempts', 'claimed_at', 'created_at', 'next_attempt_at', 'kind'],
+  issue_report_outbox: ['id', 'user_id', 'status', 'attempts', 'claimed_at', 'created_at', 'next_attempt_at', 'kind'],
 };
 
 /**
@@ -189,7 +206,7 @@ export interface RawQueueItem {
   /** Payment tables only; else null. */
   scheduledAt: string | null;
   nextAttemptAt: string | null;
-  /** lead_responses.kind, insight_actions.kind or payment_reminders.reminder_type; else null. */
+  /** lead_responses.kind, insight_actions.kind, issue_report_outbox.kind or payment_reminders.reminder_type; else null. */
   kind: string | null;
   /** daily_briefing_sends only; else null. */
   briefingDate: string | null;
@@ -291,6 +308,7 @@ const KIND_COLUMN: Readonly<Record<AdminQueueId, 'reminder_type' | 'kind' | null
   daily_briefing_sends: null,
   lead_responses: 'kind',
   insight_actions: 'kind',
+  issue_report_outbox: 'kind',
 };
 
 /**

@@ -64,6 +64,8 @@ const NEXT_STEP: Readonly<Record<BosQueueId, string>> = {
   daily_briefing_sends: 'No briefing goes to this business for that day. Other days are not affected.',
   lead_responses: 'This message is not queued again for the same lead.',
   insight_actions: 'The same action is not queued again in the same period.',
+  issue_report_outbox:
+    'The problem report itself is kept, but its email is not queued again, so the support mailbox does not receive this report by email.',
 };
 
 /**

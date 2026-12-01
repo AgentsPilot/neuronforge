@@ -3,7 +3,8 @@
  * W7D-5, W7D-10). What no behaviour test can reach:
  *
  *   S-1 runQueueDrain.ts imports exactly the five drain entry points, from the
- *       five service modules, and nothing else at runtime
+ *       five service modules, plus (issue reporting slice 1.3c) the issue
+ *       report outbox drain, and nothing else at runtime
  *   S-2 the route reaches the drains only through runQueueDrain; and (W7D-5)
  *       no other file on the admin path imports any of the five service modules
  *   S-3 neither file names the cron's other steps, its secret or its run record
@@ -11,12 +12,18 @@
  *   S-5 maxDuration = 60 (below the 90 s reaper lease) and the Node runtime
  *   S-6 the drain is awaited or returned, never fired and forgotten
  *   S-7 no direct table or RPC access
- *   S-8 the five cron routes keep their secret, run record and time limit, and
+ *   S-8 the six cron routes keep their secret, run record and time limit, and
  *       grew no admin bypass
  *   S-9 BL-7a's lead route is not imported
  *   S-10 (slice 7c) the one other service importer on the admin path,
  *       lib/admin/jobs/reminderRetryTime.ts, reaches exactly one member,
  *       `paymentReminderService.nextSendableAt(`, and nothing that sends
+ *
+ * Amended by issue reporting slice 1.3c (SA RC-6), narrowly: runQueueDrain.ts
+ * gains one runtime import that is not a service module, the issue report
+ * outbox drain (`drainIssueReportOutbox`), whose own callers are pinned by
+ * app/api/cron/__tests__/drainLeaseInvariant.guard.test.ts; S-6 and S-8 cover
+ * it and its cron route too.
  *
  * Amended by ADMIN_BOS_CLEANUP slice 7c (SA OP-3, W7C-7), narrowly: the W7D-5
  * importer set grows from exactly [runQueueDrain.ts] to exactly
@@ -92,6 +99,7 @@ const CRON_ROUTES: Array<[string, string]> = [
   ['app/api/cron/daily-briefing/route.ts', 'daily-briefing'],
   ['app/api/cron/lead-response/route.ts', 'lead-response'],
   ['app/api/cron/insight-actions/route.ts', 'insight-actions'],
+  ['app/api/cron/issue-reports/route.ts', 'issue-reports'],
 ];
 
 describe('Drain now source guard', () => {
@@ -108,7 +116,12 @@ describe('Drain now source guard', () => {
         .sort()
     );
     const others = runtime.filter((i) => !i.spec.startsWith('@/lib/services/')).map((i) => i.spec);
-    expect(others.sort()).toEqual(['@/lib/admin/jobs/drainCounts', 'server-only']);
+    expect(others.sort()).toEqual(
+      ['@/lib/admin/jobs/drainCounts', '@/lib/business-os/issue-reports/issueReportOutboxDrain', 'server-only'].sort()
+    );
+    // Issue reporting slice 1.3c: exactly the one entry point from that module.
+    const outbox = runtime.filter((i) => i.spec === '@/lib/business-os/issue-reports/issueReportOutboxDrain');
+    expect(outbox.map((i) => i.names)).toEqual([['drainIssueReportOutbox']]);
   });
 
   it('S-2 the route imports no service and no repository; it reaches the drains through runQueueDrain', () => {
@@ -169,6 +182,7 @@ describe('Drain now source guard', () => {
       expect(runner).toMatch(new RegExp(`\\(\\)\\s*=>\\s*${symbol}\\b`));
     }
     expect(runner).toMatch(/return pickDrainCounts\(queue, await DRAINS\[queue\]\(\)\)/);
+    expect(runner).toContain('issue_report_outbox: () => drainIssueReportOutbox(),');
     for (const code of [route, runner]) {
       expect(code).not.toMatch(/void\s+runQueueDrain/);
       expect(code).not.toMatch(/runQueueDrain\([^)]*\)\s*\.(then|catch)\(/);

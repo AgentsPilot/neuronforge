@@ -440,6 +440,18 @@ export const AUDIT_EVENTS = {
   // environment only: never the message, the page, an email or a header. The
   // later events (emailed, triaged, ...) arrive with the slices that write them.
   BOS_ISSUE_REPORT_SUBMITTED: 'BOS_ISSUE_REPORT_SUBMITTED',
+  // Issue reporting slice 1.3c (workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md
+  // §17; requirement CR-8; SA RC-9): written by the outbox drain
+  // (lib/business-os/issue-reports/issueReportOutboxDrain.ts), server-side, with
+  // the outbox row's own user_id. Entity type 'issue_report', id = the report id.
+  // EMAILED: the support email of a report was sent to the support mailbox.
+  // EMAIL_FAILED: its outbox row became `failed` (dead letter or a final
+  // refusal). Details on both: { reference, outbox_id, kind, attempts } and
+  // nothing else. Never the message, the page, an email address, a subject or a
+  // delivery code: the owner read path returns rows as stored, so a code would
+  // reach the owner (RC-9); the code stays on the outbox row for admins.
+  BOS_ISSUE_REPORT_EMAILED: 'BOS_ISSUE_REPORT_EMAILED',
+  BOS_ISSUE_REPORT_EMAIL_FAILED: 'BOS_ISSUE_REPORT_EMAIL_FAILED',
 
   // ==========================================
   // BUSINESS OS QUEUES (admin-only, server-written)
@@ -1432,6 +1444,15 @@ export const EVENT_METADATA: Record<string, EventMetadata> = {
   [AUDIT_EVENTS.BOS_ISSUE_REPORT_SUBMITTED]: {
     severity: 'info',
     description: 'A Business OS user sent a problem report (reference and ids only, never the text)',
+  },
+  // Issue reporting slice 1.3c (workplan §17): no compliance flags, as SUBMITTED.
+  [AUDIT_EVENTS.BOS_ISSUE_REPORT_EMAILED]: {
+    severity: 'info',
+    description: 'The support email of a Business OS problem report was sent to the support mailbox (ids and the reference only)',
+  },
+  [AUDIT_EVENTS.BOS_ISSUE_REPORT_EMAIL_FAILED]: {
+    severity: 'warning',
+    description: 'The support email of a Business OS problem report could not be sent and was closed as failed (ids and the reference only, no delivery code)',
   },
   [AUDIT_EVENTS.BUSINESS_DATA_PURGE_BLOCKED]: {
     severity: 'warning',

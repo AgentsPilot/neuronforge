@@ -110,7 +110,7 @@ describe('B-1: fixed kind labels (C7-13)', () => {
     expect(kindLabel('daily_briefing_sends', null)).toBe('Morning briefing');
   });
 
-  it('the label tables cover exactly the five queues', () => {
+  it('the label tables cover exactly the six queues', () => {
     expect(Object.keys(QUEUE_ITEM_KIND_LABELS).sort()).toEqual([...QUEUE_ITEM_QUEUE_IDS].sort());
   });
 
@@ -294,8 +294,8 @@ describe('re-send and cancel marks come from the shared function', () => {
     }
   });
 
-  it('W7A-7(a): a dead-lettered row on the four retryable tables is marked exactly like a failed one', () => {
-    for (const queue of ['payment_reminders', 'daily_briefing_sends', 'lead_responses', 'insight_actions'] as const) {
+  it('W7A-7(a): a dead-lettered row on the five retryable tables is marked exactly like a failed one', () => {
+    for (const queue of ['payment_reminders', 'daily_briefing_sends', 'lead_responses', 'insight_actions', 'issue_report_outbox'] as const) {
       const dead = build(queue, 'dead_lettered', [input()]).items[0];
       const failed = build(queue, 'failed', [input()]).items[0];
       expect(dead.retry).toEqual(failed.retry);

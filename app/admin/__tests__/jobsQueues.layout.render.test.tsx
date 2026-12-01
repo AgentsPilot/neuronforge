@@ -180,7 +180,8 @@ describe('header, strip and bar (§5.3, §5.4, §5.5)', () => {
     expect(jobs.textContent).toContain(`${BOS_CRON_JOBS.length - 1} Healthy · 1 Last run failed`);
     const queues = tile('kpi-queues');
     expect(queues.getAttribute('data-status')).toBe('neutral');
-    expect(queues).toHaveAccessibleName('Queues, 5');
+    // Six queues since issue reporting slice 1.3c (2026-11-30).
+    expect(queues).toHaveAccessibleName('Queues, 6');
   });
 
   it('with nothing stuck or dead-lettered, both tiles are neutral at 0, with the K-8 lower-bound sub-line', async () => {
@@ -190,15 +191,15 @@ describe('header, strip and bar (§5.3, §5.4, §5.5)', () => {
     expect(stuck.getAttribute('data-status')).toBe('neutral');
     expect(stuck).toHaveAccessibleName('Stuck items, 0');
     // The fixture's insight_actions queue could not be read.
-    expect(stuck).toHaveAccessibleDescription('at least: 1 of 5 queues could not be checked');
+    expect(stuck).toHaveAccessibleDescription('at least: 1 of 6 queues could not be checked');
     expect(tile('kpi-dead-lettered').getAttribute('data-status')).toBe('neutral');
     expect(tile('kpi-dead-lettered')).toHaveAccessibleName('Dead-lettered (24 h), 0');
   });
 
-  it('every queue read: the sub-line says "across 5 queues"', async () => {
+  it('every queue read: the sub-line says "across 6 queues"', async () => {
     mockFetch(okStep(view({ allRead: true })));
     render(<AdminJobsQueuesPage />);
-    expect(await screen.findByTestId('kpi-stuck')).toHaveAccessibleDescription('across 5 queues');
+    expect(await screen.findByTestId('kpi-stuck')).toHaveAccessibleDescription('across 6 queues');
   });
 
   it('Stuck items is red when a queue has stuck items, and a queue chip is red too (K-5 (i), SA S-1)', async () => {
