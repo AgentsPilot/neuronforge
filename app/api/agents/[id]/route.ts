@@ -12,22 +12,6 @@ const supabase = createClient(
   process.env.SUPABASE_SERVICE_ROLE_KEY!
 );
 
-// Helper function to extract user ID from request
-function getUserIdFromRequest(request: NextRequest): string | null {
-  const userIdHeader = request.headers.get('x-user-id');
-  const authHeader = request.headers.get('authorization');
-  
-  if (userIdHeader) {
-    return userIdHeader;
-  }
-  
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    // JWT token handling would go here
-  }
-  
-  return null;
-}
-
 // GET /api/agents/[id] - Retrieve a specific agent
 export async function GET(
   request: NextRequest,
