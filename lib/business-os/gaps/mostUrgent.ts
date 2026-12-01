@@ -80,6 +80,8 @@ const TIER: Record<string, number> = {
    * `booking_refunded` because that one reports money that has ALREADY left.
    */
   refund_requested: 2,
+  /* Money owed that the client was never asked for: nothing else will catch it. */
+  invoice_unsent: 2,
   meeting_auto_completed: 4,
   stage_awaiting_completion: 4,
   /*
@@ -107,6 +109,13 @@ const CLOSING_SOON_MS = 24 * 60 * 60 * 1000;
 
 function tierOf(task: RankedTask, now: number): number {
   const { gapId, item } = task;
+
+  /*
+   * Being handled by the platform: listed, never the task to do first. The
+   * card shows every late invoice now, the chased ones included, and one of
+   * those must not take the lead spot from something only the owner can do.
+   */
+  if (item.handledBy) return UNRANKED + 1;
 
   /*
    * TIER 1, and the only thing in it.

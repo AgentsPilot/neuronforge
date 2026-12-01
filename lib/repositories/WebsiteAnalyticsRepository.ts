@@ -742,13 +742,22 @@ export class WebsiteAnalyticsRepository {
         if (!date) continue;
 
         const host = hostOf(row.referer);
-        const { channel } = resolveChannel(host, row.utm_source);
+        const resolved = resolveChannel(host, row.utm_source).channel;
         // Anything that isn't explicitly a landing page is the site itself —
         // including a view whose page row has gone, which is still a real
         // arrival and must not be dropped.
         const joined = row.website_pages;
         const pageType = Array.isArray(joined) ? joined[0]?.page_type : joined?.page_type;
         const surface: 'website' | 'landing' = pageType === 'landing' ? 'landing' : 'website';
+        /*
+         * A view nothing outside can be credited for is still a visit to THIS
+         * page: the website, or a landing page. Filed under `direct`, the
+         * visits sat in "Direct / unknown" while the contacts the same pages
+         * produced sat under "Your website", and the card could not show the
+         * two side by side. Same rule the contacts follow (`contactChannel`).
+         */
+        const channel =
+          resolved === 'direct' ? (surface === 'landing' ? 'landing_page' : 'website') : resolved;
         const key = `${channel}|${date}|${surface}`;
 
         const bucket = buckets.get(key) ?? { channel, date, surface, views: 0, visitors: new Set<string>() };

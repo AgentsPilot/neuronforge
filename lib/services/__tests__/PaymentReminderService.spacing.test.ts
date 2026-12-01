@@ -146,6 +146,20 @@ describe('a reminder that would crowd another', () => {
     expect(created).toHaveLength(1);
   });
 
+  it('is allowed two days on, so a {1,3,7} schedule sends its day-3 step', async () => {
+    /*
+     * The floor was 72 hours, wider than the owner's own schedule: day 1 to
+     * day 3 is 48, so every day-3 step after a day-1 send was refused in
+     * silence. Measured on 2026-11-30 against three live invoices.
+     */
+    const { service, created } = serviceFor({ existing: [iso(1)] });
+
+    const result = await schedule(service, iso(3));
+
+    expect(result.error).toBeFalsy();
+    expect(created).toHaveLength(1);
+  });
+
   it('is allowed when nothing else is near', async () => {
     const { service, created } = serviceFor({ existing: [iso(-10), iso(10)] });
 

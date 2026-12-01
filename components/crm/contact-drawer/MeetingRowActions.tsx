@@ -35,7 +35,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { isEarlySessionOutcomeEnabled } from '@/lib/utils/featureFlags';
-import { CalendarClock, CheckCheck, MoreHorizontal, RotateCcw, UserX, XCircle } from 'lucide-react';
+import { CalendarClock, CheckCheck, MoreHorizontal, RotateCcw, Send, UserX, XCircle } from 'lucide-react';
 
 import { shouldOpenUpward } from './menuPlacement';
 
@@ -159,6 +159,17 @@ interface MeetingRowActionsProps {
    * to return money that has already gone back.
    */
   refundable?: boolean;
+  /**
+   * Sends this meeting's invoice to the client: again if it went out, for the
+   * first time if its send failed and it is still a draft.
+   *
+   * Absent when there is nothing to send, which keeps the item off the menu:
+   * no invoice yet, or one that is paid. The parent decides that, as it does
+   * for `onRefund`, because it holds the money facts this row does not.
+   */
+  onSendInvoice?: () => void;
+  /** The invoice was never sent, so the item reads "Send invoice", not "Resend". */
+  invoiceUnsent?: boolean;
   t: (key: string) => string;
 }
 
@@ -174,6 +185,8 @@ export function MeetingRowActions({
   alreadyReplaced = false,
   onRefund,
   refundable,
+  onSendInvoice,
+  invoiceUnsent = false,
   t,
 }: MeetingRowActionsProps) {
   const [open, setOpen] = useState(false);
@@ -318,6 +331,19 @@ export function MeetingRowActions({
       label: t('payments.refund') || 'Refund',
       icon: RotateCcw,
       run: onRefund,
+    });
+  }
+
+  /* The meeting's own invoice, sent by hand: a client who lost the email, or
+     a send that failed and left it a draft the client never saw. */
+  if (onSendInvoice) {
+    items.push({
+      key: 'send_invoice',
+      label: invoiceUnsent
+        ? t('crm.booking.package.send_invoice') || 'Send invoice'
+        : t('crm.booking.package.resend_invoice') || 'Resend invoice',
+      icon: Send,
+      run: onSendInvoice,
     });
   }
 

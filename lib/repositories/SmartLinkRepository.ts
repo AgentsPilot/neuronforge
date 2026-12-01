@@ -1036,7 +1036,15 @@ export class SmartLinkRepository {
         // vocabulary is built on. There is no referrer to fall back to: the
         // click is recorded at the redirect, before any destination is loaded.
         const source = counted.get(click.smart_link_id)?.source ?? null;
-        const { channel } = resolveChannel(null, source);
+        /*
+         * A link with no source of its own is still a SMART LINK, not an
+         * unknown arrival. It resolved to `direct`, so on the channel card the
+         * clicks fed an empty "Direct / unknown" tile while the Smart links
+         * contacts sat in another: the visits and the contacts of the same
+         * links could never be read side by side.
+         */
+        const resolved = resolveChannel(null, source).channel;
+        const channel = resolved === 'direct' ? 'smart_link' : resolved;
         const key = `${channel}|${date}`;
 
         const bucket = buckets.get(key) ?? { channel, date, views: 0, visitors: new Set<string>() };

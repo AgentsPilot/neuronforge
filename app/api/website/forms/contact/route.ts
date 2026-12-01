@@ -74,7 +74,16 @@ const ContactFormSchema = z.object({
    * record is guaranteed to drift, so it is gone rather than kept in sync.
    */
   consent: ConsentInputSchema,
-  page_url: z.string().optional()
+  page_url: z.string().optional(),
+  /*
+   * The visit's session, sent by the page. `_sid` arrives on the first page a
+   * smart link opens and the page keeps it (`resolveVisitorSessionId`); this
+   * route is a POST whose own URL carries none, and `page_url` loses it as soon
+   * as the visitor moves to another page. Without it a smart-link visitor who
+   * wrote in could never be matched to their click: across the platform, no
+   * contact had ever been linked to a smart link.
+   */
+  session_id: z.string().max(128).optional()
 }).refine(data => data.subdomain || data.userCode, {
   message: 'Either subdomain or userCode is required'
 });
@@ -102,6 +111,7 @@ export async function POST(request: NextRequest) {
     const attribution = buildAttributionFromRequest(request, {
       captureChannel: 'form',
       pageUrl: data.page_url,
+      sessionId: data.session_id,
       generateSessionId: true
     });
 

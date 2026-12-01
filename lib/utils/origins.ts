@@ -145,6 +145,19 @@ const vercelProjectProductionHost = (): string | null =>
 const isOnVercel = () => vercelEnv() !== null || Boolean(process.env.VERCEL);
 
 /**
+ * Every host this deployment is served on: its own and the project's stable
+ * production host. For a caller that must recognise the platform's own
+ * address, such as the channel card telling a business's own site from an
+ * outside one. Read here because this module is the one place an address
+ * variable may be read (G-8 R1).
+ */
+export function ownDeploymentHosts(): string[] {
+  return [vercelDeploymentHost(), vercelProjectProductionHost()].filter(
+    (host): host is string => Boolean(host)
+  );
+}
+
+/**
  * The address the page is ACTUALLY being served from, in a browser.
  *
  * ─────────────────────────────────────────────────────────────────────────────

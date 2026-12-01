@@ -59,9 +59,11 @@ export function ChannelTable({ rows, money }: ChannelTableProps) {
    * not know", and on many accounts it is the biggest; at the top it reads as
    * the business's best channel.
    */
+  /* `manual` (added by the owner) goes last of all: it is not a channel. */
+  const sinkRank = (channel: string) => (channel === 'manual' ? 2 : channel === 'direct' ? 1 : 0);
   const ordered = [...rows].sort((a, b) => {
-    if (a.channel === 'direct') return 1;
-    if (b.channel === 'direct') return -1;
+    const sink = sinkRank(a.channel) - sinkRank(b.channel);
+    if (sink !== 0) return sink;
     return b.leads - a.leads;
   });
   const widest = Math.max(1, ...ordered.map(r => r.leads));

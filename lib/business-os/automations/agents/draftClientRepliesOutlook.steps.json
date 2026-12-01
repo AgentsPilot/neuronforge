@@ -615,7 +615,8 @@
                         "data": {
                           "email": "{{current_reply.from_email}}",
                           "first_name": "{{triage.person_name}}",
-                          "notes": "{{current_reply.subject}}"
+                          "notes": "{{current_reply.subject}}",
+                          "source": "email_enquiry"
                         }
                       },
                       "output_variable": "filed_contact",

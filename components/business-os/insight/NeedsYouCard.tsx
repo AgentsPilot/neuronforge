@@ -252,6 +252,8 @@ export interface GapItemView {
   refundViaProcessor?: boolean | null;
   /** The note as a KEY, resolved in the reader's language by the card. */
   noteKey?: string | null;
+  /** Who is still working this row for the owner. See `GapItem.handledBy`. */
+  handledBy?: 'chaser' | 'agent' | null;
   /** What the diary says happened, for answering without leaving the card. */
   bookingOutcomeKey?: string | null;
   bookingWhen?: string | null;
@@ -422,6 +424,7 @@ const LEAVES_THE_BUILDING = new Set<string>([
   'chase_quote',
   'chase_intake',
   'chase_payment',
+  'deliver_invoice',
   'cancel_booking',
 ]);
 
@@ -452,6 +455,7 @@ const ACTION_ICON: Record<string, typeof Send> = {
   send_quote: Send,
   chase_intake: Bell,
   chase_payment: Receipt,
+  deliver_invoice: Send,
   refund: Undo2,
   bill_stage: Receipt,
   cancel_booking: CalendarX,
@@ -746,6 +750,7 @@ const VALUE_LABEL: Record<string, string> = {
   booking_unbilled: 'gaps.value.to_bill',
   stage_awaiting_completion: 'gaps.value.to_bill',
   invoice_unpaid: 'gaps.value.owed',
+  invoice_unsent: 'gaps.value.owed',
   /* What the CLIENT asked for, which is neither what is held nor what will be
      returned. The business may hold more (they under-asked) or the same. Saying
      "held by you" of this figure states a balance that is not this number. */
@@ -1243,6 +1248,35 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
    * — the contact drawer sends intake forms and resends invoices through the
    * same two. Nothing new is being asked of the server.
    */
+  /*
+   * "Understood" on a late invoice the platform is still chasing. Records it,
+   * then clears the row the same way a handled mail row clears. The gaps route
+   * keeps it hidden while the chaser or agent works the invoice, and brings it
+   * back once nobody is.
+   */
+  const acknowledgeLateInvoice = async (gap: GapView, item: GapItemView) => {
+    if (!item.entityId) return;
+    const key = rowKey(gap, item);
+    setRow(key, { kind: 'working' });
+    try {
+      const response = await fetch('/api/business-os/gaps/acknowledge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invoiceId: item.entityId }),
+      });
+      const data = await response.json();
+
+      if (data?.success) {
+        setRow(key, { kind: 'done' });
+        setTimeout(() => setClearedRows(prev => new Set(prev).add(key)), 700);
+        return;
+      }
+      setRow(key, { kind: 'refused', message: data?.error || t('gaps.refused.generic') });
+    } catch {
+      setRow(key, { kind: 'refused', message: t('gaps.refused.generic') });
+    }
+  };
+
   const endpointFor = (action: GapAction, item: GapItemView): string | null => {
     switch (action) {
       case 'send_booking_link':
@@ -1251,6 +1285,13 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         return item.entityId ? `/api/business-os/proposals/${item.entityId}/send` : null;
       case 'chase_intake':
         return item.entityId ? `/api/scheduling/bookings/${item.entityId}/intake` : null;
+      case 'deliver_invoice':
+        /*
+         * `/send` here, and rightly: this is DELIVERY of an invoice the client
+         * has never seen, not a reminder about one they have. See the note on
+         * `chase_payment` below for why the two must not be swapped.
+         */
+        return item.entityId ? `/api/payments/invoices/${item.entityId}/send` : null;
       case 'chase_payment':
         /*
          * `/chase`, NOT `/send`.
@@ -2432,6 +2473,13 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
             </p>
           )}
 
+          {(lead.item as GapItemView).handledBy && (
+            <p className="m-0 mb-2 flex items-center gap-1.5 text-[12px] text-[var(--v2-text-muted)]">
+              <Bot className="h-3.5 w-3.5 flex-shrink-0" />
+              {t(`gaps.handled_by.${(lead.item as GapItemView).handledBy}`)}
+            </p>
+          )}
+
           {leadQualifier(lead.gapId, lead.item, t, language) && (
             <p className="text-[12.5px] text-[var(--v2-text-muted)] mb-3">
               {leadQualifier(lead.gapId, lead.item, t, language)}
@@ -2800,6 +2848,15 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                             place the wait is stated. Every other gap keeps the
                             strip, and passing the age here would print it
                             twice. */}
+                        {/* Listed, but not the owner's to do yet: the platform
+                            is chasing it. Says so rather than hiding the row. */}
+                        {item.handledBy && (
+                          <p className="m-0 mt-1 flex items-center gap-1.5 text-[12px] text-[var(--v2-text-muted)]">
+                            <Bot className="h-3.5 w-3.5 flex-shrink-0" />
+                            {t(`gaps.handled_by.${item.handledBy}`)}
+                          </p>
+                        )}
+
                         <ClientLine
                           item={item}
                           contextKey={item.contextKey}
@@ -3409,6 +3466,22 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                         the time they reach them.
                       */}
                       {refundDecisions(gap, item, state)}
+
+                      {/* Seen, and the platform has it: off the list while it
+                          is chased, back if nobody is. Muted, beside the main
+                          action rather than instead of it. */}
+                      {gap.id === 'invoice_unpaid' && item.handledBy && item.entityId && (
+                        <button
+                          type="button"
+                          onClick={() => void acknowledgeLateInvoice(gap, item)}
+                          disabled={state.kind === 'working' || state.kind === 'done'}
+                          className="shrink-0 self-start inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg text-[var(--v2-text-muted)] hover:text-[var(--v2-text-primary)] transition-colors disabled:opacity-50"
+                          style={{ border: 'none', background: 'transparent' }}
+                        >
+                          {state.kind === 'done' ? <Check className="w-3.5 h-3.5" aria-hidden="true" /> : null}
+                          {t('gaps.handled_by.understood')}
+                        </button>
+                      )}
 
                       {item.subject && CONVERSATION_GAPS.has(gap.id) && (
                         <button

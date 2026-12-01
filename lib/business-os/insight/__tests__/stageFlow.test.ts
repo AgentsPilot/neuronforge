@@ -1,4 +1,10 @@
-import { computeStageFlow, parseStageMove, type StageMove, type StageRank } from '../stageFlow';
+import {
+  computeStageFlow,
+  parseStageMove,
+  parseStageMoveFromEvent,
+  type StageMove,
+  type StageRank,
+} from '../stageFlow';
 
 const DAY = 86_400_000;
 const NOW = Date.parse('2026-09-15T12:00:00Z');
@@ -138,5 +144,81 @@ describe('parseStageMove', () => {
     expect(parseStageMove({ contact_id: 'c1', activity_date: '2026-09-10T00:00:00Z', description: 'not json' })).toBeNull();
     expect(parseStageMove({ contact_id: 'c1', activity_date: '2026-09-10T00:00:00Z', description: '{"changes":{}}' })).toBeNull();
     expect(parseStageMove({ contact_id: '', activity_date: '2026-09-10T00:00:00Z', description: '{}' })).toBeNull();
+  });
+});
+
+describe('parseStageMoveFromEvent', () => {
+  const AT = '2026-09-10T15:55:25.25+00:00';
+
+  it('reads a stage change out of the trigger-written event', () => {
+    expect(
+      parseStageMoveFromEvent({
+        event_type: 'contact.stage_changed',
+        contact_id: 'c1',
+        metadata: { from_stage: 'lead', to_stage: 'customer' },
+        created_at: AT,
+      })
+    ).toMatchObject({ contactId: 'c1', from: 'lead', to: 'customer' });
+  });
+
+  it('treats a creation as an arrival with nothing behind it', () => {
+    // `from: null` is what keeps a creation out of the "moved on" set while
+    // still counting it into the cohort — without it the first stage has
+    // departures and no arrivals, and can never be judged.
+    expect(
+      parseStageMoveFromEvent({
+        event_type: 'contact.created',
+        contact_id: 'c1',
+        metadata: { stage: 'lead', source: 'website' },
+        created_at: AT,
+      })
+    ).toMatchObject({ contactId: 'c1', from: null, to: 'lead' });
+  });
+
+  it('drops a contact that has been deleted', () => {
+    /*
+     * The foreign key nulls `contact_id` and leaves `entity_id` populated, so
+     * reaching for `entity_id` as a fallback silently readmits people who no
+     * longer exist — and since they can never record another move, each one
+     * counts as stuck forever. A live funnel went from "5 dropped off" to "8"
+     * on exactly this. The null is the signal.
+     */
+    expect(
+      parseStageMoveFromEvent({
+        event_type: 'contact.created',
+        contact_id: null,
+        entity_id: 'deleted-contact',
+        metadata: { stage: 'lead' },
+        created_at: AT,
+      } as Parameters<typeof parseStageMoveFromEvent>[0])
+    ).toBeNull();
+  });
+
+  it('skips anything it cannot read rather than guessing', () => {
+    const base = { contact_id: 'c1', created_at: AT };
+    // No stage pair in the metadata.
+    expect(
+      parseStageMoveFromEvent({ ...base, event_type: 'contact.stage_changed', metadata: {} })
+    ).toBeNull();
+    expect(
+      parseStageMoveFromEvent({ ...base, event_type: 'contact.created', metadata: {} })
+    ).toBeNull();
+    // An event type this function does not own, even carrying a stage.
+    expect(
+      parseStageMoveFromEvent({
+        ...base,
+        event_type: 'payment.succeeded',
+        metadata: { to_stage: 'customer' },
+      })
+    ).toBeNull();
+    // An unparseable date must not become epoch zero and land in every window.
+    expect(
+      parseStageMoveFromEvent({
+        event_type: 'contact.created',
+        contact_id: 'c1',
+        metadata: { stage: 'lead' },
+        created_at: 'whenever',
+      })
+    ).toBeNull();
   });
 });

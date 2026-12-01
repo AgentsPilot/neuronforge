@@ -11,6 +11,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { createLogger } from '@/lib/logger';
+import { getUser } from '@/lib/auth';
 import { smartLinkRepository } from '@/lib/repositories/SmartLinkRepository';
 import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
 import { buildAttributionFromRequest, appendUTMToUrl } from '@/lib/utils/attribution';
@@ -18,6 +19,10 @@ import { utmForVariant } from '@/lib/business-os/channel-insights/shareDestinati
 /* Asked again at redirect time: `is_active` was decided when the link was made,
    and what it depends on can change afterwards. */
 import { journeyGapsForSmartLink, isBlockingGap } from '@/lib/business-os/journeyReadiness';
+
+/** App previews and crawlers that fetch a link without a person opening it. */
+const LINK_PREVIEW_ROBOT =
+  /(whatsapp|facebookexternalhit|facebot|meta-externalagent|twitterbot|slackbot|telegrambot|linkedinbot|discordbot|skypeuripreview|pinterest|googlebot|bingbot|applebot|bot\b|crawler|spider)/i;
 
 const logger = createLogger({ module: 'SmartLinkRedirect' });
 
@@ -131,14 +136,60 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       smartLinkCode: code
     });
 
+    /*
+     * THE OWNER TRYING THEIR OWN LINK IS NOT A VISITOR.
+     *
+     * The website tracker has always flagged the signed-in owner's views
+     * (`is_owner_view`) and every visitor figure leaves them out. Smart-link
+     * clicks had no such rule, so an owner testing their link three times
+     * became three "visitors" on the card that asks where clients come from,
+     * and on one live account every visitor that month came from a link.
+     *
+     * Not recorded at all rather than flagged: the click table has no column
+     * for it, and the redirect below is unaffected either way. Unknown (no
+     * session, or the check fails) counts as a visitor, which is the safe
+     * direction for a link that is mostly opened by strangers.
+     */
+    let ownerClick = false;
+    try {
+      const viewer = await getUser();
+      ownerClick = Boolean(viewer && viewer.id === smartLink.user_id);
+    } catch {
+      ownerClick = false;
+    }
+
+    /*
+     * NOR IS A LINK-PREVIEW ROBOT.
+     *
+     * Pasting a link into WhatsApp, Facebook, Slack or Telegram makes that app
+     * fetch it to draw the preview card. Each fetch arrived here as a "click":
+     * on one live account two of six recorded clicks this month carried the
+     * user agent `WhatsApp/2.23.20.0`, the preview fetch for a link the owner
+     * had just shared. The redirect still happens (the preview needs it); only
+     * the count is skipped.
+     */
+    const previewRobot = LINK_PREVIEW_ROBOT.test(request.headers.get('user-agent') ?? '');
+    if (previewRobot) ownerClick = true;
+
     // Record the click
-    const clickResult = await smartLinkRepository.recordClick(smartLink.id, {
-      ipHash: attribution.ip_hash,
-      userAgent: attribution.user_agent,
-      referer: attribution.referrer_url,
-      deviceType: attribution.device_type,
-      sessionId: attribution.session_id
-    });
+    const clickResult = ownerClick
+      ? { data: null, error: null }
+      : await smartLinkRepository.recordClick(smartLink.id, {
+          ipHash: attribution.ip_hash,
+          userAgent: attribution.user_agent,
+          referer: attribution.referrer_url,
+          deviceType: attribution.device_type,
+          sessionId: attribution.session_id
+        });
+
+    if (ownerClick) {
+      requestLogger.info(
+        { linkId: smartLink.id, previewRobot },
+        previewRobot
+          ? 'A link preview fetched the smart link; not counted as a visit'
+          : 'Owner opened their own smart link; not counted as a visit'
+      );
+    }
 
     if (clickResult.error) {
       requestLogger.warn({ err: clickResult.error }, 'Failed to record click');
