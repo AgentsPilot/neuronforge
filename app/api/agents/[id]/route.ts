@@ -5,6 +5,9 @@ import { createAuthenticatedServerClient } from '@/lib/supabaseServerAuth';
 import { auditLog } from '@/lib/services/AuditTrailService';
 import { generateDiff } from '@/lib/audit/diff';
 import { preparePluginTokens } from '@/lib/services/PluginTokenService';
+import { createLogger } from '@/lib/logger';
+
+const logger = createLogger({ module: 'API', route: '/api/agents/[id]' });
 
 // Initialize Supabase client with Service Role Key
 const supabase = createClient(
@@ -17,16 +20,19 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const correlationId = request.headers.get('x-correlation-id') || crypto.randomUUID();
+  let requestLogger = logger.child({ correlationId, method: 'GET' });
+
   try {
     const { id } = await params;
-    console.log('GET /api/agents/[id] - Fetching agent:', id);
+    requestLogger.debug({ agentId: id }, 'Fetching agent');
 
     // Use createAuthenticatedServerClient for consistent auth
     const supabase = await createAuthenticatedServerClient();
     const { data: { user }, error: authError } = await supabase.auth.getUser();
 
     if (authError || !user) {
-      console.log('Unauthorized request - missing user');
+      requestLogger.warn('Unauthorized request - no session');
       return NextResponse.json(
         {
           success: false,
@@ -46,7 +52,7 @@ export async function GET(
       );
     }
 
-    console.log(`Fetching agent ${agentId} for user ${userId}`);
+    requestLogger = requestLogger.child({ agentId, userId });
 
     // Query the agent from Supabase
     const { data: agent, error } = await supabase
@@ -57,7 +63,7 @@ export async function GET(
       .maybeSingle();
 
     if (error) {
-      console.error('Supabase query error:', error);
+      requestLogger.error({ err: error }, 'Agent query failed');
       return NextResponse.json(
         { 
           success: false, 
@@ -74,7 +80,7 @@ export async function GET(
     }
 
     if (!agent) {
-      console.log(`Agent ${agentId} not found for user ${userId}`);
+      requestLogger.info('Agent not found or not owned');
       return NextResponse.json(
         { success: false, error: 'Agent not found or access denied' },
         { status: 404 }
@@ -88,17 +94,20 @@ export async function GET(
     } | null = null;
 
     if (agent.plugins_required && Array.isArray(agent.plugins_required) && agent.plugins_required.length > 0) {
-      console.log(`🔄 Preparing plugin tokens for agent: ${agent.plugins_required.join(', ')}`);
+      requestLogger.debug({ plugins: agent.plugins_required }, 'Preparing plugin tokens');
 
       try {
         pluginRefreshResults = await preparePluginTokens(userId, agent.plugins_required);
-        console.log('Plugin preparation results:', pluginRefreshResults);
+        requestLogger.debug(
+          { ready: pluginRefreshResults.ready, failed: pluginRefreshResults.failed },
+          'Plugin token preparation complete'
+        );
       } catch (refreshError) {
-        console.error('⚠️ Plugin token preparation failed (non-blocking):', refreshError);
+        requestLogger.warn({ err: refreshError }, 'Plugin token preparation failed (non-blocking)');
       }
     }
 
-    console.log(`Agent fetched successfully: ${agent.agent_name || 'Unnamed Agent'} for user ${userId}`);
+    requestLogger.info('Agent fetched');
 
     return NextResponse.json({
       success: true,
@@ -107,7 +116,7 @@ export async function GET(
     });
 
   } catch (error) {
-    console.error('Unexpected error in GET /api/agents/[id]:', error);
+    requestLogger.error({ err: error }, 'Unexpected error in GET /api/agents/[id]');
     
     return NextResponse.json(
       { 
@@ -128,16 +137,19 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const correlationId = request.headers.get('x-correlation-id') || crypto.randomUUID();
+  let requestLogger = logger.child({ correlationId, method: 'PUT' });
+
   try {
     const { id } = await params;
-    console.log('PUT /api/agents/[id] - Updating agent:', id);
+    requestLogger.debug({ agentId: id }, 'Updating agent');
 
     // Use createAuthenticatedServerClient for consistent auth
     const authSupabase = await createAuthenticatedServerClient();
     const { data: { user }, error: authError } = await authSupabase.auth.getUser();
 
     if (authError || !user) {
-      console.log('Unauthorized request - missing user');
+      requestLogger.warn('Unauthorized request - no session');
       return NextResponse.json(
         {
           success: false,
@@ -166,13 +178,15 @@ export async function PUT(
       );
     }
 
-    console.log('=== AGENT UPDATE DEBUG ===');
-    console.log('Incoming schedule_cron:', agentData.schedule_cron);
-    console.log('Incoming mode:', agentData.mode);
-    console.log('Incoming insights_enabled:', agentData.insights_enabled);
-    console.log('===========================');
-
-    console.log(`Updating agent ${agentId} for user ${userId}`);
+    requestLogger = requestLogger.child({ agentId, userId });
+    requestLogger.debug(
+      {
+        scheduleCron: agentData.schedule_cron,
+        mode: agentData.mode,
+        insightsEnabled: agentData.insights_enabled,
+      },
+      'Agent update received'
+    );
 
     // Verify the agent exists and user owns it
     const { data: existingAgent, error: fetchError } = await supabase
@@ -183,7 +197,7 @@ export async function PUT(
       .maybeSingle();
     
     if (fetchError) {
-      console.error('Error checking existing agent:', fetchError);
+      requestLogger.error({ err: fetchError }, 'Failed to read existing agent');
       return NextResponse.json(
         { success: false, error: 'Database error' },
         { status: 500 }
@@ -213,9 +227,15 @@ export async function PUT(
     );
 
     if (hasScheduleChanges && agentData.mode === 'scheduled' && agentData.schedule_cron) {
-      console.log('🕐 Schedule changes detected - using timezone-safe update');
-      console.log('Old schedule:', existingAgent.schedule_cron, 'New:', agentData.schedule_cron);
-      console.log('Old timezone:', existingAgent.timezone, 'New:', agentData.timezone || 'UTC');
+      requestLogger.info(
+        {
+          oldScheduleCron: existingAgent.schedule_cron,
+          newScheduleCron: agentData.schedule_cron,
+          oldTimezone: existingAgent.timezone,
+          newTimezone: agentData.timezone || 'UTC',
+        },
+        'Schedule changes detected - using timezone-safe update'
+      );
       
       // Use our timezone-safe function for schedule updates
       const { data: scheduleResult, error: scheduleError } = await supabase
@@ -226,7 +246,7 @@ export async function PUT(
         });
 
       if (scheduleError) {
-        console.error('Schedule update failed:', scheduleError);
+        requestLogger.error({ err: scheduleError }, 'Schedule update failed');
         return NextResponse.json(
           { 
             success: false, 
@@ -238,7 +258,7 @@ export async function PUT(
       }
 
       scheduleUpdateResult = scheduleResult;
-      console.log('✅ Timezone-safe schedule update completed:', scheduleResult);
+      requestLogger.info({ scheduleResult }, 'Timezone-safe schedule update completed');
     }
 
     // Prepare update data for non-schedule fields
@@ -281,9 +301,7 @@ export async function PUT(
       if (agentData.timezone !== undefined) updateData.timezone = agentData.timezone;
     }
 
-    console.log('Update data prepared:', Object.keys(updateData));
-    console.log('insights_enabled in updateData:', updateData.insights_enabled);
-    console.log('hourly_rate_usd in updateData:', updateData.hourly_rate_usd);
+    requestLogger.debug({ fields: Object.keys(updateData) }, 'Update data prepared');
 
     // Update the agent with non-schedule fields
     const { data: updatedAgent, error: updateError } = await supabase
@@ -295,7 +313,7 @@ export async function PUT(
       .single();
 
     if (updateError) {
-      console.error('Error updating agent:', updateError);
+      requestLogger.error({ err: updateError }, 'Failed to update agent');
       return NextResponse.json(
         { 
           success: false, 
@@ -311,18 +329,16 @@ export async function PUT(
       );
     }
 
-    console.log('=== FINAL SAVE RESULT ===');
-    console.log('updatedAgent.schedule_cron:', updatedAgent.schedule_cron);
-    console.log('updatedAgent.mode:', updatedAgent.mode);
-    console.log('updatedAgent.next_run:', updatedAgent.next_run);
-    console.log('updatedAgent.timezone:', updatedAgent.timezone);
-    console.log('updatedAgent.hourly_rate_usd:', updatedAgent.hourly_rate_usd);
-    if (scheduleUpdateResult) {
-      console.log('Schedule function result:', scheduleUpdateResult);
-    }
-    console.log('========================');
-
-    console.log(`Agent updated: ${updatedAgent.agent_name} by user ${userId}`);
+    requestLogger.info(
+      {
+        scheduleCron: updatedAgent.schedule_cron,
+        mode: updatedAgent.mode,
+        nextRun: updatedAgent.next_run,
+        timezone: updatedAgent.timezone,
+        usedScheduleFunction: !!scheduleUpdateResult,
+      },
+      'Agent updated'
+    );
 
     // 📚 Memory System Phase 7: Store intent example on production approval
     // When an agent is approved for production, store its intent as a few-shot example
@@ -369,15 +385,15 @@ export async function PUT(
             category,
           }).then(({ data, error }) => {
             if (error) {
-              console.debug('[AgentAPI] Intent example storage failed (non-blocking):', error);
+              requestLogger.debug({ err: error }, 'Intent example storage failed (non-blocking)');
             } else {
-              console.log(`[AgentAPI] Intent example stored: ${data}`);
+              requestLogger.debug({ intentExample: data }, 'Intent example stored');
             }
           });
         }
       } catch (intentError) {
         // Non-blocking
-        console.debug('[AgentAPI] Intent example extraction failed (non-blocking):', intentError);
+        requestLogger.debug({ err: intentError }, 'Intent example extraction failed (non-blocking)');
       }
     }
 
@@ -403,11 +419,11 @@ export async function PUT(
           severity: (changes.status || changes.mode) ? 'warning' : 'info',
           request
         }).catch(err => {
-          console.error('⚠️ Audit log failed (non-blocking):', err);
+          requestLogger.error({ err }, 'Audit log failed (non-blocking)');
         });
       }
     } catch (auditError) {
-      console.error('⚠️ Audit trail error (non-blocking):', auditError);
+      requestLogger.error({ err: auditError }, 'Audit trail error (non-blocking)');
     }
 
     return NextResponse.json({
@@ -418,7 +434,7 @@ export async function PUT(
     });
 
   } catch (error) {
-    console.error('Error in PUT /api/agents/[id]:', error);
+    requestLogger.error({ err: error }, 'Error in PUT /api/agents/[id]');
     return NextResponse.json(
       { 
         success: false, 
@@ -435,16 +451,19 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const correlationId = request.headers.get('x-correlation-id') || crypto.randomUUID();
+  let requestLogger = logger.child({ correlationId, method: 'DELETE' });
+
   try {
     const { id } = await params;
-    console.log('DELETE /api/agents/[id] - Deleting agent:', id);
+    requestLogger.debug({ agentId: id }, 'Deleting agent');
 
     // Use createAuthenticatedServerClient for consistent auth
     const authSupabase = await createAuthenticatedServerClient();
     const { data: { user }, error: authError } = await authSupabase.auth.getUser();
 
     if (authError || !user) {
-      console.log('Unauthorized request - missing user');
+      requestLogger.warn('Unauthorized request - no session');
       return NextResponse.json(
         {
           success: false,
@@ -464,7 +483,7 @@ export async function DELETE(
       );
     }
 
-    console.log(`Deleting agent ${agentId} for user ${userId}`);
+    requestLogger = requestLogger.child({ agentId, userId });
 
     // Verify the agent exists and user owns it - fetch more details for audit trail
     const { data: existingAgent, error: fetchError } = await supabase
@@ -475,7 +494,7 @@ export async function DELETE(
       .maybeSingle();
     
     if (fetchError) {
-      console.error('Error checking existing agent:', fetchError);
+      requestLogger.error({ err: fetchError }, 'Failed to read existing agent');
       return NextResponse.json(
         { success: false, error: 'Database error' },
         { status: 500 }
@@ -503,14 +522,14 @@ export async function DELETE(
       .eq('user_id', userId);
 
     if (deleteError) {
-      console.error('Error deleting agent:', deleteError);
+      requestLogger.error({ err: deleteError }, 'Failed to delete agent');
       return NextResponse.json(
         { success: false, error: 'Failed to delete agent' },
         { status: 500 }
       );
     }
 
-    console.log(`Agent deleted: ${agentId} by user ${userId}`);
+    requestLogger.info('Agent deleted');
 
     // 📝 Audit Trail: Log agent deletion (non-blocking)
     auditLog({
@@ -529,7 +548,7 @@ export async function DELETE(
       severity: 'warning', // Deletion is always a warning-level event
       request
     }).catch(err => {
-      console.error('⚠️ Audit log failed (non-blocking):', err);
+      requestLogger.error({ err }, 'Audit log failed (non-blocking)');
     });
 
     return NextResponse.json({
@@ -538,7 +557,7 @@ export async function DELETE(
     });
 
   } catch (error) {
-    console.error('Error in DELETE /api/agents/[id]:', error);
+    requestLogger.error({ err: error }, 'Error in DELETE /api/agents/[id]');
     return NextResponse.json(
       { 
         success: false, 
