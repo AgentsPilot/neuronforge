@@ -720,7 +720,7 @@ export async function POST(req: Request) {
           };
 
           // `updateLogs` takes a row patch, so the logs go under the `logs` column.
-          const { error: updateError } = await executionRepository.updateLogs(executionIdToUpdate, { logs: logsToUpdate });
+          const { error: updateError } = await executionRepository.updateLogs(executionIdToUpdate, user.id, { logs: logsToUpdate });
 
           if (updateError) {
             logger.error({ err: updateError }, 'Failed to update agent_executions with adjusted tokens');
@@ -773,7 +773,7 @@ export async function POST(req: Request) {
 
       if (executionIdForFetch) {
         // Fetch from database to get the adjusted tokens that were stored in step 5 using repository
-        const { data: executionData } = await executionRepository.findById(executionIdForFetch);
+        const { data: executionData } = await executionRepository.findById(executionIdForFetch, user.id);
 
         // Use adjusted tokens if available (from step 5 spending calculation)
         if (executionData?.logs?.tokensUsed?.adjusted) {

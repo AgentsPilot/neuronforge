@@ -86,7 +86,7 @@ export async function GET(
     const agentId = agent.id;
 
     // Get executions using repository
-    const { data: executions, error: execError } = await executionRepository.findByAgentId(agentId);
+    const { data: executions, error: execError } = await executionRepository.findByAgentId(agentId, user.id);
 
     if (execError) {
       requestLogger.error({ err: execError }, 'Failed to fetch executions');
@@ -158,9 +158,9 @@ export async function GET(
       if (executionsNeedingTokenData.length > 0) {
         const executionIds = executionsNeedingTokenData.map(e => e.id);
 
-        // Batch fetch token data (same columns and filter as before, via the repository)
+        // Batch fetch the caller's token data for these executions (via the repository)
         const { data: tokenData, error: tokenError } =
-          await executionRepository.getTokenUsageByExecutionIds(executionIds);
+          await executionRepository.getTokenUsageByExecutionIds(executionIds, user.id);
 
         if (tokenError) {
           requestLogger.warn({ err: tokenError }, 'Failed to fetch token data (non-blocking)');
