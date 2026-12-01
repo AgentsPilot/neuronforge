@@ -922,7 +922,7 @@ export const BOS_CRON_JOBS: readonly BosCronJob[] = [
     description: 'Sends each stored problem report to the support mailbox',
     scheduleWords: 'Every 5 minutes',
     // QA4b-B1: the deploy day. RM: set to the real merge day if it is later.
-    addedOn: '2026-11-30',
+    addedOn: '2026-12-01',
     drainsQueue: 'issue_report_outbox',
     counts: [
       { key: 'reaped', path: ['reaped'], label: 'recovered from a dead run' },
