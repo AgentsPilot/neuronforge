@@ -8526,6 +8526,24 @@ export function BookingsTab({
                                                             })
                                                         : undefined
                                                     }
+                                                    /*
+                                                     * Send this meeting's invoice by hand: again,
+                                                     * or for the first time when its email failed
+                                                     * and it is still a draft the client never saw.
+                                                     * Only while it is still owed. Through the same
+                                                     * confirm dialog as every other send here.
+                                                     */
+                                                    onSendInvoice={
+                                                      onSendInvoice &&
+                                                      pay?.invoiceId &&
+                                                      pay.status !== 'paid' &&
+                                                      pay.invoiceStatus !== 'paid' &&
+                                                      pay.invoiceStatus !== 'cancelled' &&
+                                                      Number(pay.refundedAmount || 0) === 0
+                                                        ? () => void handleSendInvoice(pay.invoiceId as string, row.id)
+                                                        : undefined
+                                                    }
+                                                    invoiceUnsent={pay?.invoiceStatus === 'draft'}
                                                     t={t}
                                                   />
                                                   </td>

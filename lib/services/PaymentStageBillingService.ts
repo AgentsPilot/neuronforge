@@ -93,6 +93,80 @@ export interface BillStageResult {
   failure: BillStageFailure | null;
 }
 
+interface PlanSaleNaming {
+  /** The service's name, else the plan's. */
+  name: string;
+  serviceId: string | null;
+  /** How many payments this sale has, for "(2/2)". */
+  count: number;
+}
+
+/**
+ * The name and count a quote-less plan stage is invoiced under.
+ *
+ * `null` when the stage names no plan, or the plan cannot be read: the caller
+ * then keeps its old wording rather than failing a bill over a label.
+ *
+ * The count is this SALE's live payments, not the plan template's
+ * `installment_count`: a template can be stale against the sale's own rows.
+ * Cancelled ones are left out, floored at this stage's own number so the label
+ * can never read "2/1".
+ */
+async function planSaleNaming(
+  stage: {
+    payment_plan_id?: string | null;
+    booking_id?: string | null;
+    installment_number?: number | null;
+  },
+  userId: string
+): Promise<PlanSaleNaming | null> {
+  if (!stage.payment_plan_id) return null;
+
+  try {
+    const { data: plan } = await supabaseServer
+      .from('payment_plans')
+      .select('name, service_id')
+      .eq('id', stage.payment_plan_id)
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (!plan) return null;
+
+    const { data: service } = plan.service_id
+      ? await supabaseServer
+          .from('scheduling_services')
+          .select('service_name')
+          .eq('id', plan.service_id)
+          .eq('user_id', userId)
+          .maybeSingle()
+      : { data: null };
+
+    const name = (service?.service_name as string | undefined) || (plan.name as string | undefined);
+    if (!name) return null;
+
+    let live = 0;
+    if (stage.booking_id) {
+      const { count } = await supabaseServer
+        .from('payment_plan_installments')
+        .select('id', { count: 'exact', head: true })
+        .eq('payment_plan_id', stage.payment_plan_id)
+        .eq('booking_id', stage.booking_id)
+        .eq('user_id', userId)
+        .neq('status', 'cancelled');
+      live = count ?? 0;
+    }
+
+    return {
+      name,
+      serviceId: (plan.service_id as string | null) ?? null,
+      count: Math.max(live, Number(stage.installment_number) || 1),
+    };
+  } catch (err) {
+    logger.warn({ err, paymentPlanId: stage.payment_plan_id }, 'Could not name the plan stage');
+    return null;
+  }
+}
+
 /**
  * Claim one stage and raise its invoice.
  *
@@ -168,7 +242,22 @@ export async function billStage(
       .from('proposals')
       .select('title, currency, payment_terms_days')
       .eq('id', stage.proposal_id)
+      .eq('user_id', userId)
       .maybeSingle();
+
+    /*
+     * ── A PLAN WITH NO QUOTE IS NAMED BY ITS SERVICE ──────────────────────────
+     *
+     * This function was written for quotes, so the line was the quote's title
+     * and fell back to "Work" when there was none. A service sold in payments
+     * (an invoice-based plan) has no quote, so its second payment went out as
+     * "Work (2)": no service named, and not linked to the service either.
+     *
+     * Payment 1 of the same sale is raised by `BookingLifecycleService` as
+     * "<service> (1/<count>)" with the service linked, so the later payments
+     * now say the same thing the same way.
+     */
+    const servicePlan = proposal ? null : await planSaleNaming(stage, userId);
 
     /*
      * The same terms the deposit got.
@@ -189,11 +278,37 @@ export async function billStage(
     );
 
     const numberResult = await paymentInvoiceRepository.getNextInvoiceNumber(userId);
-    const description = stage.label
-      ? `${proposal?.title ?? 'Work'}: ${stage.label}`
-      : `${proposal?.title ?? 'Work'} (${stage.installment_number})`;
+    const description = servicePlan
+      ? stage.label
+        ? `${servicePlan.name}: ${stage.label}`
+        : `${servicePlan.name} (${stage.installment_number}/${servicePlan.count})`
+      : stage.label
+        ? `${proposal?.title ?? 'Work'}: ${stage.label}`
+        : `${proposal?.title ?? 'Work'} (${stage.installment_number})`;
 
     const amount = Number(stage.amount);
+
+    const dueDate = options.dueDate || dueDateFromTerms(termsDays);
+
+    /*
+     * ── THE TERMS ARE READ OFF THE DUE DATE THE INVOICE ACTUALLY CARRIES ─────
+     *
+     * A dated stage keeps its own due date (see `BillStageOptions.dueDate`), but
+     * the terms were still the quote's or the business's default. Billed on the
+     * day it falls due, the invoice said "net 30" over a due date of today: two
+     * different answers to "when do I pay" on one document.
+     *
+     * The same rule Payment 1 uses in `BookingLifecycleService`: the days from
+     * now to the due date, so a stage billed on its day reads "due on receipt".
+     * A milestone passes no date, its due date comes from the terms, and the
+     * label is unchanged.
+     */
+    const invoiceTermsDays = options.dueDate
+      ? Math.max(
+          0,
+          Math.round((new Date(`${dueDate}T12:00:00Z`).getTime() - Date.now()) / 86_400_000)
+        )
+      : termsDays;
 
     const { data: invoice, error: invoiceError } = await paymentInvoiceRepository.create({
       user_id: userId,
@@ -206,8 +321,8 @@ export async function billStage(
       // `sendInvoice` moves it to 'sent'.
       status: 'draft',
       line_items: [{ description, quantity: 1, unit_price: amount, amount }],
-      due_date: options.dueDate || dueDateFromTerms(termsDays),
-      payment_terms: termsValueForDays(termsDays),
+      due_date: dueDate,
+      payment_terms: termsValueForDays(invoiceTermsDays),
       notes: null,
       internal_notes: null,
       sent_at: null,
@@ -216,7 +331,8 @@ export async function billStage(
         ? [contact.first_name, contact.last_name].filter(Boolean).join(' ') || null
         : null,
       client_email: contact?.email || null,
-      service_id: null,
+      /* What was billed, for the revenue-by-service breakdown, as Payment 1. */
+      service_id: servicePlan?.serviceId ?? null,
     } as never);
 
     if (invoiceError || !invoice) {

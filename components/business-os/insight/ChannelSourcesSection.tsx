@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
-import { Mail, Link2, HelpCircle, Music2, Briefcase, Play, Hourglass } from 'lucide-react';
+import { Mail, Link2, HelpCircle, Music2, Briefcase, Play, Hourglass, LayoutTemplate, Globe, UserPlus, Bot } from 'lucide-react';
 import { PluginIcon } from '@/components/PluginIcon';
 import { useLanguage } from '@/lib/business-os/LanguageContext';
 import type { Channel } from '@/lib/business-os/channel-insights/channelFromReferrer';
@@ -56,6 +56,12 @@ export interface ChannelRow {
    * counts CRM contacts this anonymous tap never created.
    */
   offSiteActions?: number | null;
+  /**
+   * People who arrived through this channel, where something counted them.
+   * Sent by the service all along and never declared here, so no tile could
+   * show the visits beside the contacts they turned into.
+   */
+  visits?: number | null;
 }
 
 /** Where a visit landed. Not where it came from — that is the channel. */
@@ -101,7 +107,12 @@ const CHANNEL_ICONS: Partial<Record<Channel, typeof Mail>> = {
   youtube: Play,
   email: Mail,
   referral: Link2,
-  inbox: Mail,
+  inbox: Bot,
+  smart_link: Link2,
+  landing_page: LayoutTemplate,
+  website: Globe,
+  spreadsheet: Bot,
+  manual: UserPlus,
   direct: HelpCircle,
   linkedin: Briefcase,
 };
@@ -139,6 +150,11 @@ const CHANNEL_COLORS: Record<Channel, string> = {
   email: '#8B5CF6',
   referral: '#64748B',
   inbox: '#4F6EF7',
+  smart_link: '#0EA5E9',
+  landing_page: '#8B5CF6',
+  website: '#6366F1',
+  spreadsheet: '#16A34A',
+  manual: '#94A3B8',
   direct: '#94A3B8',
 };
 
@@ -157,7 +173,14 @@ export const CHANNEL_LABELS: Record<Channel, Record<string, string>> = {
   youtube: { en: 'YouTube', es: 'YouTube', he: 'יוטיוב' },
   email: { en: 'Email', es: 'Correo', he: 'אימייל' },
   qr: { en: 'QR / print', es: 'QR / impreso', he: 'QR / דפוס' },
-  inbox: { en: 'Your website form', es: 'Formulario de tu web', he: 'הטופס באתר שלך' },
+  inbox: { en: 'Email agent', es: 'Agente de correo', he: 'סוכן המייל' },
+  smart_link: { en: 'Smart links', es: 'Enlaces inteligentes', he: 'קישורים חכמים' },
+  landing_page: { en: 'Landing pages', es: 'Páginas de aterrizaje', he: 'דפי נחיתה' },
+  website: { en: 'Your website', es: 'Tu sitio web', he: 'האתר שלך' },
+  /* Both agents say so, with the robot: these contacts were brought in by the
+     owner's agents, not by a visitor and not by hand. */
+  spreadsheet: { en: 'Spreadsheet agent', es: 'Agente de hoja de cálculo', he: 'סוכן הגיליון' },
+  manual: { en: 'Added by you', es: 'Añadidos por ti', he: 'נוספו על ידך' },
   referral: { en: 'Other sites', es: 'Otros sitios', he: 'אתרים אחרים' },
   direct: { en: 'Direct / unknown', es: 'Directo / desconocido', he: 'ישיר / לא ידוע' },
 };
@@ -206,10 +229,17 @@ const COPY: Record<string, Record<string, string>> = {
   leads: { en: 'Leads', es: 'Contactos', he: 'לידים' },
   bookings: { en: 'Bookings', es: 'Reservas', he: 'הזמנות' },
   revenue: { en: 'Revenue', es: 'Ingresos', he: 'הכנסה' },
+  /* What the tiles count, said once so they are not read as visits. */
   basis: {
-    en: 'Based on how each client reached you',
-    es: 'Según cómo llegó cada cliente',
-    he: 'מבוסס על איך שהלקוחות הגיעו אליך',
+    en: 'Your new contacts, grouped by how each one reached you: they booked, wrote in, or one of your agents brought them in.',
+    es: 'Tus contactos nuevos, agrupados según cómo llegó cada uno: reservaron, escribieron o uno de tus agentes los trajo.',
+    he: 'אנשי הקשר החדשים שלך, לפי הדרך שבה כל אחד הגיע: הזמין, כתב לך, או שאחד הסוכנים שלך הביא אותו.',
+  },
+  /* What the visitor line counts, and why it is a different number. */
+  visitsExplain: {
+    en: 'Visits are people who opened your pages or links. Someone becomes a contact above only once they book or write in.',
+    es: 'Las visitas son personas que abrieron tus páginas o enlaces. Solo pasan a ser contactos arriba cuando reservan o escriben.',
+    he: 'ביקורים הם אנשים שפתחו את הדפים או הקישורים שלך. מישהו הופך לאיש קשר למעלה רק כשהוא מזמין או כותב לך.',
   },
   empty: {
     en: 'No leads yet in this period',
@@ -232,6 +262,9 @@ const COPY: Record<string, Record<string, string>> = {
     he: 'לאן הם הגיעו',
   },
   visits: { en: 'unique visitors', es: 'visitantes únicos', he: 'מבקרים ייחודיים' },
+  /* On a tile, beside its contacts: the same people before they got in touch. */
+  visitsShort: { en: 'visits, no contacts yet', es: 'visitas, aún sin contactos', he: 'ביקורים, עדיין בלי אנשי קשר' },
+  visitsBeside: { en: 'visits', es: 'visitas', he: 'ביקורים' },
   // Someone who reads the site and later follows a booking link appears under
   // both, so the parts can add up to more than the total. Saying so is better
   // than letting the reader do the arithmetic and conclude one is wrong.
@@ -344,6 +377,7 @@ export function ChannelSourcesSection({
         offSiteActions: row.offSiteActions ?? null,
         awaitingData: row.awaitingData,
         reachUnavailable: row.reachUnavailable,
+        visits: row.visits ?? null,
       }));
   }, [rows, language]); // eslint-disable-line react-hooks/exhaustive-deps -- channelLabel is derived from language
 
@@ -369,13 +403,36 @@ export function ChannelSourcesSection({
    * what the untracked note at the foot exists to say.
    */
   const visitorTotal = visits?.total ?? 0;
-  const conversion = visitorTotal > 0 ? (totals.leads / visitorTotal) * 100 : null;
+
+  /*
+   * ── CONTACTS THE OWNER ADDED ARE NOT VISITORS WHO BECAME LEADS ──────────
+   *
+   * `totals.leads` counts every new contact, including the ones the owner
+   * typed in, which never passed through a visit. Dividing that by visitors
+   * read "Of 4 visitors this month, 6 became leads · 150%" on a live account:
+   * four of the six had been added by hand. So the sentence and the rate count
+   * the rest, and the rate is not shown at all when it would still exceed
+   * 100%, because then the visit count itself is missing arrivals and any
+   * figure would be wrong.
+   */
+  /*
+   * Only contacts from a channel whose VISITS were counted. Dividing every
+   * contact by every visit read "Of 4 visitors, 2 became leads · 50%" when the
+   * 4 visits were smart-link clicks and the 2 contacts came in through the
+   * website, which had no counted visits at all: two halves of the card that
+   * never met. Contacts added by hand or by an agent never had a visit.
+   */
+  const visitLeads = rows
+    .filter(row => (row.visits ?? 0) > 0)
+    .reduce((sum, row) => sum + row.leads, 0);
+  const conversion =
+    visitorTotal > 0 && visitLeads <= visitorTotal ? (visitLeads / visitorTotal) * 100 : null;
 
   const say = visitorTotal === 0
-    ? t('sayLeadsOnly').replace('{leads}', formatCount(totals.leads))
-    : (totals.leads === 0 ? t('sayNone') : totals.leads === 1 ? t('sayOne') : t('sayMany'))
+    ? t('sayLeadsOnly').replace('{leads}', formatCount(visitLeads))
+    : (visitLeads === 0 ? t('sayNone') : visitLeads === 1 ? t('sayOne') : t('sayMany'))
         .replace('{visitors}', formatCount(visitorTotal))
-        .replace('{leads}', formatCount(totals.leads));
+        .replace('{leads}', formatCount(visitLeads));
 
   /** Two decimals below 1%, because 0.23% and 0.00% are not the same news. */
   const conversionText = conversion === null
@@ -557,6 +614,10 @@ export function ChannelSourcesSection({
                       */}
                       {(tile.offSiteActions ?? 0) > 0
                         ? `${formatCompact(tile.offSiteActions!)} ${t('offSiteActions').toLowerCase()}`
+                        /* Then visits: somebody arrived, which says more than
+                           exposure and less than a phone call. */
+                        : (tile.visits ?? 0) > 0
+                        ? `${formatCompact(tile.visits!)} ${t('visitsShort')}`
                         : tile.reach !== null
                         ? `${formatCompact(tile.reach)} ${t('reach').toLowerCase()}`
                         : tile.awaitingData
@@ -592,6 +653,13 @@ export function ChannelSourcesSection({
                       />
                     </div>
                   )}
+                  {/* Visits beside contacts, so one tile answers both: how
+                      many arrived this way, and how many of them got in touch. */}
+                  {!quiet && (tile.visits ?? 0) > 0 && (
+                    <div className="mt-1 truncate text-[10px] leading-tight text-[var(--v2-text-muted)]">
+                      {`${formatCompact(tile.visits!)} ${t('visitsBeside')}`}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -618,11 +686,10 @@ export function ChannelSourcesSection({
                   </span>
                 ))}
               </p>
-              {surfaces.length > 1 && (
-                <p className="mt-1.5 text-[10.5px] leading-relaxed text-[var(--v2-text-muted)]">
-                  {t('visitsNote')}
-                </p>
-              )}
+              <p className="mt-1.5 text-[10.5px] leading-relaxed text-[var(--v2-text-muted)]">
+                {t('visitsExplain')}
+                {surfaces.length > 1 ? ` ${t('visitsNote')}` : ''}
+              </p>
             </div>
           )}
 

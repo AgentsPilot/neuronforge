@@ -15,9 +15,24 @@
  * a leak.
  *
  * What a funnel actually asks is a COHORT question: of the people who reached
- * this stage, how many went further? That needs history, and the CRM has been
- * recording it all along — every stage change writes a `stage_changed` activity
- * whose description carries the stage moved from and to, with a date.
+ * this stage, how many went further? That needs history.
+ *
+ * ── WHERE THAT HISTORY ACTUALLY IS ──────────────────────────────────────────
+ *
+ * It was read from `crm_activities` rows of type `stage_changed`, on the belief
+ * that "every stage change writes one". Only one code path ever did: the manual
+ * contact edit in `app/api/crm/contacts/[id]/route.ts`. A stage moved by a
+ * payment, an accepted proposal, a booking or an automation wrote nothing, so
+ * the table held fourteen rows across the whole platform and none newer than
+ * five weeks — and with no cohort to read, every funnel on every account fell
+ * back to comparing the two queue lengths this module was written to stop
+ * comparing. The fallback was assumed to be silence; it was not.
+ *
+ * `business_events` is the real record. `trg_contact_events` (migration
+ * 20261006c) writes `contact.created` and `contact.stage_changed` from a
+ * database trigger, so it catches every path by construction, including the
+ * manual one. `parseStageMoveFromEvent` reads that shape; `parseStageMove`
+ * stays for the activity rows that already exist.
  *
  * Pure and dependency-free so the detector and the dashboard can share one
  * implementation. Two answers to the same question would eventually disagree,
@@ -56,8 +71,41 @@ export interface StageRank {
   type?: string | null;
 }
 
-/** Ending up in one of these is not having moved forward. */
-const DEAD_END_TYPES = new Set(['lost', 'archived']);
+/**
+ * Ending up in one of these is not having moved forward.
+ *
+ * `past_client` belongs here even though it is usually the LAST position in the
+ * pipeline, which is what kept it out: by position alone a move into it is
+ * forward, so a lead marked Inactive read as a lead who had progressed, and a
+ * business losing everyone at the top of its funnel showed a healthy connector
+ * there. Churn is not throughput.
+ *
+ * This only decides what counts as progress OUT of a stage. Whether a stage is
+ * somewhere a cohort should be judged leaving at all is a different question —
+ * see `TERMINAL_STAGE_TYPES`, which is what stops "nobody became a past client"
+ * being reported as a leak.
+ */
+const DEAD_END_TYPES = new Set(['lost', 'archived', 'past_client']);
+
+/**
+ * Stages where stopping is the correct outcome, so no cohort leaving them is
+ * worth judging.
+ *
+ * Read by TYPE, never by key: stage keys are invented per business by
+ * onboarding — `family_enrolled`, `retained` — and cannot be listed. Someone who
+ * reached "past client" and stayed there has completed the journey, and
+ * reporting them as a drop-off would make every finished customer a problem.
+ *
+ * `client` is on the list for the same reason read forward: an active client who
+ * has not yet become a past client is the outcome the whole funnel is for. The
+ * connector out of that stage must never go red for it.
+ *
+ * Lives here rather than in either caller because the detector and the funnel
+ * map must agree about which stages are ends. Two lists would eventually
+ * diverge, and the card naming a stage the diagram had drawn green is the exact
+ * class of bug this module exists to prevent.
+ */
+export const TERMINAL_STAGE_TYPES = new Set(['past_client', 'lost', 'archived', 'client']);
 
 export interface StageFlowOptions {
   /** Now, in epoch ms. Passed in rather than read, so this stays pure. */
@@ -213,5 +261,65 @@ export function parseStageMove(row: {
     return { contactId, from, to, at };
   } catch {
     return null;
+  }
+}
+
+/**
+ * Pull a stage movement out of a `business_events` row.
+ *
+ * The trigger-written twin of `parseStageMove`, and the one that sees the whole
+ * picture — see the note at the top of this file about where the history is.
+ *
+ * Two event types, because a cohort needs both halves. `contact.stage_changed`
+ * is someone moving; `contact.created` is someone ARRIVING at the stage they
+ * were filed under, which is the only record that a lead typed in by hand or
+ * captured by a form ever reached the first stage at all. Without it the top of
+ * the funnel has movements out and no arrivals in, so its denominator is zero
+ * and the stage every business cares most about is the one that can never be
+ * judged. A creation carries no `from`, which `computeStageFlow` already
+ * handles: it counts as an arrival and never as progress out of anywhere.
+ *
+ * ── A DELETED CONTACT LEAVES THE COHORT ─────────────────────────────────────
+ *
+ * The trigger writes the contact's id to both `contact_id` and `entity_id`, and
+ * a foreign key nulls the first when the contact is deleted while `entity_id`
+ * keeps the value. Reading `contact_id ?? entity_id` therefore looks like
+ * harmless robustness and is not: it readmits people who no longer exist, and
+ * since a deleted contact can never record another move, every one of them is
+ * counted as permanently stuck.
+ *
+ * Measured on a live account the moment this was first wired up: six of twelve
+ * arrivals belonged to deleted rows, and the map went from claiming five people
+ * had dropped off to claiming eight. The aging panel under it counts only live
+ * contacts, so the connector and its own drill-down disagreed again, which is
+ * the fault this whole module exists to prevent.
+ *
+ * So `contact_id` alone. The null IS the signal, not a gap to paper over.
+ */
+export function parseStageMoveFromEvent(row: {
+  event_type?: unknown;
+  contact_id?: unknown;
+  metadata?: unknown;
+  created_at?: unknown;
+}): StageMove | null {
+  const contactId = String(row.contact_id ?? '');
+  const at = Date.parse(String(row.created_at ?? ''));
+  if (!contactId || Number.isNaN(at)) return null;
+
+  const metadata = (row.metadata ?? {}) as Record<string, unknown>;
+
+  switch (String(row.event_type ?? '')) {
+    case 'contact.created': {
+      const to = metadata.stage ? String(metadata.stage) : null;
+      return to ? { contactId, from: null, to, at } : null;
+    }
+    case 'contact.stage_changed': {
+      const from = metadata.from_stage ? String(metadata.from_stage) : null;
+      const to = metadata.to_stage ? String(metadata.to_stage) : null;
+      if (!from && !to) return null;
+      return { contactId, from, to, at };
+    }
+    default:
+      return null;
   }
 }

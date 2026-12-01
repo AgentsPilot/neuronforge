@@ -8,6 +8,7 @@ import { createLogger } from '@/lib/logger';
 import {
   channelAttributionRepository,
   ChannelAttributionRepository,
+  type AttributedContact,
 } from '@/lib/repositories/ChannelAttributionRepository';
 import {
   channelMetricsRepository,
@@ -31,7 +32,7 @@ import { agentRepository, AgentRepository } from '@/lib/repositories/AgentReposi
 import { supabaseServer } from '@/lib/supabaseServer';
 // So a visitor arriving from the business's own booking page is counted as
 // direct rather than as a referral from a stranger's website.
-import { platformOrigin, publicSiteHost } from '@/lib/utils/origins';
+import { platformOrigin, publicSiteHost, ownDeploymentHosts } from '@/lib/utils/origins';
 
 /** Every contact, for channel attribution. The window applies to outcomes. */
 const EPOCH = new Date(0).toISOString();
@@ -171,6 +172,117 @@ export interface ChannelPerformance {
    * never arrived.
    */
   visits: { total: number; bySurface: { surface: VisitSurface; visits: number }[] };
+}
+
+/**
+ * A contact's `source`, read as a channel when nothing else places them.
+ *
+ * Visitor sources become the business's own pages. Owner-side sources, and
+ * no source at all, mean the owner (or their chat or an automation) created
+ * the contact: `manual`, which is not a lead anyone could trace.
+ */
+const SOURCE_CHANNEL: Record<string, Channel> = {
+  /* Captured on one of the business's own pages: which page is decided by
+     `entryPoint` below, from the capture metadata. */
+  website_booking: 'website',
+  website_form: 'website',
+  website: 'website',
+  conversion_page: 'landing_page',
+  landing_page: 'landing_page',
+  newsletter: 'website',
+  quote_request: 'website',
+  whatsapp: 'whatsapp',
+  /* Filed by the owner's agents: the sheet import, and enquiries read from
+     their mailbox (the same channel `via: inbox_channel` already names). */
+  spreadsheet_import: 'spreadsheet',
+  email_enquiry: 'inbox',
+};
+
+/** The tag the spreadsheet import has always written on what it files. */
+const SPREADSHEET_IMPORT_TAG = 'spreadsheet-import';
+
+/** Created by the owner's side, never by a visitor. */
+const OWNER_SOURCES = new Set([
+  /* The owner's own booking dialog; the public page writes `website_booking`. */
+  'booking',
+  'chat',
+  'ai_generated',
+  'app',
+  'scheduling_plugin',
+  /* Seeded test data. */
+  'fixture',
+]);
+
+
+function hostOf(url: unknown): string | null {
+  if (typeof url !== 'string' || !url) return null;
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where one contact came from.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * IN ORDER OF HOW CERTAIN EACH SIGNAL IS
+ *
+ * 1. The mailbox marker (`source_metadata.via`): recorded when the lead was
+ *    filed, so known.
+ * 2. A utm tag or a referrer, through `resolveChannel`. A referrer on the
+ *    same host as the page the lead was captured on is the business's own
+ *    site, whatever that host is: the capture page is recorded beside the
+ *    referrer, so this needs no list of the platform's addresses.
+ * 3. When that leaves `direct` (no referrer, or one from the site itself),
+ *    the contact's own `source`: the booking page, the website, WhatsApp.
+ * 4. No visitor source at all: the owner created them, `manual`.
+ *
+ * Only what is left after all four is `direct`: a visitor-side contact with
+ * nothing to say how they arrived. That used to be every lead without a
+ * referrer, which on one live account was 5 of 6, including four the owner
+ * had typed in themselves.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export function contactChannel(
+  contact: Pick<AttributedContact, 'referrer_domain' | 'utm_source' | 'source_metadata' | 'source' | 'tags'>,
+  ownHosts: string[]
+): { channel: Channel; basis: 'utm' | 'referrer' | 'tag' | 'none' } {
+  const metadata = (contact.source_metadata ?? {}) as Record<string, unknown>;
+
+  if (metadata.via === 'inbox_channel') return { channel: 'inbox', basis: 'tag' };
+
+  const captureHost = hostOf(metadata.capture_page_url);
+  const hosts = captureHost ? [...ownHosts, captureHost] : ownHosts;
+  const resolved = resolveChannel(contact.referrer_domain, contact.utm_source, hosts);
+  if (resolved.channel !== 'direct') return resolved;
+
+  const source = (contact.source ?? '').trim().toLowerCase();
+  const fromSource = SOURCE_CHANNEL[source];
+  if (fromSource === 'website' || fromSource === 'landing_page') {
+    /*
+     * WHERE THEY ENTERED, NOT THAT THEY BOOKED.
+     *
+     * A client who books on their own reached the booking page through
+     * something: a smart link, a landing page, or the site. That is the answer
+     * the owner wants, and it is the CRM chip's rule exactly: a smart-link
+     * session wins, then a landing page, then the site.
+     */
+    if (metadata.smart_link_id) return { channel: 'smart_link', basis: 'tag' };
+    if (metadata.page_type === 'landing') return { channel: 'landing_page', basis: 'tag' };
+    return { channel: fromSource, basis: 'tag' };
+  }
+  if (fromSource) return { channel: fromSource, basis: 'tag' };
+
+  /* Filed by the sheet import before it recorded a source. */
+  if ((contact.tags ?? []).includes(SPREADSHEET_IMPORT_TAG)) {
+    return { channel: 'spreadsheet', basis: 'tag' };
+  }
+
+  if (!source || OWNER_SOURCES.has(source)) return { channel: 'manual', basis: 'tag' };
+
+  return resolved;
 }
 
 export class ChannelPerformanceService {
@@ -405,6 +517,14 @@ export class ChannelPerformanceService {
     const ownHosts = [
       new URL(platformOrigin()).host,
       publicSiteHost(),
+      /*
+       * Every address this deployment answers on, not only the configured one.
+       * A business's site opened on the deployment's own host (Vercel's
+       * production and preview hosts) is still their site: one live form lead
+       * at `/site/<name>` was filed under "Other sites" because the page was
+       * served on the deployment host rather than the platform's main address.
+       */
+      ...ownDeploymentHosts(),
     ].filter((host): host is string => Boolean(host));
 
     for (const contact of contacts ?? []) {
@@ -422,12 +542,7 @@ export class ChannelPerformanceService {
        * beside the `source` rather than instead of it, because `source` has to
        * stay inside FORM_SOURCES for the unanswered-enquiry chase.
        */
-      const via = (contact.source_metadata as { via?: string } | null)?.via;
-      const resolved =
-        via === 'inbox_channel'
-          ? ({ channel: 'inbox' as Channel, basis: 'tag' as const })
-          : resolveChannel(contact.referrer_domain, contact.utm_source, ownHosts);
-      const { channel, basis } = resolved;
+      const { channel, basis } = contactChannel(contact, ownHosts);
       const bucket = buckets.get(channel) ?? { leads: 0, bookings: 0, revenue: 0, billed: 0, taggedLeads: 0 };
 
       /*

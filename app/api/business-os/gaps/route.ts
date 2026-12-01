@@ -43,6 +43,8 @@ import { getUser } from '@/lib/auth';
 import { createLogger } from '@/lib/logger';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { findGaps, ownerGaps } from '@/lib/business-os/gaps/findGaps';
+import { crmActivityRepository } from '@/lib/repositories/CRMActivityRepository';
+import { INVOICE_CHASE_ACKNOWLEDGED } from '@/lib/business-os/activityText';
 import { OPERATIONAL_AUTOMATIONS, offerIsEarned } from '@/lib/business-os/gaps/automations';
 import { applicableAutomations, automationEvidence } from '@/lib/business-os/gaps/automationApplies';
 import { leadResponseRepository } from '@/lib/repositories/LeadResponseRepository';
@@ -51,6 +53,13 @@ const logger = createLogger({ module: 'BusinessGapsAPI' });
 
 /** Enough rows to act on; the rest live in the CRM. */
 const NAMED_PER_GAP = 5;
+
+/**
+ * How many late invoices the card lists. All of them in practice: the
+ * definition reads at most 50, so this only states that the card does not cut
+ * the list short the way it does for every other gap.
+ */
+const LATE_INVOICES_LISTED = 50;
 
 /**
  * What the platform has permission to do, and how many are waiting on each.
@@ -333,6 +342,8 @@ export async function GET(request: NextRequest) {
      */
     const all = await findGaps(user.id, {
       named: NAMED_PER_GAP,
+      /* Every late invoice is listed, not the first few. See `LATE_INVOICES_LISTED`. */
+      namedFor: { invoice_unpaid: LATE_INVOICES_LISTED },
       hideWhatAgentsHandle: true,
     });
     const mine = ownerGaps(all);
@@ -482,12 +493,14 @@ export async function GET(request: NextRequest) {
      * rebuilt around the subset rather than admitted whole.
      */
     const spent = all
+      .filter(gap => gap.id !== 'invoice_unpaid')
       .filter(gap => gap.blocksOn !== 'owner' && Boolean(gap.action))
       .map(gap => ({ ...gap, items: gap.items.filter(item => item.chaserDone) }))
       .filter(gap => gap.items.length > 0 && !unmanned.has(gap.id));
 
     const abandoned = all.filter(
       gap =>
+        gap.id !== 'invoice_unpaid' &&
         gap.blocksOn !== 'owner' &&
         unmanned.has(gap.id) &&
         gap.items.length > 0 &&
@@ -521,7 +534,68 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const visible = [...mine, ...abandoned, ...spent].map(gap => {
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * EVERY LATE INVOICE, CHASER OR NOT.
+     *
+     * Unpaid invoices used to follow the rule above: hidden while the chaser
+     * or an agent was working them, back once it was off or finished. The
+     * owner asked to see every late invoice regardless, with the ones the
+     * platform is still chasing SAYING so, so that nothing owed is out of
+     * sight and nothing being handled reads as a task.
+     *
+     * So the gap is always shown, whole. `handledBy` marks the rows someone
+     * is working, and the card draws them as handled. A chaser that is
+     * switched off is not working anything, whatever its queue says, so its
+     * claim is dropped here and those rows read as the owner's.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    const invoiceGap = all.find(gap => gap.id === 'invoice_unpaid');
+    const chaserOff = unmanned.has('invoice_unpaid');
+    const invoiceItems = (invoiceGap?.items ?? []).map(item =>
+      chaserOff && item.handledBy === 'chaser' ? { ...item, handledBy: undefined } : item
+    );
+
+    /*
+     * "UNDERSTOOD", READ BACK — AND ONLY WHILE SOMEONE IS STILL CHASING.
+     *
+     * The owner can mark a platform-chased row as seen (`gaps/acknowledge`).
+     * That hides it here for as long as `handledBy` holds. Once the chaser and
+     * the agent are both done the row has no `handledBy`, the acknowledgement
+     * no longer applies, and it comes back: money nothing is chasing is never
+     * hidden. Unreadable reads as "none acknowledged", so a failed read shows
+     * rows rather than hiding them.
+     *
+     * Applied here, to the card's copy only. The gap itself is what the
+     * chasing agent queues from, and must keep every row.
+     */
+    const { data: acknowledged } = await crmActivityRepository.findEntitiesWithActivity(
+      user.id,
+      INVOICE_CHASE_ACKNOWLEDGED,
+      invoiceItems
+        .filter(item => item.handledBy && item.entityId)
+        .map(item => item.entityId as string)
+    );
+    const shownInvoices = invoiceItems.filter(
+      item => !(item.handledBy && item.entityId && acknowledged?.has(item.entityId))
+    );
+
+    const lateInvoices = invoiceGap && shownInvoices.length > 0
+      ? [
+          {
+            ...invoiceGap,
+            /* The count follows the rows: every late invoice is named here,
+               so the rows ARE the count. */
+            count: shownInvoices.length,
+            items: [
+              ...shownInvoices.filter(item => !item.handledBy),
+              ...shownInvoices.filter(item => item.handledBy),
+            ],
+          },
+        ]
+      : [];
+
+    const visible = [...mine, ...abandoned, ...spent, ...lateInvoices].map(gap => {
       if (gap.id !== 'enquiry_unanswered') return gap;
 
       /*
@@ -585,6 +659,9 @@ export async function GET(request: NextRequest) {
            * from the card and the decline button never rendered.
            */
           noteKey: item.noteKey ?? null,
+          /* Who is still working this row, so the card can say "handled".
+             Named here or it is dropped in silence, like every field here. */
+          handledBy: item.handledBy ?? null,
           /*
            * What is wrong with this client, as keys and counts. Named here for
            * the reason this list keeps repeating: an unnamed field is dropped

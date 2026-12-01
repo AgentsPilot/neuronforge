@@ -662,9 +662,10 @@ export async function cancelBooking(
      * An ACCEPTED quote ends with the booking, not just its stages.
      *
      * ───────────────────────────────────────────────────────────────────────
-     * The block above withdraws quotes, but only `OPEN_PROPOSAL_STATUSES` —
-     * draft, sent, viewed. An accepted one is deliberately not withdrawable,
-     * because money was created against it.
+     * The block above withdraws quotes, but only
+     * `CLOSEABLE_ON_CANCEL_STATUSES` — draft, sent, viewed and expired. An
+     * accepted one is deliberately not withdrawable, because money was created
+     * against it.
      *
      * Which left the exact state `cancelQuoteStages` was written to prevent:
      * the stages just closed above, sitting under a quote that still reads

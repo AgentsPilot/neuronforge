@@ -47,6 +47,30 @@ export type Channel =
    * ─────────────────────────────────────────────────────────────────────────
    */
   | 'inbox'
+  /**
+   * The business's own property the lead ENTERED through, when nothing proves
+   * which outside channel sent them: a smart link, a landing page, or the
+   * website. Booking versus form is not a channel; it is what they did once
+   * there. The same three the CRM's source chip uses (`contactOrigin` in
+   * `components/crm/contactSources.ts`), so the card and a contact's chip
+   * never disagree. Set by `contactChannel`, never by `resolveChannel`.
+   */
+  | 'smart_link'
+  | 'landing_page'
+  | 'website'
+  /**
+   * Leads the owner's spreadsheet-import agent filed from their sheet. Known,
+   * not traced: the agent records `source: spreadsheet_import`, and tagged
+   * every contact `spreadsheet-import` before it did.
+   */
+  | 'spreadsheet'
+  /**
+   * Contacts the owner (or their chat, or an automation acting for them)
+   * created. Nobody visited anything, so there is nothing to trace: they are
+   * not untraceable leads and must not sit in `direct` or count toward the
+   * visitor conversion rate.
+   */
+  | 'manual'
   | 'direct';
 
 export interface ChannelAttribution {
@@ -246,8 +270,14 @@ export const CHANNEL_ORDER: Channel[] = [
   /* Before `referral` and `direct`: it is a named source, and those two are
      the "everything else" rows that belong at the end. */
   'inbox',
+  'smart_link',
+  'landing_page',
+  'website',
+  'spreadsheet',
   'referral',
   'direct',
+  /* Last: not an acquisition channel at all, see the type. */
+  'manual',
 ];
 
 /** Translation key for a channel label; falls back to the English name. */

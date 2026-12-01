@@ -7,11 +7,12 @@
  * answered by looking at where people are NOW. It needs to know where they were
  * and whether they moved.
  *
- * That history was assumed to be missing — the event rail it would naturally
- * live on has barely been written to. It turns out the CRM has been recording
- * it all along: every stage change writes a `stage_changed` activity whose
- * `description` is JSON carrying the stage moved FROM and the stage moved TO,
- * with a date. This detector reads that.
+ * That history was read from `crm_activities` rows of type `stage_changed`, on
+ * the belief that every stage change writes one. Only the manual contact edit
+ * ever did, so the table held fourteen rows across the whole platform and this
+ * detector could not fire on any account. It reads `business_events` now, where
+ * `trg_contact_events` records every stage change from a database trigger
+ * whatever moved it. See the note at the top of `stageFlow.ts`.
  *
  * What it reports is a cohort, not a standing count. `ConvPipelineStuckDetector`
  * already says "these people are sitting in a stage"; this says "of everyone who
@@ -27,7 +28,8 @@ import { createLogger } from '@/lib/logger';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 import {
   computeStageFlow,
-  parseStageMove,
+  parseStageMoveFromEvent,
+  TERMINAL_STAGE_TYPES,
   type StageMove,
   type StageRank,
 } from '../../stageFlow';
@@ -52,15 +54,21 @@ const MIN_COHORT = 5;
 /** Report only when this much of the cohort went nowhere. */
 const LEAK_RATE = 0.5;
 
+/** How much stage history one evaluation reads, at most. */
+const STAGE_EVENT_CEILING = 5000;
+
+/** One read's worth: the 1,000-row ceiling (FF1-R1). */
+const STAGE_EVENT_PAGE = 1000;
+
 /**
  * Stages where stopping is the correct outcome.
  *
- * Read by TYPE, never by key: stage keys are invented per business by
- * onboarding — `family_enrolled`, `retained` — and cannot be listed. Someone who
- * reached "past client" and stayed there has completed the journey, and
- * reporting them as a drop-off would make every finished customer a problem.
+ * Moved into `stageFlow.ts` and imported, so this detector and the funnel map
+ * read the same list. They answer the same question about the same pipeline,
+ * and two copies would eventually disagree — this card naming a stage the
+ * diagram had just drawn green.
  */
-const TERMINAL_TYPES = new Set(['past_client', 'lost', 'archived', 'client']);
+const TERMINAL_TYPES = TERMINAL_STAGE_TYPES;
 
 export class ConvStageDropoffDetector extends BaseDetector {
   definition: DetectorDefinition = {
@@ -105,6 +113,39 @@ export class ConvStageDropoffDetector extends BaseDetector {
     super(supabase);
   }
 
+  /**
+   * The window's stage history, oldest first, up to `STAGE_EVENT_CEILING`.
+   *
+   * Raised with the creations: ascending order keeps the oldest rows, so a
+   * truncated read keeps arrivals and drops the moves out of them, turning a
+   * healthy funnel into a reported blockage. Read in pages of
+   * `STAGE_EVENT_PAGE` because no single read may fetch more than 1,000 rows
+   * (FF1-R1, `rangeCap.source.guard`). Same `{ data, error }` shape as the one
+   * call it replaces.
+   */
+  private async readStageEvents(
+    userId: string,
+    windowStart: string
+  ): Promise<{ data: Record<string, unknown>[] | null; error: unknown }> {
+    const rows: Record<string, unknown>[] = [];
+    for (let offset = 0; offset < STAGE_EVENT_CEILING; offset += STAGE_EVENT_PAGE) {
+      const size = Math.min(STAGE_EVENT_PAGE, STAGE_EVENT_CEILING - offset);
+      const { data, error } = await this.supabase
+        .from('business_events')
+        .select('event_type, contact_id, metadata, created_at')
+        .eq('user_id', userId)
+        .in('event_type', ['contact.created', 'contact.stage_changed'])
+        .gte('created_at', windowStart)
+        .order('created_at', { ascending: true })
+        .range(offset, offset + size - 1);
+
+      if (error) return { data: null, error };
+      rows.push(...((data ?? []) as Record<string, unknown>[]));
+      if (!data || data.length < size) break;
+    }
+    return { data: rows, error: null };
+  }
+
   async evaluate(userId: string): Promise<DetectionResult | null> {
     if (await this.isOnCooldown(userId)) {
       this.logDetection(userId, null);
@@ -115,14 +156,10 @@ export class ConvStageDropoffDetector extends BaseDetector {
     const windowStart = new Date(now - WINDOW_DAYS * 86_400_000).toISOString();
 
     const [activityResult, stagesResult] = await Promise.all([
-      this.supabase
-        .from('crm_activities')
-        .select('contact_id, description, activity_date')
-        .eq('user_id', userId)
-        .eq('activity_type', 'stage_changed')
-        .gte('activity_date', windowStart)
-        .order('activity_date', { ascending: true })
-        .limit(2000),
+      /* Trigger-written, so no code path can forget to log a move — and
+         creations count as arrivals, or the first stage has a cohort of zero
+         and can never be judged. See the note at the top of `stageFlow.ts`. */
+      this.readStageEvents(userId, windowStart),
 
       this.supabase
         .from('crm_pipeline_stages')
@@ -136,7 +173,7 @@ export class ConvStageDropoffDetector extends BaseDetector {
     if (stagesResult.error) throw stagesResult.error;
 
     const moves = (activityResult.data ?? [])
-      .map(row => parseStageMove(row as { contact_id?: unknown; description?: unknown; activity_date?: unknown }))
+      .map(row => parseStageMoveFromEvent(row as Record<string, unknown>))
       .filter((move): move is StageMove => move !== null);
 
     if (moves.length === 0) {

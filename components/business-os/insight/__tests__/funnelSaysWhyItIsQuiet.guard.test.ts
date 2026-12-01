@@ -84,7 +84,8 @@ describe('the five-person floor', () => {
 
   it('keeps a single stuck person out of the leak state', () => {
     // One upstream, none downstream: the worst-looking possible ratio.
-    const verdict = resolveGap({ count: 1, window: 'pipeline' }, { count: 0, window: 'pipeline' }, true);
+    /* `flow`, a followed cohort: the only window a leak can be judged on. */
+    const verdict = resolveGap({ count: 1, window: 'flow' }, { count: 0, window: 'flow' }, true);
 
     expect(verdict.kind).toBe('tooEarly');
     expect(gapStateFor(verdict)).not.toBe('leak');

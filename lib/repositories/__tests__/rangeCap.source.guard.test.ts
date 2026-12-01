@@ -54,8 +54,6 @@ interface Offence {
  * constant-form call sites in 6 more files (D-2). None is R1 or R3.
  */
 const BASELINE: ReadonlyArray<{ file: string; text: string; count: number }> = [
-  // FF-3: Business OS stats route reads 2,000 rows in one call; page it or lower it.
-  { file: 'app/api/business-os/stats/route.ts', text: '.limit(2000)', count: 1 },
   // FF-3: chat budget telemetry reads 20,000 rows in one call; page it or aggregate in SQL.
   { file: 'lib/business-os/bizql/telemetry/ChatBudget.ts', text: '.limit(20000)', count: 1 },
   // FF-3: insight detector reads 5,000 rows in one call; page it.
@@ -66,8 +64,6 @@ const BASELINE: ReadonlyArray<{ file: string; text: string; count: number }> = [
   { file: 'lib/business-os/insight/detectors/catalog/BaseDetector.ts', text: '.limit(5000)', count: 1 },
   // FF-3: insight detector reads 2,000 rows in each of two calls; page them.
   { file: 'lib/business-os/insight/detectors/catalog/ConvServiceRateDropDetector.ts', text: '.limit(2000)', count: 2 },
-  // FF-3: insight detector reads 2,000 rows in one call; page it.
-  { file: 'lib/business-os/insight/detectors/catalog/ConvStageDropoffDetector.ts', text: '.limit(2000)', count: 1 },
   // Constant form (D-2): found only once same-file constants are resolved.
   // FF-3: payments money route, GROUPING_CAP = 2000, three calls; page them or lower the cap.
   { file: 'app/api/payments/money/route.ts', text: '.limit(GROUPING_CAP)', count: 3 },
@@ -92,8 +88,9 @@ const BASELINE: ReadonlyArray<{ file: string; text: string; count: number }> = [
  * the same change. They are never raised without an SA ruling.
  */
 // FF-3 tranche A (SA-WP-FU, ruled): 14 → 11 entries, 20 → 17 call sites.
-const BASELINE_ENTRIES = 11;
-const BASELINE_CALL_SITES = 17;
+// Stage history paged (stats route, ConvStageDropoffDetector): 11 → 9 entries, 17 → 15 call sites.
+const BASELINE_ENTRIES = 9;
+const BASELINE_CALL_SITES = 15;
 
 const toNumber = (s: string): number => Number(s.replace(/_/g, ''));
 
@@ -191,7 +188,7 @@ describe('FF-1d: no single read above 1,000 rows (FF1-R1)', () => {
     expect(FILES.some((f) => f.includes('__tests__'))).toBe(false);
   });
 
-  it('the baseline cannot grow: pinned at 11 entries and 17 call sites, no duplicate entry (QA-FF1-1; FF-3 tranche A)', () => {
+  it('the baseline cannot grow: pinned at 9 entries and 15 call sites, no duplicate entry (QA-FF1-1; FF-3 tranche A)', () => {
     const keys = BASELINE.map((b) => key(b.file, b.text));
     expect({
       entries: BASELINE.length,
