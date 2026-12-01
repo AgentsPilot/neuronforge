@@ -26,9 +26,10 @@ a repo-wide guard test, and the CI job that runs it (plus two existing guards th
 under a local full `npm test`).
 
 **Developer:** Dev · **Reviewer:** SA · **Date:** 2026-09-21
-**Branch:** `fix/identity-sweep` (worktree `C:\Users\Barak\My Projects\AgentsPilot\neuronforge-identity-sweep`, originally cut from `origin/main` 461a3fbc; **rebased onto `origin/main` cddc1916** on 2026-09-21, which adds PRs #83, #84 and #85)
+**Branch:** `fix/identity-sweep` (originally cut from `origin/main` 461a3fbc; **rebased onto `origin/main` cddc1916** on 2026-09-21, which adds PRs #83, #84 and #85)
 **Requirement:** none — this is SA's recorded architectural recommendation, carried as F15/F16 follow-on work
 **Status:** Planning — **not yet SA-reviewed, no code written**
+**Slice B1/B2 (the `/api/agents` family), 2026-11-30:** code complete, awaiting SA code review and QA, see [identity-sweep-slice-b1-agents-session-identity-workplan.md](/docs/workplans/identity-sweep-slice-b1-agents-session-identity-workplan.md). The six surviving routes now take the caller from the session only; all seven `getUserIdFromRequest` copies are deleted (B2's included). Rows 6, 8 and 9 were already deleted by RLS slice 2c-1. `agents/[id]/execution-status`, which had no session check, was gated in the same slice by the user's decision. A per-family source guard pins the result until A1 lands.
 
 ---
 
@@ -482,11 +483,12 @@ it is not silently assumed.
 - [ ] A10. Gate `v6/generate-ir-intent-contract` (11) + auth test
 - [ ] A11. Delete those four exemptions; lower the caps by 4 **in the same commit** (the ratchet)
 - [ ] A12. Verify: new suites green, guard green, full `npm test` failure set identical to `461a3fbc`, `tsc` no new errors, eslint no new errors on changed lines, `next build` exit 0
+- [ ] A13. Decide whether `app/api/agents/__tests__/identitySource.guard.test.ts` (the B1 per-family guard, SA Q-8) is deleted or kept once A1 covers `app/api/agents/**`, and record the decision here
 
 ### Slice B — the remaining gates, attribution and ambiguous
 
-- [ ] B1. Gate rows 1–9 (the `agents` family ×7 and `shared-agents` ×2); delete all nine local `getUserIdFromRequest` copies + 9 auth tests
-- [ ] B2. Delete the dead helper in `agents/[id]/route.ts` (row 40) — verify no behaviour change
+- [ ] B1. Gate rows 1–9 (the `agents` family ×7 and `shared-agents` ×2); delete all nine local `getUserIdFromRequest` copies + 9 auth tests. *2026-11-30: code complete (six routes; rows 6, 8, 9 already deleted), not yet merged. See the B1 workplan.*
+- [ ] B2. Delete the dead helper in `agents/[id]/route.ts` (row 40) — verify no behaviour change. *2026-11-30: code complete, not yet merged.*
 - [ ] B3. Gate `test/analyze-prompt` (14), or delete the route per Q3
 - [ ] B4. `analyze-workflow` (15) + `generate/input-schema` (16) — session-id attribution, plus gate per Q1
 - [ ] B5. Resolve rows 17–19 per Q2/Q4
