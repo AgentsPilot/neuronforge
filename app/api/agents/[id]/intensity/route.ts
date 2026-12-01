@@ -1,8 +1,21 @@
 // app/api/agents/[id]/intensity/route.ts
 // API endpoint to get agent intensity breakdown
+//
+// Identity comes from the session cookie only (identity sweep B1). No header,
+// query or body value is read as the caller's id.
+//
+// Service role on purpose: `supabaseServer` and `agentRepository` bypass RLS.
+// The boundary is the ownership pre-check `findById(agentId, user.id)`, which
+// runs before any metrics read, the metrics insert and the breakdown. The
+// direct `agent_intensity_metrics` and `token_usage` reads are tracked for a
+// repository move (FU-2).
 
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { z } from 'zod';
+import { getUser } from '@/lib/auth';
+import { createLogger } from '@/lib/logger';
+import { agentRepository } from '@/lib/repositories';
+import { supabaseServer } from '@/lib/supabaseServer';
 import {
   calculateCreationMultiplier,
   calculateExecutionMultiplier,
@@ -19,97 +32,83 @@ import type {
 import { AISConfigService } from '@/lib/services/AISConfigService';
 import { SystemConfigService } from '@/lib/services/SystemConfigService';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { Logger } from '@/lib/logger';
 
-// Initialize Supabase client with Service Role Key
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
+const logger = createLogger({ module: 'API', route: '/api/agents/[id]/intensity' });
 
-// Helper function to extract user ID from request
-function getUserIdFromRequest(request: NextRequest): string | null {
-  const userIdHeader = request.headers.get('x-user-id');
-  const authHeader = request.headers.get('authorization');
-
-  if (userIdHeader) {
-    return userIdHeader;
-  }
-
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    // JWT token handling would go here
-  }
-
-  return null;
-}
+const paramsSchema = z.object({ id: z.string().uuid() });
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
-  try {
-    const userId = getUserIdFromRequest(request);
+  const correlationId = request.headers.get('x-correlation-id') || crypto.randomUUID();
+  let requestLogger = logger.child({ correlationId });
 
-    if (!userId) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: 'Unauthorized - Please provide user authentication',
-          details: 'Missing x-user-id header or authorization token'
-        },
-        { status: 401 }
-      );
+  try {
+    const user = await getUser();
+    if (!user) {
+      requestLogger.warn('Unauthorized request - no session');
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 
-    const agentId = params.id;
+    const parsedParams = paramsSchema.safeParse(await params);
+    if (!parsedParams.success) {
+      requestLogger.warn({ userId: user.id }, 'Invalid agent id');
+      return NextResponse.json({ success: false, error: 'Invalid agent id' }, { status: 400 });
+    }
+    requestLogger = requestLogger.child({ userId: user.id, agentId: parsedParams.data.id });
 
-    // Verify agent belongs to user and fetch design data
-    const { data: agent, error: agentError } = await supabase
-      .from('agents')
-      .select('id, user_id, workflow_steps, connected_plugins, input_schema, output_schema, trigger_conditions')
-      .eq('id', agentId)
-      .single();
+    // Ownership pre-check (tenant-isolation-guard Step 2). An error is treated
+    // as not-owned, and a missing or not-owned agent get the same 404. It also
+    // loads the design data the breakdown needs.
+    const { data: agent, error: agentError } = await agentRepository.findById(parsedParams.data.id, user.id);
 
     if (agentError || !agent) {
-      return NextResponse.json({ error: 'Agent not found' }, { status: 404 });
-    }
-
-    if (agent.user_id !== userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
+      requestLogger.warn({ err: agentError }, 'Agent not found or not owned');
+      return NextResponse.json({ success: false, error: 'Agent not found' }, { status: 404 });
     }
 
     // Run metrics and routing config queries in parallel (both independent after agent check)
     const [metricsResult, routingConfig] = await Promise.all([
-      supabase
+      supabaseServer
         .from('agent_intensity_metrics')
         .select('*')
-        .eq('agent_id', agentId)
+        .eq('agent_id', agent.id)
         .single(),
-      SystemConfigService.getRoutingConfig(supabase),
+      SystemConfigService.getRoutingConfig(supabaseServer),
     ]);
 
     const { data: metrics, error: metricsError } = metricsResult;
 
     if (metricsError || !metrics) {
-      // Initialize metrics if they don't exist
-      const { data: newMetrics, error: insertError } = await supabase
+      // Initialize metrics if they don't exist. Identity goes AFTER the spread
+      // so a default can never overwrite it; `agent_id` is the checked row's id.
+      const { data: newMetrics, error: insertError } = await supabaseServer
         .from('agent_intensity_metrics')
         .insert({
-          agent_id: agentId,
-          user_id: userId,
           ...DEFAULT_INTENSITY_METRICS,
+          agent_id: agent.id,
+          user_id: user.id,
         })
         .select()
         .single();
 
       if (insertError || !newMetrics) {
+        requestLogger.error({ err: insertError }, 'Unable to initialize intensity metrics');
         return NextResponse.json(
-          { error: 'Unable to initialize intensity metrics' },
+          { success: false, error: 'Unable to initialize intensity metrics' },
           { status: 500 }
         );
       }
 
       // Use newly created metrics
-      const breakdown = await buildIntensityBreakdown(supabase, newMetrics as AgentIntensityMetrics, agent);
+      const breakdown = await buildIntensityBreakdown(
+        supabaseServer,
+        newMetrics as AgentIntensityMetrics,
+        agent,
+        requestLogger
+      );
 
       return NextResponse.json({
         ...breakdown,
@@ -122,7 +121,12 @@ export async function GET(
     }
 
     // Build and return breakdown with routing config (already fetched in parallel above)
-    const breakdown = await buildIntensityBreakdown(supabase, metrics as AgentIntensityMetrics, agent);
+    const breakdown = await buildIntensityBreakdown(
+      supabaseServer,
+      metrics as AgentIntensityMetrics,
+      agent,
+      requestLogger
+    );
 
     return NextResponse.json({
       ...breakdown,
@@ -134,9 +138,11 @@ export async function GET(
     });
 
   } catch (error) {
-    console.error('Error fetching agent intensity:', error);
+    requestLogger.error({ err: error }, 'Error fetching agent intensity');
+    // No `details` on this body: the success payload has its own `details`
+    // object, which the agent page reads without checking `ok`.
     return NextResponse.json(
-      { error: 'Internal server error' },
+      { success: false, error: 'Internal server error' },
       { status: 500 }
     );
   }
@@ -148,7 +154,10 @@ export async function GET(
 async function buildIntensityBreakdown(
   supabase: SupabaseClient,
   metrics: AgentIntensityMetrics,
-  agent: any
+  // `any`: the agent row is read with `select('*')` and its design columns are
+  // JSON that may arrive as a string or parsed; each is narrowed below.
+  agent: any,
+  log: Logger
 ): Promise<IntensityBreakdown> {
   // CRITICAL FIX: Get creation tokens from token_usage table
   // agent_intensity_metrics.total_tokens_used only includes execution tokens
@@ -170,22 +179,18 @@ async function buildIntensityBreakdown(
 
   const { data: creationTokenRecords, error: creationError } = creationTokenResult;
 
-  console.log(`[Intensity API] Creation token records for agent ${agent.id}:`, {
-    found: !!creationTokenRecords,
-    count: creationTokenRecords?.length || 0,
-    error: creationError,
-    records: creationTokenRecords
-  });
-
   // Sum ALL creation token records
   const creationTokens = creationTokenRecords
     ? creationTokenRecords.reduce((sum, record) => sum + (record.input_tokens || 0) + (record.output_tokens || 0), 0)
     : 0;
 
   if (creationError) {
-    console.warn('[Intensity API] Could not fetch creation tokens:', creationError);
+    log.warn({ err: creationError }, 'Could not fetch creation tokens');
   } else {
-    console.log(`[Intensity API] ✅ Total creation tokens for agent ${agent.id}: ${creationTokens} (from ${creationTokenRecords?.length || 0} records)`);
+    log.debug(
+      { creationTokenRecordCount: creationTokenRecords?.length || 0, creationTokens },
+      'Creation tokens summed'
+    );
   }
 
   // Parse agent design data
