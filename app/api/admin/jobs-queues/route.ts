@@ -2,8 +2,9 @@
  * GET /api/admin/jobs-queues — the "Scheduled jobs & queues" page (admin
  * reorganisation slice 5, part C; workplan §6.4, SA SC-10).
  *
- * The 12 Business OS scheduled jobs (from the run record) and the five §8.1
- * queues (counts from their tables), read-only.
+ * The 12 Business OS scheduled jobs (from the run record) and the six §8.1
+ * queues (counts from their tables; the sixth, problem report emails, since
+ * issue reporting slice 1.3c), read-only.
  *
  * ── Shape ────────────────────────────────────────────────────────────────
  *   requireAdmin FIRST → strict Zod (the route takes no input) → the SHARED

@@ -102,7 +102,7 @@ const navigationSections: NavSection[] = [
         description: 'Is anything wrong? Business OS'
       },
       {
-        // Slice 5: the Business OS crons and the five send queues, read-only.
+        // Slice 5: the Business OS crons and the send queues (six since issue reporting 1.3c), read-only.
         name: 'Scheduled jobs & queues',
         href: '/admin/jobs-queues',
         icon: Clock,

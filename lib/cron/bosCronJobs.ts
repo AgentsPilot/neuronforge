@@ -58,14 +58,16 @@ export type BosCronJobId =
    * reaching up into the execution layer, and the only such import in the whole
    * data layer. Deleting the cron deleted the import.
    */
-  | 'bos-plan-cancel-reminders';
+  | 'bos-plan-cancel-reminders'
+  | 'issue-reports';
 
 export type BosQueueId =
   | 'payment_reminders'
   | 'payment_automations'
   | 'daily_briefing_sends'
   | 'lead_responses'
-  | 'insight_actions';
+  | 'insight_actions'
+  | 'issue_report_outbox';
 
 /** One number taken from a job's JSON response. */
 export interface CronCountSpec {
@@ -130,7 +132,7 @@ export interface BosQueue {
   drainedBy: BosCronJobId;
   /**
    * Failed and dead-lettered items are counted by when they were DUE (the two
-   * payment tables) or QUEUED (the other three): no queue table records when
+   * payment tables) or QUEUED (the other four): no queue table records when
    * a row failed (workplan V-10, fork F-8).
    */
   windowBasis: 'due' | 'queued';
@@ -862,7 +864,7 @@ export const BOS_CRON_JOBS: readonly BosCronJob[] = [
      * ends. Its own job rather than a pass of the billing reconcile, whose
      * counts already fill the run record's 1,024-byte CHECK. It claims its
      * rows itself (FOR UPDATE SKIP LOCKED on the billing table's reminder
-     * columns), so `drainsQueue` stays null: it drains none of the five
+     * columns), so `drainsQueue` stays null: it drains none of the six
      * queues listed below. Counts are unprefixed and few; a test pins the
      * worst case under 1,024 bytes (PLAN_CANCEL_REMINDER_COUNT_KEYS, pinned
      * both ways). `skipped` = 1 while BUSINESS_OS_PLAN_CANCEL_EMAILS_ENABLED
@@ -898,9 +900,51 @@ export const BOS_CRON_JOBS: readonly BosCronJob[] = [
       { kind: 'atLeast', key: 'notSent', value: 1 },
     ],
   },
+  {
+    /*
+     * Issue reporting slice 1.3c (workplan
+     * BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md §11, §12, SA RC-1): sends
+     * each stored problem report to the support mailbox, draining
+     * `issue_report_outbox` on the §8.1 claim pattern (lease 90 s under the
+     * route's 60 s maxDuration). Counts are top-level in the response, as the
+     * lead replies job. `configured` (1 or 0) says whether the support address,
+     * the allow-list and the sender were ready on that run; it never colours
+     * the job. `notConfigured` = 1 only when the configuration was not ready
+     * AND a report was waiting, which does (RC-1): an empty queue with the
+     * address still unset is a quiet, green run.
+     */
+    id: 'issue-reports',
+    path: '/api/cron/issue-reports',
+    schedule: '*/5 * * * *',
+    ...EVERY_5,
+    ...MAX_60,
+    label: 'Problem report emails',
+    description: 'Sends each stored problem report to the support mailbox',
+    scheduleWords: 'Every 5 minutes',
+    // QA4b-B1: the deploy day. RM: set to the real merge day if it is later.
+    addedOn: '2026-12-01',
+    drainsQueue: 'issue_report_outbox',
+    counts: [
+      { key: 'reaped', path: ['reaped'], label: 'recovered from a dead run' },
+      { key: 'claimed', path: ['claimed'], label: 'picked up' },
+      { key: 'sent', path: ['sent'], label: 'sent' },
+      { key: 'retried', path: ['retried'], label: 'to be tried again' },
+      { key: 'failed', path: ['failed'], label: 'failed (refused, not retried)' },
+      { key: 'deadLettered', path: ['deadLettered'], label: 'dead-lettered (out of attempts)' },
+      { key: 'skipped', path: ['skipped'], label: 'skipped (report or account gone)' },
+      { key: 'leaseLost', path: ['leaseLost'], label: 'taken over by another run' },
+      { key: 'configured', path: ['configured'], label: 'support address ready (1 = yes)' },
+      { key: 'notConfigured', path: ['notConfigured'], label: 'reports waiting for a support address (1 = yes)' },
+    ],
+    partlyDoneWhen: [
+      { kind: 'atLeast', key: 'failed', value: 1 },
+      { kind: 'atLeast', key: 'deadLettered', value: 1 },
+      { kind: 'atLeast', key: 'notConfigured', value: 1 },
+    ],
+  },
 ];
 
-/** The five §8.1 queues (requirement §S5.7). */
+/** The six §8.1 queues (requirement §S5.7; the sixth, problem report emails, issue reporting slice 1.3c). */
 export const BOS_QUEUES: readonly BosQueue[] = [
   { id: 'payment_reminders', label: 'Payment reminders', drainedBy: 'payment-reminders', windowBasis: 'due', note: null },
   {
@@ -913,6 +957,7 @@ export const BOS_QUEUES: readonly BosQueue[] = [
   { id: 'daily_briefing_sends', label: 'Morning briefing emails', drainedBy: 'daily-briefing', windowBasis: 'queued', note: null },
   { id: 'lead_responses', label: 'Lead replies', drainedBy: 'lead-response', windowBasis: 'queued', note: null },
   { id: 'insight_actions', label: 'Insight actions', drainedBy: 'insight-actions', windowBasis: 'queued', note: null },
+  { id: 'issue_report_outbox', label: 'Problem report emails', drainedBy: 'issue-reports', windowBasis: 'queued', note: null },
 ];
 
 /** A job that must never be scheduled, and the decision that says so. */

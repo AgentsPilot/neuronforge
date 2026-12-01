@@ -6,6 +6,11 @@ import type {
   IssueReportClosedReason,
   IssueReportStatus,
 } from '@/lib/business-os/issue-reports/issueReportModel';
+import type {
+  IssueReportOutboxKind,
+  IssueReportOutboxSkipReason,
+  IssueReportOutboxStatus,
+} from '@/lib/business-os/issue-reports/issueReportOutboxModel';
 
 /**
  * Enum for agent statuses
@@ -1490,4 +1495,30 @@ export interface CreateIssueReportInput {
   page: string;
   area?: string | null;
   environment: string;
+}
+
+/**
+ * Issue reporting slice 1.3c (BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md
+ * §4.1, §9.2): one row of `public.issue_report_outbox` (migration 20261139), as
+ * `IssueReportOutboxRepository` returns it. Ids, a kind, a status and codes
+ * only: the outbox holds no message, page or email address. Snake case, as
+ * PostgREST returns it.
+ */
+export interface IssueReportOutboxRow {
+  id: string;
+  report_id: string;
+  user_id: string;
+  kind: IssueReportOutboxKind;
+  status: IssueReportOutboxStatus;
+  /** Always `issue-report:{id}` (a CHECK on the row); read, never rebuilt. */
+  idempotency_key: string;
+  attempts: number;
+  claimed_by: string | null;
+  claimed_at: string | null;
+  next_attempt_at: string | null;
+  error_message: string | null;
+  skip_reason: IssueReportOutboxSkipReason | null;
+  external_ref: string | null;
+  sent_at: string | null;
+  created_at: string;
 }

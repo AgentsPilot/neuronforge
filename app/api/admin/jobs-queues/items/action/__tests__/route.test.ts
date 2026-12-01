@@ -140,7 +140,14 @@ function seed(queue: BosQueueId, overrides: Partial<Stored> = {}): Stored {
     created_at: '2026-10-04T08:00:00.000Z',
     scheduled_at: PAYMENT.includes(queue) ? '2026-10-04T08:00:00.000Z' : null,
     next_attempt_at: null,
-    kind: queue === 'lead_responses' ? 'chase' : queue === 'insight_actions' ? 'chase_invoice' : null,
+    kind:
+      queue === 'lead_responses'
+        ? 'chase'
+        : queue === 'insight_actions'
+          ? 'chase_invoice'
+          : queue === 'issue_report_outbox'
+            ? 'support_email'
+            : null,
     briefing_date: queue === 'daily_briefing_sends' ? '2026-10-04' : null,
     timezone: queue === 'daily_briefing_sends' ? 'UTC' : null,
     error_message: null,
@@ -413,7 +420,7 @@ const CELLS: Cell[] = [
   { queue: 'payment_automations', label: 'failed guardrail', row: { status: 'failed', error_message: 'cooldown active' } },
   { queue: 'payment_automations', label: 'dead_letter', row: { status: 'dead_letter', attempts: 3 } },
   { queue: 'payment_automations', label: 'running, no claim', row: { status: 'running', attempts: 1, claimed_at: null } },
-  ...(['daily_briefing_sends', 'lead_responses', 'insight_actions'] as const).flatMap((queue) => [
+  ...(['daily_briefing_sends', 'lead_responses', 'insight_actions', 'issue_report_outbox'] as const).flatMap((queue) => [
     { queue, label: 'pending', row: { status: 'pending' } },
     { queue, label: 'failed', row: { status: 'failed', attempts: 2, error_message: 'provider 500' } },
     { queue, label: 'failed dead-lettered', row: { status: 'failed', attempts: 3, error_message: DEAD_MARKER } },
@@ -473,6 +480,7 @@ describe('N — refused cells: C7-1 negatives and C7-2', () => {
     daily_briefing_sends: ['sent', 'skipped', 'zzz'],
     lead_responses: ['sent', 'skipped', 'zzz'],
     insight_actions: ['sent', 'skipped', 'zzz'],
+    issue_report_outbox: ['sent', 'skipped', 'zzz'],
   };
 
   it.each(ALL_QUEUES.flatMap((q) => OUTSIDE[q].map((s) => [q, s] as const)))(
@@ -521,6 +529,7 @@ describe('N — refused cells: C7-1 negatives and C7-2', () => {
     ['lead_responses', 'skipped'],
     ['insight_actions', 'sent'],
     ['daily_briefing_sends', 'sent'],
+    ['issue_report_outbox', 'sent'],
   ] as const)('N-5 %s finished (%s) between load and click → 409 with its label; the CAS never called', async (queue, now) => {
     seed(queue, { status: now });
     const res = await POST(post(body({ queue, expected: { status: 'pending', attempts: 0 } })));

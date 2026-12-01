@@ -175,6 +175,14 @@ const BOS_CRONS: CronEntry[] = [
    * reconcile at 05:41, so two Stripe sweeps never overlap. Appended last.
    */
   { path: '/api/cron/bos-plan-cancel-reminders', schedule: '53 5 * * *' },
+  /*
+   * Issue reporting slice 1.3c (2026-11-30): the support-email outbox drain,
+   * every 5 minutes, a §8.1 claim drain under a 60 s maxDuration and a 90 s
+   * lease. Added to `vercel.json` last, after its claim function (migration
+   * 20261139, applied with 1.3a) and the drain's tests (durable-queue-drain
+   * Step 8). Appended last.
+   */
+  { path: '/api/cron/issue-reports', schedule: '*/5 * * * *' },
 ];
 
 /*
@@ -190,8 +198,9 @@ const RETIRED_AGENTSPILOT = [
 describe('vercel.json crons (slice 5, part A)', () => {
   const crons = vercel.crons ?? [];
 
-  it('schedules exactly the 23 Business OS jobs plus the agent scheduler, unchanged and in order', () => {
-    expect(crons).toHaveLength(24);
+  it('schedules exactly the 24 Business OS jobs plus the agent scheduler, unchanged and in order', () => {
+    // 24 Business OS jobs since issue reporting slice 1.3c added `issue-reports` (2026-11-30).
+    expect(crons).toHaveLength(25);
     expect(crons).toEqual(BOS_CRONS);
   });
 

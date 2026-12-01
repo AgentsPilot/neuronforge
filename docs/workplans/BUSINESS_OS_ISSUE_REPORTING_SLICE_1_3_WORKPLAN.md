@@ -6,9 +6,9 @@
 **Requirement:** [BUSINESS_OS_ISSUE_REPORTING_REQUIREMENT.md](/docs/requirements/BUSINESS_OS_ISSUE_REPORTING_REQUIREMENT.md), slice **1.3**, with CR-2, CR-5, CR-6, CR-7, CR-8, CR-9, CR-15, CR-17, CR-18, CR-19, SR-4, SR-5, SR-9, SR-10, SR-11, OQ-S1, OQ-S5, OQ-S10
 **Previous slices:** [1.1 workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_1_WORKPLAN.md) (1.1a #700, 1.1b #702), [1.2 workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_2_WORKPLAN.md) (1.2a #713; 1.2b #715, in the merge queue)
 **Date:** 2026-11-29
-**Status:** 1.3b Code Complete, awaiting SA code review. 1.3a merged (PR #718, merge commit `0798243e`) and migrations 20261139 / 20261140 applied to the development database. SA workplan review: Approved with changes, RC-1 to RC-13 applied (see the table under SA Review Notes). Barak decided the split (three PRs) and Q1, Q8 and Q10 on 2026-11-29 (see [Barak's Decisions](#baraks-decisions-2026-11-29)). 1.3c not started.
+**Status:** 1.3c code complete, awaiting SA code review (tasks 12 to 16 and 16a to 16c; tasks 17 to 19 follow the deploy). 1.3b merged (PR #721). 1.3a merged (PR #718, merge commit `0798243e`) and migrations 20261139 / 20261140 applied to the development database. SA workplan review: Approved with changes, RC-1 to RC-13 applied (see the table under SA Review Notes). Barak decided the split (three PRs) and Q1, Q8 and Q10 on 2026-11-29 (see [Barak's Decisions](#baraks-decisions-2026-11-29)). 1.3c not started.
 **Planned against:** `feature/bos-issue-reporting-1-2b` (PR #715), which holds the full 1.2b code. SA re-checked every file against `origin/main` `9ba7a890` (#715 merged), so the planned-against tree equals `main`.
-**Branch:** 1.3a: `feature/bos-issue-reporting-1-3a`, cut by RM from `origin/main` `9ba7a890`. 1.3b: `feature/bos-issue-reporting-1-3b`, cut from `origin/main` `0798243e` (1.3a merged). 1.3c gets its own `feature/bos-issue-reporting-1-3c` branch when it starts.
+**Branch:** 1.3a: `feature/bos-issue-reporting-1-3a`, cut by RM from `origin/main` `9ba7a890`. 1.3b: `feature/bos-issue-reporting-1-3b`, cut from `origin/main` `0798243e` (1.3a merged). 1.3c: `feature/bos-issue-reporting-1-3c`, cut from `origin/main` `06478e23` (1.3b merged).
 
 ## Overview
 
@@ -363,6 +363,16 @@ One transaction that refuses, changing nothing, when:
 - the outbox holds any row (`LOCK TABLE ... IN ACCESS EXCLUSIVE MODE`, then count): a row means a real report is waiting for its email.
 
 Then drops the three functions, `DROP TABLE public.issue_report_outbox;` (no `CASCADE`, so an unexpected dependant fails loudly), restores the 20261047 comment (§6.2, `chr(59)` for its semicolon, checked by md5) and `NOTIFY pgrst`. **Undo order:** revert 1.3b's PR first if it is deployed (the route calls the submit function), then rollback B, then rollback A, then 1.3a's revert. DDL-only and additive, so the supabase-ops rollback rule applies.
+
+### 6.6 Rollback and retention (1.3c, task 16c, QA 1.3a EC-3)
+
+**The 20261139 rollback is for a pre-send emergency only.** It refuses while the outbox holds any row, sent rows included, and nothing prunes `sent` rows. So from the first support email sent in an environment, the rollback refuses there for good. That is the intended behaviour, not a defect: a sent row is the record that a report reached support, and dropping the table would lose it.
+
+**After the first send, roll forward instead.** Revert the 1.3c PR: nothing drains, the cron is no longer scheduled, and every report stays stored with its `pending` row until a fix ships. No data is touched. If the submit path itself must stop, the issue-reporting flag is the switch (requirement 1.2), and reverting 1.3b as well stops new rows.
+
+The rollback file's header says the same (a comment-only edit in 1.3c; the SQL statements are unchanged and the text test still passes).
+
+**Retention of `sent` and `skipped` rows is an open question for SA and Barak** (§23, Q12). This slice adds no pruning code.
 
 ---
 
@@ -720,6 +730,8 @@ The outline DO starts from:
 
 No data is touched by any undo.
 
+**Two variables shape the payload under one idempotency key (task 16b, QA 1.3b EC-B).** The logo URL in the email comes from `NEXT_PUBLIC_APP_URL` and the From header from `RESEND_FROM_EMAIL`; if either changes between two attempts of one row, the provider refuses the repeat with `invalid_idempotent_request` and the row ends `failed` (`idempotency_conflict`), so change those two only while this queue is empty, or Retry the failed rows on Jobs & queues afterwards (a Retry after the key window sends a fresh copy).
+
 ---
 
 ## 16. Logging
@@ -862,6 +874,8 @@ Every step drains by hand: **Drain now** on Jobs & queues, or a `GET /api/cron/i
 
 S-3 to S-6 need a report on Staging, so the flag must be on there: **Barak approved this for 1.3c, Staging only (Q8)**, as §15.3 step 2.
 
+Do not change `NEXT_PUBLIC_APP_URL` or `RESEND_FROM_EMAIL` on the Staging deployment while S-3 to S-6 have rows waiting or retrying: both are part of the payload under each row's key, and a change ends a retried row `failed` with `idempotency_conflict` (§15.3, task 16b); change them only with the queue empty, or Retry the failed rows afterwards.
+
 ---
 
 ## 20. Files to Create / Modify
@@ -947,6 +961,12 @@ About 45 hand-written files plus 5 generated. No `console.*` is added; any touch
 | SA Q10 | 1.2 named "the outbound caps (1.3 on)" as the backstop for a fail-open limiter, but the 1.3 row has no cap. Add a per-account daily cap at dispatch (for example 20 sent support emails per account per UTC day, counted from terminal rows excluding the current one, over the cap left `pending` until the next day)? | Raise it to Barak as a scope question: it is not in the approved row, so it needs his yes. Dev would add it to 1.3d as one guardrail with two tests |
 | SA Q11 | Batch 10, send timeout 4 s, backoff `min(900, 30 * 2^attempts)`: acceptable so the whole retry span stays inside the one-hour key window? | Yes |
 
+**Open (1.3c), for SA and Barak:**
+
+| # | Question | Dev's recommendation |
+|---|---|---|
+| Q12 (open) | **Retention of terminal outbox rows** (task 16c, QA 1.3a EC-3). Nothing prunes `sent` or `skipped` rows, so the table grows by one row per report forever and the 20261139 rollback is unavailable after the first send (§6.6). Keep every row, or prune terminal rows after a period? | Prune `sent` and `skipped` rows 90 days after `created_at`, in a later slice, as one bounded delete inside the existing `issue-reports` cron (no new job). Keep `failed` rows until an admin retries or cancels them. The record that a report reached support stays in `issue_reports` and the `BOS_ISSUE_REPORT_EMAILED` audit row, so the outbox row adds nothing after the key window. A delete path needs the no-deletion-paths guard entry and SA review, so it is not added here. Until decided, nothing is pruned |
+
 ---
 
 ## 24. Database Queries for the Main Session
@@ -1006,12 +1026,15 @@ Ordered by Barak's three sub-slices; each ends at SA code review, QA, Barak's di
 - ✅ 11. Template with the §14.4 encoding, the RC-3 wording and the deterministic render (RC-4); E-1 to E-8; platform branding guard. `lib/email/templates/issue-report-support.ts` exports `renderIssueReportSupportEmail`, `buildIssueReportSupportSubject`, `formatIssueReportTime` and `issueReportAccountEmailState` (the drain in 1.3c sets `replyTo` only for `usable`). A malformed reference, hint or time throws a fixed error that carries no report value
 - ✅ 11a. (carry-over from the 1.3a apply) Checker B row 10 compares `md5(replace(prosrc, chr(13), ''))` against the same `79331c2428909afa2acd9927d5c7f1f3` (the committed body is LF, so the hash is unchanged, recomputed by the pin), and its header says the gate ignores carriage returns and to paste from the PR's Raw view. The checker is hand-written, not generated, so only the pin in `scripts/__tests__/testAccountCleanupSql.test.ts` moved (with a non-vacuous CRLF control). Six older hand-written cleanup checkers still use the plain `md5(p.prosrc)` gate and were left alone: `check-test-account-cleanup-{account-closures, drop-data-exports, export-requests, issue-reports, meeting-links, meeting-replaces}-migration.sql`
 
-**1.3c — Drain, cron, Jobs & queues, environment, sign-off** (old d + e)
-- [ ] 12. `IssueReportOutboxRepository` with `hasDue` (RC-1) and the RC-8 fallback; O-1 to O-4; barrel and types
-- [ ] 13. Drain service and D-1 to D-15 (RC-6 caller guard); AuthAccountRepository caller guard
-- [ ] 14. Audit events (no `error_code`, RC-9) and count pins
-- [ ] 15. Cron route, `vercel.json`, `bosCronJobs.ts` job entry with `configured` (RC-1); C-1 to C-4 (RC-11)
-- [ ] 16. The §13 registrations and their tests, the four admin route tests included (J-1 to J-3)
+**1.3c — Drain, cron, Jobs & queues, environment, sign-off** (old d + e; branch `feature/bos-issue-reporting-1-3c`)
+- ✅ 12. `lib/repositories/IssueReportOutboxRepository.ts`: `claimDue`, `hasDue` (RC-1, two reads of `id` with `limit 1`, no `.or()`), `reapStale`, and `markSent` / `markRetry` / `markFailed` / `markSkipped`, each a compare-and-set on `id` + `claimed_by` + `status = 'processing'` with `{ count: 'exact' }` and no `.select()` (count 0 = `false`, lease lost; any other count = `count_unconfirmed` error). RC-8: a code that fails the column shape is replaced by `send_failed: other` and logged by length only; the write still happens. `markSent` and `markSkipped` keep the claim (RC-13). Zod row schema; constants from `issueReportOutboxModel.ts`, none redefined. Barrel export and `IssueReportOutboxRow` in `types.ts`. Tests O-1 to O-4 (38)
+- ✅ 13. `lib/business-os/issue-reports/issueReportOutboxDrain.ts` (`drainIssueReportOutbox()`, no arguments): reap, config (no claim when not ready; alert only when `hasDue`), claim, per-row delivery keyed on the claimed row's `report_id` / `user_id` (CO-5), the §11.4 mapping (`classifyIssueReportSend`), the RC-5 cap (`issueReportRetryDelaySeconds`), one bounded `logAndFlush` at the end. Constants: lease 90, attempts 5, batch 10, timeout 4,000 ms. The drain and its test join the `authAccountRepository.callers.guard` allow-list; the repository header names the new caller. Tests D-1 to D-15 (49), with an in-memory queue modelling the claim, reaper and compare-and-set; D-15 also in `app/api/cron/__tests__/drainLeaseInvariant.guard.test.ts` (the sixth drain and cron route). **Deviation:** a failed claim rejects (`Issue report outbox claim failed`), so the run is recorded as failed instead of an empty success; the lead replies precedent returns zero. A failed due check while not configured is treated as "something may wait" (alert, `notConfigured 1`). D-14 for the drain checks the module names and that no address literal or `process.env` read exists; the `'support_email'` literal check stays with the config reader's own D-14 test, because in the drain that string is the outbox kind
+- ✅ 14. `BOS_ISSUE_REPORT_EMAILED` (`info`) and `BOS_ISSUE_REPORT_EMAIL_FAILED` (`warning`) in `lib/audit/events.ts` with metadata, tagged `'bos'`; details `{ reference, outbox_id, kind, attempts }` only, no `error_code` (RC-9). Count pins taken from the current file: **240 → 242 registered, `bos` 74 → 76**, `shared` 82 and `agentspilot` 84 unchanged (the §17 numbers held; no other PR had moved them)
+- ✅ 15. `app/api/cron/issue-reports/route.ts` (`runtime 'nodejs'`, `maxDuration 60`, `isAuthorizedCronRequest` first, `correlationId` child logger, counts at info with `durationMs`, fixed 500, `withCronRunRecord('issue-reports', runJob)`); `vercel.json` entry appended last; `bosCronJobs.ts`: `BosCronJobId` and `BosQueueId` gain the ids, the job entry (`EVERY_5`, `MAX_60`, ten counts including `configured`, `partlyDoneWhen` on `failed`, `deadLettered`, `notConfigured`, `addedOn: '2026-11-30'` with the file's "RM: set to the real merge day if it is later" note), and the sixth `BOS_QUEUES` row. Tests C-1 to C-3 (12, with `VERCEL_ENV` `production` and `preview` and the local-development expectation, RC-11); C-4: `bosCronJobs.test.ts` 23 → 24 jobs and 5 → 6 queues, `vercelCrons.test.ts` 24 → 25 entries with the new row
+- ✅ 16. §13 registrations: `AdminJobsQueuesRepository` (`AdminQueueId`, spec with `claimCitation` `20261139_issue_report_outbox.sql:176-177`, item columns, `KIND_COLUMN`), `AdminQueueActionsRepository` (cancel and retry patches, table map), `drainCounts.ts`, `runQueueDrain.ts`, `queueItemEligibility.ts` (retry from `failed`, cancel from `pending` / `failed` / `processing` with no claim, `created_at` anchor, 72 h write bound), `buildQueueItemsView.ts` (ids and the kind label), the four dialogs and the panel (Retry copy states both directions of the key window and the conflict case, SA Q5), and the `jobs-queues` route header. Tests: every pinned list, J-1 (`runQueueDrain.test.ts`), J-2 (the figures suites iterate the new spec), J-3 (eligibility, both patches, the write bound, and the route S / N cells), plus the four admin route tests (RC-13): `drain/__tests__/route.test.ts`, `items/action/__tests__/route.test.ts`, `route.retry.test.ts`, `adminGate.writes.test.ts` (each now factory-mocks the sixth drain or seeds its rows). **K-5:** every "five" / "5 queues" / "four retryable" mention in the admin jobs files, their tests and the page copy pins was updated to six / five; mentions that count something else (the five service modules, the five routes with no `maxDuration`) were left. **Deviation:** the claim-citation test in `AdminJobsQueuesRepository.test.ts` now reads the predicate with the `due.` alias removed, because 20261139 qualifies its columns
+- ✅ 16a. (QA 1.3a EC-2) The claim does not filter on attempts, so a `pending` row at or past the maximum (only reachable through an admin Retry of a dead letter, which keeps `attempts`) is claimed again. **Resolved on the failure path, not on claim:** the runner treats any try at or past `MAX_ATTEMPTS` as the last one, so a retryable failure (or a read error) writes the dead-letter marker and never goes back to `pending`. Dead-lettering on claim without sending was not chosen because it would break SA Q5 (a retried dead letter gets exactly one more try) and the Retry dialog's "If it fails again, it is closed as failed". Pinned in D-4: the reaper at the maximum, a retryable failure on the last attempt, a retried dead letter (attempts 5 → 6) failing again and never re-claimed, and the same row succeeding
+- ✅ 16b. (QA 1.3b EC-B) Documented, no code change: the drain's header comment, §15.3 (after the step table) and §19 say that `NEXT_PUBLIC_APP_URL` (logo URL) and `RESEND_FROM_EMAIL` (From) are part of the payload under one key, so change them only while the queue is empty, or Retry the failed rows afterwards (a Retry past the key window sends a fresh copy). The `invalid_idempotent_request` mapping to `idempotency_conflict` is pinned in D-9
+- ✅ 16c. (QA 1.3a EC-3) §6.6 "Rollback and retention": the 20261139 rollback is for a pre-send emergency only; after the first send, roll forward (revert the 1.3c PR so nothing drains; rows wait). The rollback file's header claimed a row always means a report still waiting, so its header comment now says the same as §6.6 (comment lines only, paste-safe; no SQL statement changed; the 20261139 text test passes 44 / 44). Retention is **open question Q12** in §23 for SA and Barak, with Dev's recommendation. No pruning code
 - [ ] 17. DO writes [Environment Changes](#environment-changes) (RC-12); SA reviews it; then the DevOps steps of §15.3, the Staging flag among them (Q8), recorded there
 - [ ] 18. Staging verification §19, recorded below
 - [ ] 19. Requirement 1.3 row boxes ticked; Change History in the requirement and here
@@ -1316,6 +1339,91 @@ None at High or Medium.
 
 #### Code Approved for QA: Yes
 
+### SA Code Review (1.3c)
+
+**Code Review by SA — 2026-11-30**
+**Status:** ✅ Approved with changes (two Low comment/doc edits, below; no re-review needed)
+
+Reviewed the uncommitted diff on `feature/bos-issue-reporting-1-3c` (base `origin/main` `06478e23`): 46 modified files and 5 new (`IssueReportOutboxRepository.ts`, `issueReportOutboxDrain.ts`, the cron route, and their tests). Checked against §9.2, §11, §12, §13, §14.5, §16, §17, §18.2, §18.3, §18.5, RC-1, RC-5, RC-6, RC-8, RC-9, RC-11, RC-13, Q2, Q3, Q5, Q11, and the `durable-queue-drain`, `tenant-isolation-guard` and `new-repository` skills.
+
+**Verified by SA:**
+
+- **Targeted Jest:** 66 suites, 2,838 tests, all pass. That covers the drain, the outbox repository, every cron route test, `lib/cron`, `lib/admin/jobs`, the jobs-queues admin routes, `adminGate.writes`, the `jobsQueues` renders, the two admin queue repositories, the auth-account callers guard, the audit pins and the 20261139 migration text test.
+- **Typecheck:** a full `tsc --noEmit` (8 GB heap; it completed, no OOM). It reports **zero errors in any changed or new file**. The errors it does report are all in files this diff does not touch.
+- **Claim / reap SQL** (`supabase/migrations/20261139_issue_report_outbox.sql:153-230`) was read against the drain:
+  - The claim selects `pending` only, with `FOR UPDATE SKIP LOCKED`, and bumps `attempts`.
+  - The reaper dead-letters stale `processing` rows at `attempts >= p_max_attempts` and returns the others with the same backoff formula as `issueReportRetryDelaySeconds`.
+  - `claimCitation` `:176-177` points at exactly the `status = 'pending'` and `next_attempt_at` predicate lines.
+- **Repository writes:** every write is one compare-and-set (`id` + `claimed_by` + `status = 'processing'`) using `.update(patch, { count: 'exact' })`. There is no `.select()` and no `.or()`, so the PostgREST trap cannot arise. Count 0 is `false`. Any count other than 0 or 1 is `count_unconfirmed`. `hasDue` is two reads of `id` with `limit 1`, also without `.or()`.
+- **Tenant isolation (CO-5):** everything after the claim is keyed on the claimed row's own ids, `findByIdForUser(row.report_id, row.user_id)` and `findUserIdentity(row.user_id)`. Nothing from a request reaches the drain. The cross-account methods are marked ⟨unscoped-by-design⟩, and the service-role bypass is documented in the header.
+- **Cron route:**
+  - `isAuthorizedCronRequest` is the first thing it does, and it fails closed.
+  - `runtime 'nodejs'`, `maxDuration 60`, wrapped in `withCronRunRecord`.
+  - It uses a `correlationId` child logger, and a throw returns a 500 with a fixed message and no details.
+  - `vercel.json` (`*/5 * * * *`) and the `BOS_CRON_JOBS` entry agree, and the vercelCrons / bosCronJobs pins moved 24→25 and 23→24 / 5→6.
+- **Audit (RC-9):**
+  - Details are `{ reference, outbox_id, kind, attempts }` only. No code, address, subject, message or page.
+  - Entries go through one bounded `logAndFlush` at the end of the run.
+  - Pins are 242 / 76 / 82 / 84, with the dated comment line.
+- **Logs:** they carry ids, the reference, codes, counts and `providerStatus`. The support address is never logged, and every send sets `redactRecipientInLogs: true`. No `console.*` in any changed or new source file.
+- **Admin routes:** the diff makes no source change to an admin route besides a header comment. The Zod enums come from `DRAIN_QUEUE_IDS` / `QUEUE_ITEM_QUEUE_IDS`, and `requireAdmin`-first is unchanged.
+- **No hardcoded model or address defaults.** D-14 pins that the drain has no `process.env` read and no address literal.
+- **PUBLIC-repo rule:** the new tracked text (§6.6, the rollback header, the code comments, the dialog copy) describes intended behaviour and operating procedure only. It contains no identifiers, key prefixes, secret locations, and no description of an existing weakness.
+
+#### Rulings on Dev's deviations
+
+1. **Claim failure rejects; a failed `hasDue` while not configured counts as due: APPROVED.**
+   - A failed claim is a real outage of the queue. Recording it as a failed run, with the job red on Jobs & queues, is more honest than an empty green success, and the drain lease invariant is unaffected.
+   - The only cost is that a run that reaped rows and then failed its claim drops `reaped` from the run record. The reaper's own effect stands, and the error line carries `runnerId`. That is acceptable.
+   - Treating a failed due check as "something may wait" is the right fail-loud direction for RC-1: an amber run that is a false positive is cheap, and a silent queue is not.
+   - The lead-replies precedent is not changed by this. The divergence is local and commented.
+2. **16a, dead letter on the failure path rather than on claim: APPROVED. It is sound.**
+   - A `pending` row with `attempts >= MAX_ATTEMPTS` can only arise from an admin Retry, because neither `markRetry` (guarded by `attempts < MAX`) nor the reaper (`attempts < p_max_attempts`) ever returns such a row to `pending`.
+   - Without a Retry, a row is therefore claimed at most 5 times, so at most 5 send attempts are made, all under the row's single idempotency key.
+   - Each admin Retry of a dead letter adds exactly one claim, because the claim bumps attempts to 6 or more and then:
+     - a retryable failure or read error goes to `markFailed(marker)`;
+     - a crash or lost write leaves the row `processing`, and the reaper dead-letters it at `>= max`;
+     - a final refusal goes to `failed`;
+     - a success goes to `sent`.
+   - **No path takes a row at or past the maximum back to `pending`, so a row at max is never sent more than once per Retry.** The worst case is a send that lands while its `markSent` write is lost. The row is then dead-lettered although the email arrived, which is the safe direction (a missing record, never an extra send).
+   - Dead-lettering on claim would have broken SA Q5. The choice is correct.
+3. **Claim-citation test strips `due.`: APPROVED.** The predicate text is identical once the alias is removed, and the stripped string occurs nowhere else in the cited two lines.
+4. **Drain D-14 does not ban the `'support_email'` literal: APPROVED.**
+   - In the drain that string is the outbox `kind`. Banning it would force the kind into an indirection for no safety gain.
+   - The setting-name ban stays where it matters, in the config reader's D-14, and the drain's D-14 additionally bans `getSystemSetting`, `supportContact`, `business-os/supportEmail` and `process.env`.
+5. **Kind label as a one-entry record: APPROVED.** It matches the per-queue record pattern of lead replies and insights, and the existing `Other` fallback covers 1.4's acknowledgement kind until it is labelled.
+
+#### Rulings on 16b, 16c and Q12
+
+- **16b: APPROVED as doc-only.**
+  - The drain header, §15.3 and §19 now state that `NEXT_PUBLIC_APP_URL` and `RESEND_FROM_EMAIL` are part of the payload under one key, and say what to do about it.
+  - The conflict maps to a final `idempotency_conflict`, pinned in D-9. It is recoverable with Retry once the provider's key window has passed, and the Retry dialog says to wait.
+  - A code-level guard, such as a payload hash on the row, would be over-engineering for a support-mailbox queue.
+  - DO: §15.3's step order should keep any change to those two variables away from a window with rows in flight.
+- **16c: APPROVED.**
+  - `git diff` of `supabase/SQL Scripts/20261139_issue_report_outbox_rollback.sql` shows one `--` comment line replaced by four. No SQL statement changed.
+  - The added lines contain no semicolon, no backslash and not the word that breaks the Supabase SQL editor, so the file is still paste-safe.
+  - The 20261139 text test passes.
+- **Q12 retention: SA recommends Dev's proposal, with one addition. For Barak:**
+  - **(a)** Prune `sent` and `skipped` rows 90 days after `created_at`, in a later slice. Do it as one bounded delete inside the existing `issue-reports` run, after the claim loop, so it adds no new job. It needs its no-deletion-paths guard entry and SA review.
+  - **(b)** Also prune `failed` rows, at a longer horizon such as 180 days. A failed row older than the 72-hour Retry window can never be retried or acted on from Jobs & queues, so keeping it forever only grows the table. The report itself stays in `issue_reports`, and the outcome stays in the audit trail.
+  - The outbox holds no owner text, only ids and codes, so nothing here is urgent. Leaving it unpruned until that slice is acceptable.
+
+#### Code Review Comments
+
+1. `lib/admin/health/evaluateHealth.ts:97`: K-5. The comment says the `queues` tile is green "only when all five queue reads succeeded". There are six queues now. Change it to "six", or better to "every queue read". Priority: Low. A comment only, to be done before RM.
+2. `docs/admin/ADMIN_IDENTIFICATION_AND_ACCESS.md:174`: K-5. The `jobs-queues` row says "the five queue tables". Change it to "six" in the same PR. Priority: Low. Doc only.
+
+No High or Medium findings.
+
+#### Optimisation Suggestions (Low, none blocking)
+
+1. `lib/business-os/issue-reports/issueReportOutboxDrain.ts:201-221`: any non-idempotency 4xx (for example a 422 validation refusal) is classed as retryable, so it burns all five attempts over about 25 minutes before it is dead-lettered. This is bounded and harmless at this volume. If a later slice touches the classifier, it could treat 4xx other than 408, 409 and 429 as final.
+2. `issueReportSupportConfig.ts` / drain step 2: the readiness check does not include "a keyed send is possible". A deployment where the transport answers `idempotency_unsupported` would close each due row as a final `failed` in one run, instead of letting the rows wait as RC-1 does for the address. They are recoverable with Retry within 72 hours. Consider folding that condition into `supportEmailConfig()` when 1.4 adds its own readiness check.
+3. `app/admin/components/jobs/RetryQueueItemDialog.tsx:321-322`: the shared copy "one more try … If it fails again, it is closed as failed" is exact for a retried dead letter (16a). For a row that failed finally on an early attempt, a retryable failure on the retry goes back to `pending` for its remaining attempts. This copy predates the slice and is shared by every queue, so it can be refined when the dialog is next edited.
+
+#### Code Approved for QA: Yes
+
 ---
 
 ## QA Testing Report
@@ -1489,6 +1597,99 @@ Mutants: 20 killed, 1 survived (CFG-3)
 
 ---
 
+### QA Report — 2026-11-30 (1.3c)
+
+**QA — 2026-11-30**
+**Test mode:** full
+**Strategy used:** A and B (Jest unit, source guards, and the cron and admin routes through mocked seams). QA also ran a scratch edge-case suite and a mutation harness, both outside the repo. As in 1.3b, each mutant was a scratch copy wired in through a scratch Jest config `moduleNameMapper`. No repo file was edited except this section.
+**Focus:** api, pipeline (drain), security (tenant isolation, logs, audit, cron auth), schema (§9.2, §11, §12, §13, §16, §17, §18.2, §18.3, §18.5, tasks 12 to 16c)
+**Skipped:** DB-level behaviour: the real `FOR UPDATE SKIP LOCKED` claim and the reaper SQL (no DB access; they belong to the 1.3a apply), and a live send (task 18, staging). The typecheck and `lint:hooks` were not run by QA.
+**Input source:** prompt keywords from the main session
+
+Worktree: `feature/bos-issue-reporting-1-3c` on base `06478e23`, uncommitted. The worktree changed while QA was working. Dev's K-5 copy edits to `lib/admin/health/evaluateHealth.ts`, `app/api/admin/health-summary/__tests__/route.test.ts` and `docs/admin/ADMIN_IDENTIFICATION_AND_ACCESS.md` appeared mid-run. They are comment and copy only and were not re-run.
+
+#### Results
+
+| Item | Tested? | Result | Notes |
+|---|---|---|---|
+| Touched suites | ✅ | Pass | One run: **125 suites, 4,120 / 4,120**. It covered `lib/admin/jobs`, both `AdminJobsQueuesRepository*` and both `AdminQueueActionsRepository*` suites, `app/api/admin/jobs-queues` (all), `adminGate.writes`, `app/api/cron` (all, incl. `drainLeaseInvariant.guard`), `app/admin/__tests__/jobsQueues*` (12 render and guard suites), `lib/business-os/issue-reports` (all), `lib/cron`, `lib/audit`, `IssueReportOutboxRepository` and `IssueReportRepository`, the `authAccountRepository.callers` guard, `lib/admin/environment` (incl. `catalogueDrift.guard`, G-2), `lib/email` (incl. `platformBranding`, the 1.3b template), the 20261139 migration text test, `testAccountCleanupSql` and the Tailwind escape guard. `supabaseFetch.test.ts` was not in scope, so the known local failure did not appear |
+| New suites | ✅ | Pass | Drain 49 / 49, `IssueReportOutboxRepository` 38 / 38, cron route 12 / 12, matching the counts in tasks 12, 13 and 15 |
+| O-1 to O-4 (§18.2) | ✅ | Pass | Mutants RP-1 to RP-15 all killed (below) |
+| D-1 two drains send once | ✅ | Pass | DR-1 (each row delivered twice), DR-2 (one runner id shared by every run), DR-3 / DR-4 (key rebuilt or varied) killed. Caveat: the atomic claim is the test's in-memory fake. The real `SKIP LOCKED` is pinned as text by the 1.3a migration test only |
+| D-2 reaped row retried with the same key | ✅ | Pass | DR-4 and DR-5 (reap skipped) killed |
+| D-3, D-4, 16a dead letter at MAX_ATTEMPTS | ✅ | Pass | DR-6 (`===` instead of `>=`), DR-7 (`>`), DR-8 (code instead of marker) killed. Scratch: claimed at attempts 5 and 6 with a 503, both dead-letter with the marker and `markRetry` is never called. Attempts 5 with a send gives `sent`. Attempts 4 with a 503 gives pending at +480 s (30 × 2^4) |
+| D-5 / RC-1 unset or refused config, no claim; amber vs green | ✅ | Pass | DR-9 (claims anyway), DR-10 (always amber), DR-11 (never amber), DR-13 (`configured` stuck at 0), DR-14b / DR-14c (address value in the alert or quiet line) killed. **DR-12 survived** (EC-1). Scratch: production target with an allow-list that omits the address gives `not_allowlisted`, `notConfigured 1`, no claim |
+| D-6 / CO-5 claimed row's own ids | ✅ | Pass | DR-15 (`findByIdForUser(row.report_id, row.id)`) killed. DR-16 (identity read with `report.data.user_id`) survived but is **equivalent**: the report was read filtered by `row.user_id`, so the two ids are always equal |
+| D-7 transport options, no `ownerUserId` | ✅ | Pass | DR-17 (`ownerUserId` added), DR-18 (redaction off), DR-19 (no `timeoutMs`) killed |
+| D-8 `replyTo` omitted for null / `.invalid` | ✅ | Pass | DR-20 (any non-null email), DR-21 (`.invalid` used) killed |
+| D-9 mapping; RC-5 cap; `invalid_idempotent_request` final | ✅ | Pass | DR-22 (cap removed), DR-23 (`retryAfter` ignored), DR-24 (conflict retried), DR-25 (blocked retried), DR-26 (`idempotency_unsupported` retried), DR-27 (backoff off by one) killed. Scratch through the drain: `retryAfterSeconds` 5000 gives exactly +900 s. 0, −5, NaN and Infinity fall back to the backoff. A 409 with `invalid_idempotent_request` is `failed` / `idempotency_conflict` with one `EMAIL_FAILED` entry holding no code. A 409 `concurrent_idempotent_requests` is retried |
+| D-10 lease lost | ✅ | Pass | DR-28 / DR-29 killed. Scratch: count 0 on `markSent`, `markRetry` and the dead-letter `markFailed` gives `leaseLost 3`, nothing counted done and nothing audited. A write *error* is neither `leaseLost` nor done (left to the reaper, as documented) |
+| D-11 a throw in one row | ✅ | Pass | DR-30 (break) and DR-31 (throw marks the row failed) killed. Scratch: a rejecting report read on row 1, and separately a rejecting `sendEmail`, both leave row 1 with no write while row 2 is sent |
+| D-12 logs never hold message / page / email / support address | ✅ | Pass | DR-32 (message), DR-33 (address), DR-34 (login email), DR-35 (page) killed by the `afterEach` sentinels. **DR-35b (subject logged) survived** (EC-3) |
+| D-13 / RC-9 audit, no `error_code`, one flush | ✅ | Pass | DR-36 (`error_code` in details), DR-37 (`userId` dropped), DR-38 (no audit on dead letter), DR-43 (flush per row) killed |
+| D-14, D-15 sources | ✅ | Pass | Read and checked: the only runtime importers of `drainIssueReportOutbox` are the cron route and `runQueueDrain.ts`, and both routes export `maxDuration = 60`. The guard is pinned in the drain test and in `drainLeaseInvariant.guard` |
+| Claim failure rejects (task 13 deviation) | ✅ | Pass | DR-39 (returns an empty success instead) killed |
+| C-1 cron auth fail-closed, production and preview | ✅ | Pass | CR-1 (check removed) killed. `cronAuth.ts` mutants were all killed: AU-1 (dev bypass on any deployment), AU-2 (unset secret allowed), AU-3 (unset secret allowed on preview only) |
+| C-2, C-3 | ✅ | Pass | CR-2 (500 leaks the error), CR-3 (`maxDuration` 300), CR-4 (wrong run-record id) killed |
+| C-4 `vercel.json` ↔ `bosCronJobs.ts` | ✅ | Pass | `vercel.json` has `/api/cron/issue-reports` at `*/5 * * * *`, last entry. The registry has the same path and schedule, `EVERY_5`, `MAX_60` (60 s, `maxDuration`) and the ten counts. BC-1 (schedule drift) and BC-4 (time limit 300) killed. **BC-2 and BC-3 (`partlyDoneWhen`) survived** (EC-2) |
+| J-1 Drain now and the counts allow-list | ✅ | Pass | RQ-1 (wrong drain wired), DC-1 (count key dropped), DC-2 (extra key allowed) killed. Scratch: `pickDrainCounts('issue_report_outbox', …)` keeps exactly the ten numeric keys in order and drops an address, a message, an unknown key and a numeric string |
+| J-2 figures | ✅ | Pass | AJ-1 (dead letter not by marker) and AJ-2 (item columns widened) killed. AJ-3 (`known` without `processing`) survives the repository suites alone but is killed by the wider jobs suites ("the hand-written matrix names every known status") |
+| J-3 Retry / Cancel / 72 h bound | ✅ | Pass | EL-1 to EL-5 and AC-1 to AC-4 killed (retry from skipped or sent, cancel from sent, bound removed, wrong anchor, wrong cancel reason, attempts reset, key rewritten, wrong table). Scratch: retry is allowed from `failed` at 71 h and at exactly 72 h, refused 1 ms past, and refused from pending, processing, sent and skipped. Cancel is allowed from pending, failed and orphaned processing, and refused when leased, sent or skipped. The write bound is `created_at >= now − 72 h`. The retry patch is frozen and never names `attempts` or the key |
+| A-1 audit pins | ✅ | Pass | `eventAudience.test.ts`: 242 / 76 / 82 / 84. Both events tagged `'bos'`, severities `info` and `warning` |
+| G-1, G-2 guards | ✅ | Pass | `authAccountRepository.callers.guard`, `platformBranding`, `drain.source.guard`, `catalogueDrift.guard` green |
+| "Five queues" copy | ✅ | Pass with note | Every queue-counting mention in the jobs files, dialogs, route header, lease guard and registry now says six. Two left-overs are only comments: EC-4. The two "five" in `queueItemEligibility.ts` (lines 72, 93) are correct, because they count the retryable queues, which are still five |
+| 16c rollback file | ✅ | Pass | `git diff` shows exactly one removed and four added lines, all `--` header comments. No SQL line changed. The file is ASCII with 0 CR (LF). The added lines contain no `;`, no `'` and no "into". The 20261139 text test is green |
+| No `console.*` | ✅ | Pass | 0 in all 21 touched non-test source files (incl. Dev's mid-run `evaluateHealth.ts`) |
+
+#### Mutation probes (scratch copies; no repo file edited)
+
+87 valid mutants: drain 45, repository 16, cron route and auth 7, admin jobs 15, registry 4. **80 killed, 5 survived, 2 equivalent.** DR-14 was first written with the wrong variable name, so it was invalid; it was replaced by DR-14b and DR-14c, which were both killed.
+
+| Survived | What was changed | Why it matters |
+|---|---|---|
+| DR-12 | `if (due.error \|\| due.data)` → `if (due.data)`: a failed due check while not configured stays quiet and green | Task 13's documented deviation ("a failed due check is treated as something may wait") is not pinned. EC-1 |
+| DR-35b | `subject: email.subject` added to the sent log line | §16 says the row log never carries the subject. The subject holds only the reference and the hint, so nothing leaks today. EC-3 |
+| DR-40 | a reap error throws instead of logging and continuing | "The reaper is a safety net: a failure is logged and the claim still runs" is not pinned. EC-1 |
+| BC-2 | `partlyDoneWhen` gains `configured >= 1` | §12 says "Never on `configured`". Every healthy run would turn amber. Survives all 3,145 tests of `lib/cron`, `lib/admin`, the jobs routes and the render suites. EC-2 |
+| BC-3 | `partlyDoneWhen` loses `notConfigured >= 1` | RC-1's amber signal on Jobs & queues would vanish. Survives the same 3,145. EC-2 |
+| DR-16, RP-16 | equivalent | DR-16: see D-6 above. RP-16: the dead-letter marker fits the column shape anyway |
+
+#### Issues Found
+
+##### Bugs (must fix before commit)
+
+None.
+
+##### Performance Issues (should fix)
+
+None.
+
+##### Edge Cases (nice to fix, none blocks)
+
+1. **EC-1 (Low, test gap): two deliberate branches of the drain are unpinned.** File: `lib/business-os/issue-reports/issueReportOutboxDrain.ts:250` (a failed `hasDue` alerts with `notConfigured 1`) and `:239-244` (a reap error is logged and the claim still runs). Behaviour today is correct: QA's scratch test of the first passes. Add one D-5 case with `hasDue` returning an error, and one case with `reapStale` returning an error that still claims and sends.
+2. **EC-2 (Low-Medium, test gap): the `issue-reports` job's `partlyDoneWhen` is not pinned.** File: `lib/cron/bosCronJobs.ts:939-943`. Adding `configured` (every healthy run goes amber) or removing `notConfigured` (RC-1's alert never shows amber) leaves every suite green. Add to `bosCronJobs.test.ts` an exact `toEqual` of the three conditions, or a test that `configured` never appears in any `partlyDoneWhen`.
+3. **EC-3 (Info): the D-12 sentinels do not include the subject.** File: `issueReportOutboxDrain.test.ts` (the `afterEach` sentinel list). Optional: add the subject string (or its fixed prefix) to the sentinels so §16's "never the subject" is enforced.
+4. **EC-4 (Info, copy left-overs): two comments still count five queues.** `app/admin/components/AdminSidebar.tsx:105` ("the five send queues"; this describes slice 5, so it may stay) and the example in `app/admin/components/layout/KpiStrip.tsx:359` ("1 of 5 queues"). Neither is user-visible: `JobsQueuesView.tsx:145` computes the count from `queues.length`.
+5. **EC-5 (Info): the drain logs some values before they are sanitised.** The row-threw line logs `err.message` verbatim (`:279`), and the retry and dead-letter lines log the raw `errorCode` before the repository's RC-8 replacement (`:391`, `:400`). Both are safe today. Every thrower on the row path uses fixed messages: the repositories never throw, and the template throws a fixed error. The transport keeps only a code-shaped provider `name` (`providerErrorCodeOf`), so an address cannot reach `errorCode`. Keep it that way if a new thrower or provider is added.
+
+#### Test Outputs / Logs
+
+```text
+Touched suites: Test Suites: 125 passed, 125 total / Tests: 4120 passed, 4120 total (163.8 s)
+New suites:     drain 49/49, IssueReportOutboxRepository 38/38, cron route 12/12
+Scratch edge suite: 21/21 passed (drain 14, repository RC-8 1, Jobs & queues 6)
+Mutants: 87 valid; 80 killed, 5 survived (DR-12, DR-35b, DR-40, BC-2, BC-3), 2 equivalent (DR-16, RP-16)
+Rollback diff: 1 line removed, 4 added, all "--" comments; ASCII, 0 CR; no ";" "'" or "into" in the added lines
+console.* in touched source files: 0
+```
+
+#### Final Status
+
+- [x] All 1.3c acceptance criteria tested (§18.2 O-1 to O-4, §18.3 D-1 to D-15, §18.5 C-1 to C-4, J-1 to J-3, A-1, G-1, G-2, tasks 16a to 16c) pass. **Verdict: Pass with notes.** No bug. EC-1 and EC-2 are test gaps that Dev may close before commit; EC-2 is the one most worth closing. EC-3 to EC-5 are informational. Tasks 17 to 19 (DevOps steps, staging verification, sign-off) are still open and are not part of this verdict
+- [ ] Issues found — Dev must address before commit
+
+---
+
 ## Commit Info
 
 *(RM populates this section.)*
@@ -1509,3 +1710,5 @@ Mutants: 20 killed, 1 survived (CFG-3)
 | 2026-11-29 | QA (1.3a) | Pass with notes. Suites: 44 / 44 text test; 2,063 / 2,063 scripts + purge + export; 192 / 192 migration and guard tests; 1,386 / 1,386 account deletion and cleanup; only the known Windows failures (3 suites, 6 tests, files unchanged from `main`). Static SQL read: columns, CHECKs, claim, reaper and submit sound. Every gate row can fail. Scripts are read-only and paste-safe. Rollbacks exact, with md5 values recomputed. The 20261140 diff is as expected and its body md5 is recomputed. 12 of 12 mutation probes caught, tree restored by sha256. No bugs. Edge cases EC-1 to EC-5, two of them for 1.3c |
 | 2026-11-30 | Slice 1.3b built | On `feature/bos-issue-reporting-1-3b` from `origin/main` `0798243e` (1.3a merged in #718, both migrations applied to the development database). Tasks 8 to 11 and 11a: `IssueReportRepository.createWithSupportEmail` calls `issue_report_submit` (the report and its support-email outbox row in one transaction) and `create` is removed (SA Q4); the route's step 7 uses it, with R-3, R-4, R-9, R-20, R-24 and R-25 moved; the shared invisible code point table (`issueReportInvisibleCodePoints.ts`) refuses those code points in `page` at the route and marks them in the email (RC-10); `supportEmailConfig()` reads `BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL` with no default and checks the allow-list before anything is claimed (RC-2), with the D-14 source test; the catalogue entry and the FEATURE_FLAGS row; the platform template `issue-report-support.ts` with the §14.4 encoding, the RC-3 wording and a deterministic render (RC-4), E-1 to E-8, and the platform branding guard; checker B row 10 now ignores carriage returns (task 11a). Nothing calls the template or the config reader yet (1.3c). No migration, no environment change |
 | 2026-11-30 | 1.3b review fixes | SA code review Approved (S-1 to S-3 Low); QA Pass with notes, no bugs. Applied SA S-1: checker B row 10 now reads CRLF as LF before it hashes (`replace(prosrc, chr(13) \|\| chr(10), chr(10))`), so a lone CR still fails; pin updated with a CRLF and a lone-CR control. Main session ran the new row 10 expression read-only on the development database: the old form false, the new form true, no lone CR. Applied QA EC-A: comma and semicolon cases with a single at sign added to the config test. Carried to 1.3c (QA EC-B): the logo URL (`NEXT_PUBLIC_APP_URL`) and the sender (`RESEND_FROM_EMAIL`) are part of the payload under one idempotency key, so changing either between two attempts of a row ends it `failed` with `invalid_idempotent_request`; the 1.3c drain or its §15.3 steps say so. SA S-2 and S-3 deferred as ruled |
+| 2026-11-30 | Slice 1.3c code built (tasks 12 to 16, 16a to 16c) | On `feature/bos-issue-reporting-1-3c` from `origin/main` `06478e23` (1.3b merged in #721). `IssueReportOutboxRepository` (claim, `hasDue`, reaper, four compare-and-set writes, RC-8 fallback); the drain `drainIssueReportOutbox` (reap, config gate with RC-1, claim, per-row delivery on the claimed row's ids, §11.4 mapping, RC-5 cap, one bounded audit flush); audit events `BOS_ISSUE_REPORT_EMAILED` / `_EMAIL_FAILED` (pins 242 / 76); cron route `/api/cron/issue-reports`, `vercel.json` and the job and queue rows in `bosCronJobs.ts`; the sixth queue on Jobs & queues across the two admin repositories, four `lib/admin/jobs` modules, four dialogs / panel and their tests, the four admin route tests included. 16a: a try at or past the maximum dead-letters on a retryable failure (an admin-retried dead letter gets its one more try, SA Q5). 16b: the two payload variables documented in the drain header, §15.3 and §19. 16c: §6.6 Rollback and retention, the rollback header comment corrected, retention raised as open Q12. Deviations recorded under task 13 and task 16. Tasks 17 to 19 follow the deploy; no environment change made |
+| 2026-11-30 | 1.3c review fixes | SA code review approved; its two Low K-5 comment fixes were applied by the main session (`evaluateHealth.ts`, `ADMIN_IDENTIFICATION_AND_ACCESS.md`, the health-summary route test). QA passed with notes; Dev closed QA EC-1 to EC-4, tests and comments only: EC-1, two drain tests (a failed due check while not configured alerts with `notConfigured 1` and claims nothing; a failed reap is logged and the claim still runs and sends); EC-2, `bosCronJobs.test.ts` pins the `issue-reports` amber rule exactly (`failed`, `deadLettered`, `notConfigured` at least 1; `configured` alone is never amber), evaluated with the recorder's own `isPartlyDone`, with negative controls for adding `configured` and dropping `notConfigured`; EC-3, the subject joins the D-12 log sentinels; EC-4, the queue count in the comments of `AdminSidebar.tsx` and `KpiStrip.tsx` reads six. No product code changed and no bug found |

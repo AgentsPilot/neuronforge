@@ -118,7 +118,7 @@ describe('job status rules, first match wins', () => {
 });
 
 describe('the view', () => {
-  it('lists every registered job and all 5 queues, healthy and clear on a quiet platform', () => {
+  it('lists every registered job and all 6 queues, healthy and clear on a quiet platform', () => {
     const view = buildJobsQueuesView(quietInputs(), NOW);
     expect(view.jobs.map((j) => j.id)).toEqual(BOS_CRON_JOBS.map((j) => j.id));
     expect(view.queues.map((q) => q.id)).toEqual(BOS_QUEUES.map((q) => q.id));
@@ -234,7 +234,7 @@ describe('C-10R on tiles 6 and 7', () => {
   };
   const byId = (tiles: ReturnType<typeof evaluateHealth>, id: string) => tiles.find((t) => t.id === id)!;
 
-  it('green only when every job has a recorded run and all 5 queues were read', () => {
+  it('green only when every job has a recorded run and all 6 queues were read', () => {
     const tiles = tilesFor(quietInputs());
     expect(byId(tiles, 'scheduled_jobs').status).toBe('green');
     expect(byId(tiles, 'queues').status).toBe('green');
@@ -262,7 +262,8 @@ describe('C-10R on tiles 6 and 7', () => {
     inputs.queues.insight_actions = { ok: false };
     const tile = byId(tilesFor(inputs), 'queues');
     expect(tile.status).toBe('unavailable');
-    expect(tile.footnote).toContain('1 of 5 queues could not be read');
+    // Six queues since issue reporting slice 1.3c (2026-11-30).
+    expect(tile.footnote).toContain('1 of 6 queues could not be read');
   });
 
   it('one queue read failed but another has a stuck item → red (a proven problem still shows)', () => {

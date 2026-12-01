@@ -18,8 +18,8 @@
  * ── Age (W7A-4) ───────────────────────────────────────────────────────────
  * No queue table records when a row failed, so a failed or dead-lettered age is
  * counted from the §E anchor, and the basis says which: `since_due` (payment
- * tables, `scheduled_at`), `since_queued` (lead replies and insight actions,
- * `created_at`), `since_day_start` (the briefing's business day, in its zone).
+ * tables, `scheduled_at`), `since_queued` (lead replies, insight actions and
+ * problem report emails, `created_at`), `since_day_start` (the briefing's business day, in its zone).
  *
  * @module lib/admin/jobs/buildQueueItemsView
  */
@@ -46,6 +46,7 @@ export const QUEUE_ITEM_QUEUE_IDS = [
   'daily_briefing_sends',
   'lead_responses',
   'insight_actions',
+  'issue_report_outbox',
 ] as const satisfies readonly BosQueueId[];
 
 /**
@@ -108,6 +109,10 @@ export const QUEUE_ITEM_KIND_LABELS: Readonly<Record<BosQueueId, string | Readon
     chase_invoice: 'Invoice chase',
     followup_nudge: 'Follow-up nudge',
     booking_reminder: 'Booking reminder',
+  },
+  // Issue reporting slice 1.3c: every kind of the 20261139 CHECK (one today; 1.4 adds the acknowledgement).
+  issue_report_outbox: {
+    support_email: 'Problem report to the support mailbox',
   },
 };
 

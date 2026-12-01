@@ -100,6 +100,15 @@ const ALLOWED = new Set(
     // a log, an audit row or a response. Its test replaces the instance.
     'app/api/admin/users/[id]/export-sends/route.ts',
     'app/api/admin/users/[id]/export-sends/__tests__/route.test.ts',
+    // Issue reporting slice 1.3c (workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md
+    // §11.3, §14.6; CO-5): the support-email outbox drain reads ONE reporter's
+    // live login email with `findUserIdentity`, keyed on the CLAIMED outbox
+    // row's own user_id (never request data; the drain takes no input), to set
+    // `replyTo` on the email to our own support mailbox and to flag an account
+    // with no usable address. The address goes to the transport only, never a
+    // log or an audit row. Its test replaces the instance.
+    'lib/business-os/issue-reports/issueReportOutboxDrain.ts',
+    'lib/business-os/issue-reports/__tests__/issueReportOutboxDrain.test.ts',
   ].map((file) => file.split('/').join(sep))
 );
 

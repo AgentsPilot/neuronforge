@@ -4,7 +4,10 @@
 -- If the 1.3b build is deployed, revert it first: its submit route calls public.issue_report_submit
 -- The full restore is the 1.3b revert if deployed, then the 20261140 rollback, then this file, then the 1.3a revert
 -- Refuses while the live cleanup function still names the table, because the 20261140 rollback must run first
--- Refuses when the table holds any row. A row is a real report still waiting for its support email
+-- Refuses when the table holds any row, sent rows included. Before the first send a row is a report still waiting
+-- for its support email. Nothing prunes sent rows, so after the first send this rollback is no longer available
+-- It is for a pre-send emergency only. After the first send, roll forward instead: revert the 1.3c PR so nothing
+-- drains, and the rows wait (workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md, Rollback and retention)
 -- The table is locked before the count, so no write can slip between the count and the DROP
 -- Drops the three functions and the table with its indexes. No CASCADE, so an unexpected dependant fails loudly
 -- Restores the 20261047 comment on public.rate_limit_counters byte for byte. Its semicolon is written as chr(59)

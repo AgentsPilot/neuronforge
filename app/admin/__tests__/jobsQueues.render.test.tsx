@@ -89,13 +89,14 @@ describe('the Scheduled jobs & queues page', () => {
     expect(fetchMock.mock.calls[0]).toEqual(['/api/admin/jobs-queues', { cache: 'no-store' }]);
   });
 
-  it('lists every job and all 5 queues, with a text status label each', async () => {
+  it('lists every job and all 6 queues, with a text status label each', async () => {
     mockRoute();
     render(<AdminJobsQueuesPage />);
     await screen.findByTestId('job-calendar-sync');
     // One row per registered job, counted rather than written down.
     expect(document.querySelectorAll('[data-testid^="job-"]')).toHaveLength(BOS_CRON_JOBS.length);
-    expect(document.querySelectorAll('[data-testid^="queue-"]')).toHaveLength(5);
+    // Six queues since issue reporting slice 1.3c (2026-11-30).
+    expect(document.querySelectorAll('[data-testid^="queue-"]')).toHaveLength(6);
     expect(within(screen.getByTestId('job-lead-response')).getByTestId('status-badge').textContent).toBe('Last run failed');
     expect(within(screen.getByTestId('job-calendar-sync')).getByTestId('status-badge').textContent).toBe('Healthy');
     expect(within(screen.getByTestId('queue-insight_actions')).getByTestId('status-badge').textContent).toBe('Could not check');
@@ -123,7 +124,7 @@ describe('the Scheduled jobs & queues page', () => {
     render(<AdminJobsQueuesPage />);
     await screen.findByTestId('job-calendar-sync');
     const buttons = screen.getAllByRole('button');
-    expect(buttons).toHaveLength(1 + 5 + 5 + 1 + 1);
+    expect(buttons).toHaveLength(1 + 6 + 6 + 1 + 1);
     const reconciles = buttons.filter((b) => b.textContent === 'Reconcile top-ups now (all accounts)');
     expect(reconciles).toHaveLength(1);
     const planReconciles = buttons.filter((b) => b.textContent === 'Reconcile plan payments now');
@@ -135,8 +136,8 @@ describe('the Scheduled jobs & queues page', () => {
     }
     expect(buttons.filter((b) => b.textContent?.includes('Refresh'))).toHaveLength(1);
     const drains = buttons.filter((b) => b.textContent === 'Drain now');
-    expect(drains).toHaveLength(5);
-    expect(buttons.filter((b) => b.textContent === 'View items')).toHaveLength(5);
+    expect(drains).toHaveLength(6);
+    expect(buttons.filter((b) => b.textContent === 'View items')).toHaveLength(6);
     for (const queue of BOS_QUEUES) {
       const inCard = within(screen.getByTestId(`queue-${queue.id}`)).getAllByRole('button');
       expect(inCard.map((b) => b.textContent)).toEqual(['Drain now', 'View items']);

@@ -45,7 +45,8 @@
  * `retryWriteBound` returns the compare-and-set predicate that re-checks,
  * INSIDE the UPDATE, exactly what this function decided: `scheduled_at >=
  * retryAt - 72 h` (payment reminders: the ELIGIBLE time, never `now`),
- * `created_at >= now - 72 h` (lead replies, insight actions), or
+ * `created_at >= now - 72 h` (lead replies, insight actions, problem report
+ * emails), or
  * `briefing_date = today in the row's zone` (the briefing). The route takes
  * both from here, with the same clock, so the decision and the write cannot
  * disagree (C7-9; tests pin their equivalence).
@@ -68,13 +69,15 @@ export const RETRY_WINDOW_HOURS = 72;
 const RETRY_WINDOW_MS = RETRY_WINDOW_HOURS * 3600 * 1000;
 const DAY_MS = 24 * 3600 * 1000;
 
-/** §C, "Retry" column. Dead-lettered rows are status `failed` on these four tables. */
+/** §C, "Retry" column. Dead-lettered rows are status `failed` on these five tables. */
 export const RETRY_FROM_STATUSES: Readonly<Record<BosQueueId, readonly string[]>> = {
   payment_reminders: ['failed'],
   payment_automations: [],
   daily_briefing_sends: ['failed'],
   lead_responses: ['failed'],
   insight_actions: ['failed'],
+  // Issue reporting slice 1.3c (SA Q5): failed and dead-lettered support emails, within 72 h, as insights.
+  issue_report_outbox: ['failed'],
 };
 
 /** §C, "Cancel" column. The in-progress status only when `claimed_at` IS NULL (C7-2). */
@@ -84,9 +87,10 @@ export const CANCEL_FROM_STATUSES: Readonly<Record<BosQueueId, readonly string[]
   daily_briefing_sends: ['pending', 'failed', 'processing'],
   lead_responses: ['pending', 'failed', 'processing'],
   insight_actions: ['pending', 'failed', 'processing'],
+  issue_report_outbox: ['pending', 'failed', 'processing'],
 };
 
-/** The four queues a retry is ever offered on (C7-5: never payment automations). */
+/** The five queues a retry is ever offered on (C7-5: never payment automations). */
 export type RetryableQueueId = Exclude<BosQueueId, 'payment_automations'>;
 
 /** The §E anchor column each retryable queue's write bound names (OP-19). */
@@ -95,6 +99,7 @@ export const RETRY_ANCHOR_COLUMN: Readonly<Record<RetryableQueueId, 'scheduled_a
   daily_briefing_sends: 'briefing_date',
   lead_responses: 'created_at',
   insight_actions: 'created_at',
+  issue_report_outbox: 'created_at',
 });
 
 /** The window predicate of the retry compare-and-set. ISO instant for `gte`; 'YYYY-MM-DD' for `eq`. */
@@ -108,6 +113,7 @@ export const IN_PROGRESS_STATUS: Readonly<Record<BosQueueId, 'processing' | 'run
   daily_briefing_sends: 'processing',
   lead_responses: 'processing',
   insight_actions: 'processing',
+  issue_report_outbox: 'processing',
 };
 
 export interface QueueItemFacts {
@@ -233,7 +239,8 @@ export function queueItemEligibility(
  *   briefing           `briefing_date = today` in the row's own zone, UTC
  *                      when missing or unusable (the decision's and the
  *                      dispatcher's fallback).
- *   leads, insights    `created_at >= now - 72 h`.
+ *   leads, insights,   `created_at >= now - 72 h`.
+ *   problem reports
  *
  * Null (fail closed, the caller writes nothing): payment automations, a held
  * queue, an invalid `now`, or a missing or invalid reminder `retryAt`.
@@ -253,6 +260,7 @@ export function retryWriteBound(queue: BosQueueId, facts: QueueItemFacts, now: D
       if (LEAD_RETRY_HELD) return null;
       return { column: 'created_at', gte: new Date(nowMs - RETRY_WINDOW_MS).toISOString() };
     case 'insight_actions':
+    case 'issue_report_outbox':
       return { column: 'created_at', gte: new Date(nowMs - RETRY_WINDOW_MS).toISOString() };
     default:
       return null;

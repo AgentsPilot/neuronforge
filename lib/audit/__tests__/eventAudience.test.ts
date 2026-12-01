@@ -90,9 +90,10 @@ describe('AUDIT_EVENT_AUDIENCE is exhaustive over the catalogue', () => {
   // +1 shared (PLUGIN_AUTH_REFUSED): plugin OAuth callback session identity, S11.5-1 (2026-11-07).
   // +2 shared (CONTACT_MESSAGE_UPDATED, _DELETED): contact inbox standard, SA C-2 (2026-11-27).
   // +1 Business OS (BOS_ISSUE_REPORT_SUBMITTED): issue reporting slice 1.2b, SA Q1 (2026-11-29).
-  it('pins the split: 74 Business OS, 82 shared, 84 AgentsPilot', () => {
-    expect(registered).toHaveLength(240);
-    expect(eventsTagged('bos')).toHaveLength(74);
+  // +2 Business OS (BOS_ISSUE_REPORT_EMAILED, _EMAIL_FAILED): issue reporting slice 1.3c, the outbox drain, SA RC-9 (2026-11-30).
+  it('pins the split: 76 Business OS, 82 shared, 84 AgentsPilot', () => {
+    expect(registered).toHaveLength(242);
+    expect(eventsTagged('bos')).toHaveLength(76);
     expect(eventsTagged('shared')).toHaveLength(82);
     expect(eventsTagged('agentspilot')).toHaveLength(84);
   });

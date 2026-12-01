@@ -107,6 +107,7 @@ describe('R-1..R-3: the patch per queue is the C7-6 table, and nothing else', ()
       daily_briefing_sends: { status: 'skipped', skip_reason: 'cancelled_by_admin' },
       lead_responses: { status: 'skipped', skip_reason: 'cancelled_by_admin' },
       insight_actions: { status: 'skipped', skip_reason: 'cancelled_by_admin' },
+      issue_report_outbox: { status: 'skipped', skip_reason: 'cancelled_by_admin' },
     });
   });
 
@@ -115,10 +116,10 @@ describe('R-1..R-3: the patch per queue is the C7-6 table, and nothing else', ()
     for (const queue of QUEUES) expect(Object.isFrozen(ADMIN_QUEUE_CANCEL_PATCH[queue])).toBe(true);
   });
 
-  it('R-2 skip_reason only on the three non-payment tables; the payment patches have exactly one key, status', () => {
+  it('R-2 skip_reason only on the four non-payment tables; the payment patches have exactly one key, status', () => {
     expect(Object.keys(ADMIN_QUEUE_CANCEL_PATCH.payment_reminders)).toEqual(['status']);
     expect(Object.keys(ADMIN_QUEUE_CANCEL_PATCH.payment_automations)).toEqual(['status']);
-    for (const queue of ['daily_briefing_sends', 'lead_responses', 'insight_actions'] as const) {
+    for (const queue of ['daily_briefing_sends', 'lead_responses', 'insight_actions', 'issue_report_outbox'] as const) {
       expect(Object.keys(ADMIN_QUEUE_CANCEL_PATCH[queue]).sort()).toEqual(['skip_reason', 'status']);
     }
   });
@@ -133,7 +134,7 @@ describe('R-1..R-3: the patch per queue is the C7-6 table, and nothing else', ()
 });
 
 describe('R-4: the queue → table map (OP-8)', () => {
-  it('equals the read repository spec for every queue, with exactly the five BOS queue ids', () => {
+  it('equals the read repository spec for every queue, with exactly the six BOS queue ids', () => {
     expect(Object.keys(ADMIN_QUEUE_ACTION_TABLES).sort()).toEqual([...QUEUES].sort());
     for (const queue of QUEUES) expect(ADMIN_QUEUE_ACTION_TABLES[queue]).toBe(ADMIN_QUEUE_SPECS[queue].table);
     expect(Object.isFrozen(ADMIN_QUEUE_ACTION_TABLES)).toBe(true);

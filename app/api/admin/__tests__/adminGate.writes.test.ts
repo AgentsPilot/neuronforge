@@ -162,7 +162,8 @@ jest.mock('@/lib/services/EmbeddingService', () => ({
   },
 }));
 
-// ADMIN_BOS_CLEANUP slice 7d: the five queue drains behind `jobs-queues/drain`.
+// ADMIN_BOS_CLEANUP slice 7d: the queue drains behind `jobs-queues/drain` (six since
+// issue reporting slice 1.3c added the issue report outbox).
 // Factories only (SA W7D-6), never automock, so no real service module, and not
 // the PDF chain behind the lead drain, is loaded. Each records a touch, so a
 // drain that ran before the gate fails the strict denial assertions.
@@ -198,6 +199,12 @@ jest.mock('@/lib/services/InsightActionDispatchService', () => ({
   drainInsightActions: () => {
     mockTablesTouched.push('drain:insight_actions');
     return Promise.resolve({ reaped: 0, claimed: 0, sent: 0, skipped: 0, failed: 0 });
+  },
+}));
+jest.mock('@/lib/business-os/issue-reports/issueReportOutboxDrain', () => ({
+  drainIssueReportOutbox: () => {
+    mockTablesTouched.push('drain:issue_report_outbox');
+    return Promise.resolve({ reaped: 0, claimed: 0, sent: 0, retried: 0, failed: 0, deadLettered: 0, skipped: 0, leaseLost: 0, configured: 0, notConfigured: 0 });
   },
 }));
 

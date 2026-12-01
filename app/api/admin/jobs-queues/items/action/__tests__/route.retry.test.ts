@@ -144,7 +144,7 @@ const WINDOW_MS = 72 * HOUR;
 const iso = (ms: number) => new Date(ms).toISOString();
 const DEAD_MARKER = 'dead-letter: max attempts';
 type RetryableQueueId = Exclude<BosQueueId, 'payment_automations'>;
-const RETRYABLE: RetryableQueueId[] = ['payment_reminders', 'daily_briefing_sends', 'lead_responses', 'insight_actions'];
+const RETRYABLE: RetryableQueueId[] = ['payment_reminders', 'daily_briefing_sends', 'lead_responses', 'insight_actions', 'issue_report_outbox'];
 const ROUTE_FILE = path.join(__dirname, '..', 'route.ts');
 const codeOf = (source: string) => source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
 
@@ -176,7 +176,14 @@ function seed(queue: BosQueueId, overrides: Partial<Stored> = {}): Stored {
     created_at: iso(NOW.getTime() - HOUR),
     scheduled_at: payment ? iso(NOW.getTime() - HOUR) : null,
     next_attempt_at: null,
-    kind: queue === 'lead_responses' ? 'chase' : queue === 'insight_actions' ? 'chase_invoice' : null,
+    kind:
+      queue === 'lead_responses'
+        ? 'chase'
+        : queue === 'insight_actions'
+          ? 'chase_invoice'
+          : queue === 'issue_report_outbox'
+            ? 'support_email'
+            : null,
     briefing_date: queue === 'daily_briefing_sends' ? '2026-10-04' : null,
     timezone: queue === 'daily_briefing_sends' ? 'UTC' : null,
     sent_at: null,
@@ -393,6 +400,9 @@ const CELLS: Cell[] = [
   { queue: 'daily_briefing_sends', label: 'failed, today', row: { attempts: 3, skip_reason: null } },
   { queue: 'lead_responses', label: 'failed dead-lettered', row: { attempts: 3, error_message: DEAD_MARKER } },
   { queue: 'insight_actions', label: 'failed dead-lettered', row: { attempts: 5, error_message: DEAD_MARKER } },
+  // Issue reporting slice 1.3c (SA Q5, J-3): a dead-lettered and a refused support email.
+  { queue: 'issue_report_outbox', label: 'failed dead-lettered', row: { attempts: 5, error_message: DEAD_MARKER } },
+  { queue: 'issue_report_outbox', label: 'failed, refused', row: { attempts: 1, error_message: 'idempotency_conflict' } },
 ];
 
 describe('S — every allowed cell (C7-1, C7-16)', () => {
@@ -476,6 +486,7 @@ describe('N — refused cells', () => {
     ['lead_responses', 'skipped'],
     ['insight_actions', 'sent'],
     ['daily_briefing_sends', 'pending'],
+    ['issue_report_outbox', 'sent'],
   ] as const)('N-5 %s finished or moved (%s) between load and click → 409 with its label; the CAS never called', async (queue, now) => {
     seed(queue, { status: now });
     const res = await POST(post(body({ queue })));
