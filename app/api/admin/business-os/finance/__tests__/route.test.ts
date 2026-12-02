@@ -273,6 +273,13 @@ const asAdmin = () => {
 };
 const todayUtc = () => new Date().toISOString().slice(0, 10);
 const daysFromToday = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+/**
+ * The credit pass's period anchor: UTC midnight 43 days before the clock, read at call time.
+ * A fixed date aged past the pass's 92-day trial cutoff on 2026-12-02 and turned AC-42 / AC-27
+ * red; under the frozen 2026-10-14T12:00Z clock this is still exactly 2026-09-01T00:00:00Z, so
+ * the AC-145 baseline is unchanged.
+ */
+const periodAnchorIso = () => `${daysFromToday(-43)}T00:00:00Z`;
 
 function plan(user_id: string) {
   return {
@@ -354,7 +361,7 @@ function seed() {
   const ledger = { data: { rows: [chargeRow(ACCOUNT)], reachedCeiling: false }, error: null };
   mockDeps.credits.getSnapshots.mockImplementation(async (ids: string[]) => new Map(ids.map((id) => [id, snapshot()])));
   mockDeps.credits.findPeriodAnchorsBatch.mockImplementation(async (ids: string[]) => ({
-    data: Object.fromEntries(ids.map((id) => [id, '2026-09-01T00:00:00Z'])),
+    data: Object.fromEntries(ids.map((id) => [id, periodAnchorIso()])),
     error: null,
   }));
   mockDeps.credits.listTotalsForAccountsInRange.mockImplementation(async (ids: string[]) => ({
@@ -2110,7 +2117,7 @@ describe('DF-6: since_start through the route', () => {
     await call(`?preset=since_start&accountId=${ACCOUNT}`);
     expect(infoLine()?.window).toEqual({ preset: 'since_start', from: '2026-09-29', to: todayUtc() });
     const logged = JSON.stringify([mockLog.info.mock.calls, mockLog.warn.mock.calls, mockLog.error.mock.calls]);
-    for (const secret of [NAME, TAKINGS_FIGURE, String(BOOST_MINOR), 'onboarding_started_at', 'profile_created_at', '2026-09-01T00:00:00Z']) {
+    for (const secret of [NAME, TAKINGS_FIGURE, String(BOOST_MINOR), 'onboarding_started_at', 'profile_created_at', periodAnchorIso()]) {
       expect(logged).not.toContain(secret);
     }
   });
