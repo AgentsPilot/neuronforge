@@ -149,7 +149,7 @@ describe('GET /api/agents/[id]/executions: identity is the session user', () => 
       manual_time_per_item_seconds: 15,
     });
     expect(mockFindById).toHaveBeenCalledWith(AGENT_ID, SESSION_USER_ID);
-    expect(mockFindByAgentId).toHaveBeenCalledWith(AGENT_ID);
+    expect(mockFindByAgentId).toHaveBeenCalledWith(AGENT_ID, SESSION_USER_ID);
     expect(JSON.stringify([mockFindById.mock.calls, dataReads()])).not.toContain(OTHER_USER_ID);
     expect(JSON.stringify(mockLogCalls)).not.toContain(OTHER_USER_ID);
   });
@@ -212,7 +212,7 @@ describe('GET /api/agents/[id]/executions: identity is the session user', () => 
     expect(res.status).toBe(200);
     const body = await res.json();
     // Only exec-1 lacked complete token data, so only it is looked up and enriched.
-    expect(mockGetTokenUsage).toHaveBeenCalledWith(['exec-1']);
+    expect(mockGetTokenUsage).toHaveBeenCalledWith(['exec-1'], SESSION_USER_ID);
     expect(mockFromCalls.map(c => c.table)).not.toContain('token_usage');
     expect(body.executions[0].logs.tokensUsed).toMatchObject({ prompt: 10, completion: 5, total: 15 });
     expect(body.executions[1].logs.tokensUsed).toEqual({ total: 3, prompt: 1, completion: 2 });

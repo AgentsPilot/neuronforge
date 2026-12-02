@@ -167,12 +167,14 @@ lib/repositories/
 | Method | Description |
 |--------|-------------|
 | `create(input)` | Create new execution record |
-| `findById(id)` | Get execution by ID |
-| `findByAgentId(agentId, options?)` | Get executions for agent with pagination |
-| `updateLogs(id, logs)` | Update execution logs (for adjusted tokens) |
-| `findRunningByAgentId(agentId)` | Find pending/running executions |
-| `findForStatusQuery(options)` | Lightweight query for status polling |
-| `getTokenUsageByExecutionIds(ids)` | Batch fetch token usage data |
+| `findById(id, userId)` | Get one of the caller's executions by ID |
+| `findByAgentId(agentId, userId, options?)` | Get the caller's executions for an agent, with pagination |
+| `updateLogs(id, userId, logs)` | Update one of the caller's execution rows (for adjusted tokens) |
+| `findRunningByAgentId(agentId, userId)` | Find the caller's pending/running executions |
+| `findForStatusQuery(options)` | Lightweight query for status polling, scoped to `options.userId` |
+| `getTokenUsageByExecutionIds(ids, userId)` | Batch fetch the caller's token usage data |
+
+Every read and write filters on `user_id`, and an empty user id is refused before any query (CLAUDE.md rule 4). Callers that pass the service role rely on this scope, since RLS does not apply to them.
 
 ---
 
@@ -804,3 +806,4 @@ When creating a new repository:
 | 2026-10-09 | Legacy tables and the owner lookup; added `BillingEventRepository`, `LegacyBoostPackPurchaseRepository` | CF-5 PR 5: the webhook's 11 agent-platform queries (`user_subscriptions` 6, `billing_events` 2, `credit_transactions`, `boost_pack_purchases`, `system_settings_config`) and `resolveAccountOwner`'s 2 reads moved behind 12 purpose methods with exact chains (10 for the route, `BillingEventRepository.insert` serving both its inserts; 2 for the resolver). The webhook route now issues no query of its own. `CreditTransactionRepository` gains its one write. Added to the structure tree |
 | 2026-10-14 | `PaymentRefundRepository`: upsert replaced by three scoped methods | Stripe Connect refund webhook fix (FR 13, SA-6): `upsertFromStripe` and its `⟨unscoped-by-design⟩` exception removed; `findForStripeRefund`, `insertFromStripe` and `applyStripeRefundState` added, scoped by `user_id` + `transaction_id`. Structure tree and the CF-5 PR 3 note updated |
 | 2026-10-14 | Agent sharing switched off; `ExecutionRepository` singleton removed | RLS slice 2c-1 (user decision BQ-2): removed `SharedAgentRepository`, the `sharedAgentApi` and `metricsApi` client services, and the deleted `/api/shared-agents`, `/api/shared-agents/exists` and `/api/agents/[id]/metrics` routes from this doc. `ExecutionRepository` now takes a required client (no browser-client default, no singleton). Noted the C-7 guard under Adding New Repositories |
+| 2026-12-01 | `ExecutionRepository`: every method scoped to the caller | X-6: `findById`, `findByAgentId`, `updateLogs` and `getTokenUsageByExecutionIds` take a required `userId` and filter on `user_id`; the unused `countByAgentId` and `findRecentByAgentId` removed. Method table updated |

@@ -482,8 +482,11 @@ describe('POST /api/run-agent: the pilot logs patch (F8-3, SA C-2)', () => {
 
     expect(impl.ExecutionRepository.create).not.toHaveBeenCalled();
     expect(impl.ExecutionRepository.updateLogs).toHaveBeenCalledTimes(1);
-    const [id, patch] = impl.ExecutionRepository.updateLogs.mock.calls[0];
+    const [id, userId, patch] = impl.ExecutionRepository.updateLogs.mock.calls[0];
     expect(id).toBe('exec-pilot');
+    // X-6: the patch and the read-back are scoped to the session user.
+    expect(userId).toBe(USER.id);
+    expect(impl.ExecutionRepository.findById).toHaveBeenCalledWith('exec-pilot', USER.id);
     expect(Object.keys(patch)).toEqual(['logs']);
     expect(patch.logs).toMatchObject({
       success: true,
@@ -499,7 +502,7 @@ describe('POST /api/run-agent: the pilot logs patch (F8-3, SA C-2)', () => {
 
     await POST(post(runBody));
 
-    const [, patch] = impl.ExecutionRepository.updateLogs.mock.calls[0];
+    const [, , patch] = impl.ExecutionRepository.updateLogs.mock.calls[0];
     expect(patch.logs.success).toBe(false);
     expect(patch.logs.error).toBe('step-1 failed');
     expect(patch.logs).not.toHaveProperty('response');
