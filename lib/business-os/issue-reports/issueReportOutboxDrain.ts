@@ -11,10 +11,14 @@
 //
 //   reap    rows whose runner died go back to `pending` with a backoff, or are
 //           dead-lettered at MAX_ATTEMPTS (the SQL reaper)
-//   config  the support address, the allow-list and the sender (RC-2). Not
-//           ready: claim NOTHING, so rows wait with their attempts untouched;
-//           an alert line and `notConfigured: 1` only when a row is due, a
-//           quiet info line otherwise (RC-1)
+//   config  the support address, read ONCE per run from the `support_email`
+//           setting (slice 1.3d, SA ruling A′), on every run, before the due
+//           check, so `configured` is probeable with an empty queue; then the
+//           allow-list and the sender (RC-2). Not ready (an unreadable
+//           setting, a refused address, no sender): claim NOTHING, so rows
+//           wait with their attempts untouched; an alert line and
+//           `notConfigured: 1` only when a row is due, a quiet info line
+//           otherwise (RC-1)
 //   claim   a batch of due `support_email` rows, FOR UPDATE SKIP LOCKED, so two
 //           overlapping runs never take the same row
 //   send    one row at a time; every write after it is a compare-and-set on
@@ -53,6 +57,13 @@
 // queues; a Retry after the key window ends sends a fresh copy. The same
 // applies to the reporter changing their login email between two attempts
 // (risk K-3).
+//
+// The recipient is in that payload too, and since slice 1.3d it comes from the
+// admin-editable `support_email` setting (1.3d K-3, SA RC-6). Change it only
+// while this queue has no row between attempts. A row that ends
+// `idempotency_conflict` is recovered by restoring the previous value and
+// Retrying, or by Retrying after the provider's key window: a Retry reuses the
+// row's own key, so inside the window it conflicts again.
 //
 // ATTEMPTS AND THE DEAD LETTER (§5.4, §11.4, QA 1.3a EC-2). The claim bumps
 // `attempts` and does not filter on it, so a row an admin Retried after it was
@@ -93,6 +104,7 @@ import { authAccountRepository } from '@/lib/repositories/AuthAccountRepository'
 import type { IssueReport, IssueReportOutboxRow } from '@/lib/repositories/types';
 import { issueReportAccountEmailState, renderIssueReportSupportEmail } from '@/lib/email/templates/issue-report-support';
 import { supportEmailConfig } from '@/lib/business-os/issue-reports/issueReportSupportConfig';
+import { resolveSupportEmail } from '@/lib/business-os/supportEmail';
 import {
   ISSUE_REPORT_OUTBOX_BACKOFF_BASE_SECONDS,
   ISSUE_REPORT_OUTBOX_BACKOFF_CEILING_SECONDS,
@@ -243,8 +255,9 @@ export async function drainIssueReportOutbox(): Promise<IssueReportDrainResult> 
     result.reaped = reap.data ?? 0;
   }
 
-  // 2. The configuration (RC-1, RC-2). Never logged: only its code.
-  const config = supportEmailConfig();
+  // 2. The configuration (RC-1, RC-2). One read of the setting per run, never
+  // per row, and before the due check (1.3d). Never logged: only its code.
+  const config = supportEmailConfig(await resolveSupportEmail(logger, { runnerId }));
   if (!config.ok) {
     const due = await issueReportOutboxRepository.hasDue(DRAIN_KINDS);
     if (due.error || due.data) {

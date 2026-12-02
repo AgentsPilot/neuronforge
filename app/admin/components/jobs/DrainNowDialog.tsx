@@ -86,10 +86,11 @@ const QUEUE_COPY: Readonly<Record<BosQueueId, QueueCopy>> = {
     doesNot: [],
   },
   // Issue reporting slice 1.3c: each problem report goes to the support mailbox only.
+  // Slice 1.3d (SA RC-9): the address is the support email in system settings.
   issue_report_outbox: {
-    does: ['Each problem report is emailed to the support mailbox set for this environment, and to nobody else.'],
+    does: ['Each problem report is emailed to the support email address in system settings, and to nobody else.'],
     doesNot: [
-      'It sends nothing while the support address is not set up for this environment: the reports stay queued and the run shows as partly done.',
+      'It sends nothing while that setting cannot be read, the address is refused by the recipient allow-list, or the sender is not set up: the reports stay queued and the run shows as partly done.',
     ],
   },
 };
