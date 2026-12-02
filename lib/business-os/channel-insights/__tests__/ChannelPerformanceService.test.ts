@@ -1,4 +1,4 @@
-import { ChannelPerformanceService } from '../ChannelPerformanceService';
+import { ChannelPerformanceService, contactChannel } from '../ChannelPerformanceService';
 import type {
   AttributedContact,
   ContactOutcomes,
@@ -13,6 +13,13 @@ function contact(id: string, over: Partial<AttributedContact> = {}): AttributedC
     utm_medium: null,
     utm_campaign: null,
     source_metadata: null,
+    /*
+     * A visitor-side source the card cannot place, so a fixture with no
+     * referrer still reads as an untraceable LEAD (`direct`), which is what
+     * these cases mean by one. No source at all now means the owner added the
+     * contact by hand: see the `contactChannel` cases at the end.
+     */
+    source: 'csv_import',
     ...over,
   };
 }
@@ -571,5 +578,105 @@ describe('[smoke] ChannelPerformanceService — billed vs collected', () => {
       expect(inbox.leads).toBe(1);
       expect(inbox.inferred).toBe(false);
     });
+  });
+});
+
+describe('contactChannel: where one contact came from', () => {
+  const OWN = ['app.example.com'];
+  const bare = {
+    referrer_domain: null,
+    utm_source: null,
+    source_metadata: null,
+    source: null,
+  };
+
+  it('files a booking with nothing else to go on under the website', () => {
+    /* Booking is what they did; the website is where they entered. */
+    expect(contactChannel({ ...bare, source: 'website_booking' }, OWN).channel).toBe('website');
+  });
+
+  it('files a booking that came through a smart link under smart links', () => {
+    const result = contactChannel(
+      { ...bare, source: 'website_booking', source_metadata: { smart_link_id: 'link-1' } },
+      OWN
+    );
+    expect(result.channel).toBe('smart_link');
+  });
+
+  it('files a form sent from a landing page under landing pages', () => {
+    const result = contactChannel(
+      { ...bare, source: 'website_form', source_metadata: { page_type: 'landing' } },
+      OWN
+    );
+    expect(result.channel).toBe('landing_page');
+  });
+
+  it('reads the website from a form lead with no referrer', () => {
+    expect(contactChannel({ ...bare, source: 'website_form' }, OWN).channel).toBe('website');
+  });
+
+  it('files a contact with no source as added by the owner, not as unknown', () => {
+    /* Measured: four of six "untraceable" leads on one account were typed in. */
+    expect(contactChannel(bare, OWN).channel).toBe('manual');
+  });
+
+  it('files the owner booking dialog as added by the owner', () => {
+    /* The public page writes `website_booking`; the owner's dialog `booking`. */
+    expect(contactChannel({ ...bare, source: 'booking' }, OWN).channel).toBe('manual');
+  });
+
+  it('treats a referrer on the capture page host as the business own site', () => {
+    /*
+     * The live case: a form at /site/<name> opened on a deployment host the
+     * platform did not list as its own was filed under "Other sites".
+     */
+    const result = contactChannel(
+      {
+        referrer_domain: 'preview-host.vercel.app',
+        utm_source: null,
+        source: 'website_form',
+        source_metadata: {
+          capture_page_url: 'https://preview-host.vercel.app/site/clean4u',
+        },
+      },
+      OWN
+    );
+
+    expect(result.channel).toBe('website');
+  });
+
+  it('still credits a real outside referrer over the contact source', () => {
+    const result = contactChannel(
+      { ...bare, referrer_domain: 'l.instagram.com', source: 'website_form' },
+      OWN
+    );
+
+    expect(result.channel).toBe('instagram');
+  });
+
+  it('keeps the mailbox channel first', () => {
+    const result = contactChannel(
+      { ...bare, source: 'website_form', source_metadata: { via: 'inbox_channel' } },
+      OWN
+    );
+
+    expect(result.channel).toBe('inbox');
+  });
+
+  it('places a sheet import by the source the agent now records', () => {
+    expect(contactChannel({ ...bare, source: 'spreadsheet_import' }, OWN).channel).toBe('spreadsheet');
+  });
+
+  it('places a sheet import filed before that, by the tag it always wrote', () => {
+    /* Three live contacts: source null, tagged `spreadsheet-import`. */
+    expect(contactChannel({ ...bare, tags: ['spreadsheet-import'] }, OWN).channel).toBe('spreadsheet');
+  });
+
+  it('files an email enquiry from the mailbox agent under the mailbox channel', () => {
+    expect(contactChannel({ ...bare, source: 'email_enquiry' }, OWN).channel).toBe('inbox');
+  });
+
+  it('leaves a visitor source it cannot place as direct', () => {
+    expect(contactChannel({ ...bare, source: 'csv_import' }, OWN).channel).toBe('direct');
   });
 });

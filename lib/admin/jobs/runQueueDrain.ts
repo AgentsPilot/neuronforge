@@ -11,8 +11,9 @@
  * for overdue invoices, mark invoices overdue, retry card payments, or record
  * a run of the scheduled job. The source guard
  * (`app/api/admin/jobs-queues/drain/__tests__/drain.source.guard.test.ts`)
- * pins the five imports below as the only runtime imports of these service
- * modules on the admin path besides one: `reminderRetryTime.ts` (slice 7c,
+ * pins the six imports below (five service modules and, since issue reporting
+ * slice 1.3c, the issue report outbox drain) as the only runtime imports of
+ * these modules on the admin path besides one: `reminderRetryTime.ts` (slice 7c,
  * SA OP-3), pinned to the single read-only `paymentReminderService` member
  * the admin retry needs (W7D-5 as amended, S-10).
  *
@@ -29,6 +30,7 @@ import { paymentAutomationEngine } from '@/lib/services/PaymentAutomationEngine'
 import { processDueBriefings } from '@/lib/services/DailyBriefingDispatchService';
 import { dispatchLeadResponses } from '@/lib/services/LeadResponseDispatchService';
 import { drainInsightActions } from '@/lib/services/InsightActionDispatchService';
+import { drainIssueReportOutbox } from '@/lib/business-os/issue-reports/issueReportOutboxDrain';
 import { pickDrainCounts } from '@/lib/admin/jobs/drainCounts';
 import type { BosQueueId } from '@/lib/cron/bosCronJobs';
 import type { DrainCount } from '@/lib/admin/jobs/jobsQueuesTypes';
@@ -44,6 +46,7 @@ const DRAINS: Readonly<Record<BosQueueId, () => Promise<unknown>>> = {
   daily_briefing_sends: () => processDueBriefings(),
   lead_responses: () => dispatchLeadResponses(),
   insight_actions: () => drainInsightActions(),
+  issue_report_outbox: () => drainIssueReportOutbox(),
 };
 
 /**

@@ -85,6 +85,14 @@ const QUEUE_COPY: Readonly<Record<BosQueueId, QueueCopy>> = {
     does: [],
     doesNot: [],
   },
+  // Issue reporting slice 1.3c: each problem report goes to the support mailbox only.
+  // Slice 1.3d (SA RC-9): the address is the support email in system settings.
+  issue_report_outbox: {
+    does: ['Each problem report is emailed to the support email address in system settings, and to nobody else.'],
+    doesNot: [
+      'It sends nothing while that setting cannot be read, the address is refused by the recipient allow-list, or the sender is not set up: the reports stay queued and the run shows as partly done.',
+    ],
+  },
 };
 
 const SHARED_DOES_NOT = [
@@ -93,7 +101,7 @@ const SHARED_DOES_NOT = [
   "It does not record a run of the scheduled job, so the job's status still shows when Vercel last ran it.",
 ] as const;
 
-/** True for the five queue ids, narrowing a page id with no cast (W7D-8). */
+/** True for the six queue ids, narrowing a page id with no cast (W7D-8). */
 export function isDrainQueueId(id: string): id is BosQueueId {
   return Object.prototype.hasOwnProperty.call(QUEUE_COPY, id);
 }

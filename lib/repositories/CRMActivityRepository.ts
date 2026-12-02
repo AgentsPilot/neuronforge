@@ -230,6 +230,45 @@ export class CRMActivityRepository {
   }
 
   /**
+   * Which of these entities carry at least one activity of this type.
+   *
+   * For decisions the owner records as an activity and a surface reads back,
+   * such as "Understood" on a late invoice in Needs-you. Same contract as
+   * above: `error` means "could not tell", and the caller decides what that
+   * costs; an empty set means none.
+   */
+  async findEntitiesWithActivity(
+    userId: string,
+    activityType: string,
+    sourceEntityIds: string[]
+  ): Promise<CRMActivityRepositoryResult<Set<string>>> {
+    if (sourceEntityIds.length === 0) return { data: new Set(), error: null };
+
+    try {
+      const { data, error } = await this.supabase
+        .from('crm_activities')
+        .select('source_entity_id')
+        .eq('user_id', userId)
+        .eq('activity_type', activityType)
+        .in('source_entity_id', sourceEntityIds);
+
+      if (error) throw error;
+
+      return {
+        data: new Set(
+          (data || [])
+            .map(row => row.source_entity_id as string | null)
+            .filter((id): id is string => Boolean(id))
+        ),
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId, activityType }, 'Failed to read activities for entities');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
    * Get recent activities across all contacts
    */
   async getRecent(

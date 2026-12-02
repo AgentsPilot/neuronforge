@@ -16,6 +16,7 @@ import type {
   WorkflowExecutionRecord,
   Agent,
 } from './types';
+import { ExecutionError } from './types';
 import { ExecutionContext } from './ExecutionContext';
 import { SystemConfigService } from '@/lib/services/SystemConfigService';
 import { ExecutionService } from '@/lib/services/ExecutionService';
@@ -154,8 +155,15 @@ export class StateManager {
 
       if (!available) {
         const quotaDisplay = quota.quota === null ? 'unlimited' : quota.quota.toLocaleString();
-        throw new Error(
-          `You've reached your execution limit (${quota.used.toLocaleString()} of ${quotaDisplay} runs used). Upgrade your plan to continue running agents.`
+        // An ExecutionError, not a plain Error (PROD-1c F8-2, SA RC-1): the run
+        // route shows the engine's own errors to the owner and hides any other
+        // exception. This sentence is written for the owner, and the run page
+        // matches on its wording to offer the billing link, so keep the text
+        // exactly as it is.
+        throw new ExecutionError(
+          `You've reached your execution limit (${quota.used.toLocaleString()} of ${quotaDisplay} runs used). Upgrade your plan to continue running agents.`,
+          undefined,
+          { reason: 'execution_quota_exceeded' }
         );
       }
 

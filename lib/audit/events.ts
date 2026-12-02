@@ -103,6 +103,10 @@ export const AUDIT_EVENTS = {
   PLUGIN_DISCONNECTED: 'PLUGIN_DISCONNECTED',
   PLUGIN_RECONNECTED: 'PLUGIN_RECONNECTED',
   PLUGIN_AUTH_FAILED: 'PLUGIN_AUTH_FAILED',
+  // A plugin OAuth callback was refused before any token was exchanged, because
+  // the callback did not agree with the authenticated session about whose
+  // connection it was (or there was no session at all).
+  PLUGIN_AUTH_REFUSED: 'PLUGIN_AUTH_REFUSED',
   PLUGIN_PERMISSION_GRANTED: 'PLUGIN_PERMISSION_GRANTED',
   PLUGIN_PERMISSION_REVOKED: 'PLUGIN_PERMISSION_REVOKED',
   PLUGIN_TESTER_EXECUTE: 'PLUGIN_TESTER_EXECUTE', // A plugin action was run via the /test-plugins-v2 Form Tester
@@ -426,6 +430,30 @@ export const AUDIT_EVENTS = {
   BOS_FRIEND_INVITE_REFUSED: 'BOS_FRIEND_INVITE_REFUSED',
 
   // ==========================================
+  // BUSINESS OS ISSUE REPORTS (owner-written)
+  // ==========================================
+  // Issue reporting slice 1.2b (requirement CR-8, SR-6; SA Q1): the
+  // requirement's dotted `issue_report.*` names are written BOS_ISSUE_REPORT_*
+  // here. SUBMITTED: an owner stored a problem report through
+  // POST /api/business-os/issue-reports. Entity type 'issue_report', id = the
+  // report id. Details carry the reference, the category hint, the area and the
+  // environment only: never the message, the page, an email or a header. The
+  // later events (emailed, triaged, ...) arrive with the slices that write them.
+  BOS_ISSUE_REPORT_SUBMITTED: 'BOS_ISSUE_REPORT_SUBMITTED',
+  // Issue reporting slice 1.3c (workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md
+  // §17; requirement CR-8; SA RC-9): written by the outbox drain
+  // (lib/business-os/issue-reports/issueReportOutboxDrain.ts), server-side, with
+  // the outbox row's own user_id. Entity type 'issue_report', id = the report id.
+  // EMAILED: the support email of a report was sent to the support mailbox.
+  // EMAIL_FAILED: its outbox row became `failed` (dead letter or a final
+  // refusal). Details on both: { reference, outbox_id, kind, attempts } and
+  // nothing else. Never the message, the page, an email address, a subject or a
+  // delivery code: the owner read path returns rows as stored, so a code would
+  // reach the owner (RC-9); the code stays on the outbox row for admins.
+  BOS_ISSUE_REPORT_EMAILED: 'BOS_ISSUE_REPORT_EMAILED',
+  BOS_ISSUE_REPORT_EMAIL_FAILED: 'BOS_ISSUE_REPORT_EMAIL_FAILED',
+
+  // ==========================================
   // BUSINESS OS QUEUES (admin-only, server-written)
   // ==========================================
   // ADMIN_BOS_CLEANUP slice 7d: an admin pressed "Drain now" on one Business OS
@@ -479,6 +507,21 @@ export const AUDIT_EVENTS = {
   // when the rate save carries `origin`; its details are a superset of that
   // event's (oldValue / newValue / unchanged, plus origin and the server gap).
   EXCHANGE_RATE_SUGGESTION_ACCEPTED: 'EXCHANGE_RATE_SUGGESTION_ACCEPTED',
+
+  // ==========================================
+  // CONTACT-FORM INBOX (admin-only, server-written)
+  // ==========================================
+  // An admin changed one contact-form message's status and/or notes
+  // (PATCH /api/admin/messages/[id]). Entity type 'contact_message', id = the
+  // message uuid; user_id = actor = the admin (the row has no owner account).
+  // Written with logAndFlush after the update succeeded. changes.after carries
+  // the new status when it changed; details are exactly { fields, correlationId }.
+  // Never the sender's name, address, message text or the notes.
+  CONTACT_MESSAGE_UPDATED: 'CONTACT_MESSAGE_UPDATED',
+  // An admin deleted one contact-form message and its replies
+  // (DELETE /api/admin/messages/[id]). Same entity and actor rules as above.
+  // Written only when a row was deleted; details are exactly { correlationId }.
+  CONTACT_MESSAGE_DELETED: 'CONTACT_MESSAGE_DELETED',
 
   // ==========================================
   // BUSINESS OS PLAN BILLING (owner-initiated, server-written)
@@ -1004,6 +1047,14 @@ export const EVENT_METADATA: Record<string, EventMetadata> = {
     complianceFlags: ['SOC2'],
     description: 'Plugin disconnected',
   },
+  // Catalogued so it is visible in the admin filter: `getEventMetadata` falls
+  // back to severity `info` with NO compliance flags for an unknown action, so
+  // an uncatalogued refusal would be recorded and then never surface.
+  [AUDIT_EVENTS.PLUGIN_AUTH_REFUSED]: {
+    severity: 'warning',
+    complianceFlags: ['SOC2'],
+    description: 'Plugin OAuth callback refused (identity did not come from the session)',
+  },
   [AUDIT_EVENTS.PLUGIN_TESTER_EXECUTE]: {
     severity: 'warning',
     complianceFlags: ['SOC2'],
@@ -1361,6 +1412,18 @@ export const EVENT_METADATA: Record<string, EventMetadata> = {
     complianceFlags: ['SOC2'],
     description: 'Suggested exchange rate accepted by an admin',
   },
+  // Contact-form inbox: info for a status or notes change; warning for a delete,
+  // which cannot be undone and takes the message's replies with it.
+  [AUDIT_EVENTS.CONTACT_MESSAGE_UPDATED]: {
+    severity: 'info',
+    complianceFlags: ['SOC2'],
+    description: 'Contact-form message status or notes changed by an admin',
+  },
+  [AUDIT_EVENTS.CONTACT_MESSAGE_DELETED]: {
+    severity: 'warning',
+    complianceFlags: ['SOC2'],
+    description: 'Contact-form message deleted by an admin',
+  },
   // Slice 5a: a champion's friend invites (FR-28 to FR-32, F5a-13).
   [AUDIT_EVENTS.BOS_FRIEND_INVITE_CREATED]: {
     severity: 'info',
@@ -1376,6 +1439,20 @@ export const EVENT_METADATA: Record<string, EventMetadata> = {
     severity: 'info',
     complianceFlags: ['SOC2'],
     description: 'A Business OS friend invite send was refused (reason class only)',
+  },
+  // Issue reporting slice 1.2b: 'info', no compliance flags (workplan §10).
+  [AUDIT_EVENTS.BOS_ISSUE_REPORT_SUBMITTED]: {
+    severity: 'info',
+    description: 'A Business OS user sent a problem report (reference and ids only, never the text)',
+  },
+  // Issue reporting slice 1.3c (workplan §17): no compliance flags, as SUBMITTED.
+  [AUDIT_EVENTS.BOS_ISSUE_REPORT_EMAILED]: {
+    severity: 'info',
+    description: 'The support email of a Business OS problem report was sent to the support mailbox (ids and the reference only)',
+  },
+  [AUDIT_EVENTS.BOS_ISSUE_REPORT_EMAIL_FAILED]: {
+    severity: 'warning',
+    description: 'The support email of a Business OS problem report could not be sent and was closed as failed (ids and the reference only, no delivery code)',
   },
   [AUDIT_EVENTS.BUSINESS_DATA_PURGE_BLOCKED]: {
     severity: 'warning',

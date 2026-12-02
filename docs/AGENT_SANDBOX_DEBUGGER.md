@@ -86,6 +86,9 @@ JSON viewer panel showing:
 - Progress tracking
 
 ### Not Yet Implemented (Future)
+
+> **Note (2026-11-28):** the `DebugSessionManager` backend and the debug routes were built, then removed in PROD-1c F-8 and F8-1, because a request-body debug switch let any signed-in caller slow every step of a run. The backend steps below are withdrawn. See [the F8-1 workplan](/docs/workplans/prod-1c-f8-1-run-agent-debugmode-workplan.md).
+
 - Backend integration with `DebugSessionManager`
 - Real-time SSE streaming
 - Actual agent execution
@@ -101,6 +104,9 @@ Example: `/v2/sandbox/123e4567-e89b-12d3-a456-426614174000`
 ## Next Steps for Production
 
 ### Phase 1: Backend Integration
+
+> **Note (2026-11-28):** the `DebugSessionManager` backend and the debug routes were built, then removed in PROD-1c F-8 and F8-1, because a request-body debug switch let any signed-in caller slow every step of a run. The backend steps below are withdrawn. See [the F8-1 workplan](/docs/workplans/prod-1c-f8-1-run-agent-debugmode-workplan.md).
+
 1. Create `lib/debug/DebugSessionManager.ts` (in-memory state)
 2. Create `app/api/debug/stream/route.ts` (SSE endpoint)
 3. Create `app/api/debug/pause|resume|step/route.ts` (control endpoints)

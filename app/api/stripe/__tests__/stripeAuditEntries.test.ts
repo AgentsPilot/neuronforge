@@ -173,6 +173,26 @@ describe('Stripe routes keep writing their audit entries (Q-1)', () => {
     expectStored('CUSTOMER_PORTAL_ACCESSED', 'info', ['SOC2']);
   });
 
+  it("create-portal returns the owner to the resolver's address, never the caller's Origin header (PROD-1c, A-2 R-b)", async () => {
+    mockRows.user_subscriptions = { stripe_customer_id: 'cus_1' };
+    const original = process.env.NEXT_PUBLIC_APP_URL;
+    process.env.NEXT_PUBLIC_APP_URL = 'https://staging.example.test';
+    try {
+      const request = new NextRequest('http://localhost/api/stripe/create-portal', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'https://elsewhere.example.test' },
+      });
+      await portalPOST(request);
+      expect(mockStripeService.createPortalSession).toHaveBeenCalledWith(
+        'cus_1',
+        'https://staging.example.test/settings?tab=billing'
+      );
+    } finally {
+      if (original === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
+      else process.env.NEXT_PUBLIC_APP_URL = original;
+    }
+  });
+
   // Plan payments P-1 (PF-12): credit subscriptions are no longer sold. No
   // checkout is initiated, so no SUBSCRIPTION_CHECKOUT_INITIATED entry is
   // written, and Stripe is never called. The event stays registered for the

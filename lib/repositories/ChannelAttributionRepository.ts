@@ -37,6 +37,19 @@ export interface AttributedContact {
    * that exists to say where clients come from.
    */
   source_metadata: Record<string, unknown> | null;
+  /**
+   * How the contact was created: `website_booking`, `website_form`, `booking`
+   * (the owner's own booking dialog), `chat`, or null when the owner added
+   * them by hand. The card falls back on it when there is no referrer and no
+   * utm, which is most leads: see `contactChannel`.
+   */
+  source: string | null;
+  /**
+   * The contact's tags. The spreadsheet import has always tagged what it
+   * files (`spreadsheet-import`), which is how contacts filed before it
+   * recorded a `source` are still placed.
+   */
+  tags?: string[] | null;
 }
 
 export interface ContactOutcomes {
@@ -83,7 +96,7 @@ export class ChannelAttributionRepository {
              email — so without this column they resolve to `direct` and the
              channel is invisible on the card that asks where clients come
              from. */
-          'id, created_at, referrer_domain, utm_source, utm_medium, utm_campaign, source_metadata'
+          'id, created_at, referrer_domain, utm_source, utm_medium, utm_campaign, source_metadata, source, tags'
         )
         .eq('user_id', userId)
         .gte('created_at', since);

@@ -135,6 +135,18 @@ export const AUDIT_ENTITY_TYPES = [
   // pausing and deleting a payment account are all the owner's own actions, and
   // this trail is what answers "when did my payouts stop".
   'stripe_connect_account',
+  // One contact-form message (a row in contact_messages). Written only by
+  // PATCH / DELETE /api/admin/messages/[id]; the entity id is the message uuid.
+  // Owner-visible with the admin's own id as user_id (ownerVisibility.ts).
+  'contact_message',
+  // One Business OS problem report (a row in issue_reports). Written by
+  // POST /api/business-os/issue-reports (issue reporting slice 1.2b,
+  // BOS_ISSUE_REPORT_SUBMITTED); the entity id is the report id. Owner-visible
+  // (ownerVisibility.ts): what the owner did and what the owner is told.
+  // SA RC-2: M3 operator data (triage, the recommendation, reviewer decisions)
+  // is NEVER written against this type. It needs its own 'operator' entity
+  // type and an owner-policy migration.
+  'issue_report',
 ] as const;
 
 export type EntityType = (typeof AUDIT_ENTITY_TYPES)[number];

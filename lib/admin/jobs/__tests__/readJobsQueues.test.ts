@@ -38,7 +38,7 @@ describe('readJobsQueues', () => {
     expect(opts.signal).toBeInstanceOf(AbortSignal);
     expect(r.readQueueFiguresAllAccounts.mock.calls.map((c) => c[0]).sort()).toEqual(BOS_QUEUES.map((q) => q.id).sort());
     expect(inputs.runs.state).toBe('ok');
-    expect(Object.keys(inputs.queues)).toHaveLength(5);
+    expect(Object.keys(inputs.queues)).toHaveLength(6); // six since issue reporting slice 1.3c
     expect(timings.map((t) => t.read)).toContain('cronRuns');
   });
 
@@ -120,7 +120,7 @@ describe('readJobsQueues', () => {
       []
     );
     expect(inputs.runs.state).toBe('failed');
-    expect(Object.keys(inputs.queues)).toHaveLength(5);
+    expect(Object.keys(inputs.queues)).toHaveLength(6); // six since issue reporting slice 1.3c
   });
 });
 

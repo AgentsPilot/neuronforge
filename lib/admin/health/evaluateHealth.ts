@@ -94,7 +94,7 @@ const LOWER_BOUND_TILES: ReadonlySet<MeasuredTileId> = new Set<MeasuredTileId>([
  * deliberately absent: a chosen mode is not a health signal (OQ-9), so it is
  * shown "for information" and never green. `scheduled_jobs` is green only when
  * every registered job has a recorded Vercel cron run and the run read succeeded;
- * `queues` only when all five queue reads succeeded (their measurements say
+ * `queues` only when every queue read succeeded (their measurements say
  * `completeness: 'complete'` exactly then).
  */
 export const GREEN_ELIGIBLE: ReadonlySet<HealthTileId> = new Set<HealthTileId>([

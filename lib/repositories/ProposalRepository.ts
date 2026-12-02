@@ -130,6 +130,8 @@ export interface Proposal {
   tax_label: string | null;
   status: ProposalStatus;
   valid_until: string | null;
+  /** When the owner last gave a lapsed quote a new date; null if never. */
+  extended_at?: string | null;
   payment_shape: PaymentShape;
   /** The meetings sold, for a package. Null for an ordinary quote. */
   sessions: PackageSessions | null;
@@ -211,6 +213,35 @@ export interface RepositoryResult<T> {
 
 /** States a proposal can still be acted on from. */
 export const OPEN_PROPOSAL_STATUSES: ProposalStatus[] = ['draft', 'sent', 'viewed'];
+
+/**
+ * States a quote must be CLOSED from when the job it belongs to is called off.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WIDER THAN `OPEN_PROPOSAL_STATUSES`, AND DELIBERATELY SO.
+ *
+ * An expired quote is not open — the client cannot accept it, and `listOpen`
+ * is right to leave it out. But it is not CLOSED either, and calling off the
+ * job was the business deciding it never will be. Borrowing the open list here
+ * meant a lapsed quote survived the cancellation untouched.
+ *
+ * What that cost, seen live: the job drawer read "Called off · Closed. Not
+ * proceeding" while the row still said `expired`, so the `quote_expired` gap
+ * went on finding it and Needs You kept offering the one action that gap has —
+ * "Give it more time". Pressing it would have put a price back on the table
+ * for work the owner had just killed, emailed the client that the quote was
+ * open again, and let them accept it, raising an invoice for a job nobody
+ * intends to do. That is the exact scenario `cancelBooking`'s own cascade note
+ * says it exists to prevent.
+ *
+ * `accepted` stays off this list: money has been created against it, and
+ * `stopAccepted` is its path.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export const CLOSEABLE_ON_CANCEL_STATUSES: ProposalStatus[] = [
+  ...OPEN_PROPOSAL_STATUSES,
+  'expired',
+];
 
 export class ProposalRepository {
   constructor(private supabase = supabaseServer) {}
@@ -757,12 +788,15 @@ export class ProposalRepository {
   }
 
   /**
-   * Withdraw every still-open quote for a booking, and say how many.
+   * Withdraw every quote for a booking that the call-off should close, and say
+   * how many.
    *
-   * Only `OPEN_PROPOSAL_STATUSES`. An accepted quote is deliberately not
-   * withdrawable, because money was created against it — `stopAccepted` is the
-   * path for those. Withdrawn rather than deleted: the quote and its price stay
-   * in the client's history, which is the record of why this did not happen.
+   * `CLOSEABLE_ON_CANCEL_STATUSES`, which is the open states PLUS `expired` —
+   * see the note on that constant for why a lapsed quote has to be closed here
+   * and what it cost when it was not. An accepted quote is deliberately absent,
+   * because money was created against it; `stopAccepted` is the path for those.
+   * Withdrawn rather than deleted: the quote and its price stay in the client's
+   * history, which is the record of why this did not happen.
    */
   async withdrawOpenForBooking(
     bookingId: string,
@@ -774,7 +808,7 @@ export class ProposalRepository {
         .update({ status: 'withdrawn', updated_at: new Date().toISOString() })
         .eq('user_id', userId)
         .eq('booking_id', bookingId)
-        .in('status', OPEN_PROPOSAL_STATUSES)
+        .in('status', CLOSEABLE_ON_CANCEL_STATUSES)
         .select('id');
 
       if (error) throw error;

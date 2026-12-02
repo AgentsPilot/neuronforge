@@ -83,7 +83,7 @@ jest.mock('@/lib/supabaseServer', () => ({
   },
 }));
 
-// ── The five drains, plus what the cron routes also run (never here) ─────
+// ── The six drains, plus what the cron routes also run (never here) ──────
 const mockProcessDueReminders = jest.fn();
 const mockProcessOverdueItems = jest.fn();
 const mockBillDueDatedStages = jest.fn();
@@ -93,6 +93,7 @@ const mockProcessDueRetries = jest.fn();
 const mockProcessDueBriefings = jest.fn();
 const mockDispatchLeadResponses = jest.fn();
 const mockDrainInsightActions = jest.fn();
+const mockDrainIssueReportOutbox = jest.fn();
 
 jest.mock('@/lib/services/PaymentReminderService', () => ({
   paymentReminderService: {
@@ -121,6 +122,10 @@ jest.mock('@/lib/services/LeadResponseDispatchService', () => ({
 jest.mock('@/lib/services/InsightActionDispatchService', () => ({
   drainInsightActions: (...a: unknown[]) => mockDrainInsightActions(...a),
 }));
+// Issue reporting slice 1.3c: the sixth queue's drain.
+jest.mock('@/lib/business-os/issue-reports/issueReportOutboxDrain', () => ({
+  drainIssueReportOutbox: (...a: unknown[]) => mockDrainIssueReportOutbox(...a),
+}));
 
 import { POST } from '../route';
 import { BOS_QUEUES, type BosQueueId } from '@/lib/cron/bosCronJobs';
@@ -136,6 +141,7 @@ const ENTRY: Record<BosQueueId, jest.Mock> = {
   daily_briefing_sends: mockProcessDueBriefings,
   lead_responses: mockDispatchLeadResponses,
   insight_actions: mockDrainInsightActions,
+  issue_report_outbox: mockDrainIssueReportOutbox,
 };
 const NEVER = [mockProcessOverdueItems, mockBillDueDatedStages, mockMarkAllOverdueInvoices, mockProcessDueRetries];
 
@@ -145,6 +151,18 @@ const DEFAULT_RESULT: Record<BosQueueId, unknown> = {
   daily_briefing_sends: { enqueued: 2, sent: 1, skipped: 1, failed: 0 },
   lead_responses: { reaped: 1, enqueued: 2, claimed: 3, sent: 2, skipped: 1 },
   insight_actions: { reaped: 0, claimed: 2, sent: 2, skipped: 0, failed: 0 },
+  issue_report_outbox: {
+    reaped: 0,
+    claimed: 2,
+    sent: 1,
+    retried: 1,
+    failed: 0,
+    deadLettered: 0,
+    skipped: 0,
+    leaseLost: 0,
+    configured: 1,
+    notConfigured: 0,
+  },
 };
 
 function post(body: unknown, init: { raw?: string; headers?: Record<string, string> } = {}): NextRequest {

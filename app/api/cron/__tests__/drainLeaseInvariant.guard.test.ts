@@ -1,6 +1,7 @@
 /**
- * The lease invariant for the five Business OS queue drains (BL-7a part 2,
- * P2; SA ruling on OP-2, L-6).
+ * The lease invariant for the six Business OS queue drains (BL-7a part 2,
+ * P2; SA ruling on OP-2, L-6; the sixth, `drainIssueReportOutbox`, issue
+ * reporting slice 1.3c, SA RC-6).
  *
  * WHAT IT GUARDS. Each queue's reaper returns or dead-letters a claimed row
  * once its 90 s lease expires. That is only safe if the runner holding the row
@@ -11,9 +12,9 @@
  *
  * THE RULE.
  *   1. The runtime callers of `processDueReminders`, `processScheduledExecutions`,
- *      `processDueBriefings`, `dispatchLeadResponses` and `drainInsightActions`
- *      under `app/` and `lib/` are exactly the five cron routes, `runQueueDrain.ts`
- *      and the lead route.
+ *      `processDueBriefings`, `dispatchLeadResponses`, `drainInsightActions` and
+ *      `drainIssueReportOutbox` under `app/` and `lib/` are exactly the six cron
+ *      routes, `runQueueDrain.ts` and the lead route.
  *   2. Every ROUTE among them exports `maxDuration = 60` and awaits every call.
  *   3. `runQueueDrain.ts` is not a route, so the same rule moves one level up:
  *      every caller of `runQueueDrain(` is a route that exports
@@ -39,11 +40,13 @@ const DRAINS = [
   'processDueBriefings',
   'dispatchLeadResponses',
   'drainInsightActions',
+  'drainIssueReportOutbox',
 ];
 
 const CRON_ROUTES = [
   'app/api/cron/daily-briefing/route.ts',
   'app/api/cron/insight-actions/route.ts',
+  'app/api/cron/issue-reports/route.ts',
   'app/api/cron/lead-response/route.ts',
   'app/api/cron/payment-reminders/route.ts',
   'app/api/cron/payment-retry/route.ts',
@@ -156,7 +159,7 @@ describe('drain lease invariant (L-6)', () => {
     for (const f of [...EXPECTED_CALLERS, ...EXPECTED_RUNNER_CALLERS]) expect(files).toContain(f);
   });
 
-  it('the five drains are called only by the five cron routes, runQueueDrain.ts and the lead route', () => {
+  it('the six drains are called only by the six cron routes, runQueueDrain.ts and the lead route', () => {
     const callers = files.filter((f) => callsOf(code.get(f) as string, DRAINS).length > 0).sort();
     expect(callers).toEqual(EXPECTED_CALLERS);
   });

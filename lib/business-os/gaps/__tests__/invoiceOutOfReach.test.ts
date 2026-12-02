@@ -147,10 +147,61 @@ describe('an invoice past every milestone', () => {
 });
 
 describe('what counts as having been chased', () => {
-  it('a sent overdue reminder with nothing queued means the robot has finished', async () => {
+  it('chased once is not finished while a step is still ahead', async () => {
+    /*
+     * This asserted the opposite: one sent overdue reminder on day 2 meant the
+     * robot had finished. The chaser writes one reminder per milestone, on its
+     * day, so after day 1 it still has days 3 and 7 to send. That inference
+     * put Tal Omer's invoices on the card as "nobody is chasing" on day 4.
+     */
     tables.payment_invoices = [invoice({ due_date: dueDaysAgo(2) })];
     tables.payment_reminders = [
-      { invoice_id: 'i1', status: 'sent', reminder_type: 'overdue' },
+      {
+        invoice_id: 'i1',
+        status: 'sent',
+        reminder_type: 'overdue',
+        sent_at: new Date(NOW.getTime() - 24 * 3_600_000).toISOString(),
+      },
+    ];
+
+    const [item] = await items();
+
+    expect(item?.chaserDone).toBeUndefined();
+    expect(item?.handledBy).toBe('chaser');
+  });
+
+  it('a sent reminder past the last milestone means the robot has finished', async () => {
+    tables.payment_invoices = [invoice({ due_date: dueDaysAgo(9) })];
+    tables.payment_reminders = [
+      {
+        invoice_id: 'i1',
+        status: 'sent',
+        reminder_type: 'overdue',
+        sent_at: new Date(NOW.getTime() - 2 * 24 * 3_600_000).toISOString(),
+      },
+    ];
+
+    const [item] = await items();
+
+    expect(item?.chaserDone).toBe(true);
+    expect(item?.handledBy).toBeUndefined();
+  });
+
+  it('a step the spacing rule would refuse does not count as coming', async () => {
+    /*
+     * Milestones {1,2}: on day 1 a reminder went out an hour ago, so day 2 is
+     * 25 hours after it, inside the 40-hour floor, and will be refused.
+     * Nothing else is ahead, so the owner has it.
+     */
+    tables.business_profiles = [{ payment_overdue_reminder_days: [1, 2] }];
+    tables.payment_invoices = [invoice({ due_date: dueDaysAgo(1) })];
+    tables.payment_reminders = [
+      {
+        invoice_id: 'i1',
+        status: 'sent',
+        reminder_type: 'overdue',
+        sent_at: new Date(NOW.getTime() - 3_600_000).toISOString(),
+      },
     ];
 
     const [item] = await items();

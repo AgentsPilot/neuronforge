@@ -261,6 +261,15 @@ export const USER_OWNED_TABLES: Record<string, string> = {
   business_os_account_closures:
     'A deletion request belongs to the account, not to a business: a business Reset or Purge ' +
     'must not cancel it. Keyed to auth.users; the account deletion itself removes it.',
+  // Issue reporting 1.1a (CR-19, SA Q1, migration 20261137).
+  issue_reports:
+    'Problem reports the person sent the platform. Account level, keyed to auth.users: a business ' +
+    'Reset or Purge must not erase an open report; the account deletion removes them.',
+  // Issue reporting 1.3a (CR-19, migration 20261139).
+  issue_report_outbox:
+    'The delivery state of the support email of each report. Account level, keyed to auth.users and to ' +
+    'issue_reports: a business Reset or Purge must not drop an email still owed to support; the account ' +
+    'deletion removes it.',
   profiles: 'Account level.',
   plugin_connections: 'Account level — the user\'s own third-party credentials.',
   admin_users: 'Platform authorization.',

@@ -20,6 +20,7 @@ import { publicFormCountry } from '@/components/crm/publicFormCountry';
 import { PublicPhoneFieldPlaceholder } from './PublicPhoneFieldPlaceholder';
 import { ConsentCheckbox } from '@/components/public/ConsentCheckbox';
 import { useConsentCopy, consentPayload } from '@/hooks/useConsentCopy';
+import { resolveVisitorSessionId } from '@/lib/analytics/visitorSession';
 
 interface ContactFormContent {
   title?: string;
@@ -320,6 +321,8 @@ export function ContactFormBlock({ content, styles, theme, locale, isRTL, classN
           message: current.message,
           service_interest: current.subject || current.service,
           page_url: typeof window !== 'undefined' ? window.location.href : undefined,
+          /* Ties this enquiry to the smart link that brought the visitor. */
+          session_id: resolveVisitorSessionId(),
           consent: consentPayload(consentCopy, consentGiven)
         })
       });

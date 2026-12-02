@@ -218,7 +218,6 @@ async function runIt(): Promise<string | null> {
     undefined,
     undefined,
     undefined,
-    undefined,
     'production'
   );
 

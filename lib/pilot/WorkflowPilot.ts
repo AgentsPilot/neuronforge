@@ -15,7 +15,7 @@
  */
 
 import { SupabaseClient, createClient } from '@supabase/supabase-js';
-import { createLogger } from '@/lib/logger';
+import { createLogger, type Logger } from '@/lib/logger';
 import type {
   Agent,
   WorkflowStep,
@@ -53,7 +53,6 @@ import { WorkflowOrchestrator } from '@/lib/orchestration';
 import { PilotConfigService } from './PilotConfigService';
 import { StructuralRepairEngine } from './shadow/StructuralRepairEngine';
 import { StepCache } from './StepCache';
-import { DebugSessionManager } from '@/lib/debug/DebugSessionManager';
 import { WorkflowValidator } from './WorkflowValidator';
 import { ShadowAgent } from './shadow/ShadowAgent';
 import { CheckpointManager } from './shadow/CheckpointManager';
@@ -72,6 +71,11 @@ const supabaseAdmin = createClient(
     }
   }
 );
+
+// Every line logs ids, counts, types and keys only. Step data, the final
+// output, typed-in values, step names and LLM-written text stay out of the
+// logs at every level: debug is printed against real accounts in dev.
+const logger = createLogger({ module: 'WorkflowPilot', service: 'workflow-pilot' });
 
 export class WorkflowPilot {
   private supabase: SupabaseClient;
@@ -149,15 +153,15 @@ export class WorkflowPilot {
     // Configure optimizations
     this.optimizationsEnabled = this.options.enableOptimizations !== false;
     if (this.optimizationsEnabled) {
-      console.log('[WorkflowPilot] Performance optimizations enabled');
+      logger.debug('Performance optimizations enabled');
     }
 
-    console.log('[WorkflowPilot] Configuration loaded:', this.options);
+    logger.debug({ options: this.options }, 'Configuration loaded');
     return this.options;
   }
 
   /**
-   * Execute workflow with optional calibration/debug modes
+   * Execute workflow, optionally in a calibration mode
    *
    * @param agent - The agent configuration with pilot_steps
    * @param userId - User ID for authentication and logging
@@ -165,8 +169,14 @@ export class WorkflowPilot {
    * @param inputValues - Runtime input values matching agent.input_schema
    * @param sessionId - Optional session ID for tracking
    * @param stepEmitter - Optional callbacks for step lifecycle events
-   * @param debugMode - Enable debug logging
-   * @param providedDebugRunId - Optional debug run ID
+   * @param _removedDebugMode - **Unused placeholder. Do not delete.** Was the
+   *   caller-controlled debug switch, removed in PROD-1c F8-1. Positions 7 and 8
+   *   are load-bearing: deleting them shifts every later argument by two, and
+   *   `lib/execution/scheduledAgentRunner.ts` would then pass 'production' as
+   *   `calibrationOwnerEmail` with no type error. They go away only in the slice
+   *   that moves positions 7+ into an options object.
+   *   `lib/pilot/__tests__/noCallerControlledDebugPath.guard.test.ts` pins this.
+   * @param _removedDebugRunId - **Unused placeholder. Do not delete.** See above.
    * @param providedExecutionId - Optional execution ID (for resume)
    * @param runMode - Execution mode affecting error handling behavior:
    *   - 'production': Stop on first error, throw exceptions (default)
@@ -185,48 +195,31 @@ export class WorkflowPilot {
       onStepCompleted?: (stepId: string, stepName: string) => void;
       onStepFailed?: (stepId: string, stepName: string, error: string) => void;
     },
-    debugMode?: boolean,
-    providedDebugRunId?: string,
+    _removedDebugMode?: boolean,
+    _removedDebugRunId?: string,
     providedExecutionId?: string,
     runMode?: 'calibration' | 'production' | 'batch_calibration',
     calibrationRound?: number,
     calibrationOwnerEmail?: string
   ): Promise<WorkflowExecutionResult> {
-    console.log(`🚀 [WorkflowPilot] Starting execution for agent ${agent.id}: ${agent.agent_name}`);
+    let log = logger.child({ agentId: agent.id, runMode: runMode ?? 'production' });
+    log.info('Starting execution');
 
     // Generate sessionId if not provided (must be UUID format for database)
     const finalSessionId = sessionId || crypto.randomUUID();
 
-    // Create debug session if debug mode is enabled
-    let debugRunId: string | null = null;
-    if (debugMode) {
-      console.log(`🐛 [WorkflowPilot] Debug mode enabled, providedDebugRunId: ${providedDebugRunId}`);
-
-      // Use provided debugRunId if available, otherwise generate new one
-      debugRunId = providedDebugRunId || crypto.randomUUID();
-      console.log(`🐛 [WorkflowPilot] Using debugRunId: ${debugRunId} ${providedDebugRunId ? '(from frontend)' : '(generated)'}`);
-
-      // Create or get the session (idempotent)
-      const existingSession = DebugSessionManager.getSession(debugRunId);
-      if (!existingSession) {
-        DebugSessionManager.createSession(debugRunId, agent.id, userId);
-        console.log(`🐛 [WorkflowPilot] Created debug session: ${debugRunId}`);
-      } else {
-        console.log(`🐛 [WorkflowPilot] Using existing debug session: ${debugRunId}`);
-      }
-    } else {
-      console.log(`🐛 [WorkflowPilot] Debug mode is NOT enabled (debugMode=${debugMode})`);
-    }
-
-    // Phase 6 — Tier 1 Fix #3: stepEmitter and debugRunId are per-execution
-    // resources. They will be written onto `context.scope` after the
-    // ExecutionContext is created (~line 401). We hold them locally until then.
+    // Phase 6 — Tier 1 Fix #3: stepEmitter is a per-execution
+    // resource. It will be written onto `context.scope` after the
+    // ExecutionContext is created (~line 401). We hold it locally until then.
     // (Previously stuffed onto `(this as any)` here — that pattern was unsafe
     // for concurrent execute() calls on a shared WorkflowPilot instance.)
 
     // 0a. Load Pilot configuration from database (with 5-min cache)
     const options = await this.loadConfig();
-    console.log(`⚙️  [WorkflowPilot] Configuration: maxParallelSteps=${options.maxParallelSteps}, timeout=${options.defaultTimeout}ms, caching=${options.enableCaching}`);
+    log.debug(
+      { maxParallelSteps: options.maxParallelSteps, timeoutMs: options.defaultTimeout, caching: options.enableCaching },
+      'Configuration'
+    );
 
     // 0b. Check if pilot is enabled (safeguard)
     const pilotEnabled = await SystemConfigService.getBoolean(
@@ -237,7 +230,7 @@ export class WorkflowPilot {
 
     if (!pilotEnabled) {
       const errorMessage = 'Workflow pilot is disabled in system configuration';
-      console.error(`❌ [WorkflowPilot] ${errorMessage}`);
+      log.error(errorMessage);
 
       // Log audit event
       await this.auditTrail.log({
@@ -264,7 +257,7 @@ export class WorkflowPilot {
       );
     }
 
-    console.log('✅ [WorkflowPilot] Pilot is enabled, proceeding with execution');
+    log.debug('Pilot is enabled, proceeding with execution');
 
     // PHASE 0.5: Structural auto-repair (BEFORE parsing - modifies agent.pilot_steps in place)
     //
@@ -293,7 +286,6 @@ export class WorkflowPilot {
       const repairLogger = createLogger({ module: 'WorkflowPilot', service: 'structural-repair' });
       repairLogger.warn({
         agent_id: agent.id,
-        agent_name: agent.agent_name,
         issue_count: structuralIssues.length,
         fixed_count: fixedCount,
         failed_count: failedCount,
@@ -348,7 +340,7 @@ export class WorkflowPilot {
                          [];
 
     const usingPilotSteps = !!agent.pilot_steps;
-    console.log(`📋 [WorkflowPilot] Using ${usingPilotSteps ? 'pilot_steps (normalized)' : 'workflow_steps (legacy fallback)'} for execution`);
+    log.debug({ usingPilotSteps }, 'Workflow steps source selected');
 
     if (workflowSteps.length === 0) {
       throw new ValidationError(
@@ -396,10 +388,13 @@ export class WorkflowPilot {
 
     const executionPlan = this.parser.parse(workflowSteps);
 
-    console.log(`📋 [WorkflowPilot] Execution plan:\n${this.parser.visualize(executionPlan)}`);
+    log.debug(
+      { totalSteps: executionPlan.totalSteps, estimatedDurationMs: executionPlan.estimatedDuration },
+      'Execution plan built'
+    );
 
     // PHASE 5: Pre-flight validation before execution
-    console.log('🔍 [WorkflowPilot] Running pre-flight validation...');
+    log.debug('Running pre-flight validation');
 
     // PHASE 6: Field-reference validation gating.
     // Reads the SystemConfig flag `pilot_strict_field_validation_enabled` (default false)
@@ -471,7 +466,7 @@ export class WorkflowPilot {
 
     if (!validation.valid) {
       const errorMessage = `Workflow pre-flight validation failed: ${validation.errors.join(', ')}`;
-      console.error(`❌ [WorkflowPilot] ${errorMessage}`);
+      log.error({ validationErrors: validation.errors }, 'Workflow pre-flight validation failed');
 
       throw new ValidationError(
         errorMessage,
@@ -485,10 +480,10 @@ export class WorkflowPilot {
     }
 
     if (validation.warnings && validation.warnings.length > 0) {
-      console.warn(`⚠️  [WorkflowPilot] Pre-flight warnings: ${validation.warnings.join(', ')}`);
+      log.warn({ warnings: validation.warnings }, 'Pre-flight warnings');
     }
 
-    console.log('✅ [WorkflowPilot] Pre-flight validation passed');
+    log.debug('Pre-flight validation passed');
 
     // 2. Initialize execution context
     // Declare variables outside so catch block can access them
@@ -504,6 +499,7 @@ export class WorkflowPilot {
       providedExecutionId,
       runMode === 'batch_calibration' ? 'calibration' : runMode
     );
+    log = log.child({ executionId });
 
     // Determine if this is batch calibration mode
     const isBatchCalibration = runMode === 'batch_calibration';
@@ -542,7 +538,6 @@ export class WorkflowPilot {
     // method args. Writing onto `context.scope` instead of `(this as any)`
     // keeps these per-execution rather than per-instance.
     context.scope.stepEmitter = stepEmitter;
-    context.scope.debugRunId = debugRunId;
 
     // Register workflow data schema for runtime validation (Phase 5).
     // Phase 6 — Post-audit cleanup (G3): type-guarded access so a malformed
@@ -554,7 +549,7 @@ export class WorkflowPilot {
       const slotCount = (agentDataSchema.slots && typeof agentDataSchema.slots === 'object')
         ? Object.keys(agentDataSchema.slots).length
         : 0;
-      console.log(`📐 [WorkflowPilot] Registered data_schema with ${slotCount} slots`);
+      log.debug({ slotCount }, 'Registered data_schema');
     }
 
     // Initialize execution summary collector for calibration runs
@@ -564,7 +559,7 @@ export class WorkflowPilot {
       // Phase 6 — Tier 1 Fix #3: single canonical location on context.scope.
       // StepExecutor + ParallelExecutor read this via context.scope.executionSummaryCollector.
       context.scope.executionSummaryCollector = executionSummaryCollector;
-      console.log(`📊 [WorkflowPilot] Execution summary collector initialized for ${runMode} mode`);
+      log.debug('Execution summary collector initialized');
     }
 
     // 2b. Shadow Agent: lifecycle-aware initialization
@@ -575,13 +570,13 @@ export class WorkflowPilot {
       if (shadowActive) {
         // Use admin client for ShadowAgent to bypass RLS policies
         shadowAgent = new ShadowAgent(supabaseAdmin, agent.id, userId);
-        console.log(`[ShadowAgent] Active for agent ${agent.id} (${runMode === 'calibration' ? 'forced by calibration mode' : 'calibrating'})`);
+        log.info({ forcedByCalibration: runMode === 'calibration' }, 'Shadow agent active');
       } else {
-        console.log(`[ShadowAgent] Dormant for agent ${agent.id} (production ready)`);
+        log.info('Shadow agent dormant (production ready)');
       }
     } catch (shadowInitErr) {
       // Shadow init failure must NEVER block execution
-      console.error('[ShadowAgent] Init failed (non-blocking):', shadowInitErr);
+      log.error({ err: shadowInitErr }, 'Shadow agent init failed (non-blocking)');
     }
     // Phase 6 — Tier 1 Fix #3: per-execution reference on context.scope
     context.scope.shadowAgent = shadowAgent;
@@ -593,7 +588,7 @@ export class WorkflowPilot {
         const { ExecutionProtection } = await import('./shadow/ExecutionProtection');
         executionProtection = new ExecutionProtection(this.supabase, agent.id);
       } catch (protErr) {
-        console.error('[ExecutionProtection] Init failed (non-blocking):', protErr);
+        log.error({ err: protErr }, 'Execution protection init failed (non-blocking)');
       }
     }
     context.scope.executionProtection = executionProtection;
@@ -609,9 +604,9 @@ export class WorkflowPilot {
         );
         context.scope.checkpointManager = checkpointManager;
         context.scope.resumeOrchestrator = resumeOrchestrator;
-        console.log(`[ResumeOrchestrator] Initialized for execution ${executionId}`);
+        log.debug('Resume orchestrator initialized');
       } catch (resumeErr) {
-        console.error('[ResumeOrchestrator] Init failed (non-blocking):', resumeErr);
+        log.error({ err: resumeErr }, 'Resume orchestrator init failed (non-blocking)');
         context.scope.checkpointManager = null;
         context.scope.resumeOrchestrator = null;
       }
@@ -626,7 +621,7 @@ export class WorkflowPilot {
     // Helper function for memory loading with timeout
     const loadMemoryWithTimeout = async (): Promise<void> => {
       if (!memoryConfig.enabled) {
-        console.log(`🔇 [WorkflowPilot] Memory disabled via config`);
+        log.debug('Memory disabled via config');
         return;
       }
 
@@ -646,7 +641,7 @@ export class WorkflowPilot {
         if (memoryContext) {
           context.memoryContext = memoryContext as any;
           if (memoryConfig.debug_mode) {
-            console.log(`🧠 [WorkflowPilot] Loaded memory context: ${memoryContext.token_count} tokens`);
+            log.debug({ tokenCount: memoryContext.token_count }, 'Loaded memory context');
           }
         }
       } catch (error: any) {
@@ -659,9 +654,9 @@ export class WorkflowPilot {
           message: error?.message || 'unknown error',
         };
         if (isTimeout) {
-          console.warn(`⏱️  [WorkflowPilot] Memory loading timed out - proceeding without memory`);
+          log.warn('Memory loading timed out, proceeding without memory');
         } else {
-          console.warn(`⚠️  [WorkflowPilot] Failed to load memory (non-critical):`, error.message);
+          log.warn({ err: error }, 'Failed to load memory (non-critical)');
         }
       }
     };
@@ -678,13 +673,13 @@ export class WorkflowPilot {
         );
 
         if (orchestrationEnabled) {
-          console.log('🎯 [WorkflowPilot] Orchestration enabled for this execution');
+          log.debug('Orchestration enabled for this execution');
           context.orchestrator = orchestrator;
         } else {
-          console.log('ℹ️  [WorkflowPilot] Orchestration disabled, using normal execution');
+          log.debug('Orchestration disabled, using normal execution');
         }
       } catch (error: any) {
-        console.warn('⚠️  [WorkflowPilot] Orchestration initialization failed (non-critical):', error.message);
+        log.warn({ err: error }, 'Orchestration initialization failed (non-critical)');
         // Continue with normal execution
       }
     };
@@ -752,10 +747,7 @@ export class WorkflowPilot {
             }
           );
         }
-        console.warn(
-          `⚠️  [WorkflowPilot] Output validation failed (runMode=${context.runMode}):`,
-          validationResult.errors
-        );
+        log.warn({ validationErrors: validationResult.errors }, 'Output validation failed');
       }
 
       // 8. Summarize for memory (ASYNC - fire and forget, don't block response)
@@ -765,10 +757,10 @@ export class WorkflowPilot {
       this.summarizeForMemory(agent.id, userId, executionId, context)
         .then((tokens) => {
           memoryTokens = tokens;
-          console.log(`✅ Memory summarization complete (${tokens} tokens)`);
+          log.debug({ tokens }, 'Memory summarization complete');
         })
         .catch((err) => {
-          console.error('❌ Memory summarization failed (non-critical):', err);
+          log.error({ err }, 'Memory summarization failed (non-critical)');
         });
 
       // Extract user memories (preferences, context) - also fire-and-forget
@@ -783,16 +775,16 @@ export class WorkflowPilot {
           JSON.stringify((context as any).finalOutput || {}),
           agent.user_prompt || agent.system_prompt || ''
         ).then(() => {
-          console.log(`✅ User memory extraction complete for execution ${executionId}`);
+          log.debug('User memory extraction complete');
         }).catch((err) => {
-          console.error('❌ User memory extraction failed (non-critical):', err);
+          log.error({ err }, 'User memory extraction failed (non-critical)');
         });
       });
 
       // Clear database cache for this execution (calibration complete - no longer needed)
       import('./ExecutionOutputCache').then(({ executionOutputCache }) => {
         executionOutputCache.clearExecution(executionId).catch((err) => {
-          console.warn(`[WorkflowPilot] Failed to clear database cache (non-critical):`, err);
+          log.warn({ err }, 'Failed to clear database cache (non-critical)');
         });
       });
 
@@ -809,13 +801,17 @@ export class WorkflowPilot {
           orchestrationMetrics = await (context.orchestrator as any).complete?.();
           if (orchestrationMetrics) {
             orchestrationTokens = orchestrationMetrics.totalTokensUsed || 0;
-            console.log('🎯 [WorkflowPilot] Orchestration metrics:');
-            console.log(`   💰 Total tokens saved: ${orchestrationMetrics.totalTokensSaved}`);
-            console.log(`   💵 Total cost: $${orchestrationMetrics.totalCost.toFixed(4)}`);
-            console.log(`   📊 Budget utilization: ${(orchestrationMetrics.budgetUtilization * 100).toFixed(1)}%`);
+            log.info(
+              {
+                tokensSaved: orchestrationMetrics.totalTokensSaved,
+                totalCost: orchestrationMetrics.totalCost.toFixed(4),
+                budgetUtilizationPct: (orchestrationMetrics.budgetUtilization * 100).toFixed(1),
+              },
+              'Orchestration metrics'
+            );
           }
         } catch (error: any) {
-          console.warn('⚠️  [WorkflowPilot] Orchestration completion failed (non-critical):', error.message);
+          log.warn({ err: error }, 'Orchestration completion failed (non-critical)');
         }
       }
 
@@ -828,15 +824,19 @@ export class WorkflowPilot {
 
       // Log orchestration metrics separately (for transparency)
       if (orchestrationTokens > 0 && orchestrationMetrics) {
-        console.log('🎯 [WorkflowPilot] Orchestration metrics breakdown:');
-        console.log(`   📊 Steps tracked by orchestration: ${orchestrationTokens} tokens`);
-        console.log(`   📊 Steps tracked by pilot: ${stepTokens} tokens`);
+        log.debug({ orchestrationTokens, stepTokens }, 'Orchestration token breakdown');
         if (orchestrationTokens !== stepTokens) {
-          console.warn(`   ⚠️  Discrepancy detected: ${Math.abs(orchestrationTokens - stepTokens)} tokens difference`);
+          log.warn(
+            { tokenDifference: Math.abs(orchestrationTokens - stepTokens) },
+            'Orchestration and pilot token counts differ'
+          );
         }
       }
 
-      console.log(`📊 [WorkflowPilot] Final token count: ${stepTokens} (steps) + ${memoryTokens} (memory) = ${totalTokensWithMemory}`);
+      log.info(
+        { stepTokens, memoryTokens, totalTokens: totalTokensWithMemory },
+        'Final token count'
+      );
 
       // ✅ CRITICAL: Update context with final total BEFORE saving to database
       context.totalTokensUsed = totalTokensWithMemory;
@@ -874,34 +874,50 @@ export class WorkflowPilot {
           const reconciliationResult = await reconciliationService.reconcileExecution(executionId);
 
           if (!reconciliationResult.isReconciled) {
-            console.error(`⚠️  [WorkflowPilot] Token discrepancy detected: ${reconciliationResult.discrepancy} tokens (${reconciliationResult.discrepancyPercentage.toFixed(2)}%)`);
+            log.error(
+              {
+                discrepancy: reconciliationResult.discrepancy,
+                discrepancyPct: reconciliationResult.discrepancyPercentage.toFixed(2),
+              },
+              'Token discrepancy detected'
+            );
           } else {
-            console.log(`✅ [WorkflowPilot] Token reconciliation passed`);
+            log.debug('Token reconciliation passed');
           }
         } catch (reconciliationError: any) {
           // Non-critical - log but don't fail execution
           // Silently ignore "not found" errors (race condition - DB transaction still completing)
           if (!reconciliationError.message?.includes('not found')) {
-            console.warn(`⚠️  [WorkflowPilot] Token reconciliation failed (non-critical):`, reconciliationError.message);
+            log.warn({ err: reconciliationError }, 'Token reconciliation failed (non-critical)');
           }
         }
       }, 5000); // Wait 5 seconds for DB transaction to complete (increased from 2s to handle load)
 
       // 14. Update AIS metrics (async)
       this.updateAISMetrics(agent.id, context).catch(err =>
-        console.error('❌ AIS update failed (non-critical):', err)
+        log.error({ err }, 'AIS update failed (non-critical)')
       );
 
       // 15. Collect Business Insights (async, production-only, if enabled)
       // IMPORTANT: Collect insights even when there are failures - that's when they're most valuable!
-      console.log(`💡 [WorkflowPilot] Checking insights: production_ready=${agent.production_ready}, insights_enabled=${agent.insights_enabled}, failedSteps=${context.failedSteps.length}`);
+      log.debug(
+        {
+          productionReady: agent.production_ready,
+          insightsEnabled: agent.insights_enabled,
+          failedStepCount: context.failedSteps.length,
+        },
+        'Checking insights'
+      );
       if (agent.production_ready && agent.insights_enabled) {
-        console.log(`💡 [WorkflowPilot] Insights enabled - collecting business insights for execution ${executionId}`);
+        log.debug('Insights enabled, collecting business insights');
         this.collectInsights(executionId, agent.id, context.userId).catch(err =>
-          console.error('❌ Insight collection failed (non-critical):', err)
+          log.error({ err }, 'Insight collection failed (non-critical)')
         );
       } else {
-        console.log(`💡 [WorkflowPilot] Insights NOT collected. Reasons: production_ready=${!agent.production_ready ? 'false' : 'true'}, insights_enabled=${!agent.insights_enabled ? 'false/undefined' : 'true'}`);
+        log.debug(
+          { productionReady: !!agent.production_ready, insightsEnabled: !!agent.insights_enabled },
+          'Insights not collected'
+        );
       }
 
       // 16. Update execution baseline and detect anomalies (async, fire-and-forget)
@@ -917,21 +933,17 @@ export class WorkflowPilot {
         context.failedSteps.length === 0
       ).catch(err => {
         // Non-blocking - don't fail execution
-        console.debug('[WorkflowPilot] Baseline/anomaly update failed (non-critical):', err);
+        // warn, not debug: the old debug-level print showed in production (Node
+        // treats it as a plain log), and a swallowed failure must stay visible there.
+        log.warn({ err }, 'Baseline/anomaly update failed (non-critical)');
       });
 
-      console.log(`✅ [WorkflowPilot] Execution completed successfully: ${executionId}`);
+      log.info('Execution completed successfully');
 
       // NOTE: We do NOT automatically mark agent as production_ready here
       // User must explicitly click "Approve for Production" button in the calibration UI
       // This ensures user reviews all calibration results (including hardcoded values) before approving
-      console.log(`🔍 [WorkflowPilot] Agent will remain in calibration mode until user approves via UI`);
-
-      // Cleanup debug session
-      if (debugRunId) {
-        DebugSessionManager.cleanup(debugRunId);
-        console.log(`🐛 [WorkflowPilot] Debug session cleaned up: ${debugRunId}`);
-      }
+      log.debug('Agent will remain in calibration mode until user approves via UI');
 
       // Cleanup in-memory checkpoints
       // Phase 6 — Tier 1 Fix #3: now lives on context.scope
@@ -942,14 +954,14 @@ export class WorkflowPilot {
 
       // Batch calibration: collect hardcoded values after successful execution
       if (isBatchCalibration) {
-        console.log('🔍 [WorkflowPilot] Batch calibration mode - collecting hardcoded values');
+        log.debug('Batch calibration mode, collecting hardcoded values');
         try {
           const issueCollector = new IssueCollector();
           const hardcodeIssues = issueCollector.collectHardcodedValues(agent);
           context.collectedIssues.push(...hardcodeIssues);
-          console.log(`🔍 [WorkflowPilot] Detected ${hardcodeIssues.length} hardcoded values`);
+          log.debug({ hardcodedCount: hardcodeIssues.length }, 'Detected hardcoded values');
         } catch (hardcodeErr) {
-          console.error('❌ [WorkflowPilot] Hardcode detection failed (non-critical):', hardcodeErr);
+          log.error({ err: hardcodeErr }, 'Hardcode detection failed (non-critical)');
         }
       }
 
@@ -963,14 +975,16 @@ export class WorkflowPilot {
       // Collect execution summary for calibration
       const executionSummary = executionSummaryCollector ? executionSummaryCollector.getSummary() : undefined;
       if (executionSummary) {
-        console.log(`📊 [WorkflowPilot] Execution summary collected:`, {
-          data_sources: executionSummary.data_sources_accessed.length,
-          data_written: executionSummary.data_written.length,
-          items_processed: executionSummary.items_processed,
-          full_summary: JSON.stringify(executionSummary, null, 2)
-        });
+        log.debug(
+          {
+            dataSourceCount: executionSummary.data_sources_accessed.length,
+            dataWrittenCount: executionSummary.data_written.length,
+            itemsProcessed: executionSummary.items_processed,
+          },
+          'Execution summary collected'
+        );
       } else {
-        console.log(`📊 [WorkflowPilot] No execution summary collected (collector: ${!!executionSummaryCollector})`);
+        log.debug({ hasCollector: !!executionSummaryCollector }, 'No execution summary collected');
       }
 
       // A2 (Group A) — compute the calibration coverage + degraded-step signals
@@ -1017,8 +1031,6 @@ export class WorkflowPilot {
         completedStepIds: context.completedSteps,
         failedStepIds: context.failedSteps,
         skippedStepIds: context.skippedSteps,
-        // Include debugRunId if debug mode was enabled
-        debugRunId: debugRunId || undefined,
         // Orchestration metrics (Phase 4)
         orchestrationMetrics: orchestrationMetrics ? {
           totalTokensUsed: orchestrationMetrics.totalTokensUsed,
@@ -1035,12 +1047,12 @@ export class WorkflowPilot {
         execution_summary: executionSummary,
       };
     } catch (error: any) {
-      console.error(`❌ [WorkflowPilot] Execution failed:`, error);
+      log.error({ err: error }, 'Execution failed');
 
       // If execution failed before createExecution completed, throw the error
       // because we don't have an executionId to work with
       if (!executionId) {
-        console.error('[WorkflowPilot] Execution failed before executionId was created');
+        log.error('Execution failed before executionId was created');
         throw error;
       }
 
@@ -1067,21 +1079,15 @@ export class WorkflowPilot {
             }
           );
         } catch (shadowCaptureErr) {
-          console.error('[ShadowAgent] Capture failed (non-blocking):', shadowCaptureErr);
+          log.error({ err: shadowCaptureErr }, 'Shadow agent capture failed (non-blocking)');
         }
       } else if (!shadowAgent) {
         // Production agent failed — reactivate Shadow for NEXT run
         try {
           await ShadowAgent.onProductionFailure(this.supabase, agent.id);
         } catch (shadowReactivateErr) {
-          console.error('[ShadowAgent] Reactivation failed (non-blocking):', shadowReactivateErr);
+          log.error({ err: shadowReactivateErr }, 'Shadow agent reactivation failed (non-blocking)');
         }
-      }
-
-      // Cleanup debug session
-      if (debugRunId) {
-        DebugSessionManager.cleanup(debugRunId);
-        console.log(`🐛 [WorkflowPilot] Debug session cleaned up after failure: ${debugRunId}`);
       }
 
       // Cleanup in-memory checkpoints
@@ -1100,7 +1106,7 @@ export class WorkflowPilot {
         const shouldPause = runMode === 'calibration' && isParameterError;
 
         if (shouldPause) {
-          console.log(`⏸️  [WorkflowPilot] Parameter error in calibration - pausing execution for user fix`);
+          log.info('Parameter error in calibration, pausing execution for user fix');
           await this.stateManager.pauseExecution(executionId, context);
         } else {
           await this.stateManager.failExecution(executionId, error, context);
@@ -1138,7 +1144,7 @@ export class WorkflowPilot {
       // Allows users to fix both execution errors AND hardcode issues in one go
       if (isBatchCalibration && context) {
         try {
-          console.log('🔍 [WorkflowPilot] Batch calibration mode - collecting issues after failure');
+          log.debug('Batch calibration mode, collecting issues after failure');
           const { IssueCollector } = await import('./shadow/IssueCollector');
           const issueCollector = new IssueCollector();
 
@@ -1158,15 +1164,18 @@ export class WorkflowPilot {
             context as any
           );
           context.collectedIssues.push(executionIssue);
-          console.log(`🔍 [WorkflowPilot] Collected execution error issue: ${executionIssue.category}, auto-repair: ${executionIssue.autoRepairAvailable}`);
+          log.debug(
+            { category: executionIssue.category, autoRepairAvailable: executionIssue.autoRepairAvailable },
+            'Collected execution error issue'
+          );
 
           // Also collect hardcoded values
           const hardcodeIssues = issueCollector.collectHardcodedValues(agent);
           context.collectedIssues.push(...hardcodeIssues);
-          console.log(`🔍 [WorkflowPilot] Detected ${hardcodeIssues.length} hardcoded values (after failure)`);
+          log.debug({ hardcodedCount: hardcodeIssues.length }, 'Detected hardcoded values (after failure)');
         } catch (issueCollectionErr: any) {
           // Non-critical - issue collection is best-effort
-          console.error('❌ [WorkflowPilot] Issue collection failed (non-critical):', issueCollectionErr.message);
+          log.error({ err: issueCollectionErr }, 'Issue collection failed (non-critical)');
         }
       }
 
@@ -1258,13 +1267,14 @@ export class WorkflowPilot {
     plan: any,
     context: ExecutionContext
   ): Promise<void> {
+    const log = logger.child({ executionId: context.executionId, agentId: context.agentId });
     const stepsByLevel = this.groupStepsByLevel(plan.steps);
 
-    console.log(`📊 [WorkflowPilot] Executing ${stepsByLevel.size} levels`);
+    log.debug({ levelCount: stepsByLevel.size }, 'Executing levels');
 
     // Execute each level sequentially
     for (const [level, steps] of stepsByLevel.entries()) {
-      console.log(`\n🔹 [WorkflowPilot] Level ${level}: ${steps.length} step(s)`);
+      log.debug({ stepLevel: level, stepCount: steps.length }, 'Executing level');
 
       // Group steps by parallel groups
       const parallelGroups = this.groupByParallelGroup(steps);
@@ -1275,13 +1285,13 @@ export class WorkflowPilot {
           await this.executeSingleStep(group[0], context);
         } else {
           // Parallel group - execute concurrently
-          console.log(`⚡ [WorkflowPilot] Executing ${group.length} steps in parallel`);
+          log.debug({ stepCount: group.length }, 'Executing steps in parallel');
           await this.executeParallelGroup(group, context);
         }
       }
     }
 
-    console.log(`\n✅ [WorkflowPilot] All steps completed`);
+    log.debug('All steps completed');
   }
 
   /**
@@ -1291,7 +1301,8 @@ export class WorkflowPilot {
   private async collectStepMetadata(
     collector: ExecutionSummaryCollector,
     step: WorkflowStep,
-    output: StepOutput
+    output: StepOutput,
+    log: Logger
   ): Promise<void> {
     // Only collect from action steps (plugin executions)
     if (step.type !== 'action') {
@@ -1315,7 +1326,7 @@ export class WorkflowPilot {
       const actionDef = pluginDef?.actions?.[actionName];
 
       if (!actionDef) {
-        console.warn(`[WorkflowPilot] No action definition found for ${pluginName}.${actionName}`);
+        log.warn({ plugin: pluginName, action: actionName }, 'No action definition found');
         return;
       }
 
@@ -1330,15 +1341,15 @@ export class WorkflowPilot {
 
       // Record the data access
       if (isWriteOperation) {
-        console.log(`📊 [WorkflowPilot] Recording data write: ${pluginName}.${actionName} (count: ${itemCount})`);
+        log.debug({ plugin: pluginName, action: actionName, itemCount }, 'Recording data write');
         await collector.recordDataWrite(pluginName, actionName, itemCount);
       } else {
-        console.log(`📊 [WorkflowPilot] Recording data read: ${pluginName}.${actionName} (count: ${itemCount})`);
+        log.debug({ plugin: pluginName, action: actionName, itemCount }, 'Recording data read');
         await collector.recordDataRead(pluginName, actionName, itemCount);
         collector.recordItemsProcessed(itemCount);
       }
     } catch (error) {
-      console.warn(`[WorkflowPilot] Could not collect metadata for ${pluginName}.${actionName}:`, error);
+      log.warn({ plugin: pluginName, action: actionName, err: error }, 'Could not collect step metadata');
     }
   }
 
@@ -1388,38 +1399,12 @@ export class WorkflowPilot {
     context: ExecutionContext
   ): Promise<void> {
     const stepDef = step.stepDefinition;
+    const log = logger.child({ executionId: context.executionId, agentId: context.agentId, stepId: stepDef.id });
 
-    console.log(`  → Executing: ${stepDef.id} (${stepDef.name})`);
+    log.debug({ stepType: stepDef.type }, 'Executing step');
 
     // Phase 6 — Tier 1 Fix #3: per-execution resources now live on context.scope
     const stepEmitter = context.scope.stepEmitter;
-    const debugRunId = context.scope.debugRunId;
-
-    // Emit debug step_start event
-    if (debugRunId) {
-      console.log(`🐛 [DEBUG] debugRunId is set: ${debugRunId}, emitting step_start for ${stepDef.name}`);
-      DebugSessionManager.emitEvent(debugRunId, {
-        type: 'step_start',
-        stepId: stepDef.id,
-        stepName: stepDef.name,
-        data: {
-          stepType: stepDef.type,
-          config: stepDef,
-          stepIndex: context.completedSteps.length
-        }
-      });
-
-      // Add delay to give time to click pause
-      console.log(`⏱️  [DEBUG] Waiting 5 seconds before step execution to allow pause testing...`);
-      await new Promise(resolve => setTimeout(resolve, 5000));
-
-      // Check if paused before executing
-      console.log(`🔍 [DEBUG] Checking pause state before executing step ${stepDef.name}...`);
-      await DebugSessionManager.checkPause(debugRunId);
-      console.log(`✅ [DEBUG] Pause check complete, proceeding with step execution`);
-    } else {
-      console.log(`⚠️  [DEBUG] debugRunId is NOT set, skipping pause checkpoints`);
-    }
 
     // Emit step started event (both local and global)
     if (stepEmitter?.onStepStarted) {
@@ -1442,7 +1427,7 @@ export class WorkflowPilot {
       );
 
       if (!shouldExecute) {
-        console.log(`  ⏭  Skipping step ${stepDef.id} - condition not met`);
+        log.debug('Skipping step, condition not met');
         context.markStepSkipped(stepDef.id);
         // Emit step completed even for skipped steps (both local and global)
         if (stepEmitter?.onStepCompleted) {
@@ -1485,7 +1470,7 @@ export class WorkflowPilot {
         },
       });
 
-      console.log(`  ✓ Condition evaluated: ${result}`);
+      log.debug({ conditionResult: result }, 'Condition evaluated');
 
       // Execute nested branch steps
       // V6 compiler uses 'steps' for then-branch; legacy uses 'then_steps' or 'then'
@@ -1495,7 +1480,7 @@ export class WorkflowPilot {
       const branchName = result ? 'then' : 'else';
 
       if (branchToExecute && Array.isArray(branchToExecute) && branchToExecute.length > 0) {
-        console.log(`  → Executing ${branchName} branch: ${branchToExecute.length} steps`);
+        log.debug({ branch: branchName, stepCount: branchToExecute.length }, 'Executing branch');
         for (const branchStep of branchToExecute) {
           // Ensure nested steps have 'id' field (V6 compiler uses 'step_id', Pilot expects 'id')
           if (!branchStep.id && branchStep.step_id) {
@@ -1515,7 +1500,7 @@ export class WorkflowPilot {
           await this.executeSingleStep(executionStep as any, context);
         }
       } else {
-        console.log(`  → No steps in ${branchName} branch, skipping`);
+        log.debug({ branch: branchName }, 'No steps in branch, skipping');
       }
 
       await this.stateManager.checkpoint(context);
@@ -1547,10 +1532,10 @@ export class WorkflowPilot {
       const outputVariable = (stepDef as any).output_variable;
       if (outputVariable) {
         context.setVariable(outputVariable, results);
-        console.log(`  ✓ Registered output variable: ${outputVariable}`);
+        log.debug({ outputVariable }, 'Registered output variable');
       }
 
-      console.log(`  ✓ Loop completed: ${results.length} iterations`);
+      log.debug({ iterations: results.length }, 'Loop completed');
       await this.stateManager.checkpoint(context);
       // Emit step completed event
       if (stepEmitter?.onStepCompleted) {
@@ -1582,10 +1567,10 @@ export class WorkflowPilot {
       const outputVariable = (stepDef as any).output_variable;
       if (outputVariable) {
         context.setVariable(outputVariable, results);
-        console.log(`  ✓ Registered output variable: ${outputVariable}`);
+        log.debug({ outputVariable }, 'Registered output variable');
       }
 
-      console.log(`  ✓ Scatter-gather completed in ${Date.now() - startTime}ms`);
+      log.debug({ durationMs: Date.now() - startTime }, 'Scatter-gather completed');
       await this.stateManager.checkpoint(context);
       // Emit step completed event
       if (stepEmitter?.onStepCompleted) {
@@ -1614,7 +1599,7 @@ export class WorkflowPilot {
         },
       });
 
-      console.log(`  ✓ Sub-workflow completed in ${Date.now() - startTime}ms`);
+      log.debug({ durationMs: Date.now() - startTime }, 'Sub-workflow completed');
       await this.stateManager.checkpoint(context);
 
       // Handle errors based on onError setting
@@ -1631,7 +1616,7 @@ export class WorkflowPilot {
             { errorCode: 'SUB_WORKFLOW_FAILED' }
           );
         } else if (onError === 'continue') {
-          console.log(`  ⚠️  Sub-workflow failed but continuing: ${result.error}`);
+          log.warn({ error: result.error }, 'Sub-workflow failed but continuing');
           // Emit step completed event even for failed sub-workflows that continue
           if (stepEmitter?.onStepCompleted) {
             stepEmitter.onStepCompleted(stepDef.id, stepDef.name);
@@ -1667,7 +1652,7 @@ export class WorkflowPilot {
         },
       });
 
-      console.log(`  ✓ Human approval completed in ${Date.now() - startTime}ms: ${result.approved ? 'APPROVED' : 'REJECTED'}`);
+      log.debug({ durationMs: Date.now() - startTime, approved: result.approved }, 'Human approval completed');
       await this.stateManager.checkpoint(context);
 
       // Emit appropriate event
@@ -1679,7 +1664,9 @@ export class WorkflowPilot {
         throw new ExecutionError(
           `Approval rejected for step ${stepDef.id}`,
           stepDef.id,
-          { errorCode: 'APPROVAL_REJECTED', approvalId: result.approvalId, responses: result.responses }
+          // `responses` is deliberately absent: it carries the approvers' own
+          // comments, and Pino's err serializer would copy it into the error log.
+          { errorCode: 'APPROVAL_REJECTED', approvalId: result.approvalId }
         );
       } else {
         // Emit step completed event
@@ -1723,7 +1710,7 @@ export class WorkflowPilot {
     const outputVariable = (stepDef as any).output_variable;
     if (outputVariable) {
       context.setVariable(outputVariable, output.data);
-      console.log(`  ✓ Registered output variable: ${outputVariable}`);
+      log.debug({ outputVariable }, 'Registered output variable');
 
       // Validate output against data_schema if registered (Phase 5: Workflow Data Schema)
       this.validateStepOutputAgainstSchema(context, outputVariable, output.data, stepDef.id);
@@ -1733,12 +1720,12 @@ export class WorkflowPilot {
     // Phase 6 — Tier 1 Fix #3: now lives on context.scope
     const summaryCollector = context.scope.executionSummaryCollector;
     if (summaryCollector) {
-      console.log(`📊 [WorkflowPilot] Step ${stepDef.id} completed - success: ${output.metadata.success}, type: ${stepDef.type}`);
+      log.debug({ success: output.metadata.success, stepType: stepDef.type }, 'Step completed');
       if (output.metadata.success) {
         try {
-          await this.collectStepMetadata(summaryCollector, stepDef, output);
+          await this.collectStepMetadata(summaryCollector, stepDef, output, log);
         } catch (collectorErr) {
-          console.warn(`[WorkflowPilot] Failed to collect step metadata (non-critical):`, collectorErr);
+          log.warn({ err: collectorErr }, 'Failed to collect step metadata (non-critical)');
         }
       }
     }
@@ -1753,7 +1740,7 @@ export class WorkflowPilot {
 
     // Emit appropriate event (both local and global)
     if (output.metadata.success) {
-      console.log(`  ✓ Completed in ${output.metadata.executionTime}ms`);
+      log.debug({ durationMs: output.metadata.executionTime }, 'Step succeeded');
 
       // CRITICAL: Update step execution record to 'completed' status
       // This ensures status API shows the step as completed
@@ -1763,22 +1750,6 @@ export class WorkflowPilot {
         'completed',
         output.metadata
       );
-
-      // Emit debug step_complete event with real data
-      if (debugRunId) {
-        DebugSessionManager.emitEvent(debugRunId, {
-          type: 'step_complete',
-          stepId: stepDef.id,
-          stepName: stepDef.name,
-          data: {
-            output: output.data,
-            duration: output.metadata.executionTime || 0,
-            plugin: output.plugin,
-            action: output.action,
-            metadata: output.metadata
-          }
-        });
-      }
 
       // Emit step completed event
       if (stepEmitter?.onStepCompleted) {
@@ -1792,23 +1763,7 @@ export class WorkflowPilot {
         duration_ms: output.metadata.executionTime || 0,
       });
     } else {
-      console.error(`  ✗ Failed: ${output.metadata.error}`);
-
-      // Emit debug step_failed event
-      if (debugRunId) {
-        DebugSessionManager.emitEvent(debugRunId, {
-          type: 'step_failed',
-          stepId: stepDef.id,
-          stepName: stepDef.name,
-          error: output.metadata.error || 'Unknown error',
-          data: {
-            duration: output.metadata.executionTime || 0,
-            plugin: output.plugin,
-            action: output.action,
-            errorCode: output.metadata.errorCode
-          }
-        });
-      }
+      log.error({ error: output.metadata.error }, 'Step failed');
 
       // Emit step failed event
       if (stepEmitter?.onStepFailed) {
@@ -1843,8 +1798,14 @@ export class WorkflowPilot {
 
           // CRITICAL: Persist metadata changes with retry and verification
           // Parameter error details MUST be saved for frontend repair UI
-          console.log('[WorkflowPilot] 📝 Persisting updated metadata to database...');
-          console.log('[WorkflowPilot] Metadata being persisted:', JSON.stringify(output.metadata, null, 2));
+          log.debug('Persisting updated metadata to database');
+          log.debug(
+            {
+              metadataKeys: Object.keys(output.metadata),
+              hasParameterErrorDetails: Boolean(output.metadata.parameter_error_details),
+            },
+            'Metadata being persisted'
+          );
 
           const maxRetries = 3;
           let persistSuccess = false;
@@ -1868,11 +1829,11 @@ export class WorkflowPilot {
                 );
 
                 if (verification?.execution_metadata?.parameter_error_details) {
-                  console.log('[WorkflowPilot] ✅ Parameter error metadata verified in database');
+                  log.debug('Parameter error metadata verified in database');
                   persistSuccess = true;
                   break;
                 } else {
-                  console.warn(`[WorkflowPilot] ⚠️  Metadata persistence verification failed (attempt ${retryCount + 1}/${maxRetries})`);
+                  log.warn({ attempt: retryCount + 1, maxRetries }, 'Metadata persistence verification failed');
                   if (retryCount < maxRetries - 1) {
                     // Exponential backoff: 100ms, 200ms, 400ms
                     await new Promise(resolve => setTimeout(resolve, 100 * Math.pow(2, retryCount)));
@@ -1884,7 +1845,7 @@ export class WorkflowPilot {
                 break;
               }
             } catch (err) {
-              console.error(`[WorkflowPilot] ❌ Metadata persistence error (attempt ${retryCount + 1}/${maxRetries}):`, err);
+              log.error({ attempt: retryCount + 1, maxRetries, err }, 'Metadata persistence error');
               if (retryCount === maxRetries - 1) {
                 throw err;
               }
@@ -1893,16 +1854,16 @@ export class WorkflowPilot {
           }
 
           if (!persistSuccess) {
-            console.error('[WorkflowPilot] ❌ Failed to persist parameter error metadata after retries');
+            log.error('Failed to persist parameter error metadata after retries');
             // Don't fail execution, but log prominently
           } else {
-            console.log('[WorkflowPilot] ✅ Metadata persisted and verified successfully');
+            log.debug('Metadata persisted and verified successfully');
           }
 
           switch (decision.action) {
             case 'retry_step': {
               // Repair was applied to in-memory data — re-execute the failed step
-              console.log(`[ResumeOrchestrator] Re-executing step "${stepDef.name}" after repair...`);
+              log.debug('Re-executing step after repair');
               try {
                 const retryPolicy = stepDef.retryPolicy || this.options?.defaultRetryPolicy;
                 const reOutput = await this.errorRecovery.executeWithRetry(
@@ -1923,26 +1884,9 @@ export class WorkflowPilot {
                     reOutput.metadata.repair_description = decision.repairDetails.proposal.description;
                   }
 
-                  console.log(
-                    `[ResumeOrchestrator] Repair successful! Step "${stepDef.name}" completed after repair`
-                  );
+                  log.info('Repair successful, step completed after repair');
 
                   // Emit success events for the repaired step
-                  if (debugRunId) {
-                    DebugSessionManager.emitEvent(debugRunId, {
-                      type: 'step_complete',
-                      stepId: stepDef.id,
-                      stepName: stepDef.name,
-                      data: {
-                        output: reOutput.data,
-                        duration: reOutput.metadata.executionTime || 0,
-                        plugin: reOutput.plugin,
-                        action: reOutput.action,
-                        metadata: reOutput.metadata,
-                        repaired: true
-                      }
-                    });
-                  }
                   if (stepEmitter?.onStepCompleted) {
                     stepEmitter.onStepCompleted(stepDef.id, stepDef.name);
                   }
@@ -1962,7 +1906,7 @@ export class WorkflowPilot {
 
                   await this.stateManager.checkpoint(context);
                 } else {
-                  console.log(`[ResumeOrchestrator] Repair failed — step still failing after repair`);
+                  log.warn('Repair failed, step still failing after repair');
                   // Mark step as failed and throw to stop execution
                   throw new ExecutionError(
                     `Step ${stepDef.id} failed even after repair attempt: ${output.metadata.error}`,
@@ -1971,7 +1915,7 @@ export class WorkflowPilot {
                   );
                 }
               } catch (reExecErr) {
-                console.error('[ResumeOrchestrator] Re-execution after repair threw:', reExecErr);
+                log.error({ err: reExecErr }, 'Re-execution after repair threw');
                 // If repair execution threw an error, stop execution
                 throw new ExecutionError(
                   `Step ${stepDef.id} failed during repair execution: ${reExecErr instanceof Error ? reExecErr.message : 'Unknown error'}`,
@@ -2007,14 +1951,14 @@ export class WorkflowPilot {
 
             case 'skip_step': {
               // Skip this step and continue
-              console.log(`[ResumeOrchestrator] Skipping step "${stepDef.name}": ${decision.reason}`);
+              log.info('Resume orchestrator skipping step');
               context.skippedSteps.push(stepDef.id);
               return;
             }
 
             case 'continue_with_fallback': {
               // Continue with empty/default output
-              console.log(`[ResumeOrchestrator] Continuing with fallback for "${stepDef.name}": ${decision.reason}`);
+              log.info('Resume orchestrator continuing with fallback');
               return;
             }
           }
@@ -2023,7 +1967,7 @@ export class WorkflowPilot {
           if (resumeErr instanceof ExecutionError) {
             throw resumeErr;
           }
-          console.error('[ResumeOrchestrator] Flow failed (non-blocking):', resumeErr);
+          log.error({ err: resumeErr }, 'Resume orchestrator flow failed (non-blocking)');
         }
       }
 
@@ -2035,7 +1979,7 @@ export class WorkflowPilot {
       // In batch calibration mode, StepExecutor already decided whether to continue or stop
       // If we got here, it means we should continue (issue was collected)
       if (context.batchCalibrationMode) {
-        console.log(`[WorkflowPilot] 📊 Batch calibration mode: Step failed, continuing to collect more issues`);
+        log.debug('Batch calibration mode: step failed, continuing to collect more issues');
         return; // Continue to next step
       }
 
@@ -2057,6 +2001,7 @@ export class WorkflowPilot {
     steps: ExecutionStep[],
     context: ExecutionContext
   ): Promise<void> {
+    const log = logger.child({ executionId: context.executionId, agentId: context.agentId });
     const stepDefs = steps.map(s => s.stepDefinition);
 
     const results = await this.parallelExecutor.executeParallel(stepDefs, context);
@@ -2076,7 +2021,7 @@ export class WorkflowPilot {
     // }
 
     const successCount = Array.from(results.values()).filter(o => o.metadata.success).length;
-    console.log(`  ✓ Parallel group completed: ${successCount}/${results.size} successful`);
+    log.debug({ successCount, total: results.size }, 'Parallel group completed');
   }
 
   /**
@@ -2092,7 +2037,8 @@ export class WorkflowPilot {
     error?: string;
     stepCount: number;
   }> {
-    console.log(`🔄 [WorkflowPilot] Executing sub-workflow: ${step.id}`);
+    const log = logger.child({ executionId: parentContext.executionId, agentId: parentContext.agentId, stepId: step.id });
+    log.debug('Executing sub-workflow');
 
     try {
       // 1. Resolve workflow steps
@@ -2101,10 +2047,10 @@ export class WorkflowPilot {
       if (step.workflowSteps) {
         // Inline workflow definition
         subWorkflowSteps = step.workflowSteps;
-        console.log(`  → Using inline workflow (${subWorkflowSteps.length} steps)`);
+        log.debug({ stepCount: subWorkflowSteps.length }, 'Using inline workflow');
       } else if (step.workflowId) {
         // Load workflow from database
-        console.log(`  → Loading workflow from database: ${step.workflowId}`);
+        log.debug({ workflowId: step.workflowId }, 'Loading workflow from database');
         const { data: workflow, error } = await this.supabase
           .from('agents')
           .select('workflow_steps')
@@ -2129,7 +2075,7 @@ export class WorkflowPilot {
       }
 
       if (subWorkflowSteps.length === 0) {
-        console.log(`  ⚠️  Sub-workflow has no steps, returning empty result`);
+        log.debug('Sub-workflow has no steps, returning empty result');
         return {
           success: true,
           data: {},
@@ -2161,25 +2107,25 @@ export class WorkflowPilot {
       );
 
       // Phase 6 — Tier 1 Fix #3: inherit the full execution scope (by reference)
-      // from the parent. Sub-workflow steps share stepEmitter, debugRunId,
+      // from the parent. Sub-workflow steps share stepEmitter,
       // shadowAgent, checkpointManager, resumeOrchestrator, executionProtection,
       // and executionSummaryCollector with the outer execution.
       subContext.scope = parentContext.scope;
       if (parentContext.scope.executionSummaryCollector) {
-        console.log(`  → Inherited execution scope (incl. executionSummaryCollector) from parent context`);
+        log.debug('Inherited execution scope (incl. executionSummaryCollector) from parent context');
       }
 
       // 3. Map inputs from parent context to sub-workflow context
-      console.log(`  → Mapping inputs to sub-workflow context`);
+      log.debug('Mapping inputs to sub-workflow context');
       for (const [key, variableRef] of Object.entries(step.inputs)) {
         const value = parentContext.resolveVariable?.(variableRef) ?? variableRef;
         subContext.setVariable?.(key, value);
-        console.log(`    • ${key} = ${typeof value === 'object' ? JSON.stringify(this.sanitizeForLogging(value, 50)).substring(0, 100) : value}`);
+        log.debug({ inputKey: key, valueType: typeof value }, 'Mapped sub-workflow input');
       }
 
       // 4. Inherit parent context variables if specified
       if (step.inheritContext) {
-        console.log(`  → Inheriting parent context variables`);
+        log.debug('Inheriting parent context variables');
         // Note: This requires access to parent context variables
         // We'll implement this by copying all variables from parent
         const parentVars = (parentContext as any).variables || {};
@@ -2192,10 +2138,10 @@ export class WorkflowPilot {
       }
 
       // 5. Parse and execute sub-workflow
-      console.log(`  → Parsing sub-workflow (${subWorkflowSteps.length} steps)`);
+      log.debug({ stepCount: subWorkflowSteps.length }, 'Parsing sub-workflow');
       const executionPlan = this.parser.parse(subWorkflowSteps);
 
-      console.log(`  → Executing sub-workflow execution plan`);
+      log.debug('Executing sub-workflow execution plan');
       const startTime = Date.now();
 
       // Execute with timeout if specified
@@ -2217,22 +2163,22 @@ export class WorkflowPilot {
       await executionPromise;
 
       const executionTime = Date.now() - startTime;
-      console.log(`  ✓ Sub-workflow completed successfully in ${executionTime}ms`);
+      log.debug({ durationMs: executionTime }, 'Sub-workflow completed successfully');
 
       // 6. Map outputs from sub-workflow back to parent context
       const outputData: Record<string, any> = {};
 
       if (step.outputMapping) {
-        console.log(`  → Mapping outputs back to parent context`);
+        log.debug('Mapping outputs back to parent context');
         for (const [parentKey, subKey] of Object.entries(step.outputMapping)) {
           const value = subContext.resolveVariable?.(subKey) ?? null;
           outputData[parentKey] = value;
           parentContext.setVariable?.(parentKey, value);
-          console.log(`    • ${parentKey} ← ${subKey}`);
+          log.debug({ parentKey, subKey }, 'Mapped sub-workflow output');
         }
       } else {
         // No mapping specified - return all sub-workflow outputs
-        console.log(`  → Returning all sub-workflow outputs`);
+        log.debug('Returning all sub-workflow outputs');
         const allOutputs = subContext.getAllStepOutputs?.() || {};
         Object.assign(outputData, allOutputs);
       }
@@ -2244,7 +2190,7 @@ export class WorkflowPilot {
       };
 
     } catch (error: any) {
-      console.error(`  ✗ Sub-workflow failed: ${error.message}`);
+      log.error({ err: error }, 'Sub-workflow failed');
 
       return {
         success: false,
@@ -2263,9 +2209,10 @@ export class WorkflowPilot {
     executionPlan: any,
     context: ExecutionContext
   ): Promise<void> {
+    const log = logger.child({ executionId: context.executionId, agentId: context.agentId });
     // Execute each phase in the execution plan
     for (const phase of executionPlan.phases) {
-      console.log(`  📋 Phase ${phase.phaseNumber}: ${phase.steps.length} step(s)`);
+      log.debug({ phaseNumber: phase.phaseNumber, stepCount: phase.steps.length }, 'Executing phase');
 
       if (phase.isParallel) {
         // Execute parallel group
@@ -2293,7 +2240,8 @@ export class WorkflowPilot {
     responses?: any[];
     error?: string;
   }> {
-    console.log(`✋ [WorkflowPilot] Executing human approval step: ${step.id}`);
+    const log = logger.child({ executionId: context.executionId, agentId: context.agentId, stepId: step.id });
+    log.debug('Executing human approval step');
 
     try {
       // Resolve context variables for notification
@@ -2320,7 +2268,7 @@ export class WorkflowPilot {
         }
       );
 
-      console.log(`✋ [WorkflowPilot] Approval request created: ${approvalRequest.id}`);
+      log.info({ approvalId: approvalRequest.id }, 'Approval request created');
 
       // Send notifications
       await this.notificationService.sendApprovalNotifications(approvalRequest, step);
@@ -2330,7 +2278,7 @@ export class WorkflowPilot {
       await this.stateManager.checkpoint(context);
 
       // Wait for approval
-      console.log(`⏳ [WorkflowPilot] Waiting for approval...`);
+      log.debug('Waiting for approval');
       const result = await this.approvalTracker.waitForApproval(approvalRequest.id);
 
       // Mark workflow as running again
@@ -2341,7 +2289,7 @@ export class WorkflowPilot {
       const finalApproval = await this.approvalTracker.getApprovalRequest(approvalRequest.id);
 
       const approved = result === 'approved';
-      console.log(`✋ [WorkflowPilot] Approval ${approved ? 'APPROVED' : 'REJECTED'}`);
+      log.info({ approved }, 'Approval decided');
 
       return {
         approved,
@@ -2355,7 +2303,7 @@ export class WorkflowPilot {
         responses: finalApproval?.responses,
       };
     } catch (error: any) {
-      console.error(`❌ [WorkflowPilot] Human approval failed: ${error.message}`);
+      log.error({ err: error }, 'Human approval failed');
 
       return {
         approved: false,
@@ -2392,91 +2340,43 @@ export class WorkflowPilot {
     ]);
   }
 
-  /**
-   * Sanitize data for logging by truncating large base64 strings and file content
-   */
-  private sanitizeForLogging(data: any, maxLength: number = 200): any {
-    if (!data) return data;
-
-    if (typeof data === 'string') {
-      // Truncate long strings (likely base64 data)
-      if (data.length > maxLength) {
-        return `[String truncated - ${data.length} chars]`;
-      }
-      return data;
-    }
-
-    if (Array.isArray(data)) {
-      return data.map(item => this.sanitizeForLogging(item, maxLength));
-    }
-
-    if (typeof data === 'object') {
-      const sanitized: any = {};
-
-      for (const [key, value] of Object.entries(data)) {
-        // Detect file content fields
-        if (key === '_content' && value && typeof value === 'object') {
-          const content = value as any;
-          sanitized[key] = {
-            filename: content.filename,
-            mimeType: content.mimeType,
-            size: content.size,
-            is_image: content.is_image,
-            data: content.data ? `[Base64 data - ${content.data.length} bytes - truncated]` : undefined,
-            extracted_text: content.extracted_text ?
-              (content.extracted_text.length > 100 ? content.extracted_text.substring(0, 100) + '...' : content.extracted_text)
-              : undefined
-          };
-        } else if (key === 'data' && typeof value === 'string' && value.length > 1000) {
-          // Detect large base64 strings in data fields
-          sanitized[key] = `[Data truncated - ${value.length} chars]`;
-        } else if (key === 'content' && typeof value === 'string' && value.length > 1000) {
-          // Detect large content strings
-          sanitized[key] = `[Content truncated - ${value.length} chars]`;
-        } else {
-          sanitized[key] = this.sanitizeForLogging(value, maxLength);
-        }
-      }
-
-      return sanitized;
-    }
-
-    return data;
-  }
-
   private buildFinalOutput(
     context: ExecutionContext,
     outputSchema: any
   ): any {
-    console.log('🔍 [buildFinalOutput] Starting output build');
-    console.log('🔍 [buildFinalOutput] outputSchema:', JSON.stringify(outputSchema, null, 2));
+    const log = logger.child({
+      executionId: context.executionId,
+      agentId: context.agentId,
+      method: 'buildFinalOutput',
+    });
+    log.debug({ hasOutputSchema: Boolean(outputSchema) }, 'Building final output');
 
-    // Get all step outputs for debugging (sanitized to prevent massive logs)
+    // Step ids only: the step data is the user's content and is never logged.
     const allStepOutputs = context.getAllStepOutputs();
-    console.log('🔍 [buildFinalOutput] All step outputs:', Array.from(allStepOutputs.entries()).map(([stepId, output]) => ({
-      stepId,
-      data: this.sanitizeForLogging(output.data)
-    })));
+    log.debug(
+      { stepCount: allStepOutputs.size, stepIds: Array.from(allStepOutputs.keys()) },
+      'Step outputs available'
+    );
 
     // If output schema specifies sources
     if (outputSchema && Array.isArray(outputSchema) && outputSchema.length > 0) {
-      console.log('🔍 [buildFinalOutput] Using outputSchema with', outputSchema.length, 'fields');
+      log.debug({ fieldCount: outputSchema.length }, 'Using outputSchema');
       const output: any = {};
 
       outputSchema.forEach((schema: any) => {
         if (schema.source) {
           // Get data from specific step
           try {
-            console.log(`🔍 [buildFinalOutput] Resolving field "${schema.name}" from source "${schema.source}"`);
+            log.debug({ field: schema.name, source: schema.source }, 'Resolving output field');
             const value = context.resolveVariable(`{{${schema.source}}}`);
-            console.log(`🔍 [buildFinalOutput] Resolved value for "${schema.name}":`, value);
+            log.debug({ field: schema.name, valueType: typeof value }, 'Resolved output field');
             output[schema.name] = value;
           } catch (error) {
-            console.warn(`Failed to resolve output field ${schema.name} from ${schema.source}:`, error);
+            log.warn({ field: schema.name, source: schema.source, err: error }, 'Failed to resolve output field');
           }
         } else {
           // If no source is specified, try to find the last relevant step output
-          console.log(`🔍 [buildFinalOutput] No source specified for "${schema.name}", finding last relevant output`);
+          log.debug({ field: schema.name }, 'No source specified for field, finding last relevant output');
 
           // For PluginAction type outputs, use the last step's output
           const allOutputs = context.getAllStepOutputs();
@@ -2485,26 +2385,26 @@ export class WorkflowPilot {
           if (outputsArray.length > 0) {
             // Use the last step's output as the final result
             const [lastStepId, lastOutput] = outputsArray[outputsArray.length - 1];
-            console.log(`🔍 [buildFinalOutput] Using output from last step "${lastStepId}"`);
+            log.debug({ lastStepId }, 'Using output from last step');
             output[schema.name] = lastOutput.data;
           } else {
-            console.warn(`🔍 [buildFinalOutput] No step outputs available for "${schema.name}"`);
+            log.warn({ field: schema.name }, 'No step outputs available for field');
           }
         }
       });
 
-      console.log('🔍 [buildFinalOutput] Final output (schema-based):', JSON.stringify(this.sanitizeForLogging(output), null, 2));
+      log.debug({ fieldNames: Object.keys(output) }, 'Final output built (schema-based)');
       return output;
     }
 
     // Default: return all step outputs
-    console.log('🔍 [buildFinalOutput] No output schema, returning all step outputs');
+    log.debug('No output schema, returning all step outputs');
     const output: any = {};
     context.getAllStepOutputs().forEach((stepOutput, stepId) => {
       output[stepId] = stepOutput.data;
     });
 
-    console.log('🔍 [buildFinalOutput] Final output (all steps):', JSON.stringify(this.sanitizeForLogging(output), null, 2));
+    log.debug({ stepIds: Object.keys(output) }, 'Final output built (all steps)');
     return output;
   }
 
@@ -2556,7 +2456,8 @@ export class WorkflowPilot {
     agentId: string,
     context: ExecutionContext
   ): Promise<void> {
-    console.log(`📊 [WorkflowPilot] Updating AIS metrics for agent ${agentId}`);
+    const log = logger.child({ executionId: context.executionId, agentId: context.agentId });
+    log.debug('Updating AIS metrics');
 
     const executionData = {
       agent_id: agentId,
@@ -2578,7 +2479,7 @@ export class WorkflowPilot {
 
     await updateAgentIntensityMetrics(this.supabase, executionData);
 
-    console.log(`✅ [WorkflowPilot] AIS metrics updated`);
+    log.debug('AIS metrics updated');
   }
 
   /**
@@ -2595,6 +2496,7 @@ export class WorkflowPilot {
     retryCount: number,
     success: boolean
   ): Promise<void> {
+    const log = logger.child({ executionId, agentId });
     try {
       // Dynamic import to avoid circular dependencies
       const { getBaselineService } = await import('@/lib/services/BaselineService');
@@ -2626,11 +2528,12 @@ export class WorkflowPilot {
       });
 
       if (anomalies.length > 0) {
-        console.log(`⚠️ [WorkflowPilot] Detected ${anomalies.length} execution anomalies`);
+        log.info({ anomalyCount: anomalies.length }, 'Detected execution anomalies');
       }
     } catch (err) {
-      // Non-blocking - just log
-      console.debug('[WorkflowPilot] Baseline/anomaly update failed:', err);
+      // Non-blocking - just log. warn, not debug: the old debug-level print
+      // showed in production, and a swallowed failure must stay visible there.
+      log.warn({ err }, 'Baseline/anomaly update failed');
     }
   }
 
@@ -2644,7 +2547,8 @@ export class WorkflowPilot {
     executionId: string,
     context: ExecutionContext
   ): Promise<number> {
-    console.log(`🧠 [WorkflowPilot] Summarizing execution for memory`);
+    const log = logger.child({ executionId, agentId });
+    log.debug('Summarizing execution for memory');
 
     // Create instance and call method (uses service role client internally)
     const memorySummarizer = new MemorySummarizer();
@@ -2670,9 +2574,9 @@ export class WorkflowPilot {
       });
 
       memoryTokens = memoryResult.tokensUsed.total;
-      console.log(`✅ [WorkflowPilot] Memory summarization complete (${memoryTokens} tokens)`);
+      log.debug({ memoryTokens }, 'Memory summarization complete');
     } catch (error: any) {
-      console.error(`⚠️  [WorkflowPilot] Memory summarization failed (non-critical):`, error.message);
+      log.error({ err: error }, 'Memory summarization failed (non-critical)');
       // Don't throw - memory summarization is non-critical to workflow execution
     }
 
@@ -2690,8 +2594,9 @@ export class WorkflowPilot {
     agentId: string,
     userId: string
   ): Promise<void> {
+    const log = logger.child({ executionId, agentId });
     try {
-      console.log(`💡 [WorkflowPilot] Starting unified insight collection for execution ${executionId}`);
+      log.debug('Starting unified insight collection');
 
       // Import dependencies (removed InsightGenerator - using only BusinessInsightGenerator via InsightAnalyzer)
       const { InsightAnalyzer } = await import('@/lib/pilot/insight/InsightAnalyzer');
@@ -2719,24 +2624,29 @@ export class WorkflowPilot {
       const timeSavedHoursPerWeek = (timeSavedSeconds / 3600) * executionsPerWeek;
       const costSavedUsdPerWeek = timeSavedHoursPerWeek * hourlyRate;
 
-      console.log(`💡 [WorkflowPilot] ROI metrics calculated:`);
-      console.log(`   - Hourly rate: $${hourlyRate}`);
-      console.log(`   - Time saved this run: ${timeSavedSeconds}s`);
-      console.log(`   - Est. weekly time saved: ${timeSavedHoursPerWeek.toFixed(2)}h`);
-      console.log(`   - Est. weekly cost saved: $${costSavedUsdPerWeek.toFixed(2)}`);
+      // The owner's hourly rate and the cost derived from it are their own
+      // figures, so only the time saved is logged.
+      log.debug(
+        { timeSavedSeconds, timeSavedHoursPerWeek: timeSavedHoursPerWeek.toFixed(2) },
+        'ROI metrics calculated'
+      );
 
       // Run unified analysis (detects patterns + generates insights via BusinessInsightGenerator)
-      console.log(`💡 [WorkflowPilot] Running unified analysis for agent ${agentId}...`);
+      log.debug('Running unified analysis');
       const analysisResult = await analyzer.analyze(agentId, 20);
 
-      console.log(`💡 [WorkflowPilot] Analysis completed:`);
-      console.log(`   - Technical patterns detected: ${analysisResult.patterns.length}`);
-      console.log(`   - Business insights generated: ${analysisResult.businessInsights.length}`);
-      console.log(`   - Confidence mode: ${analysisResult.confidence_mode}`);
-      console.log(`   - Executions analyzed: ${analysisResult.execution_count}`);
+      log.debug(
+        {
+          patternCount: analysisResult.patterns.length,
+          businessInsightCount: analysisResult.businessInsights.length,
+          confidenceMode: analysisResult.confidence_mode,
+          executionCount: analysisResult.execution_count,
+        },
+        'Insight analysis completed'
+      );
 
       if (analysisResult.patterns.length === 0 && analysisResult.businessInsights.length === 0) {
-        console.log(`💡 [WorkflowPilot] No insights generated - system working normally or insufficient data`);
+        log.debug('No insights generated, system working normally or insufficient data');
         return;
       }
 
@@ -2770,7 +2680,7 @@ export class WorkflowPilot {
           });
 
           if (runStored) {
-            console.log(`📝 [WorkflowPilot] Stored run snapshot for pattern: "${pattern.insight_type}"`);
+            log.debug({ insightType: pattern.insight_type }, 'Stored run snapshot for pattern');
           }
 
           // Then: Check if this pattern category already exists (deduplication by category, not insight_type)
@@ -2781,7 +2691,7 @@ export class WorkflowPilot {
           );
 
           if (existing) {
-            console.log(`💡 [WorkflowPilot] Updating existing insight for pattern: "${pattern.insight_type}"`);
+            log.debug({ insightType: pattern.insight_type }, 'Updating existing insight for pattern');
             await repository.addExecutionToInsight(existing.id, executionId);
             // Link this run to the existing insight
             await repository.linkInsightRun(executionId, insightText.title, existing.id);
@@ -2789,7 +2699,7 @@ export class WorkflowPilot {
           }
 
           // Create new insight in execution_insights (current active state)
-          console.log(`💡 [WorkflowPilot] Creating new insight for pattern: "${pattern.insight_type}" (category: ${pattern.category})`);
+          log.debug({ insightType: pattern.insight_type, category: pattern.category }, 'Creating new insight for pattern');
           const createResult = await repository.create({
             user_id: userId,
             agent_id: agentId,
@@ -2808,12 +2718,12 @@ export class WorkflowPilot {
           });
 
           if (createResult) {
-            console.log(`✅ [WorkflowPilot] Successfully saved pattern insight: "${pattern.insight_type}"`);
+            log.debug({ insightType: pattern.insight_type }, 'Saved pattern insight');
             // Link this run to the newly created insight
             await repository.linkInsightRun(executionId, insightText.title, createResult.id);
           }
         } catch (err) {
-          console.error(`⚠️  [WorkflowPilot] Failed to save pattern "${pattern.insight_type}":`, err);
+          log.error({ insightType: pattern.insight_type, err }, 'Failed to save pattern insight');
           // Continue with other patterns
         }
       }
@@ -2853,7 +2763,7 @@ export class WorkflowPilot {
           });
 
           if (runStored) {
-            console.log(`📝 [WorkflowPilot] Stored run snapshot for business insight: "${insight.title}"`);
+            log.debug({ insightType }, 'Stored run snapshot for business insight');
           }
 
           // Then: Check for duplicate by title (insights are now context-aware and unique)
@@ -2864,7 +2774,7 @@ export class WorkflowPilot {
           );
 
           if (existing) {
-            console.log(`💡 [WorkflowPilot] Updating existing business insight: "${insight.title}"`);
+            log.debug({ insightType, insightId: existing.id }, 'Updating existing business insight');
             await repository.addExecutionToInsight(existing.id, executionId);
             // Link this run to the existing insight
             await repository.linkInsightRun(executionId, insight.title, existing.id);
@@ -2873,7 +2783,7 @@ export class WorkflowPilot {
 
           // Create new insight in execution_insights (current active state)
           // ROI metrics are calculated above from actual execution data + hourly rate
-          console.log(`💡 [WorkflowPilot] Creating new business insight: "${insight.title}"`);
+          log.debug({ insightType }, 'Creating new business insight');
           const createResult = await repository.create({
             user_id: userId,
             agent_id: agentId,
@@ -2895,26 +2805,26 @@ export class WorkflowPilot {
           });
 
           if (createResult) {
-            console.log(`✅ [WorkflowPilot] Successfully saved business insight: "${insight.title}" with id: ${createResult.id}`);
+            log.debug({ insightType, insightId: createResult.id }, 'Saved business insight');
             // Link this run to the newly created insight
             const linked = await repository.linkInsightRun(executionId, insight.title, createResult.id);
             if (linked) {
-              console.log(`🔗 [WorkflowPilot] Successfully linked insight_run to insight id: ${createResult.id}`);
+              log.debug({ insightId: createResult.id }, 'Linked insight run to insight');
             } else {
-              console.error(`❌ [WorkflowPilot] Failed to link insight_run for "${insight.title}" (execution: ${executionId}, insight: ${createResult.id})`);
+              log.error({ insightType, insightId: createResult.id }, 'Failed to link insight run');
             }
           } else {
-            console.error(`❌ [WorkflowPilot] Failed to save business insight (no result returned)`);
+            log.error('Failed to save business insight (no result returned)');
           }
         } catch (err) {
-          console.error(`⚠️  [WorkflowPilot] Failed to save business insight "${insight.title}":`, err);
+          log.error({ insightType: insight.type, err }, 'Failed to save business insight');
           // Continue with other insights
         }
       }
 
-      console.log(`✅ [WorkflowPilot] Unified insight collection completed (1 LLM call, ${analysisResult.businessInsights.length} insights)`);
+      log.info({ insightCount: analysisResult.businessInsights.length }, 'Unified insight collection completed');
     } catch (error) {
-      console.error(`❌ [WorkflowPilot] Insight collection failed:`, error);
+      log.error({ err: error }, 'Insight collection failed');
       // Non-critical failure - don't throw
     }
   }
@@ -3004,16 +2914,21 @@ export class WorkflowPilot {
    * Resume paused execution from checkpoint
    */
   async resume(executionId: string): Promise<WorkflowExecutionResult> {
-    console.log(`▶️  [WorkflowPilot] Resuming execution ${executionId}`);
+    let log = logger.child({ executionId });
+    log.info('Resuming execution');
 
     // 1. Load execution state and context from database
     const { context, agent, runMode } = await this.stateManager.resumeExecution(executionId);
+    log = log.child({ agentId: agent.id, runMode });
 
-    console.log(`📋 [WorkflowPilot] Loaded execution state:`, {
-      completedSteps: context.completedSteps.length,
-      failedSteps: context.failedSteps.length,
-      currentStep: context.currentStep,
-    });
+    log.debug(
+      {
+        completedSteps: context.completedSteps.length,
+        failedSteps: context.failedSteps.length,
+        currentStep: context.currentStep,
+      },
+      'Loaded execution state'
+    );
 
     // 1b. Initialize ResumeOrchestrator for parameter error detection
     // This ensures step failures during resume get proper parameter error detection
@@ -3039,14 +2954,14 @@ export class WorkflowPilot {
         context.scope.executionProtection = executionProtection;
         context.scope.checkpointManager = checkpointManager;
         context.scope.resumeOrchestrator = resumeOrchestrator;
-        console.log(`[ResumeOrchestrator] Initialized for resumed execution ${executionId} (${runMode === 'calibration' ? 'forced by calibration mode' : 'calibrating'})`);
+        log.info({ forcedByCalibration: runMode === 'calibration' }, 'Resume orchestrator initialized for resumed execution');
       } else {
         context.scope.checkpointManager = null;
         context.scope.resumeOrchestrator = null;
-        console.log(`[ResumeOrchestrator] Not initialized - Shadow Agent is dormant (production ready)`);
+        log.info('Resume orchestrator not initialized, shadow agent is dormant (production ready)');
       }
     } catch (resumeErr) {
-      console.error('[ResumeOrchestrator] Init failed (non-blocking):', resumeErr);
+      log.error({ err: resumeErr }, 'Resume orchestrator init failed (non-blocking)');
       // Phase 6 — Tier 1 Fix #3: now lives on context.scope
       context.scope.checkpointManager = null;
       context.scope.resumeOrchestrator = null;
@@ -3059,7 +2974,7 @@ export class WorkflowPilot {
                          (agent.workflow_steps as WorkflowStep[]) ||
                          [];
     const usingPilotSteps = !!agent.pilot_steps;
-    console.log(`📋 [WorkflowPilot] Resume using ${usingPilotSteps ? 'pilot_steps (normalized)' : 'workflow_steps (legacy fallback)'} for execution`);
+    log.debug({ usingPilotSteps }, 'Resume workflow steps source selected');
 
     if (workflowSteps.length === 0) {
       throw new ValidationError(
@@ -3076,11 +2991,11 @@ export class WorkflowPilot {
 
     if (context.completedSteps.length === 0 && context.failedSteps.length === 0) {
       // Fresh restart - execute ALL steps (happens after fixing hardcoded values)
-      console.log('🔄 [WorkflowPilot] Fresh restart - executing entire workflow from step 1');
+      log.debug('Fresh restart, executing entire workflow from step 1');
       stepsToExecute = executionPlan.steps;
     } else {
       // Partial resume - filter to only incomplete steps
-      console.log('⏭️  [WorkflowPilot] Partial resume - skipping completed steps');
+      log.debug('Partial resume, skipping completed steps');
       stepsToExecute = executionPlan.steps.filter(step =>
         !context.completedSteps.includes(step.stepId) &&
         !context.failedSteps.includes(step.stepId)
@@ -3089,16 +3004,19 @@ export class WorkflowPilot {
 
     const remainingSteps = stepsToExecute;
 
-    console.log(`📊 [WorkflowPilot] Resume analysis:`, {
-      totalSteps: executionPlan.totalSteps,
-      completedSteps: context.completedSteps.length,
-      failedSteps: context.failedSteps.length,
-      remainingSteps: remainingSteps.length,
-      mode: stepsToExecute.length === executionPlan.totalSteps ? 'fresh_restart' : 'partial_resume'
-    });
+    log.info(
+      {
+        totalSteps: executionPlan.totalSteps,
+        completedSteps: context.completedSteps.length,
+        failedSteps: context.failedSteps.length,
+        remainingSteps: remainingSteps.length,
+        mode: stepsToExecute.length === executionPlan.totalSteps ? 'fresh_restart' : 'partial_resume',
+      },
+      'Resume analysis'
+    );
 
     if (remainingSteps.length === 0) {
-      console.log(`✅ [WorkflowPilot] No remaining steps - execution already complete`);
+      log.info('No remaining steps, execution already complete');
 
       // Build final output from context
       const finalOutput = this.buildFinalOutput(context, agent.output_schema);
@@ -3147,7 +3065,7 @@ export class WorkflowPilot {
         );
 
         if (!depsMet) {
-          console.log(`⏭️  [WorkflowPilot] Skipping ${step.id} - dependencies not met`);
+          log.debug({ stepId: step.id }, 'Skipping step, dependencies not met');
           context.skippedSteps.push(step.id);
           continue;
         }
@@ -3160,7 +3078,7 @@ export class WorkflowPilot {
           );
 
           if (!shouldExecute) {
-            console.log(`⏭️  [WorkflowPilot] Skipping ${step.id} - condition not met`);
+            log.debug({ stepId: step.id }, 'Skipping step, condition not met');
             context.skippedSteps.push(step.id);
             continue;
           }
@@ -3182,7 +3100,7 @@ export class WorkflowPilot {
         );
 
         // Execute step
-        console.log(`▶️  [WorkflowPilot] Executing resumed step: ${step.id} - ${step.name}`);
+        log.debug({ stepId: step.id }, 'Executing resumed step');
         const result = await this.stepExecutor.execute(step, context);
 
         // Check if step failed
@@ -3190,7 +3108,7 @@ export class WorkflowPilot {
           // In batch calibration mode, StepExecutor already handled issue collection
           // Skip ResumeOrchestrator logic to avoid stopping execution prematurely
           if (context.batchCalibrationMode) {
-            console.log('[WorkflowPilot] 📊 Batch calibration mode: Step failed, issue already collected by StepExecutor');
+            log.debug({ stepId: step.id }, 'Batch calibration mode: step failed, issue already collected by StepExecutor');
             // Continue to next step - don't throw error
           } else {
             // Handle failure - call ResumeOrchestrator for parameter error detection
@@ -3210,8 +3128,15 @@ export class WorkflowPilot {
                 );
 
                 // Persist metadata changes (e.g., parameter_error_details)
-                console.log('[WorkflowPilot] 📝 Persisting updated metadata to database...');
-                console.log('[WorkflowPilot] Metadata being persisted:', JSON.stringify(result.metadata, null, 2));
+                log.debug({ stepId: step.id }, 'Persisting updated metadata to database');
+                log.debug(
+                  {
+                    stepId: step.id,
+                    metadataKeys: Object.keys(result.metadata ?? {}),
+                    hasParameterErrorDetails: Boolean(result.metadata?.parameter_error_details),
+                  },
+                  'Metadata being persisted'
+                );
                 await this.stateManager.updateStepExecution(
                   context.executionId,
                   step.id,
@@ -3219,7 +3144,7 @@ export class WorkflowPilot {
                   result.metadata,
                   result.metadata?.error
                 );
-                console.log('[WorkflowPilot] ✅ Metadata persisted successfully');
+                log.debug({ stepId: step.id }, 'Metadata persisted successfully');
 
                 // For resume flow, we don't auto-retry - just detect and stop
                 // This allows frontend to show repair UI
@@ -3231,7 +3156,7 @@ export class WorkflowPilot {
                   );
                 }
               } catch (orchErr: any) {
-                console.error('[WorkflowPilot] ResumeOrchestrator error:', orchErr);
+                log.error({ stepId: step.id, err: orchErr }, 'Resume orchestrator error');
                 // If it's already an ExecutionError, re-throw it
                 if (orchErr.name === 'ExecutionError') {
                   throw orchErr;
@@ -3309,10 +3234,7 @@ export class WorkflowPilot {
             }
           );
         }
-        console.warn(
-          `⚠️  [WorkflowPilot] Output validation failed (runMode=${context.runMode}):`,
-          validationResult.errors
-        );
+        log.warn({ validationErrors: validationResult.errors }, 'Resumed output validation failed');
       }
 
       // 10. Mark as completed
@@ -3340,7 +3262,7 @@ export class WorkflowPilot {
 
       // 12. Update AIS metrics (async)
       this.updateAISMetrics(agent.id, context).catch(err =>
-        console.error('❌ AIS update failed (non-critical):', err)
+        log.error({ err }, 'AIS update failed (non-critical)')
       );
 
       // 13. Summarize for memory (ASYNC - fire and forget, don't block response)
@@ -3350,25 +3272,28 @@ export class WorkflowPilot {
       this.summarizeForMemory(agent.id, context.userId, executionId, context)
         .then((tokens) => {
           memoryTokens = tokens;
-          console.log(`✅ Memory summarization complete (${tokens} tokens)`);
+          log.debug({ tokens }, 'Memory summarization complete');
         })
         .catch((err) => {
-          console.error('❌ Memory summarization failed (non-critical):', err);
+          log.error({ err }, 'Memory summarization failed (non-critical)');
         });
 
       // Add memory tokens to total
       const totalTokensWithMemory = context.totalTokensUsed + memoryTokens;
-      console.log(`📊 [WorkflowPilot] Final token count: ${context.totalTokensUsed} (steps) + ${memoryTokens} (memory) = ${totalTokensWithMemory}`);
+      log.info(
+        { stepTokens: context.totalTokensUsed, memoryTokens, totalTokens: totalTokensWithMemory },
+        'Final token count'
+      );
 
       // Clear database cache for this execution (calibration complete - no longer needed)
       try {
         const { executionOutputCache } = await import('./ExecutionOutputCache');
         await executionOutputCache.clearExecution(executionId);
       } catch (cleanupErr) {
-        console.warn(`[WorkflowPilot] Failed to clear database cache (non-critical):`, cleanupErr);
+        log.warn({ err: cleanupErr }, 'Failed to clear database cache (non-critical)');
       }
 
-      console.log(`✅ [WorkflowPilot] Resumed execution completed successfully: ${executionId}`);
+      log.info('Resumed execution completed successfully');
 
       return {
         success: true,
@@ -3382,7 +3307,7 @@ export class WorkflowPilot {
       };
 
     } catch (error: any) {
-      console.error(`❌ [WorkflowPilot] Resume execution failed:`, error);
+      log.error({ err: error }, 'Resume execution failed');
 
       // CRITICAL: In calibration mode, if it's a parameter error, pause instead of fail
       // This allows the user to fix the parameter and retry
@@ -3390,7 +3315,7 @@ export class WorkflowPilot {
       const shouldPause = runMode === 'calibration' && isParameterError;
 
       if (shouldPause) {
-        console.log(`⏸️  [WorkflowPilot] Parameter error in calibration - pausing execution for user fix`);
+        log.info('Parameter error in calibration, pausing execution for user fix');
         // Set status to paused instead of failed
         await this.stateManager.pauseExecution(executionId, context);
       } else {
@@ -3423,11 +3348,12 @@ export class WorkflowPilot {
    * Cancel running execution
    */
   async cancel(executionId: string): Promise<void> {
-    console.log(`⏹  [WorkflowPilot] Cancelling execution ${executionId}`);
+    const log = logger.child({ executionId });
+    log.info('Cancelling execution');
 
     await this.stateManager.cancelExecution(executionId);
 
-    console.log(`✅ [WorkflowPilot] Execution cancelled`);
+    log.info('Execution cancelled');
   }
 
   /**
@@ -3440,12 +3366,17 @@ export class WorkflowPilot {
     data: any,
     stepId: string
   ): void {
+    const log = logger.child({ executionId: context.executionId, agentId: context.agentId, stepId });
     if (!context.getDataSchema()) return;
 
     const errors = context.validateAgainstSchema(slotName, data);
     if (errors.length > 0) {
-      console.warn(`⚠️  [WorkflowPilot] Schema validation warnings for step '${stepId}', slot '${slotName}':`);
-      errors.forEach(err => console.warn(`    - ${err}`));
+      // Field paths only. Each error ends with a preview of the step's data
+      // after the first ':', which is the user's content and is never logged.
+      log.warn(
+        { slotName, errorCount: errors.length, errorPaths: errors.map(e => e.split(':')[0]) },
+        'Step output does not match data_schema'
+      );
     }
   }
 }

@@ -21,7 +21,7 @@ import { CLIENT_CANCELLED_PREFIX } from '@/lib/services/bookingCancellationReaso
 import { PLAN_STOPPED_STATUSES } from '@/lib/payments/planStatus';
 /* The milestone rule. Its own module so the gaps layer does not pull the email
    stack in to ask one arithmetic question — see the note there. */
-import { chaserCanStillReach } from '@/lib/payments/overdueMilestones';
+import { chaserWillSendAgain } from '@/lib/payments/overdueMilestones';
 import { coveredByAgent } from './coverage';
 
 const logger = createLogger({ service: 'BusinessGaps' });
@@ -448,6 +448,92 @@ const quoteUnsent: GapDefinition = {
  * to do it again would be wrong, and chasing is a judgement call about a
  * relationship rather than a button.
  */
+/**
+ * An invoice the platform raised and never managed to send.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY THIS ROW EXISTS (VERY IMPORTANT TO THE OWNER)
+ *
+ * An invoice stays `draft` until its email has actually gone. When the send
+ * fails (a bounced address, a mail-provider outage, the recipient guard
+ * outside production), it stays a draft for ever, and a draft is not an
+ * issued bill: `invoice_unpaid` reads only `sent`/`pending`/`overdue`, the
+ * chaser never reminds anyone about it, and the morning briefing leaves it out
+ * of what is owed. Yet the session table counts it in "left to collect". So
+ * the client owes money they were never asked for, and nothing says so.
+ *
+ * Measured 2026-12-01: INV-00022, a no-show charge for session 3 of a package,
+ * raised 27 Nov, its email recorded `failed`, still a draft four days later
+ * and on no surface at all. Five such drafts on the platform, every one raised
+ * by a payment stage.
+ *
+ * WHICH DRAFTS: only ones the PLATFORM raised, which was meant to send them at
+ * once. A payment stage points at it, or it was auto-generated for a booking.
+ * An invoice an owner is still writing by hand is a draft on purpose and is
+ * never named here.
+ *
+ * The hour's grace (`staleAfterHours`) keeps a send still in flight off the
+ * card: billing claims the stage, raises the draft and sends it in one go.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+const invoiceUnsent: GapDefinition = {
+  id: 'invoice_unsent',
+  blocksOn: 'owner',
+  staleAfterHours: 1,
+  action: 'deliver_invoice',
+  find: userId =>
+    safely('invoice_unsent', async () => {
+      const { data: drafts } = await supabaseServer
+        .from('payment_invoices')
+        .select('id, contact_id, amount, currency, created_at, client_name, booking_id, invoice_number, internal_notes, line_items')
+        .eq('user_id', userId)
+        .eq('status', 'draft')
+        .is('sent_at', null)
+        .order('created_at', { ascending: true })
+        .limit(50);
+
+      const candidates = (drafts || []).filter(
+        row => row.contact_id && (Number(row.amount) || 0) > 0
+      );
+      if (candidates.length === 0) return [];
+
+      /* Which of them a payment stage raised. */
+      const staged = new Set<string>();
+      for (const ids of chunked(candidates.map(row => row.id as string))) {
+        const { data: stages } = await supabaseServer
+          .from('payment_plan_installments')
+          .select('invoice_id')
+          .eq('user_id', userId)
+          .in('invoice_id', ids);
+        for (const stage of stages || []) {
+          if (stage.invoice_id) staged.add(stage.invoice_id as string);
+        }
+      }
+
+      return candidates
+        .filter(
+          row =>
+            staged.has(row.id as string) ||
+            String(row.internal_notes ?? '').startsWith('Auto-generated for booking')
+        )
+        .map(row => {
+          const lines = Array.isArray(row.line_items) ? row.line_items : [];
+          const firstLine = lines[0] as { description?: unknown } | undefined;
+          return {
+            contactId: row.contact_id as string,
+            name: str(row.client_name) || 'Someone',
+            /* What it is for, e.g. "CleanUp office quotation: Meeting 3". */
+            note: str(firstLine?.description) || str(row.invoice_number) || undefined,
+            since: row.created_at as string,
+            entityId: row.id as string,
+            bookingId: (row.booking_id as string | null) ?? undefined,
+            value: Number(row.amount) || undefined,
+            currency: str(row.currency) || undefined,
+          };
+        });
+    }),
+};
+
 const quoteAwaitingClient: GapDefinition = {
   id: 'quote_awaiting_client',
   blocksOn: 'client',
@@ -651,7 +737,6 @@ const invoiceUnpaid: GapDefinition = {
         | null;
 
       const queued = new Set<string>();
-      const chased = new Set<string>();
       for (const ids of chunked(invoiceIds)) {
         const { data: reminders } = await supabaseServer
           .from('payment_reminders')
@@ -679,9 +764,38 @@ const invoiceUnpaid: GapDefinition = {
           if (reminder.reminder_type !== 'overdue') continue;
           const status = reminder.status as string;
           if (status === 'pending' || status === 'processing') queued.add(invoiceId);
-          if (status === 'sent') chased.add(invoiceId);
         }
       }
+
+      /*
+       * When each invoice last had ANY reminder, for the spacing rule.
+       *
+       * A separate read on purpose: the one above is overdue-only for the
+       * reason it states, and must stay so. This one asks a different
+       * question. `processOverdueItems` refuses a step that lands within
+       * `MIN_HOURS_BETWEEN_REMINDERS` of any earlier reminder about the same
+       * invoice, a "due today" note included, so whether the next step will
+       * really go out depends on the last send of every kind.
+       */
+      const lastSentAt = new Map<string, number>();
+      for (const ids of chunked(invoiceIds)) {
+        const { data: sentRows } = await supabaseServer
+          .from('payment_reminders')
+          .select('invoice_id, status, sent_at')
+          .eq('user_id', userId)
+          .eq('status', 'sent')
+          .in('invoice_id', ids);
+        for (const reminder of sentRows || []) {
+          const invoiceId = reminder.invoice_id as string | null;
+          if (!invoiceId || reminder.status !== 'sent') continue;
+          const at = Date.parse(String(reminder.sent_at ?? ''));
+          if (!Number.isFinite(at)) continue;
+          lastSentAt.set(invoiceId, Math.max(lastSentAt.get(invoiceId) ?? 0, at));
+        }
+      }
+
+      /* Who is still working each invoice. See `GapItem.handledBy`. */
+      const handledBy = new Map<string, 'chaser' | 'agent'>();
 
       /* The injected clock, not the wall clock. `findGaps` passes one so every
          gap in a pass measures from the same instant — and so this is testable
@@ -691,7 +805,10 @@ const invoiceUnpaid: GapDefinition = {
       for (const row of owing) {
         const id = row.id as string;
         /* Something is still coming. The robot has it. */
-        if (queued.has(id)) continue;
+        if (queued.has(id)) {
+          handledBy.set(id, 'chaser');
+          continue;
+        }
 
         /*
          * ─────────────────────────────────────────────────────────────────────
@@ -718,13 +835,29 @@ const invoiceUnpaid: GapDefinition = {
          * ─────────────────────────────────────────────────────────────────────
          */
         const overdueDays = invoiceAgeDays(row.due_date as string | null, nowMs);
-        if (coveredByAgent(coverage, 'invoice_unpaid', overdueDays)) continue;
-
-        /* It has been chased and there is no more chasing coming. */
-        if (chased.has(id)) {
-          spent.add(id);
+        if (coveredByAgent(coverage, 'invoice_unpaid', overdueDays)) {
+          handledBy.set(id, 'agent');
           continue;
         }
+
+        /*
+         * ─────────────────────────────────────────────────────────────────────
+         * CHASED ONCE IS NOT FINISHED.
+         *
+         * This read `if (chased.has(id)) spent.add(id)`, on the belief stated
+         * above that the milestone chaser queues its whole round up front. It
+         * does not: `processOverdueItems` writes one reminder on the day a
+         * milestone falls and nothing for the steps after it. So an invoice
+         * chased on day 1 was marked finished with days 3 and 7 still to come.
+         *
+         * Now asked of the schedule, chased or not: is a milestone today or
+         * ahead that the spacing rule will let through? That one question also
+         * covers the never-chased invoice past every milestone, below.
+         * ─────────────────────────────────────────────────────────────────────
+         */
+        const last = lastSentAt.get(id);
+        const hoursSinceLastSent =
+          last === undefined ? null : Math.max(0, (nowMs - last) / 3_600_000);
 
         /*
          * ─────────────────────────────────────────────────────────────────────
@@ -748,7 +881,11 @@ const invoiceUnpaid: GapDefinition = {
         const daysOverdue = overdueDays;
         if (!Number.isFinite(daysOverdue)) continue;
         if (daysOverdue <= 0) continue;
-        if (!chaserCanStillReach(daysOverdue, milestones)) spent.add(id);
+        if (chaserWillSendAgain(daysOverdue, milestones, hoursSinceLastSent)) {
+          handledBy.set(id, 'chaser');
+        } else {
+          spent.add(id);
+        }
       }
 
       /*
@@ -800,7 +937,18 @@ const invoiceUnpaid: GapDefinition = {
         cancelled: 'gaps.context.invoice_cancelled',
       };
 
-      return owing.map(row => ({
+      /*
+       * The rows that need the owner first, then the ones the platform is
+       * still working. Stable within each half, so due-date order holds.
+       * Every late invoice is listed either way: the owner asked to see them
+       * all, with the handled ones saying so.
+       */
+      const ordered = [
+        ...owing.filter(row => !handledBy.has(row.id as string)),
+        ...owing.filter(row => handledBy.has(row.id as string)),
+      ];
+
+      return ordered.map(row => ({
         contactId: row.contact_id as string,
         name: str(row.client_name) || 'Someone',
         since: (row.due_date as string) || (row.created_at as string),
@@ -813,6 +961,7 @@ const invoiceUnpaid: GapDefinition = {
         value: Number(row.amount) || undefined,
         currency: str(row.currency) || undefined,
         chaserDone: spent.has(row.id as string) || undefined,
+        handledBy: handledBy.get(row.id as string),
       }));
     }),
 };
@@ -1305,14 +1454,34 @@ const refundRequested: GapDefinition = {
          * so the card's `&&` reads naturally, and absent entirely on a request
          * nothing has looked at — which the card renders cold.
          */
-        refundRecommendation:
-          (str(r.recommendation) as
-            | 'refund_full'
-            | 'refund_partial'
-            | 'decline'
-            | 'needs_owner') || undefined,
-        refundRecommendedAmount:
-          typeof r.recommended_amount === 'number' ? r.recommended_amount : undefined,
+        /*
+         * NEVER MORE THAN THE CLIENT ASKED FOR. The one-click button refunds
+         * this figure, so an agent that recommends the whole payment on a
+         * partial request ($25 asked, $50 recommended — eomer3, 2026-11-26)
+         * would return money nobody asked for. The prompt now says so too;
+         * this is the line that holds when a model does not listen. A goodwill
+         * refund above the ask stays the owner's, through "a different amount".
+         * When the cap bites, the label follows it: "in full" over a part
+         * amount would contradict the button beside it.
+         */
+        ...(() => {
+          const asked = Number(r.amount_requested) || undefined;
+          const recommended =
+            typeof r.recommended_amount === 'number' ? r.recommended_amount : undefined;
+          const capped =
+            typeof recommended === 'number' && typeof asked === 'number' && recommended > asked;
+          const recommendation =
+            (str(r.recommendation) as
+              | 'refund_full'
+              | 'refund_partial'
+              | 'decline'
+              | 'needs_owner') || undefined;
+          return {
+            refundRecommendation:
+              capped && recommendation === 'refund_full' ? 'refund_partial' as const : recommendation,
+            refundRecommendedAmount: capped ? asked : recommended,
+          };
+        })(),
         refundReasoning: str(r.reasoning) || undefined,
         /*
          * The reply the agent drafted FOR THE CLIENT, which the card seeds its
@@ -3450,6 +3619,8 @@ export const GAP_DEFINITIONS: GapDefinition[] = [
   intakeOutstanding,
   quoteAwaitingClient,
   invoiceUnpaid,
+  /* Raised but never sent: the bill the client was never asked for. */
+  invoiceUnsent,
   stageAwaitingCompletion,
   meetingUpcoming,
   bookingCancelled,

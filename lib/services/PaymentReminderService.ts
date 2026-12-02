@@ -15,7 +15,7 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import { platformOrigin } from '@/lib/utils/origins';
 import { invoicePayLink } from '@/lib/payments/invoicePayLink';
-import { DEFAULT_OVERDUE_DAYS } from '@/lib/payments/overdueMilestones';
+import { DEFAULT_OVERDUE_DAYS, MIN_HOURS_BETWEEN_REMINDERS } from '@/lib/payments/overdueMilestones';
 import { createLogger } from '@/lib/logger';
 import { emitPaymentEvent, PaymentProcessorType } from '@/lib/services/PaymentEventService';
 import { crmContactRepository } from '@/lib/repositories/CRMContactRepository';
@@ -162,18 +162,13 @@ export interface PaymentReminderServiceResult<T> {
 }
 
 // Default config
-/**
- * The least time between two reminders about the SAME invoice.
- *
- * Three days. Two emails inside that read as chasing rather than reminding,
- * whichever lists they came from, and the client cannot see that one was a
- * courtesy and the next a chase.
- *
- * Deliberately not 24 hours. A 24-hour floor already existed and let day -1,
- * day 0 and day +1 all through, because it was scoped to one reminder type at
- * a time and the three were different types.
+/*
+ * The least time between two reminders about the SAME invoice now lives in
+ * `overdueMilestones` as `MIN_HOURS_BETWEEN_REMINDERS`, beside the milestones
+ * it has to agree with. At 72 hours here it was wider than the owner's own
+ * `{1,3,7}` schedule and silently dropped the day-3 step; the Needs-you card
+ * reads the same number to tell whether the next step will really go out.
  */
-const MIN_HOURS_BETWEEN_REMINDERS = 72;
 
 const DEFAULT_REMINDER_CONFIG: ReminderConfig = {
   enabled: true,

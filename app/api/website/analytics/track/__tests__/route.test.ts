@@ -28,11 +28,12 @@ jest.mock('@/lib/repositories/WebsitePageRepository', () => ({
 }));
 
 const trackPageView = jest.fn();
+const hashIP = jest.fn<string | null, [string, string?]>();
 jest.mock('@/lib/repositories/WebsiteAnalyticsRepository', () => ({
   WebsiteAnalyticsRepository: jest.fn().mockImplementation(() => ({
     trackPageView: (...a: unknown[]) => trackPageView(...a),
   })),
-  hashIP: () => 'hashed',
+  hashIP: (ip: string, salt?: string) => hashIP(ip, salt),
   detectDeviceType: () => 'desktop',
 }));
 
@@ -50,6 +51,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   getUser.mockResolvedValue(null);
   trackPageView.mockResolvedValue({ data: { id: 'v1' }, error: null });
+  hashIP.mockReturnValue('hashed');
 });
 
 describe('AC-27 — a purged business gets no page-view rows', () => {
@@ -97,5 +99,28 @@ describe('AC-27 — a purged business gets no page-view rows', () => {
     expect(res.status).toBe(200);
     expect(trackPageView).toHaveBeenCalledTimes(1);
     expect(trackPageView.mock.calls[0][0]).toMatchObject({ page_id: 'page-1', user_id: 'owner-1' });
+  });
+});
+
+describe('PROD-1 P1 — a missing IP hash salt never fails the beacon', () => {
+  it('hashIP returning null (no salt) still records the view with ip_hash null and answers 200', async () => {
+    findBySubdomainAny.mockResolvedValue({ data: { id: 'page-1', user_id: 'owner-1' }, error: null });
+    hashIP.mockReturnValue(null);
+
+    const res = await POST(req({ subdomain: 'live-business' }));
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ success: true, tracked: true });
+    expect(hashIP).toHaveBeenCalledWith('203.0.113.9', undefined);
+    expect(trackPageView).toHaveBeenCalledTimes(1);
+    expect(trackPageView.mock.calls[0][0]).toMatchObject({ page_id: 'page-1', ip_hash: null });
+  });
+
+  it('control: with a salt configured the hash is stored', async () => {
+    findBySubdomainAny.mockResolvedValue({ data: { id: 'page-1', user_id: 'owner-1' }, error: null });
+
+    await POST(req({ subdomain: 'live-business' }));
+
+    expect(trackPageView.mock.calls[0][0]).toMatchObject({ ip_hash: 'hashed' });
   });
 });

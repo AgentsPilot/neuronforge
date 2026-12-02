@@ -53,6 +53,7 @@ import { ConsentCheckbox, type ConsentCopy } from '@/components/public/ConsentCh
 import { useConsentCopy, consentPayload } from '@/hooks/useConsentCopy';
 import { fromBusinessLocalInput } from '@/lib/scheduling/businessTime';
 import { servicePriceLabel } from '@/lib/website-builder/serviceCard';
+import { resolveVisitorSessionId } from '@/lib/analytics/visitorSession';
 
 // ============================================================================
 // TYPES
@@ -2927,6 +2928,14 @@ export function ProcessFlowSection({ content, styles, theme, isRTL, className, l
            * cannot be reconstructed from the service id alone.
            */
           page_url: typeof window !== 'undefined' ? window.location.href : undefined,
+          /*
+           * THE VISIT, so a booking can be traced to the smart link that sent
+           * the visitor. The booking widget at /site/<name>/book has always sent
+           * it; this block never did, so every booking made from a website page
+           * lost its smart link (0 of 6 attempts this month carried a session).
+           * The paid path reads it off the attempt after payment.
+           */
+          session_id: resolveVisitorSessionId(),
           // Skip contact creation for paid services - contact will be created after payment
           skip_contact: requiresPayment
         })

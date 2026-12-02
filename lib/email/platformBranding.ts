@@ -15,10 +15,16 @@
  * An email is read on the recipient's device, so the logo must be an absolute
  * https URL that answers. `platformUrl()` falls back to `app.agentspilot.ai`
  * when `NEXT_PUBLIC_APP_URL` is unset, and that host does not answer (SA R-3,
- * checked 2026-09-29). So the variable is read directly, and the logo is used
- * only when it is set and https. Otherwise (unset, `http://localhost:3000`, or
- * anything else) the email shows the text wordmark, which is what it showed
- * before this change.
+ * checked 2026-09-29). So the logo is used only when the resolver's answer was
+ * CONFIGURED (`resolvePlatformOrigin().source === 'configured'`) and https.
+ * Otherwise (unset, `http://localhost:3000`, a guessed preview or production
+ * host, or production's address refused on a preview) the email shows the text
+ * wordmark, which is what it showed before this change.
+ *
+ * It used to read the variable itself, exempt from the one-address guard. Now
+ * it asks the resolver how the address was found, so a preview that carries
+ * production's value no longer puts production's host in an email either
+ * (PROD-1c, SA D-7).
  *
  * Emails already sent point at this URL for as long as anyone keeps them, so
  * the file must keep answering at `public/images/brand/wordmark.png`, on this
@@ -31,6 +37,7 @@
 import type { Locale } from '@/lib/i18n/config';
 import { LOGO_HEIGHT, WORDMARK, widthForHeight } from '@/lib/brand/logo';
 import type { BrandingData } from '@/lib/email/templates/base-template';
+import { resolvePlatformOrigin } from '@/lib/utils/origins';
 
 export const PLATFORM_EMAIL_NAME = 'AgentPilot';
 
@@ -39,7 +46,8 @@ export const PLATFORM_EMAIL_NAME = 'AgentPilot';
  * Read at call time, not at import, so the value in effect is the one used.
  */
 export function platformEmailLogoUrl(): string | null {
-  const origin = (process.env.NEXT_PUBLIC_APP_URL ?? '').trim().replace(/\/+$/, '');
+  const { origin, source } = resolvePlatformOrigin();
+  if (source !== 'configured') return null;
   if (!origin.startsWith('https://') || origin.length <= 'https://'.length) return null;
   // WORDMARK.light: dark ink for a light ground, and the email header sits on
   // the page ground (#f5f5f5).

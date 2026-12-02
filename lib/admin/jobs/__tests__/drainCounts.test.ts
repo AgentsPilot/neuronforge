@@ -2,8 +2,8 @@
  * The Drain now count allow-list (ADMIN_BOS_CLEANUP slice 7d; C7-13, W7D-4).
  *
  * What it pins:
- *   - the queue ids the route accepts are exactly the five queues, from one
- *     list (DRAIN_QUEUE_IDS), and the allow-list covers exactly those five;
+ *   - the queue ids the route accepts are exactly the six queues, from one
+ *     list (DRAIN_QUEUE_IDS), and the allow-list covers exactly those six;
  *   - only allow-listed keys with finite numbers survive. Anything else a
  *     drain might return, including any text a future version might add, is
  *     dropped, and a missing key is dropped, never shown as 0.
@@ -47,8 +47,8 @@ describe('pickDrainCounts (C7-13)', () => {
     ).toEqual(['enqueued', 'sent', 'skipped', 'failed']);
   });
 
-  it('lead_responses and insight_actions use the cron page labels for the same keys', () => {
-    for (const queue of ['lead_responses', 'insight_actions'] as const) {
+  it('lead_responses, insight_actions and issue_report_outbox use the cron page labels for the same keys', () => {
+    for (const queue of ['lead_responses', 'insight_actions', 'issue_report_outbox'] as const) {
       const job = BOS_CRON_JOBS.find((j) => j.drainsQueue === queue);
       expect(job).toBeDefined();
       for (const { key, label } of DRAIN_COUNT_KEYS[queue]) {

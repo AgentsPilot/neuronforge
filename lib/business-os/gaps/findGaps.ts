@@ -25,6 +25,15 @@ export interface FindGapsOptions {
   now?: Date;
   /** How many items to name per gap. */
   named?: number;
+  /**
+   * A different cap for particular gaps, overriding `named` for those only.
+   *
+   * The Needs-you card lists EVERY late invoice (the owner asked to see them
+   * all, the ones the platform is still chasing included), so that one gap
+   * cannot stop at the few names every other gap prints. Its own query
+   * already bounds how many there can be.
+   */
+  namedFor?: Partial<Record<GapId, number>>;
 
   /**
    * HIDE WHAT A LIVING AGENT IS ALREADY DOING. Owner-facing surfaces only.
@@ -115,7 +124,7 @@ export async function findGaps(
         blocksOn: definition.blocksOn,
         action: definition.action,
         count: stale.length,
-        items: stale.slice(0, named),
+        items: stale.slice(0, options.namedFor?.[definition.id] ?? named),
       } satisfies GapResult;
     })
   );

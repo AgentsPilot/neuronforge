@@ -1,10 +1,22 @@
 // app/api/agents/[id]/executions/route.ts
 // Get executions for an agent with optional token enrichment
+//
+// Identity comes from the session cookie only (identity sweep B1). No header,
+// query or body value is read as the caller's id.
+//
+// Service role on purpose: both repositories and the `execution_metrics` read
+// use the service-role client, so RLS is bypassed. The boundary is the
+// ownership pre-check `findById(agentId, user.id)`; every later read is by the
+// owned agent's id or by the ids of its executions. The direct
+// `execution_metrics` read is tracked for a repository move (FU-2).
 
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { getUser } from '@/lib/auth';
 import { createLogger } from '@/lib/logger';
 import { AgentRepository, ExecutionRepository } from '@/lib/repositories';
 import { supabaseServer } from '@/lib/supabaseServer';
+import { booleanParam } from '@/lib/validation/booleanParam';
 
 const logger = createLogger({ module: 'API', route: '/api/agents/[id]/executions' });
 
@@ -12,11 +24,13 @@ const logger = createLogger({ module: 'API', route: '/api/agents/[id]/executions
 const agentRepository = new AgentRepository(supabaseServer);
 const executionRepository = new ExecutionRepository(supabaseServer);
 
-function getUserIdFromRequest(request: NextRequest): string | null {
-  const userIdHeader = request.headers.get('x-user-id');
-  if (userIdHeader) return userIdHeader;
-  return null;
-}
+const paramsSchema = z.object({ id: z.string().uuid() });
+
+// Default (strip) mode: unknown parameters are ignored, never read.
+const executionsQuerySchema = z.object({
+  limit: z.coerce.number().int().positive().max(1000).optional(),
+  includeTokens: booleanParam(false),
+});
 
 // GET /api/agents/[id]/executions - Get executions for agent
 export async function GET(
@@ -25,38 +39,54 @@ export async function GET(
 ) {
   const startTime = Date.now();
   const correlationId = request.headers.get('x-correlation-id') || crypto.randomUUID();
-  const { id: agentId } = await params;
-  const userId = getUserIdFromRequest(request);
-  const { searchParams } = new URL(request.url);
-  const limit = searchParams.get('limit');
-  const includeTokens = searchParams.get('includeTokens') === 'true';
-
-  const requestLogger = logger.child({ correlationId, agentId, userId, includeTokens });
-
-  requestLogger.info('Executions request received');
+  let requestLogger = logger.child({ correlationId });
 
   try {
-    if (!userId) {
-      requestLogger.warn('Unauthorized request - missing userId');
-      return NextResponse.json(
-        { success: false, error: 'Unauthorized' },
-        { status: 401 }
-      );
+    const user = await getUser();
+    if (!user) {
+      requestLogger.warn('Unauthorized request - no session');
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 
-    // Verify agent ownership using repository
-    const { data: agent, error: agentError } = await agentRepository.findById(agentId, userId);
+    const parsedParams = paramsSchema.safeParse(await params);
+    if (!parsedParams.success) {
+      requestLogger.warn({ userId: user.id }, 'Invalid agent id');
+      return NextResponse.json({ success: false, error: 'Invalid agent id' }, { status: 400 });
+    }
+
+    const { searchParams } = new URL(request.url);
+    const parsedQuery = executionsQuerySchema.safeParse({
+      limit: searchParams.get('limit') ?? undefined,
+      includeTokens: searchParams.get('includeTokens') ?? undefined,
+    });
+    if (!parsedQuery.success) {
+      requestLogger.warn({ userId: user.id }, 'Invalid query parameters');
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Invalid query parameters',
+          details: process.env.NODE_ENV === 'development' ? parsedQuery.error.flatten() : undefined,
+        },
+        { status: 400 }
+      );
+    }
+    const { limit, includeTokens } = parsedQuery.data;
+
+    requestLogger = requestLogger.child({ userId: user.id, agentId: parsedParams.data.id, includeTokens });
+    requestLogger.info('Executions request received');
+
+    // Ownership pre-check (tenant-isolation-guard Step 2). An error is treated
+    // as not-owned, and a missing or not-owned agent get the same 404.
+    const { data: agent, error: agentError } = await agentRepository.findById(parsedParams.data.id, user.id);
 
     if (agentError || !agent) {
-      requestLogger.warn({ err: agentError }, 'Agent not found or access denied');
-      return NextResponse.json(
-        { success: false, error: 'Agent not found or access denied' },
-        { status: 404 }
-      );
+      requestLogger.warn({ err: agentError }, 'Agent not found or not owned');
+      return NextResponse.json({ success: false, error: 'Agent not found' }, { status: 404 });
     }
+    const agentId = agent.id;
 
     // Get executions using repository
-    const { data: executions, error: execError } = await executionRepository.findByAgentId(agentId);
+    const { data: executions, error: execError } = await executionRepository.findByAgentId(agentId, user.id);
 
     if (execError) {
       requestLogger.error({ err: execError }, 'Failed to fetch executions');
@@ -68,12 +98,9 @@ export async function GET(
 
     let resultExecutions = executions || [];
 
-    // Apply limit if provided
+    // Apply limit if provided (in memory, as before; see FU-6)
     if (limit) {
-      const limitNum = parseInt(limit, 10);
-      if (!isNaN(limitNum) && limitNum > 0) {
-        resultExecutions = resultExecutions.slice(0, limitNum);
-      }
+      resultExecutions = resultExecutions.slice(0, limit);
     }
 
     // Enrich with execution_metrics data (ROI: time_saved_seconds, total_items)
@@ -131,11 +158,9 @@ export async function GET(
       if (executionsNeedingTokenData.length > 0) {
         const executionIds = executionsNeedingTokenData.map(e => e.id);
 
-        // Batch fetch token data
-        const { data: tokenData, error: tokenError } = await supabaseServer
-          .from('token_usage')
-          .select('id, execution_id, input_tokens, output_tokens, activity_type')
-          .in('execution_id', executionIds);
+        // Batch fetch the caller's token data for these executions (via the repository)
+        const { data: tokenData, error: tokenError } =
+          await executionRepository.getTokenUsageByExecutionIds(executionIds, user.id);
 
         if (tokenError) {
           requestLogger.warn({ err: tokenError }, 'Failed to fetch token data (non-blocking)');
@@ -201,7 +226,13 @@ export async function GET(
     const duration = Date.now() - startTime;
     requestLogger.error({ err: error, duration }, 'Executions request failed');
     return NextResponse.json(
-      { success: false, error: 'Internal server error' },
+      {
+        success: false,
+        error: 'Internal server error',
+        details: process.env.NODE_ENV === 'development'
+          ? (error instanceof Error ? error.message : String(error))
+          : undefined,
+      },
       { status: 500 }
     );
   }

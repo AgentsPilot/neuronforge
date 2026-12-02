@@ -36,6 +36,8 @@ import { createLogger } from '@/lib/logger';
 import { busyMeetings } from '@/lib/scheduling/busyMeetings';
 import { convertAttempt } from '@/lib/scheduling/abandonedBookings';
 import { emailLikePattern } from '@/lib/utils/emailMatch';
+import { enrichCaptureAttribution } from '@/lib/business-os/enrichCaptureAttribution';
+import type { AttributionWithTracking } from '@/lib/utils/attribution';
 
 const logger = createLogger({ module: 'MaterialiseAttempt' });
 
@@ -62,6 +64,14 @@ export interface AttemptRow {
    * back to its attempt when the client never comes back at all.
    */
   checkout_session_id: string | null;
+  /**
+   * The visit this booking came from, recorded when the client started it.
+   * `session_id` is what ties it to a smart-link click; `page_url` says
+   * whether it was the website or a landing page. Optional so a caller that
+   * built its own row still type-checks.
+   */
+  session_id?: string | null;
+  page_url?: string | null;
 }
 
 export type MaterialiseResult =
@@ -85,7 +95,7 @@ export async function loadAttempt(
   let query = supabaseServer
     .from('abandoned_bookings')
     .select(
-      'id, user_id, service_id, first_name, last_name, email, phone, start_time, end_time, timezone, status, booking_id, checkout_session_id'
+      'id, user_id, service_id, first_name, last_name, email, phone, start_time, end_time, timezone, status, booking_id, checkout_session_id, session_id, page_url'
     )
     .eq('id', attemptId);
 
@@ -168,6 +178,39 @@ async function resolveContact(attempt: AttemptRow): Promise<string | null> {
      */
     const { data: firstStage } = await crmPipelineStagesRepository.firstStageKey(attempt.user_id);
 
+    /*
+     * ── WHERE THEY CAME IN, KEPT ON A PAID BOOKING TOO ───────────────────────
+     *
+     * A booking paid online is created here, after the payment, and this insert
+     * wrote no `source_metadata` at all. The unpaid path (`website/booking/
+     * create`) always stored it. So every client who paid online lost how they
+     * arrived: one who came through a smart link read as "Your website" on the
+     * channel card and in their CRM chip, and the two could not be told apart.
+     *
+     * The attempt still holds the visit's session and page, recorded when the
+     * booking was started. `enrichCaptureAttribution` turns those into the same
+     * marks the unpaid path writes: the smart link that session came through,
+     * and whether the page was a landing page. Best-effort: a booking is never
+     * failed for want of a label.
+     */
+    let sourceMetadata: Record<string, unknown> | undefined;
+    if (attempt.session_id || attempt.page_url) {
+      try {
+        const attribution = await enrichCaptureAttribution(
+          {
+            capture_channel: 'booking',
+            capture_page_url: attempt.page_url ?? undefined,
+            capture_timestamp: new Date().toISOString(),
+            session_id: attempt.session_id ?? undefined,
+          } as AttributionWithTracking,
+          { pageUrl: attempt.page_url ?? undefined }
+        );
+        sourceMetadata = attribution as unknown as Record<string, unknown>;
+      } catch (err) {
+        logger.warn({ err, attemptId: attempt.id }, 'Could not record where a paid booking came from');
+      }
+    }
+
     const { data: created, error } = await supabaseServer
       .from('crm_contacts')
       .insert({
@@ -177,6 +220,7 @@ async function resolveContact(attempt: AttemptRow): Promise<string | null> {
         email: attempt.email,
         phone: attempt.phone,
         source: 'website_booking',
+        ...(sourceMetadata ? { source_metadata: sourceMetadata } : {}),
         /* Only when it resolved. A board with no stages at all has no first
            stage to name, and the column default is then the honest answer. */
         ...(firstStage ? { stage: firstStage } : {}),

@@ -81,9 +81,17 @@ const MATRIX: Record<BosQueueId, Record<string, Cell>> = {
     skipped: { retry: false, cancel: false },
     failed: { retry: true, cancel: true },
   },
+  // Issue reporting slice 1.3c (workplan §13, SA Q5): the lead replies matrix.
+  issue_report_outbox: {
+    pending: { retry: false, cancel: true },
+    processing: { retry: false, cancel: 'orphan' },
+    sent: { retry: false, cancel: false },
+    skipped: { retry: false, cancel: false },
+    failed: { retry: true, cancel: true },
+  },
 };
 
-describe('E-12: the matrix as data covers exactly the five queues', () => {
+describe('E-12: the matrix as data covers exactly the six queues', () => {
   it('keys are set-equal to BOS_QUEUES', () => {
     for (const table of [RETRY_FROM_STATUSES, CANCEL_FROM_STATUSES, IN_PROGRESS_STATUS]) {
       expect(Object.keys(table).sort()).toEqual([...QUEUES].sort());

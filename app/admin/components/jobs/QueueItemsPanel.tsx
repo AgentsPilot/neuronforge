@@ -57,7 +57,9 @@ const SESSION_ENDED = 'Your admin session has ended. Sign in again.';
 /** What a failed or dead-lettered age is counted from, per queue (W7A-4). */
 function ageAnchorSentence(queueId: BosQueueId): string {
   if (queueId === 'daily_briefing_sends') return 'from when their business day began';
-  if (queueId === 'lead_responses' || queueId === 'insight_actions') return 'from when they were queued';
+  if (queueId === 'lead_responses' || queueId === 'insight_actions' || queueId === 'issue_report_outbox') {
+    return 'from when they were queued';
+  }
   return 'from when they were due';
 }
 

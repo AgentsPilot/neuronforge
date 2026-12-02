@@ -18,6 +18,11 @@ import {
   lateAfterMinutes,
   stoppedAfterMinutes,
 } from '../bosCronJobs';
+// The recorder's own evaluator, so the amber rule below is checked as the run record applies it.
+// Its repository import reaches a mocked client; nothing is read or written here.
+import { isPartlyDone } from '../cronRunRecorder';
+
+jest.mock('@/lib/supabaseServer', () => ({ supabaseServer: {} }));
 
 const ROOT = process.cwd();
 const read = (relative: string) => fs.readFileSync(path.join(ROOT, relative), 'utf8');
@@ -106,7 +111,8 @@ describe('FR-R9: the registry is vercel.json', () => {
      * adds a job must conflict on this line and set the new total by hand.
      */
     /*   +  client-standing            added 2026-11-18 */
-    expect(BOS_CRON_JOBS).toHaveLength(23);
+    /*   +  issue-reports              added 2026-11-30 (issue reporting slice 1.3c) */
+    expect(BOS_CRON_JOBS).toHaveLength(24);
   });
 
   it('ids are unique, match their path, and satisfy the database job rule', () => {
@@ -208,9 +214,60 @@ describe('SC-11: counts are numbers with safe keys, never money', () => {
   });
 });
 
+/**
+ * Issue reporting slice 1.3c (workplan §11.5, §12, SA RC-1; QA 1.3c EC-2): the
+ * problem report emails job is amber on a failed or dead-lettered email, or on
+ * a report waiting for a support address. `configured` is a probe count only
+ * and never colours the job: an unset address with nothing waiting is green.
+ */
+describe('issue-reports: the amber rule (RC-1)', () => {
+  const job = findBosCronJob('issue-reports')!;
+  const zero = {
+    reaped: 0,
+    claimed: 0,
+    sent: 0,
+    retried: 0,
+    failed: 0,
+    deadLettered: 0,
+    skipped: 0,
+    leaseLost: 0,
+    configured: 0,
+    notConfigured: 0,
+  };
+
+  it('is exactly failed, deadLettered and notConfigured at least 1, in that order', () => {
+    expect(job.partlyDoneWhen).toEqual([
+      { kind: 'atLeast', key: 'failed', value: 1 },
+      { kind: 'atLeast', key: 'deadLettered', value: 1 },
+      { kind: 'atLeast', key: 'notConfigured', value: 1 },
+    ]);
+    expect(job.partlyDoneWhen.map((condition) => condition.key)).not.toContain('configured');
+  });
+
+  it.each([['failed'], ['deadLettered'], ['notConfigured']])('%s = 1 alone is amber', (key) => {
+    expect(isPartlyDone({ ...zero, [key]: 1 }, job.partlyDoneWhen)).toBe(true);
+  });
+
+  it('configured = 1 alone is not amber, nor are sent, retried, skipped, reaped or leaseLost', () => {
+    expect(isPartlyDone({ ...zero, configured: 1 }, job.partlyDoneWhen)).toBe(false);
+    expect(
+      isPartlyDone({ ...zero, configured: 1, claimed: 3, sent: 1, retried: 1, skipped: 1, reaped: 1, leaseLost: 1 }, job.partlyDoneWhen)
+    ).toBe(false);
+    expect(isPartlyDone(zero, job.partlyDoneWhen)).toBe(false);
+  });
+
+  it('negative controls: adding configured, or dropping notConfigured, changes the verdict', () => {
+    const withConfigured = [...job.partlyDoneWhen, { kind: 'atLeast' as const, key: 'configured', value: 1 }];
+    expect(isPartlyDone({ ...zero, configured: 1 }, withConfigured)).toBe(true);
+    const withoutNotConfigured = job.partlyDoneWhen.filter((condition) => condition.key !== 'notConfigured');
+    expect(isPartlyDone({ ...zero, notConfigured: 1 }, withoutNotConfigured)).toBe(false);
+  });
+});
+
 describe('queues', () => {
   it('each queue is drained by a registered job that names it', () => {
-    expect(BOS_QUEUES).toHaveLength(5);
+    // Six since issue reporting slice 1.3c added problem report emails (2026-11-30).
+    expect(BOS_QUEUES).toHaveLength(6);
     for (const queue of BOS_QUEUES) {
       expect(findBosCronJob(queue.drainedBy)?.drainsQueue).toBe(queue.id);
     }

@@ -193,7 +193,7 @@ describe('happy path', () => {
       href: '/admin/business-os-tiers',
       text: 'Open Plans & entitlements',
     });
-    // Slice 5: all 12 jobs recorded a Vercel cron run and all five queues were read.
+    // Slice 5: all 12 jobs recorded a Vercel cron run and every queue was read.
     expect(tile(body, 'scheduled_jobs').status).toBe('green');
     expect(tile(body, 'queues').status).toBe('green');
   });

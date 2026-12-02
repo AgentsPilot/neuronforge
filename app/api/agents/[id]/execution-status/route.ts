@@ -1,66 +1,79 @@
-// Update: app/api/agents/[id]/execution-status/route.ts
+// app/api/agents/[id]/execution-status/route.ts
+// Whether an agent is running, its latest run and its next scheduled run.
+//
+// Identity comes from the session cookie only (identity sweep B1, U-2): the
+// handler had no session check before. No header, query or body value is read
+// as the caller's id.
+//
+// Service role on purpose: `agentRepository` and the execution helpers bypass
+// RLS. The boundary is the ownership pre-check `findById(agentId, user.id)`,
+// which runs before any `agent_executions` read.
 
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { getUser } from '@/lib/auth';
+import { createLogger } from '@/lib/logger';
+import { agentRepository } from '@/lib/repositories';
 import { getLatestExecution, getRunningExecutions } from '@/lib/database/executionHelpers';
 import { calculateNextRun, formatNextRun } from '@/lib/utils/scheduleFormatter';
+
+const logger = createLogger({ module: 'API', route: '/api/agents/[id]/execution-status' });
+
+const paramsSchema = z.object({ id: z.string().uuid() });
 
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const correlationId = request.headers.get('x-correlation-id') || crypto.randomUUID();
+  let requestLogger = logger.child({ correlationId });
+
   try {
-    const { id: agentId } = await params;
+    const user = await getUser();
+    if (!user) {
+      requestLogger.warn('Unauthorized request - no session');
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
 
-    const { createClient } = require('@supabase/supabase-js');
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-    const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
-    const supabase = createClient(supabaseUrl, supabaseKey);
+    const parsedParams = paramsSchema.safeParse(await params);
+    if (!parsedParams.success) {
+      requestLogger.warn({ userId: user.id }, 'Invalid agent id');
+      return NextResponse.json({ success: false, error: 'Invalid agent id' }, { status: 400 });
+    }
+    requestLogger = requestLogger.child({ userId: user.id, agentId: parsedParams.data.id });
 
-    // Get agent info
-    const { data: agent, error: agentError } = await supabase
-      .from('agents')
-      .select('mode, schedule_cron, status, timezone')
-      .eq('id', agentId)
-      .single();
-
-    if (agentError) {
-      console.error('Agent fetch error:', agentError);
-      return NextResponse.json({
-        success: false,
-        error: 'Agent not found'
-      }, { status: 404 });
+    // Ownership pre-check (tenant-isolation-guard Step 2). An error is treated
+    // as not-owned, and a missing or not-owned agent get the same 404.
+    const { data: agent, error: agentError } = await agentRepository.findById(parsedParams.data.id, user.id);
+    if (agentError || !agent) {
+      requestLogger.warn({ err: agentError }, 'Agent not found or not owned');
+      return NextResponse.json({ success: false, error: 'Agent not found' }, { status: 404 });
     }
 
     // Check executions from agent_executions table (QStash-based system)
-    const { data: runningExecutions, error: runningError } = await getRunningExecutions(agentId);
-    const { data: latestExecution, error: latestError } = await getLatestExecution(agentId);
+    const { data: runningExecutions, error: runningError } = await getRunningExecutions(agent.id);
+    const { data: latestExecution, error: latestError } = await getLatestExecution(agent.id);
 
-    // DEBUG: Check what's actually in the database
-    const { data: allRecentExecutions } = await supabase
-      .from('agent_executions')
-      .select('id, status, created_at, started_at, execution_type, progress')
-      .eq('agent_id', agentId)
-      .order('created_at', { ascending: false })
-      .limit(5);
-
-    console.log('=== DEBUG EXECUTIONS ===');
-    console.log('Running executions:', runningExecutions);
-    console.log('Latest execution:', latestExecution);
-    console.log('All recent executions:', allRecentExecutions);
+    // Non-blocking, as before: a failed read reports "not running" / no latest run.
+    if (runningError) requestLogger.warn({ err: runningError }, 'Failed to read running executions');
+    if (latestError) requestLogger.warn({ err: latestError }, 'Failed to read latest execution');
 
     // Determine if agent is actually running
-    const isRunning = runningExecutions && runningExecutions.length > 0;
+    const isRunning = !!runningExecutions && runningExecutions.length > 0;
 
     // Calculate next run for scheduled agents
-    let nextRun = null;
+    let nextRun: Date | null = null;
     let nextRunFormatted = 'On demand';
-    
-if (agent.mode === 'scheduled' && agent.schedule_cron) {
-  nextRun = calculateNextRun(agent.schedule_cron, agent.timezone || 'UTC');
-  nextRunFormatted = formatNextRun(nextRun, agent.timezone || 'UTC');
-}
 
-    console.log(`Agent ${agentId} status: isRunning=${isRunning}`);
+    if (agent.mode === 'scheduled' && agent.schedule_cron) {
+      nextRun = calculateNextRun(agent.schedule_cron, agent.timezone || 'UTC');
+      nextRunFormatted = formatNextRun(nextRun, agent.timezone || 'UTC');
+    }
+
+    requestLogger.debug(
+      { isRunning, runningCount: runningExecutions?.length || 0 },
+      'Execution status computed'
+    );
 
     return NextResponse.json({
       success: true,
@@ -71,19 +84,18 @@ if (agent.mode === 'scheduled' && agent.schedule_cron) {
       nextRunFormatted,
       agentMode: agent.mode,
       agentStatus: agent.status,
-      // Debug info
-      debug: {
-        runningCount: runningExecutions?.length || 0,
-        allRecentExecutions
-      }
     });
-
   } catch (error) {
-    console.error('Error getting execution status:', error);
-    return NextResponse.json({
-      success: false,
-      error: 'Internal server error',
-      details: error instanceof Error ? error.message : 'Unknown error'
-    }, { status: 500 });
+    requestLogger.error({ err: error }, 'Error getting execution status');
+    return NextResponse.json(
+      {
+        success: false,
+        error: 'Internal server error',
+        details: process.env.NODE_ENV === 'development'
+          ? (error instanceof Error ? error.message : String(error))
+          : undefined,
+      },
+      { status: 500 }
+    );
   }
 }

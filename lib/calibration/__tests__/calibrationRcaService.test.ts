@@ -111,6 +111,8 @@ describe('generateCalibrationRca', () => {
     mockChatCompletion.mockResolvedValue(chatResponse(JSON.stringify(VALID_RCA)));
     const result = await generateCalibrationRca(baseParams());
     expect(result.ok).toBe(true);
+    // X-6: the execution evidence is read scoped to the RCA's user.
+    expect(mockExecFindById).toHaveBeenCalledWith('exec-1', 'u1');
     if (result.ok) {
       expect(result.rca.rootCauseLayer).toBe('V6 generation');
       expect(result.modelUsed).toBe('claude-sonnet-4-6');

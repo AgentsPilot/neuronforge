@@ -45,6 +45,11 @@ export type GapId =
   | 'quote_unsent'
   | 'quote_awaiting_client'
   /**
+   * An invoice the platform raised whose email never went out, so it is still
+   * a draft: owed, but the client was never asked. See `invoiceUnsent`.
+   */
+  | 'invoice_unsent'
+  /**
    * A booking the CLIENT cancelled.
    *
    * The owner has something to do either way, which is why this is here rather
@@ -208,6 +213,8 @@ export type GapAction =
   | 'send_quote'
   | 'chase_intake'
   | 'chase_payment'
+  /** Send an invoice that was raised but never went out. POSTS: the bill exists. */
+  | 'deliver_invoice'
   /** Ask a client whether they need more time or more information on a quote. */
   | 'chase_quote'
   /* Answer a client who wrote back: open their mail and send. */
@@ -642,6 +649,19 @@ export interface GapItem {
    * ───────────────────────────────────────────────────────────────────────────
    */
   chaserDone?: boolean;
+  /**
+   * Who is still working this item for the owner, where someone is.
+   *
+   * `chaser`: the milestone chaser has a reminder queued, or a step ahead
+   * that the spacing rule will let through. `agent`: a live agent's window
+   * covers it. Absent means nobody is, and the owner has to act.
+   *
+   * The card lists the item either way and says it is being handled, so the
+   * owner sees every late invoice without being told to do a robot's job.
+   * The gaps route clears `chaser` when the chasing switch is off, because a
+   * queued reminder under a switched-off chaser will not be sent.
+   */
+  handledBy?: 'chaser' | 'agent';
   /**
    * Which channel brought this one, as a KEY.
    *

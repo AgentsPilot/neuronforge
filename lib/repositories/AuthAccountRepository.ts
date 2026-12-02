@@ -31,7 +31,10 @@
 // `redemptionDeps.ts`), never by an id from a request; and (account deletion
 // lifecycle D4a / SX-3, SA S-7) the plan cancel / keep email
 // (`planCancelEmailDeps.ts`), which reads the SESSION user's own live email,
-// keyed on the id from `getUser()`.
+// keyed on the id from `getUser()`; and (issue reporting slice 1.3c, CO-5) the
+// support-email outbox drain (`issueReportOutboxDrain.ts`), which reads the
+// reporter's live email by the CLAIMED outbox row's own user_id, for the
+// `replyTo` of an email to our own support mailbox.
 //
 // No method here deletes a user, now or later (Slice 1 invariant I-1; the
 // repo-wide no-deletion-paths guard). A signup that stops halfway keeps its

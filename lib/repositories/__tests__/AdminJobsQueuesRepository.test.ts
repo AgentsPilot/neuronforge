@@ -119,7 +119,15 @@ describe.each(QUEUES)('readQueueFiguresAllAccounts: %s', (queue) => {
     const [, fileAndLines] = spec.claimCitation.split(', ');
     const [file, lines] = fileAndLines.split(':');
     const [from, to] = lines.split('-').map(Number);
-    const sql = fs.readFileSync(path.join(process.cwd(), file), 'utf8').split('\n').slice(from - 1, to).join(' ');
+    // Issue reporting slice 1.3c: 20261139 qualifies the columns with the alias `due.`;
+    // the predicate is the same once the alias is read away.
+    const sql = fs
+      .readFileSync(path.join(process.cwd(), file), 'utf8')
+      .split(String.fromCharCode(10))
+      .slice(from - 1, to)
+      .join(' ')
+      .split('due.')
+      .join('');
     expect(sql).toContain("status = 'pending'");
     expect(sql).toContain('next_attempt_at IS NULL OR next_attempt_at <= now()');
     expect(sql.includes('scheduled_at <= now()')).toBe(spec.hasScheduledAt);

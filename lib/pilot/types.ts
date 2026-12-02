@@ -65,7 +65,6 @@ export interface StepEmitter {
  */
 export interface ExecutionScope {
   stepEmitter?: StepEmitter;
-  debugRunId: string | null;
   executionSummaryCollector: ExecutionSummaryCollector | null;
   shadowAgent: ShadowAgent | null;
   executionProtection: ExecutionProtection | null;
@@ -90,7 +89,6 @@ export interface ExecutionScope {
 export function makeEmptyExecutionScope(): ExecutionScope {
   return {
     stepEmitter: undefined,
-    debugRunId: null,
     executionSummaryCollector: null,
     shadowAgent: null,
     executionProtection: null,
@@ -1002,9 +1000,6 @@ export interface WorkflowExecutionResult {
   completedStepIds?: string[];
   failedStepIds?: string[];
   skippedStepIds?: string[];
-
-  // Debug mode support
-  debugRunId?: string;
 
   // Orchestration metrics (Phase 4)
   orchestrationMetrics?: {

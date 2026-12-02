@@ -23,6 +23,18 @@ export type FunnelWindow = 'visitors' | 'pipeline' | 'period' | 'flow';
 export interface GapEnd {
   count: number;
   window: FunnelWindow;
+  /**
+   * This end is where the journey is SUPPOSED to stop.
+   *
+   * Set on a stage whose type is terminal — an active client, a past client, a
+   * lost or archived stage. Nobody leaving it is the right outcome, so the
+   * connector out of it must never be read as a leak: "nobody became a past
+   * client" is good news drawn in red.
+   *
+   * Only meaningful on the `from` end. The `to` end of a gap is allowed to be
+   * terminal; reaching it is usually the point.
+   */
+  terminal?: boolean;
 }
 
 export type GapVerdict =
@@ -49,6 +61,35 @@ export function resolveGap(from: GapEnd, to: GapEnd, isLive: boolean): GapVerdic
   if (!isLive) return { kind: 'setup' };
   if (from.window !== to.window) return { kind: 'incomparable' };
   if (from.count === 0) return { kind: 'empty' };
+
+  /*
+   * ── A CONVERSION VERDICT NEEDS A COHORT, AND ONLY `flow` IS ONE ────────────
+   *
+   * Two `pipeline` ends are two queue lengths: how many people are standing at
+   * each stage right now. The ratio between them is not a conversion rate in
+   * either direction, which is the whole subject of `stageFlow.ts` — and this
+   * function was happily dividing them, because the windows MATCHED and nothing
+   * below checked which window it was.
+   *
+   * Measured on a live account: five leads, all of them four to seven days old
+   * and none of them gone anywhere, with zero in the stage after. 0 ÷ 5 = 0, so
+   * the map told the owner "5 dropped off" in red about five people who had
+   * done nothing but arrive. The panel underneath then printed the aging
+   * buckets that disproved it: none over 14 days, longest wait 7.
+   *
+   * Refusing here rather than at the call site is deliberate. The connector,
+   * the tip above the map and the drill-down panel all reach their verdict
+   * through this one function precisely so they cannot contradict each other.
+   *
+   * `period` pairs are left alone: those count events inside one window rather
+   * than people standing somewhere, and the no-CRM fallback funnel compares
+   * bookings against completions that way.
+   */
+  if (from.window === 'pipeline') return { kind: 'incomparable' };
+
+  /* Nothing to judge about people declining to leave the last stage. */
+  if (from.terminal) return { kind: 'incomparable' };
+
   if (from.count < MIN_TO_JUDGE) return { kind: 'tooEarly' };
 
   const rate = to.count / from.count;

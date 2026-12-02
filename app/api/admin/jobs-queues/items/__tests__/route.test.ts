@@ -460,7 +460,9 @@ describe('S: nothing leaks, nothing is written', () => {
         expect((await GET(req(`?queue=${queue}&state=${state}`))).status).toBe(200);
       }
     }
-    expect(recording.calls.filter((c) => c.method === 'from')).toHaveLength(20);
+    // Six queues × four states since issue reporting slice 1.3c.
+    expect(recording.calls.filter((c) => c.method === 'from')).toHaveLength(QUEUE_ITEM_QUEUE_IDS.length * QUEUE_ITEM_STATES.length);
+    expect(recording.calls.filter((c) => c.method === 'from')).toHaveLength(24);
     expect(recording.calls.some((c) => ['insert', 'update', 'upsert', 'delete', 'rpc'].includes(c.method))).toBe(false);
     expect(mockLogAndFlush).not.toHaveBeenCalled();
     expect(mockAuditLog).not.toHaveBeenCalled();

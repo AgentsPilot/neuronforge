@@ -8,12 +8,13 @@
  * file does not know reads as the generic "could not complete, nothing was
  * changed", so a new server code can never print raw text to an owner.
  *
- * Pure: no imports beyond the support address, safe in a client bundle.
+ * Pure: no imports, safe in a client bundle. The support address is an
+ * argument (SUPPORT_EMAIL_CONFIG U-4): the caller reads it with
+ * `useSupportEmail` and passes it in, so a value that arrives late is never
+ * frozen into stored text.
  *
  * @module components/payments/stripeConnectExitCopy
  */
-
-import { PLACEHOLDER_ERASURE_CONTACT } from '@/lib/business-os/supportContact';
 
 /**
  * U-1 (pending user confirmation): the Remove button's label. To revert to
@@ -91,9 +92,9 @@ interface BlockerLike {
   count?: unknown;
 }
 
-/** The existing contact-us refusal, with the one support address. */
-function contactLine(t: Translate): string {
-  return say(t, 'config.stripe.refused.not_available').replace('{support}', PLACEHOLDER_ERASURE_CONTACT);
+/** The existing contact-us refusal, with the support address the caller passed. */
+function contactLine(t: Translate, supportEmail: string): string {
+  return say(t, 'config.stripe.refused.not_available').replace('{support}', supportEmail);
 }
 
 function countedLine(t: Translate, code: string, count: unknown): string {
@@ -105,9 +106,10 @@ function countedLine(t: Translate, code: string, count: unknown): string {
 /**
  * The owner-facing lines for a refused Remove or Disconnect, from the route's
  * JSON body. `client_money_in_flight` lists each blocker; `client_plans_running`
- * is the Disconnect refusal, whose blockers carry the count.
+ * is the Disconnect refusal, whose blockers carry the count. `supportEmail` is
+ * the resolved support address (`useSupportEmail` in the caller).
  */
-export function refusalLines(t: Translate, body: unknown): string[] {
+export function refusalLines(t: Translate, body: unknown, supportEmail: string): string[] {
   const { error, blockers } = (typeof body === 'object' && body !== null ? body : {}) as { error?: unknown; blockers?: unknown };
   const list: BlockerLike[] = Array.isArray(blockers) ? (blockers as BlockerLike[]) : [];
 
@@ -118,15 +120,15 @@ export function refusalLines(t: Translate, body: unknown): string[] {
     // QA B-1: a blocker we cannot name (`contact_support`, or anything new) is ours to clear, so it reads as
     // contact-us with the support address, once, after the named lines. Never "try again", never dropped.
     const unnamed = list.some((blocker) => !(typeof blocker.code === 'string' && has(COUNTED, blocker.code)));
-    if (unnamed) lines.push(contactLine(t));
+    if (unnamed) lines.push(contactLine(t, supportEmail));
     if (lines.length > 0) return lines;
     if (error === 'client_plans_running') return [countedLine(t, 'client_plans_running', undefined)];
     // Blocked with nothing to name: only we can clear it.
-    return [contactLine(t)];
+    return [contactLine(t, supportEmail)];
   }
 
   if (typeof error === 'string' && has(PLAIN, error)) {
-    return [say(t, PLAIN[error]).replace('{support}', PLACEHOLDER_ERASURE_CONTACT)];
+    return [say(t, PLAIN[error]).replace('{support}', supportEmail)];
   }
   return [say(t, 'config.stripe.refused.generic')];
 }

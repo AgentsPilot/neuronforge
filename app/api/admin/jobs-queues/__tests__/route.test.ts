@@ -128,14 +128,15 @@ describe('strict Zod', () => {
 });
 
 describe('happy path', () => {
-  it('every job healthy and 5 queues clear, read with the admin context', async () => {
+  it('every job healthy and 6 queues clear, read with the admin context', async () => {
     const res = await GET(req());
     expect(res.status).toBe(200);
     const body = await json(res);
     // Counted from the registry: the route returns every registered job, and
     // writing the number down turns "somebody added a cron" into a failure here.
     expect(body.data!.jobs).toHaveLength(BOS_CRON_JOBS.length);
-    expect(body.data!.queues).toHaveLength(5);
+    // Six queues since issue reporting slice 1.3c (2026-11-30).
+    expect(body.data!.queues).toHaveLength(6);
     expect(body.data!.jobs.every((j) => j.status === 'healthy')).toBe(true);
     expect(body.data!.queues.every((q) => q.status === 'clear')).toBe(true);
     expect(mockCronSummary.mock.calls[0][0]).toEqual({ correlationId: 'corr-jobs', adminId: ADMIN.id });
@@ -163,7 +164,7 @@ describe('failure isolation', () => {
     expect(res.status).toBe(200);
     const body = await json(res);
     expect(body.data!.queues.find((q) => q.id === 'insight_actions')?.status).toBe('could_not_check');
-    expect(body.data!.queues.filter((q) => q.status === 'clear')).toHaveLength(4);
+    expect(body.data!.queues.filter((q) => q.status === 'clear')).toHaveLength(5);
     expect(JSON.stringify(body)).not.toContain('secret_table');
   });
 });

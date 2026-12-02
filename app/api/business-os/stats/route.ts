@@ -10,7 +10,11 @@ import { publicSiteUrl } from '@/lib/utils/origins';
 import { resolvePaymentCollectionCapability } from '@/lib/payments/stripeAccountContext';
 import { z } from 'zod';
 import { getUser } from '@/lib/auth';
-import { computeStageFlow, parseStageMove } from '@/lib/business-os/insight/stageFlow';
+import {
+  computeStageFlow,
+  parseStageMoveFromEvent,
+  type StageRank,
+} from '@/lib/business-os/insight/stageFlow';
 import { createLogger } from '@/lib/logger';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { DISPATCHED_EMAIL_STATUSES } from '@/lib/business-os/emailSendStatus';
@@ -78,6 +82,16 @@ interface PipelineStageCount {
   stage_key: string;
   stage_label: string;
   color: string;
+  /**
+   * `crm_pipeline_stages.stage_type` — one of lead / prospect / client /
+   * past_client, whatever the business has named the stage.
+   *
+   * Sent because the map cannot otherwise tell an end of the journey from a
+   * step along it. Without it the connector out of the last stage reports
+   * "nobody became a past client" as a drop-off, and the label alone cannot
+   * say, since every business writes its own.
+   */
+  stage_type?: string | null;
   /** How many contacts sit at this stage RIGHT NOW. A queue length. */
   count: number;
   /**
@@ -134,6 +148,17 @@ interface PipelineStageCount {
  */
 const STUCK_DAYS = 14;
 const LONG_STUCK_DAYS = 30;
+
+/**
+ * Most stage-history rows one request will read, for 60 days of one business.
+ *
+ * A cohort read past this point is not a smaller cohort, it is a wrong one, so
+ * reaching it is logged rather than absorbed.
+ */
+const STAGE_EVENT_CAP = 5000;
+
+/** One read's worth of stage history: the 1,000-row ceiling (FF1-R1). */
+const STAGE_EVENT_PAGE = 1000;
 
 /**
  * What the onboarding chat decided about how this business runs.
@@ -1953,28 +1978,96 @@ export async function GET(request: NextRequest) {
      * history simply gets no flow figures, and the map falls back to saying it
      * cannot judge rather than inventing a rate.
      */
-    const { data: stageChangeRows, error: stageChangeError } = await supabaseServer
-      .from('crm_activities')
-      .select('contact_id, description, activity_date')
-      .eq('user_id', user.id)
-      .eq('activity_type', 'stage_changed')
-      .gte('activity_date', new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000).toISOString())
-      .order('activity_date', { ascending: true })
-      .limit(2000);
+    /*
+     * ── FROM `business_events`, WHICH IS WHERE THE HISTORY ACTUALLY IS ────────
+     *
+     * This read `crm_activities` rows of type `stage_changed`. Exactly one code
+     * path writes those — the manual contact edit — so a stage moved by a
+     * payment, a proposal or an automation left no trace, and the table held
+     * fourteen rows across the entire platform, none of them newer than five
+     * weeks. Every account therefore had no cohort, fell through to comparing
+     * the two stations' headcounts, and reported people who had merely arrived
+     * as people who had dropped out.
+     *
+     * `trg_contact_events` writes these from a database trigger, so they cannot
+     * be missed by a code path that forgot to log. Creations are read as well
+     * as moves: a contact filed under the first stage ARRIVED there, and
+     * without that the top of the funnel has departures and no arrivals, which
+     * is the one stage every business most wants measured.
+     */
+    /*
+     * Raised from 2000 with the creations. Movements alone were rare enough
+     * that the cap was unreachable; one row per contact created in 60 days
+     * is not, and a truncated cohort is WORSE than none — ascending order
+     * keeps the oldest rows, so the arrivals survive and the later moves out
+     * are the ones dropped, which reports a healthy funnel as a blocked one.
+     * Warned about below rather than silently believed.
+     *
+     * Read in pages of `STAGE_EVENT_PAGE`: no single read may fetch more than
+     * 1,000 rows (FF1-R1, `rangeCap.source.guard`), so the ceiling is reached
+     * by paging rather than by one large `.limit`.
+     */
+    const stageSince = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000).toISOString();
+    const stageEventRows: Record<string, unknown>[] = [];
+    let stageEventError: unknown = null;
+    for (let offset = 0; offset < STAGE_EVENT_CAP; offset += STAGE_EVENT_PAGE) {
+      const size = Math.min(STAGE_EVENT_PAGE, STAGE_EVENT_CAP - offset);
+      const { data: page, error: pageError } = await supabaseServer
+        .from('business_events')
+        /* `contact_id` and not `entity_id`: the null on a deleted contact is how
+           that contact leaves the cohort. See `parseStageMoveFromEvent`. */
+        .select('event_type, contact_id, metadata, created_at')
+        .eq('user_id', user.id)
+        .in('event_type', ['contact.created', 'contact.stage_changed'])
+        .gte('created_at', stageSince)
+        .order('created_at', { ascending: true })
+        .range(offset, offset + size - 1);
 
-    if (stageChangeError) {
+      if (pageError) {
+        stageEventError = pageError;
+        break;
+      }
+      stageEventRows.push(...((page ?? []) as Record<string, unknown>[]));
+      if (!page || page.length < size) break;
+    }
+
+    if (stageEventError) {
       requestLogger.warn(
-        { err: stageChangeError },
+        { err: stageEventError },
         'Could not read stage history; funnel connectors will show as unjudged'
       );
     }
 
-    const stageMoves = (stageChangeRows || [])
-      .map(row => parseStageMove(row as { contact_id?: unknown; description?: unknown; activity_date?: unknown }))
+    if (stageEventRows.length >= STAGE_EVENT_CAP) {
+      requestLogger.warn(
+        { cap: STAGE_EVENT_CAP },
+        'Stage history hit the row cap; funnel cohorts may be understated'
+      );
+    }
+
+    const stageMoves = stageEventRows
+      .map(row => parseStageMoveFromEvent(row))
       .filter((move): move is NonNullable<typeof move> => move !== null);
 
+    /*
+     * The pipeline's own order, so progress can mean FORWARD.
+     *
+     * Available here all along and never passed, which left `computeStageFlow`
+     * on its documented fallback: any movement counts. A lead marked Inactive
+     * then read as a lead who had moved on, so losing people showed up as
+     * throughput and the connector above them went green for it.
+     */
+    const stageRanks: StageRank[] = (pipelineStages || []).map((stage: any) => ({
+      stageKey: String(stage.stage_key),
+      position: Number(stage.position ?? 0),
+      type: (stage.stage_type ?? null) as string | null,
+    }));
+
     const flowByStage = new Map(
-      computeStageFlow(stageMoves, { now: now.getTime() }).map(flow => [flow.stageKey, flow])
+      computeStageFlow(stageMoves, { now: now.getTime(), ranks: stageRanks }).map(flow => [
+        flow.stageKey,
+        flow,
+      ])
     );
 
     // Build pipeline_stages array with counts
@@ -1984,6 +2077,7 @@ export async function GET(request: NextRequest) {
         stage_key: stage.stage_key,
         stage_label: stage.stage_label,
         color: stage.color || '#94A3B8',
+        stage_type: stage.stage_type ?? null,
         count: stageCountMap[stage.stage_key] || 0,
         ...(flow ? { arrived: flow.arrived, moved_on: flow.movedOn, stuck: flow.stuck } : {}),
         ...(waitingSummary[stage.stage_key]?.total

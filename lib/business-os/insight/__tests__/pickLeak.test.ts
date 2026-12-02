@@ -9,7 +9,12 @@
 
 import { pickLeak, MIN_TO_JUDGE, type FunnelWindow } from '../funnelGap';
 
-const node = (count: number, window: FunnelWindow = 'pipeline') => ({ count, window });
+/*
+ * `flow` by default: only a cohort that was followed can leak. Two `pipeline`
+ * ends are two queue lengths, which `resolveGap` refuses to divide (see the
+ * case below and the note in `funnelGap.ts`).
+ */
+const node = (count: number, window: FunnelWindow = 'flow') => ({ count, window });
 
 describe('pickLeak', () => {
   it('opens on a leak with nothing selected — the whole point', () => {
@@ -64,6 +69,11 @@ describe('pickLeak', () => {
     const leak = pickLeak([node(600, 'visitors'), node(3, 'pipeline')], true);
 
     expect(leak).toBeNull();
+  });
+
+  it('never reads two headcounts as a leak', () => {
+    /* Five leads, all days old, none moved on yet: not "5 dropped off". */
+    expect(pickLeak([node(20, 'pipeline'), node(0, 'pipeline')], true)).toBeNull();
   });
 
   it('keys gaps off the same array the stations come from', () => {

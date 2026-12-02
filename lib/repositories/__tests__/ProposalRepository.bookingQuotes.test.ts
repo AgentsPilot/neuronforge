@@ -228,7 +228,7 @@ describe('ProposalRepository.findPackageQuotesForBooking', () => {
 });
 
 describe('ProposalRepository.withdrawOpenForBooking', () => {
-  it('withdraws only the OPEN quotes of this booking, for the owner', async () => {
+  it('withdraws the closeable quotes of this booking, for the owner', async () => {
     const { client, chains } = mockSupabase({ data: [{ id: 'q1' }, { id: 'q2' }] });
 
     await repo(client).withdrawOpenForBooking('b1', 'u1');
@@ -244,7 +244,34 @@ describe('ProposalRepository.withdrawOpenForBooking', () => {
      * `stopAccepted` is its path. Without this filter, cancelling a booking
      * would withdraw a quote the client had already agreed and paid against.
      */
-    expect(chain.ins).toEqual([['status', ['draft', 'sent', 'viewed']]]);
+    expect(chain.ins).toEqual([['status', ['draft', 'sent', 'viewed', 'expired']]]);
+  });
+
+  it('closes an EXPIRED quote too, or the called-off job keeps asking to extend it', async () => {
+    /*
+     * ── THE FAULT THIS TEST WAS WRITTEN FOR ──────────────────────────────────
+     *
+     * This filter borrowed `OPEN_PROPOSAL_STATUSES`, which stops at `viewed`.
+     * A quote that had lapsed before the owner called the job off therefore
+     * matched nothing, and the cancellation left it sitting at `expired`.
+     *
+     * Seen live on a $175 quote: the job drawer read "Called off · Closed. Not
+     * proceeding" while the row still said `expired`, so the `quote_expired`
+     * gap went on finding it and Needs You kept offering "Give it more time" —
+     * the one action that gap has. Pressing it would have re-opened a price on
+     * work the owner had just killed and emailed the client to say so.
+     *
+     * Asserted on the ARRAY rather than with `toContain` so that widening the
+     * open list cannot quietly drag `accepted` in here: that one is barred
+     * because money exists against it.
+     */
+    const { client, chains } = mockSupabase({ data: [{ id: 'q1' }] });
+
+    await repo(client).withdrawOpenForBooking('b1', 'u1');
+
+    const [statuses] = chains[0].ins.map(([, value]) => value as string[]);
+    expect(statuses).toContain('expired');
+    expect(statuses).not.toContain('accepted');
   });
 
   it('answers with the ids it withdrew, which is what the caller counts', async () => {

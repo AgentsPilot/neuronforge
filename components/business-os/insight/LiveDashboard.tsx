@@ -4,6 +4,7 @@ import { useState, useCallback, useMemo, useEffect } from 'react';
 import { Bot } from 'lucide-react';
 import { useLanguage, type CurrencyCode } from '@/lib/business-os/LanguageContext';
 import { resolveGap, gapStateFor, pickLeak, type FunnelWindow } from '@/lib/business-os/insight/funnelGap';
+import { TERMINAL_STAGE_TYPES } from '@/lib/business-os/insight/stageFlow';
 import { buildJourney, daysSince } from '@/lib/business-os/insight/journeyTimeline';
 import { getProcess } from '@/lib/business-os/insight/kernel/TriggerableProcesses';
 import { localizeStageLabel } from '@/lib/business-os/stageLabels';
@@ -177,6 +178,15 @@ export interface PipelineStage {
   stage_key: string;
   stage_label: string;
   color: string;
+  /**
+   * lead / prospect / client / past_client, from the business's own pipeline.
+   *
+   * The only way to tell an end of the journey from a step along it: every
+   * business writes its own stage labels, so the word on the station says
+   * nothing. Without it the connector out of the last stage reads "nobody
+   * became a past client" as a drop-off and draws it in red.
+   */
+  stage_type?: string | null;
   /** How many sit here now. What the station shows. */
   count: number;
   /**
@@ -1540,7 +1550,11 @@ export function LiveDashboard({
 
   /** The channel actually producing leads, if one is. */
   const topLeadChannel = (() => {
-    const rows = (channelPerformance?.rows || []).filter(row => row.leads > 0);
+    /* Not `manual`: contacts the owner typed in did not "come from" anywhere,
+       and "Most came from Added by you" would credit the owner as a channel. */
+    const rows = (channelPerformance?.rows || []).filter(
+      row => row.leads > 0 && row.channel !== 'manual'
+    );
     if (rows.length === 0) return null;
     const best = rows.reduce((a, b) => (b.leads > a.leads ? b : a));
     return {
@@ -2059,6 +2073,13 @@ export function LiveDashboard({
       count: number;
       color?: string;
       window: FunnelWindow;
+      /**
+       * This station is where the journey is meant to END.
+       *
+       * Carried so the connector leaving it is never read as a leak — see
+       * `GapEnd.terminal`. The visitors station is never terminal.
+       */
+      terminal?: boolean;
       /** Cohort flow for the connector BELOW this station, where it is known. */
       flow?: { arrived: number; movedOn: number };
       /** How long its people have waited. See `PipelineStage.waiting`. */
@@ -2090,6 +2111,7 @@ export function LiveDashboard({
           count: stage.count ?? 0,
           color: stage.color,
           window: 'pipeline',
+          terminal: TERMINAL_STAGE_TYPES.has(String(stage.stage_type ?? '')),
           ...(typeof stage.arrived === 'number' && typeof stage.moved_on === 'number'
             ? { flow: { arrived: stage.arrived, movedOn: stage.moved_on } }
             : {}),
@@ -2166,11 +2188,19 @@ export function LiveDashboard({
    * the failure this shape exists to prevent.
    */
   const gapEndsFor = useCallback(
-    (from: { count: number; window: FunnelWindow; flow?: { arrived: number; movedOn: number } },
+    (from: {
+      count: number;
+      window: FunnelWindow;
+      terminal?: boolean;
+      flow?: { arrived: number; movedOn: number };
+    },
      to: { count: number; window: FunnelWindow }) =>
       from.flow
         ? {
-            from: { count: from.flow.arrived, window: 'flow' as const },
+            /* `terminal` rides along: it is a fact about the STAGE, not about
+               which pair of numbers is being compared, and dropping it here
+               would let the last connector go red once a cohort exists. */
+            from: { count: from.flow.arrived, window: 'flow' as const, terminal: from.terminal },
             to: { count: from.flow.movedOn, window: 'flow' as const },
           }
         : { from, to },

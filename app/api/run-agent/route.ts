@@ -14,6 +14,8 @@ import { updateAgentIntensityMetrics } from '@/lib/utils/updateAgentIntensity'
 import type { AgentExecutionData } from '@/lib/types/intensity'
 import { WorkflowPilot } from '@/lib/pilot'
 import type { Agent as PilotAgent } from '@/lib/pilot/types'
+import { WorkflowError } from '@/lib/pilot/types'
+import { RunAgentRequestSchema, RunAgentStatusQuerySchema } from '@/lib/validation/run-agent-schema'
 import { auditLog } from '@/lib/services/AuditTrailService'
 import { CreditService } from '@/lib/services/CreditService'
 import {
@@ -30,20 +32,6 @@ export const runtime = 'nodejs'
 
 // Create route-level logger
 const routeLogger = createLogger({ module: 'API', route: '/api/run-agent' })
-
-interface RunAgentRequest {
-  agent_id: string;
-  input_variables?: Record<string, any>;
-  override_user_prompt?: string;
-  execution_id?: string;
-  use_queue?: boolean; // New: whether to use queue-based execution
-  use_agentkit?: boolean; // NEW: Use OpenAI AgentKit for execution
-  execution_type?: string; // NEW: 'manual' (test mode) vs other types
-  user_id?: string; // For queue-based execution
-  session_id?: string; // NEW: For SSE correlation - pass to WorkflowPilot
-  debugMode?: boolean; // NEW: Enable debug mode for step-by-step execution
-  debugRunId?: string; // NEW: Pre-generated debug run ID from frontend
-}
 
 /**
  * Enhanced POST handler supporting both immediate and queue-based execution
@@ -90,28 +78,59 @@ function withSchemaDefaults(
 }
 
 export async function POST(req: Request) {
-  const body: RunAgentRequest = await req.json()
+  const supabase = await createAuthenticatedServerClient()
+
+  // Get authenticated user
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  if (authError || !user) {
+    return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
+  }
+
+  /*
+   * The body is read only after auth, and through the Zod schema (CLAUDE.md
+   * rule 2). PROD-1c F8-1: it used to be a plain typed cast, so `debugMode` /
+   * `debugRunId` reached the engine from any caller. The schema does not
+   * declare them, and Zod drops undeclared keys, so both are now inert. Until
+   * the body has parsed there is no session id to correlate on, so this logger
+   * gets a fresh one and never logs a body value.
+   */
+  const parseLogger = routeLogger.child({ method: 'POST', correlationId: uuidv4(), userId: user.id })
+
+  let rawBody: unknown
+  try {
+    rawBody = await req.json()
+  } catch {
+    parseLogger.warn({ issues: [{ code: 'invalid_json', path: [] }] }, 'Invalid run-agent request body')
+    return NextResponse.json(
+      { success: false, error: 'Invalid request', details: process.env.NODE_ENV === 'development' ? 'Request body is not valid JSON' : undefined },
+      { status: 400 }
+    )
+  }
+
+  const parsed = RunAgentRequestSchema.safeParse(rawBody)
+  if (!parsed.success) {
+    // Paths and codes only: an issue's message can quote the value it refused.
+    parseLogger.warn(
+      { issues: parsed.error.issues.map(({ code, path }) => ({ code, path })) },
+      'Invalid run-agent request body'
+    )
+    return NextResponse.json(
+      { success: false, error: 'Invalid request', details: process.env.NODE_ENV === 'development' ? parsed.error.flatten() : undefined },
+      { status: 400 }
+    )
+  }
+
   const {
     agent_id,
     input_variables = {},
     override_user_prompt,
     execution_id,
     use_queue = false, // Default to immediate execution for backward compatibility
-    use_agentkit = false, // NEW: Default to false (use old system)
     execution_type, // NEW: Track if this is test mode from AgentSandbox
-    user_id: provided_user_id,
     session_id: provided_session_id, // NEW: For SSE correlation
-    debugMode = false, // NEW: Enable debug mode for step-by-step execution
-    debugRunId // NEW: Pre-generated debug run ID from frontend
-  } = body
-
-  const supabase = await createAuthenticatedServerClient()
-
-  // Get authenticated user
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
-  if (authError || !user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
+  } = parsed.data
+  // There is no body `user_id`: every write below is made as `user.id`, the
+  // session user (PROD-1c F8-2). The schema strips the key.
 
   // Create request-scoped logger with correlation context
   const correlationId = provided_session_id || uuidv4()
@@ -206,13 +225,15 @@ export async function POST(req: Request) {
   if (hasWorkflowSteps) {
     logger.debug({ stepCount: workflowStepsToUse.length }, 'Agent has workflow steps - checking pilot status');
 
-    // Check if pilot is enabled in system config
+    // Check if pilot is enabled in system config.
+    // PROD-1c F8-3: this config is the only thing that chooses the engine. No
+    // request value takes part, so every screen runs an agent the same way.
     const pilotEnabled = await systemConfigRepository.getBoolean(
       'pilot_enabled',
       false // Default: disabled for safety
     );
 
-    if (pilotEnabled && !use_agentkit) {
+    if (pilotEnabled) {
       logger.info({ agentName: agent.agent_name, executor: 'pilot' }, 'Using Workflow Pilot');
 
       try {
@@ -266,10 +287,6 @@ export async function POST(req: Request) {
         const sessionId = provided_session_id || uuidv4();
         logger.debug({ sessionId, fromRequest: !!provided_session_id }, 'Session ID set');
 
-        if (debugMode) {
-          logger.debug({ debugRunId }, 'Debug mode enabled for pilot execution');
-        }
-
         // Execute using WorkflowPilot
         const pilot = new WorkflowPilot(supabase);
         // Transform agent to convert null to undefined for type compatibility with pilot types
@@ -301,8 +318,8 @@ export async function POST(req: Request) {
           inputValues,
           sessionId,
           undefined, // stepEmitter
-          debugMode, // Pass debugMode to enable debugging
-          debugRunId, // Pass pre-generated debugRunId from frontend
+          undefined, // position 7: unused placeholder since PROD-1c F8-1 (was the debug switch)
+          undefined, // position 8: unused placeholder since PROD-1c F8-1 (was the debug run id)
           execution_id, // Pass frontend-generated execution ID for calibration polling
           execution_type === 'test' ? 'calibration' : 'production' // Map test mode to calibration type
         );
@@ -318,14 +335,34 @@ export async function POST(req: Request) {
           logger.warn('Pilot disabled - falling back to AgentKit');
           // Fall through to AgentKit execution below
         } else {
+          /*
+           * Which messages the owner sees (PROD-1c F8-2, SA D-4 (c), RC-2).
+           *
+           * Only the engine's own errors (`WorkflowError` and its subclasses)
+           * are shown. Anything else, such as a database error or a TypeError,
+           * is internal, so the client gets the fixed sentence and the raw text
+           * goes only to development `details`.
+           *
+           * That is safe because of one invariant of `WorkflowPilot.execute()`:
+           * the only WorkflowErrors that escape it are the ones thrown BEFORE
+           * the execution exists. They are pilot disabled (handled above), no
+           * steps, parser and pre-flight validation, and the execution-quota
+           * message from StateManager. All of them describe the owner's own
+           * agent or account. Errors thrown while a step runs can carry plugin
+           * or database text, and `execute()` returns those inside its result
+           * instead of throwing them. If `execute()` is ever changed to rethrow
+           * step errors, this allowlist must narrow with it.
+           */
+          const isEngineError = error instanceof WorkflowError;
           return NextResponse.json({
             success: false,
-            error: error.message || 'Workflow pilot execution failed',
+            error: isEngineError && error.message ? error.message : 'Workflow pilot execution failed',
+            details: process.env.NODE_ENV === 'development' ? error?.message : undefined,
             pilot: true,
           }, { status: 500 });
         }
       }
-    } else if (!pilotEnabled) {
+    } else {
       logger.warn({ hasWorkflowSteps: true }, 'Agent has workflow_steps but pilot is disabled - falling back to AgentKit');
       // Fall through to AgentKit execution
     }
@@ -404,7 +441,8 @@ export async function POST(req: Request) {
       logger.error({ err: error }, 'AgentKit execution failed')
       return NextResponse.json({
         success: false,
-        error: error.message || 'AgentKit execution failed',
+        error: 'AgentKit execution failed',
+        details: process.env.NODE_ENV === 'development' ? error?.message : undefined,
         agentkit: true
       }, { status: 500 })
     }
@@ -637,8 +675,15 @@ export async function POST(req: Request) {
           null; // AgentKit execution ID is auto-generated, we need to find it
 
         if (executionIdToUpdate) {
+          /*
+           * PROD-1c F8-3 (SA C-2). This patch REPLACES the `logs` value the
+           * engine wrote, so it must carry the run's real outcome. A failed run
+           * keeps `success: false` and its `error`, which the health views read
+           * from `logs.error`, and gets no "completed" response text.
+           */
           const logsToUpdate = executionType === 'pilot' ? {
-            success: true,
+            success: normalizedResult.success,
+            ...(normalizedResult.error ? { error: normalizedResult.error } : {}),
             executionTime: normalizedResult.executionTime,
             tokensUsed: {
               total: tokensUsed,
@@ -649,7 +694,7 @@ export async function POST(req: Request) {
               intensityScore: intensityScore
             },
             iterations: 1,
-            response: 'Workflow completed',
+            ...(normalizedResult.success ? { response: normalizedResult.response } : {}),
             model: 'workflow_orchestrator',
             provider: 'pilot',
             pilot: true,
@@ -674,7 +719,8 @@ export async function POST(req: Request) {
             inputValuesUsed: Object.keys(inputValues || {}).length
           };
 
-          const { error: updateError } = await executionRepository.updateLogs(executionIdToUpdate, logsToUpdate);
+          // `updateLogs` takes a row patch, so the logs go under the `logs` column.
+          const { error: updateError } = await executionRepository.updateLogs(executionIdToUpdate, user.id, { logs: logsToUpdate });
 
           if (updateError) {
             logger.error({ err: updateError }, 'Failed to update agent_executions with adjusted tokens');
@@ -727,7 +773,7 @@ export async function POST(req: Request) {
 
       if (executionIdForFetch) {
         // Fetch from database to get the adjusted tokens that were stored in step 5 using repository
-        const { data: executionData } = await executionRepository.findById(executionIdForFetch);
+        const { data: executionData } = await executionRepository.findById(executionIdForFetch, user.id);
 
         // Use adjusted tokens if available (from step 5 spending calculation)
         if (executionData?.logs?.tokensUsed?.adjusted) {
@@ -742,7 +788,6 @@ export async function POST(req: Request) {
       return NextResponse.json({
         success: normalizedResult.success,
         message: normalizedResult.response,
-        debugRunId: executionType === 'pilot' ? executionResult.debugRunId : undefined,
         data: executionType === 'pilot' ? {
           agent_id: agent.id,
           agent_name: agent.agent_name,
@@ -818,15 +863,17 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: 'Cannot execute inactive agent' }, { status: 400 })
       }
 
-      const executionUserId = provided_user_id || user.id
-
       // Check if agent is already running using repository
-      const { data: runningExecutions, error: runningError } = await executionRepository.findRunningByAgentId(agent_id)
+      const { data: runningExecutions, error: runningError } = await executionRepository.findRunningByAgentId(agent_id, user.id)
 
       if (runningError) {
         logger.error({ err: runningError }, 'Error checking running executions')
         return NextResponse.json(
-          { error: 'Failed to check agent status', details: runningError.message },
+          {
+            success: false,
+            error: 'Failed to check agent status',
+            details: process.env.NODE_ENV === 'development' ? runningError.message : undefined,
+          },
           { status: 500 }
         )
       }
@@ -846,7 +893,7 @@ export async function POST(req: Request) {
       const scheduledAt = new Date().toISOString()
       const { data: execution, error: executionError } = await executionRepository.create({
         agent_id: agent.id,
-        user_id: executionUserId,
+        user_id: user.id,
         execution_type: 'manual',
         scheduled_at: scheduledAt,
         status: 'pending',
@@ -864,15 +911,21 @@ export async function POST(req: Request) {
       if (executionError || !execution) {
         logger.error({ err: executionError }, 'Failed to create execution record')
         return NextResponse.json(
-          { error: 'Failed to create execution record', details: executionError?.message },
+          {
+            success: false,
+            error: 'Failed to create execution record',
+            details: process.env.NODE_ENV === 'development' ? executionError?.message : undefined,
+          },
           { status: 500 }
         )
       }
 
-      // Add job to queue - FIXED: Use correct function name and parameters
+      // Add job to queue - FIXED: Use correct function name and parameters.
+      // The queue consumer runs the job as the user named here, so it must be
+      // the session user (PROD-1c F8-2).
       const { jobId, executionId } = await addManualExecution(
         agent.id,          // agentId
-        executionUserId,   // userId
+        user.id,           // userId: the session user, never a request value
         execution.id,      // executionId
         input_variables,   // inputVariables
         override_user_prompt // overrideUserPrompt
@@ -900,8 +953,11 @@ export async function POST(req: Request) {
         logger.error({ err: queueError }, 'Failed to queue agent job')
         return NextResponse.json(
           {
+            success: false,
             error: 'Failed to queue agent execution',
-            details: queueError instanceof Error ? queueError.message : 'Unknown error',
+            details: process.env.NODE_ENV === 'development'
+              ? (queueError instanceof Error ? queueError.message : 'Unknown error')
+              : undefined,
           },
           { status: 500 }
         )
@@ -1088,8 +1144,8 @@ export async function POST(req: Request) {
       logger.debug({ success: isSuccess }, 'agent_stats updated')
     }
 
-    // NOTE: Legacy execution path does not track intensity metrics
-    // All agents should use AgentKit (use_agentkit: true) for proper intensity tracking
+    // NOTE: Legacy execution path does not track intensity metrics.
+    // The unified executor path above does, for whichever engine config selects.
     logger.warn('Legacy execution path - intensity metrics not tracked (use AgentKit instead)')
 
     return NextResponse.json({
@@ -1144,13 +1200,31 @@ export async function POST(req: Request) {
  * Get execution status for agents
  */
 export async function GET(request: Request) {
-  const logger = routeLogger.child({ method: 'GET' })
+  const logger = routeLogger.child({ method: 'GET', correlationId: uuidv4() })
 
   try {
+    /*
+     * PROD-1c F8-3. The session check comes first and stays inside this `try`,
+     * so a client that fails to build still gets the standard 500 (SA C-4).
+     * Every read below is scoped to `user.id` (CLAUDE.md rule 4) on top of RLS.
+     */
+    const supabase = await createAuthenticatedServerClient();
+    const { data: { user }, error: authError } = await supabase.auth.getUser();
+    if (authError || !user) {
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
+
     const { searchParams } = new URL(request.url);
-    const agent_id = searchParams.get('agent_id');
-    const execution_id = searchParams.get('execution_id');
-    const status_only = searchParams.get('status_only');
+    // Strip mode, not strict: the history call also sends `limit` (SA C-3).
+    const query = RunAgentStatusQuerySchema.safeParse(Object.fromEntries(searchParams));
+    if (!query.success) {
+      logger.warn({ issues: query.error.issues.map(({ code, path }) => ({ code, path })) }, 'Invalid status query')
+      return NextResponse.json(
+        { success: false, error: 'Invalid request', details: process.env.NODE_ENV === 'development' ? query.error.flatten() : undefined },
+        { status: 400 }
+      );
+    }
+    const { agent_id, execution_id, status_only } = query.data;
 
     logger.debug({ agentId: agent_id, executionId: execution_id, statusOnly: status_only }, 'Execution status request received')
 
@@ -1158,7 +1232,7 @@ export async function GET(request: Request) {
     if ((status_only === 'true' || status_only === '1') && !agent_id && !execution_id) {
       logger.warn('Status query missing required parameters')
       return NextResponse.json(
-        { error: 'Must provide agent_id or execution_id for status query.' },
+        { success: false, error: 'Must provide agent_id or execution_id for status query.' },
         { status: 400 }
       );
     }
@@ -1166,16 +1240,15 @@ export async function GET(request: Request) {
     if (!agent_id && !execution_id) {
       logger.warn('Missing agent_id and execution_id')
       return NextResponse.json(
-        { error: 'Must provide either agent_id or execution_id' },
+        { success: false, error: 'Must provide either agent_id or execution_id' },
         { status: 400 }
       );
     }
 
-    const supabase = await createAuthenticatedServerClient();
-
     // Use ExecutionRepository for database query
     const executionRepo = new ExecutionRepository(supabase);
     const { data: executions, error } = await executionRepo.findForStatusQuery({
+      userId: user.id,
       executionId: execution_id || undefined,
       agentId: agent_id || undefined,
       limit: 5
@@ -1184,7 +1257,11 @@ export async function GET(request: Request) {
     if (error) {
       logger.error({ err: error, agentId: agent_id, executionId: execution_id }, 'Failed to fetch execution status')
       return NextResponse.json(
-        { error: 'Failed to fetch execution status', details: error.message },
+        {
+          success: false,
+          error: 'Failed to fetch execution status',
+          details: process.env.NODE_ENV === 'development' ? error.message : undefined,
+        },
         { status: 500 }
       );
     }
@@ -1201,7 +1278,13 @@ export async function GET(request: Request) {
     logger.error({ err: error }, 'GET handler error')
     // Always return valid JSON, never HTML
     return NextResponse.json(
-      { error: 'Internal server error', message: error instanceof Error ? error.message : String(error) },
+      {
+        success: false,
+        error: 'Internal server error',
+        details: process.env.NODE_ENV === 'development'
+          ? (error instanceof Error ? error.message : String(error))
+          : undefined,
+      },
       { status: 500 }
     );
   }

@@ -19,10 +19,10 @@
 //
 // PURE: no I/O, no logger. The module names come from the MX-0 map, the one
 // source shared with the drawer. Hebrew and Spanish are drafts for native
-// review.
+// review. The support address is an input (SUPPORT_EMAIL_CONFIG U-6, SA OQ-5):
+// the caller resolves it, so this builder never reads config.
 
 import { EXPORT_MODULES, type ExportModuleId } from '@/lib/business-os/data-export/exportModules';
-import { PLACEHOLDER_ERASURE_CONTACT } from '@/lib/business-os/supportContact';
 
 export type ExportEmailLanguage = 'en' | 'he' | 'es';
 
@@ -42,6 +42,12 @@ export interface ExportRequestedEmailInput {
    * `listHeading` and `notYou`.
    */
   origin?: 'owner' | 'admin';
+  /**
+   * The support address of the "not you?" line, owner and admin alike
+   * (SUPPORT_EMAIL_CONFIG U-6). Resolved by the caller with
+   * `resolveSupportEmail`.
+   */
+  supportEmail: string;
 }
 
 export interface ExportRequestedEmail {
@@ -175,10 +181,10 @@ export function buildExportRequestedEmail(input: ExportRequestedEmailInput): Exp
   const isolateHtml = (value: string) => (isRtl ? `<bdi>${escapeHtml(value)}</bdi>` : escapeHtml(value));
   const requested = fill(copy.requested, { date: isolateText(date), time: isolateText(time) });
   const requestedHtml = fill(escapeHtml(copy.requested), { date: isolateHtml(date), time: isolateHtml(time) });
-  const notYouText = fill(copy.notYou, { support: PLACEHOLDER_ERASURE_CONTACT });
+  const notYouText = fill(copy.notYou, { support: input.supportEmail });
 
   const dir = isRtl ? 'rtl' : 'ltr';
-  const support = escapeHtml(PLACEHOLDER_ERASURE_CONTACT);
+  const support = escapeHtml(input.supportEmail);
   const supportLink = `<a href="mailto:${support}">${support}</a>`;
   const html =
     `<div dir="${dir}" lang="${input.language}" style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;text-align:${dir === 'rtl' ? 'right' : 'left'}">` +

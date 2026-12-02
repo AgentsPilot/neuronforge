@@ -1,6 +1,17 @@
 // lib/repositories/types.ts
 // Type definitions for repository layer
 
+import type {
+  IssueReportCategoryHint,
+  IssueReportClosedReason,
+  IssueReportStatus,
+} from '@/lib/business-os/issue-reports/issueReportModel';
+import type {
+  IssueReportOutboxKind,
+  IssueReportOutboxSkipReason,
+  IssueReportOutboxStatus,
+} from '@/lib/business-os/issue-reports/issueReportOutboxModel';
+
 /**
  * Enum for agent statuses
  */
@@ -274,6 +285,25 @@ export interface Execution {
   progress?: number;
   retry_count?: number;
   created_at?: string;
+}
+
+/**
+ * A new `agent_executions` row (PROD-1c F8-3). `user_id` is required: the row
+ * belongs to the caller, and the owner insert policy refuses any other value.
+ */
+export interface CreateExecutionInput {
+  agent_id: string;
+  user_id: string;
+  execution_type: 'manual' | 'scheduled';
+  status: ExecutionStatus;
+  scheduled_at: string;
+  started_at?: string;
+  completed_at?: string;
+  execution_duration_ms?: number;
+  error_message?: string | null;
+  logs?: ExecutionLogs;
+  cron_expression?: string | null;
+  progress?: number;
 }
 
 // Lightweight execution record for status polling (GET handler)
@@ -1377,3 +1407,118 @@ export type AdminPaidFinaliseOutcome =
 
 // Data export DE-8a / DE-8b (the ZIP export jobs and its bucket and files) had their
 // types here. They went in module export MX-7 with the table that migration 20261135 drops.
+
+// ============ Contact-form inbox (contact_messages, message_replies) ============
+// Platform-level rows with no owner column; see ContactMessagesRepository.ts.
+
+export type ContactMessageStatus = 'unread' | 'read' | 'replied';
+
+export interface ContactMessageRow {
+  id: string;
+  name: string;
+  email: string;
+  message: string;
+  status: string;
+  email_sent: boolean;
+  created_at: string;
+  subject: string | null;
+  phone: string | null;
+  company: string | null;
+  priority: string | null;
+  source: string | null;
+  updated_at: string | null;
+  admin_notes: string | null;
+}
+
+export interface MessageReplyRow {
+  id: string;
+  message_id: string;
+  sender: string;
+  content: string;
+  created_at: string | null;
+  admin_id: string | null;
+}
+
+export interface ContactMessageWithReplies extends ContactMessageRow {
+  /** Always an array (empty when the message has no replies). */
+  replies: MessageReplyRow[];
+}
+
+export interface CreateContactMessageInput {
+  name: string;
+  email: string;
+  message: string;
+}
+
+/** The only fields an admin may change. `updated_at` is set by the repository. */
+export interface UpdateContactMessageInput {
+  status?: ContactMessageStatus;
+  admin_notes?: string;
+}
+
+/**
+ * Issue reporting slice 1.1b (BUSINESS_OS_ISSUE_REPORTING_SLICE_1_1_WORKPLAN.md
+ * §2.1, §7): one stored row of `public.issue_reports` (migration 20261137), as
+ * `IssueReportRepository` returns it. Snake case, as PostgREST returns it.
+ */
+export interface IssueReport {
+  id: string;
+  user_id: string;
+  reference: string;
+  message: string;
+  category_hint: IssueReportCategoryHint | null;
+  page: string;
+  area: string | null;
+  environment: string;
+  status: IssueReportStatus;
+  closed_reason: IssueReportClosedReason | null;
+  context: Record<string, unknown> | null;
+  screenshot_path: string | null;
+  problem_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * What `IssueReportRepository.createWithSupportEmail` accepts (slice 1.1
+ * workplan §7; slice 1.3 workplan §9.1, SA Q4: it replaced the 1.1b `create`,
+ * so the only write path stores the report together with its support-email
+ * outbox row): the explicit allow-list, nothing else. `userId` is the SESSION
+ * user, never request input (CR-1, SR-2). The id, status, reference, context,
+ * screenshot path, problem link, timestamps and any recipient are never taken
+ * from the caller.
+ */
+export interface CreateIssueReportInput {
+  userId: string;
+  message: string;
+  categoryHint?: IssueReportCategoryHint | null;
+  page: string;
+  area?: string | null;
+  environment: string;
+}
+
+/**
+ * Issue reporting slice 1.3c (BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md
+ * §4.1, §9.2): one row of `public.issue_report_outbox` (migration 20261139), as
+ * `IssueReportOutboxRepository` returns it. Ids, a kind, a status and codes
+ * only: the outbox holds no message, page or email address. Snake case, as
+ * PostgREST returns it.
+ */
+export interface IssueReportOutboxRow {
+  id: string;
+  report_id: string;
+  user_id: string;
+  kind: IssueReportOutboxKind;
+  status: IssueReportOutboxStatus;
+  /** Always `issue-report:{id}` (a CHECK on the row); read, never rebuilt. */
+  idempotency_key: string;
+  attempts: number;
+  claimed_by: string | null;
+  claimed_at: string | null;
+  next_attempt_at: string | null;
+  error_message: string | null;
+  skip_reason: IssueReportOutboxSkipReason | null;
+  external_ref: string | null;
+  sent_at: string | null;
+  created_at: string;
+}

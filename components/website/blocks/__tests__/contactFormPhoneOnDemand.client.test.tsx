@@ -319,8 +319,10 @@ describe('pressing Send before the library arrives', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('/api/website/forms/contact');
     const body = JSON.parse(init.body);
-    // Keys and values as `main` sends them (recorded).
-    expect(Object.keys(body)).toEqual(['subdomain', 'name', 'email', 'phone', 'message', 'page_url']);
+    // Keys and values as `main` sends them (recorded). `session_id` ties the
+    // enquiry to the smart link that brought the visitor.
+    expect(Object.keys(body)).toEqual(['subdomain', 'name', 'email', 'phone', 'message', 'page_url', 'session_id']);
+    expect(typeof body.session_id).toBe('string');
     expect(body).toMatchObject({
       subdomain: 'acme',
       name: 'Dana',

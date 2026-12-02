@@ -61,13 +61,14 @@ const ITEM = 'abcdef12-3456-4789-8abc-def012345678';
 const OWNER = 'OWNER-SENTINEL-7c';
 const NEXT = '2026-10-05T08:00:00.000Z';
 const REPO_FILE = 'lib/repositories/AdminQueueActionsRepository.ts';
-const RETRYABLE: RetryableQueueId[] = ['payment_reminders', 'daily_briefing_sends', 'lead_responses', 'insight_actions'];
+const RETRYABLE: RetryableQueueId[] = ['payment_reminders', 'daily_briefing_sends', 'lead_responses', 'insight_actions', 'issue_report_outbox'];
 
 const BOUND: Record<RetryableQueueId, RetryWriteBound> = {
   payment_reminders: { column: 'scheduled_at', gte: '2026-10-02T08:00:00.000Z' },
   daily_briefing_sends: { column: 'briefing_date', eq: '2026-10-04' },
   lead_responses: { column: 'created_at', gte: '2026-10-01T12:00:00.000Z' },
   insight_actions: { column: 'created_at', gte: '2026-10-01T12:00:00.000Z' },
+  issue_report_outbox: { column: 'created_at', gte: '2026-10-01T12:00:00.000Z' },
 };
 
 function recordingClient(result: () => Result = () => ({ data: null, error: null, count: 1 })) {
@@ -128,6 +129,7 @@ describe('R-1..R-3: the retry patch (C7-4)', () => {
       daily_briefing_sends: { status: 'pending', claimed_by: null, claimed_at: null, next_attempt_at: null },
       lead_responses: { status: 'pending', claimed_by: null, claimed_at: null, next_attempt_at: null },
       insight_actions: { status: 'pending', claimed_by: null, claimed_at: null, next_attempt_at: null },
+      issue_report_outbox: { status: 'pending', claimed_by: null, claimed_at: null, next_attempt_at: null },
     });
     expect(ADMIN_QUEUE_RETRY_PATCH).not.toHaveProperty('payment_automations');
     expect(Object.isFrozen(ADMIN_QUEUE_RETRY_PATCH)).toBe(true);

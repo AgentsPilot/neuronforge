@@ -161,6 +161,13 @@ export interface ModuleExportWorkerDeps {
   moduleMap: readonly ExportModuleDefinition[];
   send: (params: SendEmailParams) => Promise<SendEmailResult>;
   senderAddress: () => string | undefined;
+  /**
+   * The resolved support address of the part and notice emails
+   * (SUPPORT_EMAIL_CONFIG U-7). Never rejects (`resolveSupportEmail` in
+   * production). Called at most once per run, lazily, so a run that sends
+   * nothing makes no read (SA P-5, W-4).
+   */
+  supportEmail: () => Promise<string>;
   /** Writes the entries with one bounded flush (logAndFlush in production). Never rejects. */
   audit: (entries: AuditLogInput[], reason: string) => Promise<void>;
   now: () => number;
@@ -253,6 +260,16 @@ export async function runModuleExportWorker(deps: ModuleExportWorkerDeps, log: M
   const fitsOneTry = (waitMs: number): boolean =>
     elapsedMs() + waitMs + SEND_GAP_MS + PART_SEND_TIMEOUT_MS <= SEND_DEADLINE_MS;
   const iso = (): string => new Date(deps.now()).toISOString();
+
+  // ── The support address (SUPPORT_EMAIL_CONFIG U-7, SA P-5, W-4) ───────────
+  // Read at most once per run, on the first email that needs it, and shared by
+  // every part and notice of the run. It is awaited before that email's payload
+  // is built, so before any part is marked `sending`.
+  let supportEmailOnce: Promise<string> | null = null;
+  const supportEmail = (): Promise<string> => {
+    if (supportEmailOnce === null) supportEmailOnce = deps.supportEmail();
+    return supportEmailOnce;
+  };
 
   // ── The pacer (D-11): every send of the run, parts and notices, ≥ 600 ms apart ──
   let lastSendAt: number | null = null;
@@ -606,6 +623,10 @@ export async function runModuleExportWorker(deps: ModuleExportWorkerDeps, log: M
     }
     const total = cut.parts.length;
 
+    // W-4: resolved before the budget check below, so its time counts, and
+    // before any part is marked `sending`.
+    const support = await supportEmail();
+
     if (elapsedMs() >= BUDGET_MS) {
       counts.budgetStops += 1;
       await retryOrFail(job, MODULE_JOB_RETRY_CODES.BUDGET_SPENT);
@@ -638,7 +659,7 @@ export async function runModuleExportWorker(deps: ModuleExportWorkerDeps, log: M
       // The part's text and bytes live only for this part (XC-8 memory).
       const csvBytes = Buffer.from(csvPartTextOf(csv.header, csv.lines, cut.parts[index]), 'utf8');
       const clock = { timezone: o.timezone, isTimezoneSet: o.isTimezoneSet };
-      const email = buildModulePartEmail({ language: o.language, moduleId, n, total, requestedAt: o.requestedAt, producedAt, ...clock });
+      const email = buildModulePartEmail({ language: o.language, moduleId, n, total, requestedAt: o.requestedAt, producedAt, supportEmail: support, ...clock });
       // SA Q-3: the complete payload, built ONCE for this part, re-sent by reference.
       const payload = buildPartSend({
         to: o.email,
@@ -732,6 +753,7 @@ export async function runModuleExportWorker(deps: ModuleExportWorkerDeps, log: M
       return;
     }
     const o = owner.facts;
+    const support = await supportEmail();
     if (elapsedMs() >= BUDGET_MS) {
       counts.noticesFailed += 1;
       noticesToRelease.push(job);
@@ -744,6 +766,7 @@ export async function runModuleExportWorker(deps: ModuleExportWorkerDeps, log: M
       requestedAt: o.requestedAt,
       timezone: o.timezone,
       isTimezoneSet: o.isTimezoneSet,
+      supportEmail: support,
     });
     const payload = buildNoticeSend({ to: o.email, from: deps.senderAddress(), email, jobId: job.id });
     const outcome = classifyKeyedSend(await sendOnce(payload));

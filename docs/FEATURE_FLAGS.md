@@ -1,7 +1,7 @@
 # Feature Flags
 
-> **Last Updated**: 2026-11-04
-> **Version**: 1.18.0
+> **Last Updated**: 2026-12-02
+> **Version**: 1.22.0
 
 This document describes the feature flag system used in NeuronForge for gradual rollouts, A/B testing, and feature toggling.
 
@@ -11,6 +11,10 @@ This document describes the feature flag system used in NeuronForge for gradual 
 
 | Date | Version | Author | Changes |
 |------|---------|--------|---------|
+| 2026-12-02 | 1.22.0 | Dev | Removed `BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL` from Available Flags (Business OS issue reporting slice 1.3d, [workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3D_WORKPLAN.md)). The variable is gone from code and from the admin environment catalogue and is set nowhere. Problem reports now go to the `support_email` system setting (system settings, category `support`), read once per drain run through `resolveSupportEmail`; per SA ruling A′ the setting's own fallback is used when it is missing, empty or invalid, and the reports wait when it cannot be read. Still checked against `EMAIL_RECIPIENT_ALLOWLIST` before any claim, and still needs `RESEND_FROM_EMAIL`. The 1.21.0 row below is history |
+| 2026-11-30 | 1.21.0 | Dev | Listed `BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL` (Business OS issue reporting slice 1.3b, [workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md) §15.1). **An address, not a flag.** Server-only, **no code default**: unset, empty, not exactly one bare address, on the reserved `.invalid` domain, or refused by the recipient allow-list, and no support email is sent; each report waits in its outbox row and the run is reported (from slice 1.3c). Reader `supportEmailConfig()` in `lib/business-os/issue-reports/issueReportSupportConfig.ts`, which also requires `RESEND_FROM_EMAIL`. Added to code and the admin environment catalogue only; DevOps sets it per environment in 1.3c under `env-change-protocol` |
+| 2026-11-29 | 1.20.0 | Dev | Listed `IP_HASH_SALT` (PROD-1 P1). **An env secret, not a flag**, listed here because operators look here. Server-only. `hashIP()` no longer falls back to a constant: unset or blank, a page view is stored with no visitor hash and one error naming the variable is logged; the beacon still answers 200. Required on Production and Preview in the environment catalogue; each environment gets its own value, and developers set their own in `.env.local` |
+| 2026-11-29 | 1.19.0 | Dev | Added `BUSINESS_OS_ISSUE_REPORTING_ENABLED` (Business OS issue reporting slice 1.2b, milestone M1): the "Report an issue" submit route's switch. Server-only, **default off** (`true` or `1` turn it on, trimmed, any case). Off, `POST /api/business-os/issue-reports` answers 404 before the session is read. Reader `isIssueReportingEnabled()`. Added to code, `.env.example` and the admin environment catalogue only: it is set on no Vercel environment in this slice |
 | 2026-11-04 | 1.18.0 | Dev | `BUSINESS_OS_ACCOUNT_SELF_DELETE_ENABLED` is now the account deletion lifecycle's **request** switch (DL-1b / D6, XC-15). Still server-only, **default off**, exact string `true`. On, `POST /api/business-os/account/delete` records a deletion request (nothing is deleted at once any more); off, it answers 404. The new `POST /api/business-os/account/keep` is **not** behind it (XC-4): an open request can always be kept. No new variable |
 | 2026-10-30 | 1.17.0 | Dev | Removed the module export switch (export redesign MX-3.1, user decision 2026-10-27): its env-table row and its detail section are gone, and so are its reader, its route 404 and its admin environment entry. The per-module export is live for every owner; the variable is removed from Vercel after deploy. The 1.15.0 row below is kept as history |
 | 2026-10-29 | 1.16.1 | Dev | `BUSINESS_OS_PLAN_CANCEL_EMAILS_ENABLED` (account deletion lifecycle D4b / SX-3 part 2) now also gates the daily 3-day "Your plan ends on {date}" reminder cron `/api/cron/bos-plan-cancel-reminders`. No new variable. Needs migration 20261100 before it can send |
@@ -74,6 +78,7 @@ Feature flag functions are defined in:
 | **Business OS: plan cancel emails** | `BUSINESS_OS_PLAN_CANCEL_EMAILS_ENABLED` | **Server only** | `false` (unset = off) | `POST /api/business-os/billing/plan/cancel`, `POST /api/business-os/billing/plan/reactivate` (the email after the action; needs `RESEND_FROM_EMAIL`) |
 | **Business OS: test harness credit tools (TEST ONLY)** | `BUSINESS_OS_TEST_CREDIT_TOOLS_ENABLED` | **Server only** | `false` (unset = off) | `POST /api/admin/business-os/test/take-credits` ("Test credits" tab on `/test-business-os`) |
 | **Business OS: upgrade modal demo page (TEST ONLY)** | `BUSINESS_OS_UPGRADE_MODAL_DEMO_ENABLED` | **Server only** | `false` (unset = off) | `/business-os/upgrade-modal-demo` (linked from the "Upgrade modal" tab on `/test-business-os`) |
+| **Business OS: Report an issue** | `BUSINESS_OS_ISSUE_REPORTING_ENABLED` | **Server only** | `false` (unset = off) | `POST /api/business-os/issue-reports` (slice 1.5 also reads it to show the header button) |
 
 ---
 
@@ -451,6 +456,30 @@ BUSINESS_OS_UPGRADE_MODAL_DEMO_ENABLED=false
 
 ---
 
+### Business OS: Report an issue — `BUSINESS_OS_ISSUE_REPORTING_ENABLED`
+
+Issue reporting slice 1.2b ([workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_2_WORKPLAN.md) §9; [requirement](/docs/requirements/BUSINESS_OS_ISSUE_REPORTING_REQUIREMENT.md) CR-14, milestone M1). **Default: off. Server-only.** Reader:
+`isIssueReportingEnabled()` in `lib/utils/featureFlags.ts` (`parseBooleanFlag`: `true` / `1`, trimmed, any case, are on; anything else is off).
+
+| State | What it does |
+|---|---|
+| Off (default) | `POST /api/business-os/issue-reports` answers **404** to every caller, before the session is read: the feature behaves as if it did not exist |
+| On | A signed-in owner can submit a report: validated, limited to 5 per hour and 20 per UTC day per account, stored, audited, answered with its reference number. From slice 1.5 the layout reads it on the server to show the "Report an issue" button |
+
+It climbs the Dark → Staging → Pilot → On ladder (DEVELOPMENT_LIFECYCLE §11).
+Setting it on any Vercel environment is a DevOps change under `env-change-protocol`,
+with a probe that can fail (the 404 turning into a 401 without a session). Slice 1.2b
+sets it nowhere; Staging comes with slice 1.5. A pilot allow-list of accounts is owed
+before it is set on Production. No `NEXT_PUBLIC_` variant exists (pinned by
+`lib/utils/__tests__/featureFlags.test.ts`).
+
+```bash
+# .env.local — on only while working on issue reporting
+BUSINESS_OS_ISSUE_REPORTING_ENABLED=false
+```
+
+---
+
 ### Env secret (not a flag): deletion receipt key — `DELETION_RECEIPT_FINGERPRINT_KEY`
 
 Data export DE-10b.1 ([runbook section 7.1](/docs/runbooks/TEST_ACCOUNT_CLEANUP_RUNBOOK.md)). **Not a flag: a secret. Server-only.** One reader:
@@ -463,6 +492,20 @@ The raw value is stretched with HKDF and keys the HMAC of the email stored in ev
 | Set | Writes the receipt with the fingerprint and `fingerprint_key_version` |
 
 Set it in Vercel **Production and Preview**. Store a copy in the password manager: a lost or changed key makes older receipts unsearchable by email. Never commit it.
+
+---
+
+### Env secret (not a flag): visitor IP hash salt — `IP_HASH_SALT`
+
+PROD-1 P1 ([workplan](/docs/workplans/prod-1-required-env-ip-salt-workplan.md)). **Not a flag: a secret. Server-only.** One reader:
+`hashIP()` in `lib/repositories/WebsiteAnalyticsRepository.ts`, called by the public page-view beacon `POST /api/website/analytics/track` and the development-only seed route. It salts the hash of a visitor's IP, so analytics counts unique visitors without storing an IP.
+
+| State | What a page view does |
+|---|---|
+| Unset, empty or whitespace only | The view is recorded with **no** visitor hash (`ip_hash` null), and one `error` naming the variable is logged per server process. The beacon still answers 200. There is **no fallback salt** |
+| Set | The view is recorded with the salted hash |
+
+The environment catalogue marks it **required on Production and Preview** and optional on a developer machine. Give each environment its own newly generated random value (at least 32 characters; this is a procedure, the code checks no length), and never copy one between environments. **Developers:** add your own `IP_HASH_SALT` to `.env.local` if you test website analytics locally; without it every local view is stored with no visitor hash, and the seed route's synthetic visitors all count as one. Changing the value later splits visitor continuity: a returning visitor gets a new hash. Never commit it.
 
 ---
 

@@ -68,20 +68,37 @@ const isDevelopment = () => process.env.NODE_ENV === 'development';
  * `NODE_ENV=production`, so the development fallback below never fires there;
  * the localhost address arrives as configuration, not as a fallback.
  *
- * So two rules, in this order:
+ * So configuration wins only when it is usable, and two refusals decide that:
  *
- *   1. A loopback address is refused when the code is running on Vercel. It is
- *      never a reachable address for anybody who is not the person who built
- *      it, and treating it as configuration is how this bug reaches a client.
- *   2. On a preview, the deployment's own host wins. It is the only address
- *      that is right for THAT deployment, which is the whole point of a
- *      preview.
+ *   1.  A loopback address is refused when the code is running on Vercel. It is
+ *       never a reachable address for anybody who is not the person who built
+ *       it, and treating it as configuration is how this bug reaches a client.
+ *   1b. On a preview, PRODUCTION's host is refused. A preview must never hand
+ *       out the live address, whatever a variable says (PROD-1c).
+ *   2.  On a preview with nothing usable configured, the preview's own address:
+ *       the BRANCH alias first, which stays the same across a branch's
+ *       redeploys, then this deployment's own host.
  *
- * Vercel's system variables carry both. The `NEXT_PUBLIC_` copies are inlined
- * at build time like every other one, which is correct rather than stale: the
- * build is per-deployment, so the value baked in is that deployment's own. The
- * unprefixed `VERCEL_URL` is read as well for server-side callers, in case a
- * project has system variables exposed to the server but not to the browser.
+ * Why configuration now outranks the preview host (PROD-1c, SA D-3). It used
+ * to be the other way round, which was right for PR previews and wrong for
+ * staging. Staging is one Preview branch that needs ONE stable address that
+ * OAuth providers, Stripe Connect and Supabase Auth can register. Vercel scopes
+ * a variable to a Preview branch, so the value is set for that branch only and
+ * every PR preview, carrying none, falls through to its own branch alias.
+ *
+ * Vercel's system variables carry the hosts. The `NEXT_PUBLIC_` copies are
+ * inlined at build time like every other one, which is correct rather than
+ * stale: the build is per-deployment, so the value baked in is that
+ * deployment's own. The unprefixed copies are read as well for server-side
+ * callers, in case a project has system variables exposed to the server but
+ * not to the browser.
+ *
+ * IN THE BROWSER, RULE 1b NEEDS THAT EXPOSURE (SA B-5). Without "Automatically
+ * expose System Environment Variables", the browser cannot see that it is on a
+ * preview, so a Preview that carries production's value still emits it from a
+ * client component (Rule 0 below overrides only an absent or loopback value).
+ * The server refuses it either way. The real fix is environmental: Preview
+ * carries no app address (docs/WEB_ADDRESSES.md).
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
@@ -93,12 +110,22 @@ const vercelEnv = (): 'production' | 'preview' | 'development' | null => {
 
 const bareHost = (value: string | undefined): string | null => {
   const trimmed = (value || '').trim();
-  return trimmed ? trimmed.replace(/^https?:\/\//, '').replace(/\/+$/, '') : null;
+  // The scheme in any case: `HTTPS://` is a valid way to write one.
+  return trimmed ? trimmed.replace(/^https?:\/\//i, '').replace(/\/+$/, '') : null;
 };
 
 /** This deployment's own host, with no scheme, or null. */
 const vercelDeploymentHost = (): string | null =>
   bareHost(process.env.NEXT_PUBLIC_VERCEL_URL || process.env.VERCEL_URL);
+
+/**
+ * The branch alias of this deployment, with no scheme, or null.
+ *
+ * Preferred to the deployment host on a preview: it stays the same across a
+ * branch's redeploys, so a link handed out today still opens tomorrow's build.
+ */
+const vercelBranchHost = (): string | null =>
+  bareHost(process.env.NEXT_PUBLIC_VERCEL_BRANCH_URL || process.env.VERCEL_BRANCH_URL);
 
 /**
  * The project's STABLE production host, as opposed to this deployment's.
@@ -116,6 +143,19 @@ const vercelProjectProductionHost = (): string | null =>
   );
 
 const isOnVercel = () => vercelEnv() !== null || Boolean(process.env.VERCEL);
+
+/**
+ * Every host this deployment is served on: its own and the project's stable
+ * production host. For a caller that must recognise the platform's own
+ * address, such as the channel card telling a business's own site from an
+ * outside one. Read here because this module is the one place an address
+ * variable may be read (G-8 R1).
+ */
+export function ownDeploymentHosts(): string[] {
+  return [vercelDeploymentHost(), vercelProjectProductionHost()].filter(
+    (host): host is string => Boolean(host)
+  );
+}
 
 /**
  * The address the page is ACTUALLY being served from, in a browser.
@@ -167,10 +207,105 @@ const normalizePath = (path: string) => {
   return path.startsWith('/') ? path : `/${path}`;
 };
 
-/** This application's own origin, with no trailing slash. */
-export function platformOrigin(): string {
+/**
+ * Where `platformOrigin()`'s answer came from.
+ *
+ *   browser             the page's own origin (Rule 0)
+ *   configured          `NEXT_PUBLIC_APP_URL` (Rule 1)
+ *   preview-branch      a preview's branch alias (Rule 2)
+ *   preview-deployment  a preview's own deployment host (Rule 2)
+ *   deployment          this deployment's host, on Vercel outside production
+ *                       and preview (a Vercel `development` build)
+ *   production-host     the project's stable production host (Rule 3)
+ *   constant            the production constant: nothing better was known
+ *   development         the local dev server (Rule 4)
+ */
+export type PlatformOriginSource =
+  | 'browser'
+  | 'configured'
+  | 'preview-branch'
+  | 'preview-deployment'
+  | 'deployment'
+  | 'production-host'
+  | 'constant'
+  | 'development';
+
+/** Why a configured value was not used. */
+export type PlatformOriginRefusal = 'loopback-on-vercel' | 'production-host-on-preview';
+
+export interface PlatformOriginResolution {
+  /** The origin, with no trailing slash. */
+  origin: string;
+  source: PlatformOriginSource;
+  /** Set when a configured value existed and was refused. */
+  refused?: PlatformOriginRefusal;
+}
+
+/**
+ * The host of an address, normalised for comparison (SA B-4): lower-cased,
+ * the scheme stripped in any case, and everything from the first `/`, `?` or
+ * `#` dropped (a path, a query or a fragment). Null when there is none.
+ */
+const comparableHost = (value: string | null | undefined): string | null => {
+  const host = bareHost(value ?? undefined);
+  if (!host) return null;
+  return host.split(/[/?#]/)[0].toLowerCase() || null;
+};
+
+const withoutPort = (host: string) => host.replace(/:\d+$/, '');
+
+/**
+ * Is this configured address production's? Compared by host only, both with
+ * and without the port, against the project's production host and the
+ * production constant.
+ */
+const isProductionAddress = (value: string): boolean => {
+  const host = comparableHost(value);
+  if (!host) return false;
+  const production = [vercelProjectProductionHost(), PROD_PLATFORM_ORIGIN]
+    .map(comparableHost)
+    .filter((candidate): candidate is string => candidate !== null);
+  return production.some(
+    (candidate) => candidate === host || withoutPort(candidate) === withoutPort(host)
+  );
+};
+
+/**
+ * This application's own origin, AND how it was found.
+ *
+ * For the callers that need to know whether the address was configured or
+ * guessed: the email logo (only a configured https address), and the
+ * middleware's once-per-isolate warning. Everyone else calls `platformOrigin()`.
+ *
+ * Deliberately free of a logger: this module runs in the browser and on the
+ * edge too. The warning lives in `middleware.ts`.
+ */
+export function resolvePlatformOrigin(): PlatformOriginResolution {
   const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
   const onVercel = isOnVercel();
+  const env = vercelEnv();
+
+  /*
+   * The refusals are decided first so that every answer below can report
+   * them, whichever rule produced it.
+   */
+  let refused: PlatformOriginRefusal | undefined;
+  let usableConfigured: string | null = configured || null;
+
+  // Rule 1: a loopback address configured on a deployed build is not usable.
+  if (usableConfigured && onVercel && isLoopbackOrigin(usableConfigured)) {
+    refused = 'loopback-on-vercel';
+    usableConfigured = null;
+  }
+
+  // Rule 1b: a preview never hands out production's address (PROD-1c).
+  if (usableConfigured && env === 'preview' && isProductionAddress(usableConfigured)) {
+    refused = 'production-host-on-preview';
+    usableConfigured = null;
+  }
+
+  const answer = (origin: string, source: PlatformOriginSource): PlatformOriginResolution =>
+    refused ? { origin, source, refused } : { origin, source };
 
   /*
    * Rule 0: in a browser served from a real host, that host is the answer.
@@ -183,36 +318,41 @@ export function platformOrigin(): string {
    */
   const served = browserOrigin();
   if (served && !isLoopbackOrigin(served) && (!configured || isLoopbackOrigin(configured))) {
-    return stripTrailingSlashes(served);
+    return answer(stripTrailingSlashes(served), 'browser');
   }
 
-  // Rule 1: a loopback address configured on a deployed build is not usable.
-  const usableConfigured = configured && !(onVercel && isLoopbackOrigin(configured))
-    ? configured
-    : null;
+  if (usableConfigured) return answer(stripTrailingSlashes(usableConfigured), 'configured');
 
-  // Rule 2: a preview is addressed by its own deployment host, which no single
-  // configured value can be. This deliberately outranks configuration.
-  if (vercelEnv() === 'preview') {
-    const host = vercelDeploymentHost();
-    if (host) return `https://${host}`;
+  // Rule 2: a preview with nothing usable configured is addressed by its own
+  // branch alias, then by its own deployment host.
+  if (env === 'preview') {
+    const branch = vercelBranchHost();
+    if (branch) return answer(`https://${branch}`, 'preview-branch');
+    const deployment = vercelDeploymentHost();
+    if (deployment) return answer(`https://${deployment}`, 'preview-deployment');
   }
 
-  if (usableConfigured) return stripTrailingSlashes(usableConfigured);
-
-  // Nothing usable was configured. On Vercel that means production (preview was
-  // handled above and would only reach here with its host missing), so the real
-  // domain beats a deployment hash a client should never be shown.
+  // Rule 3: nothing usable was configured. On Vercel the real domain beats a
+  // deployment hash a client should never be shown.
   if (onVercel) {
-    const host =
-      vercelEnv() === 'production'
-        ? vercelProjectProductionHost()
-        : vercelDeploymentHost() || vercelProjectProductionHost();
-    if (host) return `https://${host}`;
-    return PROD_PLATFORM_ORIGIN;
+    if (env !== 'production') {
+      const deployment = vercelDeploymentHost();
+      if (deployment) return answer(`https://${deployment}`, 'deployment');
+    }
+    const production = vercelProjectProductionHost();
+    if (production) return answer(`https://${production}`, 'production-host');
+    return answer(PROD_PLATFORM_ORIGIN, 'constant');
   }
 
-  return stripTrailingSlashes(isDevelopment() ? DEV_PLATFORM_ORIGIN : PROD_PLATFORM_ORIGIN);
+  // Rule 4: not on Vercel.
+  return isDevelopment()
+    ? answer(stripTrailingSlashes(DEV_PLATFORM_ORIGIN), 'development')
+    : answer(stripTrailingSlashes(PROD_PLATFORM_ORIGIN), 'constant');
+}
+
+/** This application's own origin, with no trailing slash. */
+export function platformOrigin(): string {
+  return resolvePlatformOrigin().origin;
 }
 
 /** An absolute URL on this application. */

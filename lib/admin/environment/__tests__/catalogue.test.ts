@@ -55,6 +55,7 @@ const READERS: Record<string, Array<() => boolean>> = {
   AGENT_SCHEDULER_ENABLED: [featureFlags.isAgentSchedulerEnabled],
   BUSINESS_OS_CREDITS_BOOST_ENABLED: [featureFlags.isBusinessOsCreditsBoostEnabled],
   BUSINESS_OS_ACCOUNT_SELF_DELETE_ENABLED: [featureFlags.isAccountSelfDeleteEnabled],
+  BUSINESS_OS_ISSUE_REPORTING_ENABLED: [featureFlags.isIssueReportingEnabled],
   BUSINESS_OS_PLAN_CANCEL_EMAILS_ENABLED: [isPlanCancelEmailsEnabled],
   NEXT_PUBLIC_ALLOW_EARLY_SESSION_OUTCOME: [featureFlags.isEarlySessionOutcomeEnabled],
   BUSINESS_OS_PLAN_CHECKOUT_ENABLED: [isPlanCheckoutEnabled],
@@ -172,8 +173,8 @@ describe('environment catalogue', () => {
     const marked = ENVIRONMENT_CATALOGUE.filter((e) => e.consumedBy).map((e) => [e.name, e.consumedBy?.by]);
     expect(marked).toEqual([
       ['VERCEL_REGION', 'environment-page'],
-      ['VERCEL_GIT_COMMIT_REF', 'environment-page'],
-      ['VERCEL_GIT_COMMIT_SHA', 'environment-page'],
+      // R19: the version stamp reads the branch and next.config.js reads the commit,
+      // so VERCEL_GIT_COMMIT_REF and _SHA carry no marker any more.
       ['NODE_TLS_REJECT_UNAUTHORIZED', 'platform'],
       // PROD-1a (C-1): the retired server-only Supabase address. No code reads
       // it any more; the page still reports it and checks it names the same project.
@@ -193,6 +194,18 @@ describe('environment catalogue', () => {
       scope: 'server',
       expectedIn: { production: 'forbidden', preview: 'forbidden', local: 'optional' },
       consumedBy: { by: 'platform' },
+    });
+  });
+
+  it('PROD-1 P1 the IP hash salt is a server secret, required on Production and Preview, optional locally', () => {
+    // hashIP has no fallback salt any more, so wherever real visitors arrive the
+    // salt must be set; a developer machine may leave it unset (no hash stored).
+    const entry = ENVIRONMENT_CATALOGUE.find((e) => e.name === 'IP_HASH_SALT');
+    expect(entry).toMatchObject({
+      sensitivity: 'secret',
+      scope: 'server',
+      group: 'tokens',
+      expectedIn: { production: 'required', preview: 'required', local: 'optional' },
     });
   });
 

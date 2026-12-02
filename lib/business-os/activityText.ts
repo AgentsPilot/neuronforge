@@ -157,6 +157,18 @@ const SENTENCES: Record<string, Record<ActivityLocale, string>> = {
     es: 'Cancelada por el cliente, pago retenido — {date}',
     he: 'הלקוח ביטל, התשלום נשאר אצלכם — {date}',
   },
+  /*
+   * "Understood" on a late invoice the platform is still chasing, in Needs-you.
+   *
+   * Recorded as an activity for the reason `booking_payment_kept` gives. The
+   * gaps route reads it back and stops showing the row while the chaser or an
+   * agent is working the invoice; it comes back once nobody is.
+   */
+  invoice_chase_acknowledged: {
+    en: 'Seen that {invoice} is late and being chased by the platform',
+    es: 'Visto que {invoice} está vencida y la plataforma la está reclamando',
+    he: 'ראיתי ש-{invoice} באיחור והמערכת גובה אותה',
+  },
   booking_no_show: {
     en: 'Client did not show — {date}',
     es: 'El cliente no se presentó — {date}',
@@ -280,6 +292,9 @@ export function activityMoment(
 }
 
 /** One sentence, in the business's language, with `{name}` values filled in. */
+/** The activity "Understood" on a late, platform-chased invoice records. */
+export const INVOICE_CHASE_ACKNOWLEDGED = 'invoice_chase_acknowledged';
+
 export function activitySentence(
   key: string,
   values: Record<string, string>,
