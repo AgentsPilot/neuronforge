@@ -1,6 +1,6 @@
 # Workplan: Accounting for scheduled automation runs, slice X1-0 (tag each run's AI calls with the run)
 
-> **Last Updated**: 2026-12-01
+> **Last Updated**: 2026-12-02
 
 **Developer:** Dev
 **Requirement:** [BUSINESS_OS_AUTOMATION_RUN_ACCOUNTING_REQUIREMENT.md](/docs/requirements/BUSINESS_OS_AUTOMATION_RUN_ACCOUNTING_REQUIREMENT.md): §12 (slice X1-0), §7 (user decisions and the scope lock), §18 (SA review 2026-12-01, binding), especially §18.1, §18.2, §18.3, §18.6 and §18.7
@@ -648,6 +648,16 @@ T-8 suite against base reconciliation: 4 failed, 2 passed (the 2 "no memory rows
 
 *(RM populates this section, and records the production deploy time T, which QA's §10 checks start from.)*
 
+| Item | Value |
+|---|---|
+| Branch | `feature/bos-automation-run-accounting` (base `2dd1186e`) |
+| Code commit | `3a18cbb5` feat(pilot): tag each run's AI calls with the run (X-1 slice X1-0) |
+| Docs commit | `61f1a796` docs(requirements): accounting for scheduled automation runs, X1-0 workplan |
+| Sync with `main` | `17d2865a` merge of `origin/main` (#726, no file overlap); the 8 new suites re-run green (73 tests); typecheck of the touched files shows only errors that predate the branch |
+| PR | #728, opened 2026-12-02, auto-merge OFF: the user approves the merge |
+| Merge commit | pending |
+| Production deploy time T | pending (owed before the deploy: C-9 live column check and the 7-day before-count) |
+
 ## Change History
 
 | Date | Change | Details |
@@ -658,3 +668,4 @@ T-8 suite against base reconciliation: 4 failed, 2 passed (the 2 "no memory rows
 | 2026-12-02 | Q-1 answered by the user: A, accept (C-10 met) | `/analytic` will show memory cost under the agent that caused it, and the run's embedding calls on the owner. The must-not is reworded to "nothing charged changes and no Business OS screen changes" (SA-4). No code change follows |
 | 2026-12-02 | SA code review: Code Approved | No blocking finding. C-1 to C-9 met; scope lock, rule 8 and tenant isolation hold; T-8 exact. Five Low comments (CR-1 to CR-5): the `()`-prefix brace reuse is sound but leans on the authz helper's contract; `export {}` is required by `isolatedModules`; the caller-supplied session id stays an X1-4b item. Approved for QA |
 | 2026-12-02 | QA: PASS WITH NOTES | New suites 9 / 76 green, 0 network refusals; 22 related suites / 634 tests green; sweep's 11 failures identical to base 2dd1186e by test name. Mutations M1 to M6 all turned the guards or suites red; files restored byte-exact. T-8 differential: memory-row cases fail on base and pass on head; no-memory-row cases pass on both. C-9 live check and the §10 production queries owed. E-1 (§4 wording) Low |
+| 2026-12-02 | RM: committed, PR #728 opened | Code `3a18cbb5`, docs `61f1a796`, `origin/main` merged in `17d2865a`. Auto-merge off; the user approves the merge |
