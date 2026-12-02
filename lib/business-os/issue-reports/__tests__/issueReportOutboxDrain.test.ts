@@ -11,12 +11,23 @@
  * test's. The transport is mocked at `sendEmail`; the configuration reader,
  * the allow-list check and the template are the real ones, driven by
  * process.env. `@/lib/supabaseServer` is mocked so nothing reaches a network.
+ *
+ * Slice 1.3d (workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3D_WORKPLAN.md §9.2;
+ * SA RC-3, RC-4): the support address comes from the `support_email` setting
+ * through the REAL resolver, so its log lines land in `logged` and are inside
+ * D-12's scan. The settings repository is mocked at its seam (the precedent of
+ * planCancelEmailDeps.supportEmail.test.ts), so no read reaches a network.
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
 
 jest.mock('@/lib/supabaseServer', () => ({ supabaseServer: {} }));
+
+const mockGetByKey = jest.fn();
+jest.mock('@/lib/repositories/SystemConfigRepository', () => ({
+  systemConfigRepository: { getByKey: (...a: unknown[]) => mockGetByKey(...a) },
+}));
 
 const logged: unknown[][] = [];
 jest.mock('@/lib/logger', () => {
@@ -81,6 +92,8 @@ import {
   isIssueReportOutboxErrorCode,
 } from '../issueReportOutboxModel';
 import { ISSUE_REPORT_SUPPORT_COPY } from '@/lib/email/templates/issue-report-support';
+// Test files are outside the DangerZonePanel pin, so the default may be imported (never retyped).
+import { DEFAULT_SUPPORT_EMAIL } from '@/lib/business-os/supportContact';
 import type { IssueReportOutboxRow } from '@/lib/repositories/types';
 
 // ── The fake queue ─────────────────────────────────────────────────────────
@@ -243,7 +256,10 @@ function reportFor(reportId: string, userId: string) {
 }
 
 const env = process.env as Record<string, string | undefined>;
-const ENV_NAMES = ['VERCEL_ENV', 'BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL', 'RESEND_FROM_EMAIL', 'EMAIL_RECIPIENT_ALLOWLIST'];
+const ENV_NAMES = ['VERCEL_ENV', 'RESEND_FROM_EMAIL', 'EMAIL_RECIPIENT_ALLOWLIST'];
+
+/** The setting's value, as the repository returns it (`data.value`). */
+const settingRow = (value: unknown) => ({ data: { key: 'support_email', value }, error: null });
 const savedEnv: Record<string, string | undefined> = {};
 
 const sentOk = (id = 'msg_1') => ({ sent: true, provider: 'resend', providerMessageId: id });
@@ -264,7 +280,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockQueue = new FakeQueue();
   env.VERCEL_ENV = 'preview';
-  env.BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL = SUPPORT;
+  mockGetByKey.mockResolvedValue(settingRow(SUPPORT));
   env.RESEND_FROM_EMAIL = `AgentPilot <${SENDER}>`;
   env.EMAIL_RECIPIENT_ALLOWLIST = SUPPORT;
   mockSend.mockResolvedValue(sentOk());
@@ -275,10 +291,12 @@ beforeEach(() => {
 
 // D-12: no line of any test holds the message, the page, the login email, the support address
 // or the subject (QA 1.3c EC-3: the reference alone may be logged, the subject line never).
+// 1.3d RC-4: every captured line is scanned, the resolver's included, and the setting's
+// fallback address is a sentinel too.
 const SUBJECT = 'Problem report R-7K3M9Q2T (bug)';
 afterEach(() => {
   const text = JSON.stringify(logged);
-  for (const sentinel of [MESSAGE_SENTINEL, 'PAGE-SENTINEL', LOGIN_EMAIL, SUPPORT, 'support-desk', SUBJECT, 'Problem report R-']) {
+  for (const sentinel of [MESSAGE_SENTINEL, 'PAGE-SENTINEL', LOGIN_EMAIL, SUPPORT, 'support-desk', DEFAULT_SUPPORT_EMAIL, SUBJECT, 'Problem report R-']) {
     expect(text).not.toContain(sentinel);
   }
 });
@@ -425,15 +443,23 @@ describe('D-4: the dead letter at MAX_ATTEMPTS (with QA 1.3a EC-2)', () => {
   });
 });
 
-describe('D-5: the unset destination (CR-2, RC-1, RC-2)', () => {
-  const NOT_READY: Array<[string, () => void, string]> = [
-    ['an unset address', () => delete env.BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL, 'issue_report_support_address_unset'],
-    ['an invalid address', () => (env.BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL = 'Support <support-desk@team.example>'), 'issue_report_support_address_invalid'],
-    ['an address the allow-list refuses', () => (env.EMAIL_RECIPIENT_ALLOWLIST = 'someone-else@team.example'), 'issue_report_support_address_not_allowlisted'],
-    ['an unset sender', () => delete env.RESEND_FROM_EMAIL, 'issue_report_sender_unset'],
+describe('D-5: the destination not ready (CR-2 as amended, SA 1.3d A′; RC-1, RC-2)', () => {
+  // A read error holding no address (RC-4): a database where the settings table is missing.
+  const READ_ERROR = { code: '42P01', message: 'relation does not exist' };
+  const NOT_READY: Array<[string, () => void, string, boolean]> = [
+    ['a read error the repository returns', () => mockGetByKey.mockResolvedValue({ data: null, error: READ_ERROR }), 'issue_report_support_address_unreadable', true],
+    ['a read that throws', () => mockGetByKey.mockRejectedValue(new Error('connection reset')), 'issue_report_support_address_unreadable', true],
+    // F-7: the setting's own check admits the reserved domain, the reader's second line refuses it.
+    ['a configured address on the reserved .invalid domain', () => mockGetByKey.mockResolvedValue(settingRow('support-desk@reports.invalid')), 'issue_report_support_address_invalid', false],
+    ['an address the allow-list refuses', () => (env.EMAIL_RECIPIENT_ALLOWLIST = 'someone-else@team.example'), 'issue_report_support_address_not_allowlisted', false],
+    ['an unset sender', () => delete env.RESEND_FROM_EMAIL, 'issue_report_sender_unset', false],
   ];
 
-  it.each(NOT_READY)('%s with a due row: no claim, no send, attempts untouched, one alert line, amber', async (_label, breakIt, code) => {
+  const drainAlerts = () => logged.filter((entry) => (entry[1] as Record<string, unknown> | undefined)?.alert === true);
+  const resolverErrors = () =>
+    logged.filter((entry) => entry[0] === 'error' && (entry[1] as Record<string, unknown> | undefined)?.reason === 'read_error');
+
+  it.each(NOT_READY)('%s with a due row: no claim, no send, attempts untouched, one alert line, amber', async (_label, breakIt, code, isReadError) => {
     breakIt();
     const row = newRow();
     mockQueue.add(row);
@@ -442,27 +468,48 @@ describe('D-5: the unset destination (CR-2, RC-1, RC-2)', () => {
     expect(mockSend).not.toHaveBeenCalled();
     expect(mockQueue.get(row.id)).toMatchObject({ status: 'pending', attempts: 0 });
     expect(result).toMatchObject({ configured: 0, notConfigured: 1, claimed: 0 });
-    const alerts = logged.filter((entry) => entry[0] === 'error');
+    const alerts = drainAlerts();
     expect(alerts).toHaveLength(1);
-    expect(alerts[0][1]).toMatchObject({ code, alert: true });
+    expect(alerts[0][0]).toBe('error');
+    expect(alerts[0][1]).toMatchObject({ code, alert: true, dueCheck: 'due' });
+    // RC-4: on a read error the resolver's own error line is there too, tied to the run.
+    const runnerId = (alerts[0][1] as Record<string, unknown>).runnerId;
+    expect(typeof runnerId).toBe('string');
+    if (isReadError) {
+      expect(resolverErrors()).toHaveLength(1);
+      expect(resolverErrors()[0][1]).toMatchObject({ runnerId, key: 'support_email', reason: 'read_error' });
+      expect(logged.filter((entry) => entry[0] === 'error')).toHaveLength(2);
+    } else {
+      expect(resolverErrors()).toEqual([]);
+      expect(logged.filter((entry) => entry[0] === 'error')).toHaveLength(1);
+    }
     expect(mockLogAndFlush).not.toHaveBeenCalled();
   });
 
-  it.each(NOT_READY)('%s with nothing due: one info line, green, no alert (RC-1)', async (_label, breakIt, code) => {
+  it.each(NOT_READY)('%s with nothing due: one info line, green, no alert (RC-1)', async (_label, breakIt, code, isReadError) => {
     breakIt();
     // Waiting, but not due yet.
     mockQueue.add(newRow({ next_attempt_at: new Date(mockQueue.clock + 60_000).toISOString() }));
     const result = await drainIssueReportOutbox();
     expect(result).toMatchObject({ configured: 0, notConfigured: 0 });
-    expect(logged.filter((entry) => entry[0] === 'error')).toEqual([]);
+    expect(drainAlerts()).toEqual([]);
     const info = logged.filter((entry) => entry[0] === 'info');
     expect(info).toHaveLength(1);
     expect(info[0][1]).toMatchObject({ code });
     expect(mockQueue.hasDueCalls).toBe(1);
+    // RC-2 / RC-4: the setting is read on every run, so an unreadable setting logs the resolver's
+    // error line even with nothing due. A′ adds the amber run when a row is due; it does not remove this line.
+    if (isReadError) {
+      expect(logged.filter((entry) => entry[0] === 'error')).toEqual(resolverErrors());
+      expect(resolverErrors()).toHaveLength(1);
+      expect(resolverErrors()[0][1]).toMatchObject({ runnerId: (info[0][1] as Record<string, unknown>).runnerId, key: 'support_email', reason: 'read_error' });
+    } else {
+      expect(logged.filter((entry) => entry[0] === 'error')).toEqual([]);
+    }
   });
 
   it('QA 1.3c EC-1 (a): a failed due check while not configured alerts and reports notConfigured 1, claiming nothing', async () => {
-    delete env.BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL;
+    mockGetByKey.mockResolvedValue({ data: null, error: READ_ERROR });
     mockQueue.add(newRow());
     mockQueue.hasDue = async () => {
       mockQueue.hasDueCalls += 1;
@@ -472,15 +519,91 @@ describe('D-5: the unset destination (CR-2, RC-1, RC-2)', () => {
     expect(result).toMatchObject({ configured: 0, notConfigured: 1, claimed: 0 });
     expect(mockQueue.claimCalls).toEqual([]);
     expect(mockSend).not.toHaveBeenCalled();
-    const alerts = logged.filter((entry) => entry[0] === 'error');
+    const alerts = drainAlerts();
     expect(alerts).toHaveLength(1);
-    expect(alerts[0][1]).toMatchObject({ code: 'issue_report_support_address_unset', alert: true, dueCheck: 'failed' });
+    expect(alerts[0][1]).toMatchObject({ code: 'issue_report_support_address_unreadable', alert: true, dueCheck: 'failed' });
   });
 
-  it('a ready configuration reports configured 1, even with an empty queue', async () => {
+  it('a ready configuration reports configured 1, even with an empty queue (the read is before the due check)', async () => {
     const result = await drainIssueReportOutbox();
     expect(result).toMatchObject({ configured: 1, notConfigured: 0, claimed: 0 });
     expect(mockQueue.hasDueCalls).toBe(0);
+    expect(mockGetByKey).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('D-5b: the setting missing, empty or invalid sends to its fallback (SA 1.3d A′)', () => {
+  const FALLBACK_SOURCES: Array<[string, () => void, string]> = [
+    ['missing', () => mockGetByKey.mockResolvedValue({ data: null, error: null }), 'debug'],
+    ['empty', () => mockGetByKey.mockResolvedValue(settingRow('')), 'debug'],
+    ['invalid', () => mockGetByKey.mockResolvedValue(settingRow('not an address')), 'warn'],
+  ];
+
+  it.each(FALLBACK_SOURCES)('setting %s, the fallback allow-listed: the row is sent to the fallback address', async (source, setUp, level) => {
+    setUp();
+    env.EMAIL_RECIPIENT_ALLOWLIST = DEFAULT_SUPPORT_EMAIL;
+    const row = newRow();
+    mockQueue.add(row);
+    const result = await drainIssueReportOutbox();
+    expect(result).toMatchObject({ configured: 1, notConfigured: 0, claimed: 1, sent: 1 });
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect((mockSend.mock.calls[0][0] as { to: string[] }).to).toEqual([DEFAULT_SUPPORT_EMAIL]);
+    expect(mockQueue.get(row.id).status).toBe('sent');
+    // The resolver's own line, at its level, with the reason only.
+    const resolverLines = logged.filter((entry) => (entry[1] as Record<string, unknown> | undefined)?.reason === source);
+    expect(resolverLines).toHaveLength(1);
+    expect(resolverLines[0][0]).toBe(level);
+    expect(resolverLines[0][1]).toMatchObject({ key: 'support_email', reason: source });
+  });
+
+  it.each(FALLBACK_SOURCES)('setting %s, the fallback NOT allow-listed: the row waits (not_allowlisted), attempts unspent', async (_source, setUp) => {
+    setUp();
+    // The allow-list holds only SUPPORT (beforeEach), not the fallback.
+    const row = newRow();
+    mockQueue.add(row);
+    const result = await drainIssueReportOutbox();
+    expect(result).toMatchObject({ configured: 0, notConfigured: 1, claimed: 0 });
+    expect(mockQueue.claimCalls).toEqual([]);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockQueue.get(row.id)).toMatchObject({ status: 'pending', attempts: 0 });
+    const alerts = logged.filter((entry) => (entry[1] as Record<string, unknown> | undefined)?.alert === true);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0][1]).toMatchObject({ code: 'issue_report_support_address_not_allowlisted' });
+  });
+});
+
+describe('D-16: one read of the setting per run, never per row (1.3d §6)', () => {
+  it('a batch of three rows: getByKey once, with the constant key only', async () => {
+    const rows = [newRow(), newRow({ user_id: OTHER_OWNER }), newRow()];
+    rows.forEach((row) => mockQueue.add(row));
+    const result = await drainIssueReportOutbox();
+    expect(result.sent).toBe(3);
+    expect(mockSend).toHaveBeenCalledTimes(3);
+    expect(mockGetByKey.mock.calls).toEqual([['support_email']]);
+    // Nothing about a claimed row reaches the read.
+    const callText = JSON.stringify(mockGetByKey.mock.calls);
+    for (const row of rows) {
+      for (const value of [row.id, row.report_id, row.user_id]) expect(callText).not.toContain(value);
+    }
+  });
+
+  it('nothing due: getByKey once all the same', async () => {
+    const result = await drainIssueReportOutbox();
+    expect(result.claimed).toBe(0);
+    expect(mockGetByKey.mock.calls).toEqual([['support_email']]);
+  });
+
+  it('an unreadable setting is not retried inside the run: one read, the run waits', async () => {
+    mockGetByKey.mockResolvedValue({ data: null, error: { code: '42P01', message: 'relation does not exist' } });
+    mockQueue.add(newRow());
+    await drainIssueReportOutbox();
+    expect(mockGetByKey).toHaveBeenCalledTimes(1);
+  });
+
+  it('two runs read twice: no cache across runs (a saved change is seen by the next run)', async () => {
+    await drainIssueReportOutbox();
+    await drainIssueReportOutbox();
+    expect(mockGetByKey).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -768,15 +891,83 @@ describe('D-14 / D-15: sources', () => {
     source.split(LF).some((line) => line.trim() === 'export const maxDuration = 60;');
   const DRAIN = 'lib/business-os/issue-reports/issueReportOutboxDrain.ts';
 
-  it('D-14: the drain never reads a customer-facing support address and has no address default', () => {
-    const code = codeOf(read(DRAIN));
-    // (`'support_email'` itself is the outbox KIND here; the setting of that name is pinned out of the
-    // config reader by its own D-14 test in issueReportSupportConfig.test.ts.)
-    for (const banned of ['supportContact', 'business-os/supportEmail', 'getSystemSetting', 'process.env']) {
-      expect(code).not.toContain(banned);
+  /*
+   * D-14 (flipped by 1.3d; SA RC-3): the drain reads the `support_email` setting through
+   * the resolver, exactly once per run, before the claim and outside `deliver`, and still
+   * holds no address default. Each check is a function of the source, so the negative
+   * controls below can show it fails on planted text.
+   */
+  const RESOLVER_IMPORT = "import { resolveSupportEmail } from '@/lib/business-os/supportEmail';";
+  const CALL = 'resolveSupportEmail(';
+  const countOf = (text: string, needle: string) => text.split(needle).length - 1;
+  /** Problems with where and how often the resolver is called, on code lines. */
+  const resolverCallProblems = (source: string): string[] => {
+    const code = codeOf(source);
+    const problems: string[] = [];
+    if (!code.split(LF).some((line) => line.trim() === RESOLVER_IMPORT)) problems.push('import');
+    const calls = countOf(code, CALL);
+    if (calls !== 1) {
+      problems.push(`calls:${calls}`);
+      return problems;
     }
-    // No address literal: with the module specifiers removed, no "@" is left.
-    expect(code.split("'@/").join('')).not.toContain('@');
+    const at = code.indexOf(CALL);
+    const drainStart = code.indexOf('export async function drainIssueReportOutbox(');
+    const deliverStart = code.indexOf('async function deliver(');
+    if (drainStart < 0 || at < drainStart) problems.push('outside the drain');
+    if (deliverStart >= 0 && at > deliverStart) problems.push('after deliver starts');
+    const claimAt = code.indexOf('claimDue(');
+    if (claimAt < 0 || at > claimAt) problems.push('after claimDue');
+    // 1.3c RC-1: `configured` must be probeable with an empty queue, so the read precedes the due check too.
+    const hasDueAt = code.indexOf('hasDue(');
+    if (hasDueAt < 0 || at > hasDueAt) problems.push('after hasDue');
+    return problems;
+  };
+  /** Banned anywhere, comments included (the DangerZonePanel pin matches comments). */
+  const sourceBans = (source: string) => ['supportContact', 'DEFAULT_SUPPORT_EMAIL'].filter((banned) => source.includes(banned));
+  /** Banned on code lines. */
+  const codeBans = (source: string) => ['process.env', 'getSystemSetting'].filter((banned) => codeOf(source).includes(banned));
+  /** No address literal: with the module specifiers removed, no "@" is left. */
+  const hasAddressLiteral = (source: string) => codeOf(source).split("'@/").join('').includes('@');
+
+  it('D-14: the drain reads the setting through the resolver once, before the due check and the claim, outside deliver', () => {
+    expect(resolverCallProblems(read(DRAIN))).toEqual([]);
+  });
+
+  it('D-14: the drain names no fallback, reads no environment variable for the address, holds no address literal', () => {
+    // (`'support_email'` itself is also the outbox KIND here, so it is not banned in this file.)
+    const source = read(DRAIN);
+    expect(sourceBans(source)).toEqual([]);
+    expect(codeBans(source)).toEqual([]);
+    expect(hasAddressLiteral(source)).toBe(false);
+  });
+
+  it('D-14 negative controls: each check catches what it pins', () => {
+    const source = read(DRAIN);
+    const firstCall = 'await resolveSupportEmail(logger, { runnerId })';
+    expect(codeOf(source)).toContain(firstCall);
+
+    // A second call in the drain.
+    const twice = source.replace(firstCall, `${firstCall}; await resolveSupportEmail(logger)`);
+    expect(resolverCallProblems(twice)).toEqual(['calls:2']);
+
+    // The call moved into deliver.
+    const inDeliver = source
+      .replace(firstCall, 'undefined as never')
+      .replace('async function deliver(', 'async function deliver(_x = resolveSupportEmail(logger), ');
+    expect(resolverCallProblems(inDeliver)).toEqual(expect.arrayContaining(['after deliver starts', 'after claimDue', 'after hasDue']));
+
+    // No call at all, or only in a comment.
+    const commented = source.replace(firstCall, `undefined as never /* ${firstCall} */`);
+    expect(resolverCallProblems(commented)).toEqual(['calls:0']);
+
+    // The import gone.
+    expect(resolverCallProblems(source.replace(RESOLVER_IMPORT, ''))).toContain('import');
+
+    // The fallback's name in a comment, supportContact, an environment read, a pasted address.
+    expect(sourceBans(`${source}${LF}// falls back to DEFAULT_SUPPORT_EMAIL`)).toEqual(['DEFAULT_SUPPORT_EMAIL']);
+    expect(sourceBans(`${source}${LF}// see supportContact`)).toEqual(['supportContact']);
+    expect(codeBans(`${source}${LF}const x = process.env.SOME_VARIABLE;`)).toEqual(['process.env']);
+    expect(hasAddressLiteral(`${source}${LF}const to = 'help@team.example';`)).toBe(true);
   });
 
   it('D-15: the submit route never names the drain', () => {

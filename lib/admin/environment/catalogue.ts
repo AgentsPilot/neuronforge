@@ -339,12 +339,6 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
    * staging world). At the production cutover this becomes exp('X','O','O').
    */
   personal('EMAIL_RECIPIENT_ALLOWLIST', 'email', 'The only addresses email may be sent to (addresses or @domain entries). Outside production it always applies and unset sends nothing; in production it applies only while it is set, and it is removed at the production cutover.', 'list-email-allowlist'),
-  /*
-   * Issue reporting slice 1.3b (workplan §15.1, CR-2, CR-15): no code default.
-   * Optional everywhere until M1 reaches On; set per environment by DevOps
-   * under env-change-protocol (1.3c). Not the customer-facing support address.
-   */
-  personal('BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL', 'email', 'Where Business OS problem reports are emailed; unset, reports wait in their queue and nothing is sent.', 'single'),
 
   // 9. Background jobs & queues
   secret('CRON_SECRET', 'jobs', 'Shared secret scheduled jobs must present; protects the cron endpoints from outside callers.', exp('R', 'O', 'O')),

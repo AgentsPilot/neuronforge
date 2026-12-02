@@ -1,31 +1,38 @@
 // lib/business-os/issue-reports/issueReportSupportConfig.ts
 //
 // Issue reporting slice 1.3b (workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md
-// §11.5, §15.1 with SA RC-1 and RC-2; requirement CR-2, CR-15, SR-11): where the
-// support email of each problem report goes, and who it is from.
+// §11.5, §15.1 with SA RC-1 and RC-2; requirement CR-2, CR-15, SR-11), changed
+// by slice 1.3d (BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3D_WORKPLAN.md, SA ruling
+// A′ and RC-1): where the support email of each problem report goes, and who
+// it is from.
 //
-//   - The destination is `BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL` and nothing
-//     else. NO CODE DEFAULT: unset, empty or anything but exactly one bare
-//     address gives `{ ok: false, code }`, and the drain (1.3c) then claims
-//     nothing, so every support-email row waits `pending` with its attempts
-//     untouched and the run is reported (CR-2, "stays queued and is reported").
-//   - The address must pass the transport's own recipient allow-list check
-//     (`checkOutboundRecipients`, pure) BEFORE any claim (RC-2). A refusal is
-//     `issue_report_support_address_not_allowlisted`, so rows wait instead of
-//     being claimed and failed.
+//   - The destination is the `support_email` system setting (use U-9 of
+//     SUPPORT_EMAIL_CONFIG_REQUIREMENT.md). The CALLER reads it, once per run,
+//     through the setting's server resolver and passes the result in; this
+//     module is a pure function of that result and does no I/O of its own.
+//   - Source policy (A′): `config`, `missing`, `empty` and `invalid` send to
+//     the resolved address (the setting's own fallback is our support inbox).
+//     `read_error` WAITS (`issue_report_support_address_unreadable`): it is the
+//     one source that would change the recipient with nobody changing anything,
+//     and a changed recipient under a row's idempotency key ends that row failed.
+//   - The resolved address is shape-checked again (one bare address, not the
+//     reserved `.invalid` domain), then must pass the transport's own recipient
+//     allow-list check (`checkOutboundRecipients`, pure) BEFORE any claim
+//     (RC-2). A refusal is `issue_report_support_address_not_allowlisted`, so
+//     rows wait instead of being claimed and failed.
 //   - The sender is `platformSenderAddress()` (`RESEND_FROM_EMAIL`), which fails
 //     closed: unset is `issue_report_sender_unset`, never the transport's
 //     built-in default sender.
 //
-// NOT the customer-facing support address (D-14). This module never imports
-// `lib/business-os/supportContact.ts` or `lib/business-os/supportEmail.ts` and
-// never reads the system setting they read: that one is the address shown to
-// customers, and it has a code default, which a destination must not have. A
-// source test pins this.
+// CHANGING THE SETTING (1.3d K-3, SA RC-6). The recipient is part of the
+// payload under a row's idempotency key. Change `support_email` only while
+// this queue has no row between attempts. A row that ends `failed` with
+// `idempotency_conflict` is recovered by restoring the previous value and
+// Retrying it on Jobs & queues, or by Retrying after the provider's key window.
 //
-// Read at call time, never at import, so the value in effect is the one used.
 // The address is never logged here, never returned to a client and never
-// written to a row; the callers log the `code` only.
+// written to a row; the callers log the `code` only. A source test pins that
+// this file names no fallback constant and reads no setting itself.
 //
 // SERVER-ONLY. No regex and no backslash escape appear in this file: lib/ is
 // scanned by Tailwind. The address shape is checked with a character loop.
@@ -34,16 +41,14 @@ import 'server-only';
 
 import { checkOutboundRecipients } from '@/lib/email/recipientAllowList';
 import { isInvalidDomainRecipient, platformSenderAddress } from '@/lib/notifications/emailTransport';
-
-/** The one variable the destination is read from (catalogued in `lib/admin/environment/catalogue.ts`). */
-export const ISSUE_REPORT_SUPPORT_EMAIL_VARIABLE = 'BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL';
+import type { ResolvedSupportEmail } from '@/lib/business-os/supportEmail';
 
 /** The display name of the From header: the platform speaking as itself (§14.5). */
 export const ISSUE_REPORT_SENDER_NAME = 'AgentPilot';
 
 /** Why the configuration is not ready. Logged by the drain as `code`; never the value. */
 export const ISSUE_REPORT_SUPPORT_CONFIG_CODES = {
-  ADDRESS_UNSET: 'issue_report_support_address_unset',
+  ADDRESS_UNREADABLE: 'issue_report_support_address_unreadable',
   ADDRESS_INVALID: 'issue_report_support_address_invalid',
   ADDRESS_NOT_ALLOWLISTED: 'issue_report_support_address_not_allowlisted',
   SENDER_UNSET: 'issue_report_sender_unset',
@@ -113,14 +118,17 @@ export function isSingleBareAddress(value: string): boolean {
 }
 
 /**
- * The support email's configuration, or why it is not ready (§11.5, §15.1).
- * Order: the address (unset, then shape), the allow-list, then the sender.
- * Never throws; never logs.
+ * The support email's configuration, or why it is not ready (§11.5, §15.1;
+ * 1.3d A′). Order: the source policy, the shape, the allow-list, then the
+ * sender. Pure: never throws, never logs, reads no setting.
  */
-export function supportEmailConfig(): IssueReportSupportConfig {
-  const raw = process.env.BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL;
-  const address = typeof raw === 'string' ? raw.trim() : '';
-  if (address.length === 0) return { ok: false, code: ISSUE_REPORT_SUPPORT_CONFIG_CODES.ADDRESS_UNSET };
+export function supportEmailConfig(resolved: ResolvedSupportEmail): IssueReportSupportConfig {
+  // A′: an unreadable setting is an unknown recipient, not an absent one, so wait.
+  if (resolved.source === 'read_error') {
+    return { ok: false, code: ISSUE_REPORT_SUPPORT_CONFIG_CODES.ADDRESS_UNREADABLE };
+  }
+
+  const address = typeof resolved.address === 'string' ? resolved.address.trim() : '';
   if (!isSingleBareAddress(address) || isInvalidDomainRecipient(address)) {
     return { ok: false, code: ISSUE_REPORT_SUPPORT_CONFIG_CODES.ADDRESS_INVALID };
   }

@@ -1,7 +1,7 @@
 # Feature Flags
 
-> **Last Updated**: 2026-11-30
-> **Version**: 1.21.0
+> **Last Updated**: 2026-12-02
+> **Version**: 1.22.0
 
 This document describes the feature flag system used in NeuronForge for gradual rollouts, A/B testing, and feature toggling.
 
@@ -11,6 +11,7 @@ This document describes the feature flag system used in NeuronForge for gradual 
 
 | Date | Version | Author | Changes |
 |------|---------|--------|---------|
+| 2026-12-02 | 1.22.0 | Dev | Removed `BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL` from Available Flags (Business OS issue reporting slice 1.3d, [workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3D_WORKPLAN.md)). The variable is gone from code and from the admin environment catalogue and is set nowhere. Problem reports now go to the `support_email` system setting (system settings, category `support`), read once per drain run through `resolveSupportEmail`; per SA ruling A′ the setting's own fallback is used when it is missing, empty or invalid, and the reports wait when it cannot be read. Still checked against `EMAIL_RECIPIENT_ALLOWLIST` before any claim, and still needs `RESEND_FROM_EMAIL`. The 1.21.0 row below is history |
 | 2026-11-30 | 1.21.0 | Dev | Listed `BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL` (Business OS issue reporting slice 1.3b, [workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md) §15.1). **An address, not a flag.** Server-only, **no code default**: unset, empty, not exactly one bare address, on the reserved `.invalid` domain, or refused by the recipient allow-list, and no support email is sent; each report waits in its outbox row and the run is reported (from slice 1.3c). Reader `supportEmailConfig()` in `lib/business-os/issue-reports/issueReportSupportConfig.ts`, which also requires `RESEND_FROM_EMAIL`. Added to code and the admin environment catalogue only; DevOps sets it per environment in 1.3c under `env-change-protocol` |
 | 2026-11-29 | 1.20.0 | Dev | Listed `IP_HASH_SALT` (PROD-1 P1). **An env secret, not a flag**, listed here because operators look here. Server-only. `hashIP()` no longer falls back to a constant: unset or blank, a page view is stored with no visitor hash and one error naming the variable is logged; the beacon still answers 200. Required on Production and Preview in the environment catalogue; each environment gets its own value, and developers set their own in `.env.local` |
 | 2026-11-29 | 1.19.0 | Dev | Added `BUSINESS_OS_ISSUE_REPORTING_ENABLED` (Business OS issue reporting slice 1.2b, milestone M1): the "Report an issue" submit route's switch. Server-only, **default off** (`true` or `1` turn it on, trimmed, any case). Off, `POST /api/business-os/issue-reports` answers 404 before the session is read. Reader `isIssueReportingEnabled()`. Added to code, `.env.example` and the admin environment catalogue only: it is set on no Vercel environment in this slice |
@@ -78,7 +79,6 @@ Feature flag functions are defined in:
 | **Business OS: test harness credit tools (TEST ONLY)** | `BUSINESS_OS_TEST_CREDIT_TOOLS_ENABLED` | **Server only** | `false` (unset = off) | `POST /api/admin/business-os/test/take-credits` ("Test credits" tab on `/test-business-os`) |
 | **Business OS: upgrade modal demo page (TEST ONLY)** | `BUSINESS_OS_UPGRADE_MODAL_DEMO_ENABLED` | **Server only** | `false` (unset = off) | `/business-os/upgrade-modal-demo` (linked from the "Upgrade modal" tab on `/test-business-os`) |
 | **Business OS: Report an issue** | `BUSINESS_OS_ISSUE_REPORTING_ENABLED` | **Server only** | `false` (unset = off) | `POST /api/business-os/issue-reports` (slice 1.5 also reads it to show the header button) |
-| **Business OS: problem report destination** (an address, not a boolean) | `BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL` | **Server only** | unset (nothing is sent; **no code default**) | The support email of each stored problem report (read by `supportEmailConfig()`; the drain that sends it arrives in slice 1.3c). Exactly one bare address, which must also pass `EMAIL_RECIPIENT_ALLOWLIST` where the recipient guard is on, and needs `RESEND_FROM_EMAIL`. Not the customer-facing support address |
 
 ---
 

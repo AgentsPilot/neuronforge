@@ -47,7 +47,7 @@ const HOOK_FILE = 'hooks/useSupportEmail.ts';
 const DEFAULT_READERS = [CONTACT_FILE, RESOLVER_FILE, HOOK_FILE];
 
 /**
- * (c) Every use of the support address (U-1 to U-8), with the text that shows
+ * (c) Every use of the support address (U-1 to U-9), with the text that shows
  * it reads the resolved value: the resolver (server), the hook (browser), or
  * the address taken as an argument (the pure builders).
  */
@@ -65,6 +65,10 @@ const USE_READ_PATHS: Record<string, string> = {
   'lib/business-os/data-export/moduleExportWorkerDeps.ts': 'resolveSupportEmail(', // U-7, its wiring
   'lib/business-os/billing/planCancelEmail.ts': 'deps.supportEmail()', // U-8, the composer port
   'lib/business-os/billing/planCancelEmailDeps.ts': 'resolveSupportEmail(', // U-8, its wiring
+  // U-9 (issue reporting slice 1.3d): problem report emails. The config reader takes the
+  // resolved setting as its argument (only its signature holds this text); the drain reads it.
+  'lib/business-os/issue-reports/issueReportSupportConfig.ts': 'resolved: ResolvedSupportEmail', // U-9, the reader
+  'lib/business-os/issue-reports/issueReportOutboxDrain.ts': 'resolveSupportEmail(', // U-9, its wiring
 };
 
 /** (e) Names retired by SUPPORT_EMAIL_CONFIG (SA OQ-3). */
@@ -233,7 +237,7 @@ describe('DangerZonePanel copy', () => {
     }
   });
 
-  it('(c) every use (U-1 to U-8) reads the resolved value and never the default', () => {
+  it('(c) every use (U-1 to U-9) reads the resolved value and never the default', () => {
     expect(usesNotReadingTheSetting(SOURCES)).toEqual([]);
     // The panel reads the hook rather than any constant.
     expect(panelSource).toMatch(/import \{ useSupportEmail \} from '@\/hooks\/useSupportEmail'/);

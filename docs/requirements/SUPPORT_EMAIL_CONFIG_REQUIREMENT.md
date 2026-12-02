@@ -1,12 +1,12 @@
 # Requirement: Support Email Address from a System Parameter
 
-> **Last Updated**: 2026-11-28
+> **Last Updated**: 2026-12-02
 
 **Created by:** BA
 **Date:** 2026-11-27
-**Status:** In implementation (U-8 added 2026-11-28)
+**Status:** In implementation (U-8 added 2026-11-28; U-9 added 2026-12-02 by issue reporting slice 1.3d)
 **Branch:** `feature/support-email-config`
-**Slice:** one slice (SE-1 to SE-14, uses U-1 to U-8)
+**Slice:** one slice (SE-1 to SE-14, uses U-1 to U-8); U-9 is delivered by issue reporting slice 1.3d
 
 ## Overview
 
@@ -55,6 +55,7 @@ Both constants in `lib/business-os/supportContact.ts` hold `support@agentspilot.
 | U-6 | `lib/business-os/data-export/exportRequestedEmail.ts` | The "not you?" support line of the export-requested email (owner and admin versions) | Server |
 | U-7 | `lib/business-os/data-export/moduleExportEmails.ts` | The "too large, contact support" notice, and the "not you?" line of each part email | Server |
 | U-8 | `lib/business-os/billing/planCancelEmail.ts` (wired in `planCancelEmailDeps.ts`) | The "Questions?" support line of the plan-cancellation emails (cancelled, ended now, kept, and the plan-ends reminder). Added 2026-11-28 by product owner decision. Today this line shows the platform sender address. The sender still gates the send exactly as before (`sender_not_configured`); only the address shown changes source | Server |
+| U-9 | `lib/business-os/issue-reports/issueReportSupportConfig.ts` (wired in `issueReportOutboxDrain.ts`) | The recipient of each Business OS problem report email (the support mailbox). Added 2026-12-02 by product owner decision (issue reporting slice 1.3d, [workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3D_WORKPLAN.md)); it replaces the `BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL` variable. Read once per drain run. Per SA ruling A′ the fallback is used when the setting is missing, empty or invalid; when the setting **cannot be read**, the reports wait in their queue for that run instead (attempts unspent). The address must also pass the recipient allow-list, and the sender must be set. ⚠️ **Before changing this setting:** change it only while the problem report queue on Jobs & queues has no row between attempts. The recipient is part of each email's idempotency key payload, so a row retried after the change ends `failed` (`idempotency_conflict`); recover it by restoring the previous value and Retrying, or by Retrying after the email provider's key window | Server |
 
 Any further use of the address that Dev finds when writing the workplan is in scope too, under SE-2. Dev lists it in the workplan.
 
@@ -259,3 +260,4 @@ Together the two slices cover all seven uses. The pin stays green at the end of 
 | 2026-11-28 | U-8 added | product owner approved: the plan-cancel email's support line reads support_email; the sender gate is unchanged. |
 | 2026-11-29 | SA code review | Code approved; four Low findings. F-1 applied here: U-5 recorded as "ready, no live caller". F-2 to F-4 are optional and not applied. |
 | 2026-11-29 | Seed script + main sync | Product owner asked for a script that adds the setting: `supabase/SQL Scripts/20261139_support_email_config.sql` inserts `support_email` = the code default (category `support`), keeps an existing row (`ON CONFLICT DO NOTHING`), and has a rollback file. Main's contact-route rewrite (one `sendEmail` to the team inbox) merged; U-1 now passes the resolved address as that send's `to`. The new prod database has no `system_settings_config` table yet, so there every read falls back to the default and the script cannot run until the table exists. |
+| 2026-12-02 | U-9 added | Product owner decision (2026-12-02): Business OS problem report emails are sent to `support_email`, replacing the `BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL` variable (issue reporting slice 1.3d). SA ruling A′: the fallback is used when the setting is missing, empty or invalid; an unreadable setting makes the reports wait for that run. The `DangerZonePanel` pin lists U-9 (the config reader and the drain). The U-9 row carries the warning to change this setting only while that queue has no row between attempts (1.3d K-3, SA RC-6). |
