@@ -3300,6 +3300,7 @@
         "valid_until",
         "decline_reason",
         "sent_at",
+        "extended_at",
         "viewed_at",
         "decided_at",
         "created_at"
@@ -3380,6 +3381,10 @@
                   "type": "string",
                   "description": "sent at · (datetime)"
                 },
+                "extended_at": {
+                  "type": "string",
+                  "description": "extended at · (datetime)"
+                },
                 "viewed_at": {
                   "type": "string",
                   "description": "opened at · (datetime)"
@@ -3427,7 +3432,7 @@
         "properties": {
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | title — title · (string) | description — description · (string) | contact_id — contact · (uuid) | service_id — service · (uuid) | booking_id — booking · (uuid) | total — quote value · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | status — status · (enum) · one of: draft, sent, viewed, accepted, declined, expired, withdrawn, superseded, stopped · business terms: {\"$semantic\":\"open\"}, {\"$semantic\":\"awaiting_reply\"} | document_id — document · (uuid) | payment_shape — how it is paid · (json) | valid_until — valid until · (date) | decline_reason — reason for declining · (enum) · one of: too_expensive, timing, scope, chose_other, other | sent_at — sent at · (datetime) | viewed_at — opened at · (datetime) | decided_at — answered at · (datetime) | created_at — created at · (datetime) | is_current_version — is the current version | has_open_payments — has payments still to collect | was_sent — was sent to the client",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | title — title · (string) | description — description · (string) | contact_id — contact · (uuid) | service_id — service · (uuid) | booking_id — booking · (uuid) | total — quote value · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | status — status · (enum) · one of: draft, sent, viewed, accepted, declined, expired, withdrawn, superseded, stopped · business terms: {\"$semantic\":\"open\"}, {\"$semantic\":\"awaiting_reply\"} | document_id — document · (uuid) | payment_shape — how it is paid · (json) | valid_until — valid until · (date) | decline_reason — reason for declining · (enum) · one of: too_expensive, timing, scope, chose_other, other | sent_at — sent at · (datetime) | extended_at — extended at · (datetime) | viewed_at — opened at · (datetime) | decided_at — answered at · (datetime) | created_at — created at · (datetime) | is_current_version — is the current version | has_open_payments — has payments still to collect | was_sent — was sent to the client",
             "items": {
               "type": "object",
               "properties": {
@@ -3448,6 +3453,7 @@
                     "valid_until",
                     "decline_reason",
                     "sent_at",
+                    "extended_at",
                     "viewed_at",
                     "decided_at",
                     "created_at",
@@ -3506,6 +3512,7 @@
                     "valid_until",
                     "decline_reason",
                     "sent_at",
+                    "extended_at",
                     "viewed_at",
                     "decided_at",
                     "created_at"
@@ -3644,6 +3651,7 @@
               "valid_until",
               "decline_reason",
               "sent_at",
+              "extended_at",
               "viewed_at",
               "decided_at",
               "created_at",
@@ -3662,6 +3670,10 @@
               "sent_at:week",
               "sent_at:month",
               "sent_at:year",
+              "extended_at:day",
+              "extended_at:week",
+              "extended_at:month",
+              "extended_at:year",
               "viewed_at:day",
               "viewed_at:week",
               "viewed_at:month",
@@ -3713,7 +3725,7 @@
           },
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | title — title · (string) | description — description · (string) | contact_id — contact · (uuid) | service_id — service · (uuid) | booking_id — booking · (uuid) | total — quote value · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | status — status · (enum) · one of: draft, sent, viewed, accepted, declined, expired, withdrawn, superseded, stopped · business terms: {\"$semantic\":\"open\"}, {\"$semantic\":\"awaiting_reply\"} | document_id — document · (uuid) | payment_shape — how it is paid · (json) | valid_until — valid until · (date) | decline_reason — reason for declining · (enum) · one of: too_expensive, timing, scope, chose_other, other | sent_at — sent at · (datetime) | viewed_at — opened at · (datetime) | decided_at — answered at · (datetime) | created_at — created at · (datetime) | is_current_version — is the current version | has_open_payments — has payments still to collect | was_sent — was sent to the client",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | title — title · (string) | description — description · (string) | contact_id — contact · (uuid) | service_id — service · (uuid) | booking_id — booking · (uuid) | total — quote value · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | status — status · (enum) · one of: draft, sent, viewed, accepted, declined, expired, withdrawn, superseded, stopped · business terms: {\"$semantic\":\"open\"}, {\"$semantic\":\"awaiting_reply\"} | document_id — document · (uuid) | payment_shape — how it is paid · (json) | valid_until — valid until · (date) | decline_reason — reason for declining · (enum) · one of: too_expensive, timing, scope, chose_other, other | sent_at — sent at · (datetime) | extended_at — extended at · (datetime) | viewed_at — opened at · (datetime) | decided_at — answered at · (datetime) | created_at — created at · (datetime) | is_current_version — is the current version | has_open_payments — has payments still to collect | was_sent — was sent to the client",
             "items": {
               "type": "object",
               "properties": {
@@ -3734,6 +3746,7 @@
                     "valid_until",
                     "decline_reason",
                     "sent_at",
+                    "extended_at",
                     "viewed_at",
                     "decided_at",
                     "created_at",
@@ -3800,6 +3813,7 @@
         "valid_until",
         "decline_reason",
         "sent_at",
+        "extended_at",
         "viewed_at",
         "decided_at",
         "created_at"
@@ -3921,6 +3935,7 @@
         "valid_until",
         "decline_reason",
         "sent_at",
+        "extended_at",
         "viewed_at",
         "decided_at",
         "created_at"
@@ -4042,6 +4057,7 @@
         "valid_until",
         "decline_reason",
         "sent_at",
+        "extended_at",
         "viewed_at",
         "decided_at",
         "created_at"
@@ -4127,6 +4143,7 @@
         "valid_until",
         "decline_reason",
         "sent_at",
+        "extended_at",
         "viewed_at",
         "decided_at",
         "created_at"
@@ -4212,6 +4229,7 @@
         "valid_until",
         "decline_reason",
         "sent_at",
+        "extended_at",
         "viewed_at",
         "decided_at",
         "created_at"
@@ -5255,6 +5273,10 @@
               "booking_id": {
                 "type": "string",
                 "description": "booking_id — a parameter of \"check what is still refundable\", not a column of any row."
+              },
+              "transaction_id": {
+                "type": "string",
+                "description": "transaction_id — a parameter of \"check what is still refundable\", not a column of any row."
               }
             }
           }
@@ -5853,7 +5875,7 @@
     },
     "create_bookings": {
       "description": "book appointment — booking in the user's own business records",
-      "usage_context": "book appointment. This CHANGES the user's real business data. Requires explicit confirmation before it runs. Applies to exactly ONE booking; there is no bulk form.",
+      "usage_context": "book appointment. This CHANGES the user's real business data. Applies to exactly ONE booking; there is no bulk form.",
       "idempotent": false,
       "domain": "business",
       "capability": "create",
@@ -5883,8 +5905,7 @@
       "optional_params": [],
       "side_effect": "create",
       "must_support": [
-        "user_scoped",
-        "confirmation"
+        "user_scoped"
       ],
       "output_schema": {
         "type": "object",
@@ -5923,7 +5944,7 @@
         "properties": {
           "data": {
             "type": "object",
-            "description": "Values to write. Writable fields: contact_id, service_id, start_time, end_time, status, notes. Required: contact_id, service_id, start_time, end_time.",
+            "description": "Values to write. Writable fields: contact_id, service_id, start_time, end_time, status, notes. Required: contact_id, service_id.",
             "properties": {
               "contact_id": {
                 "type": "string",

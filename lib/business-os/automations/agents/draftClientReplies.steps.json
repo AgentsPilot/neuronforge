@@ -620,7 +620,9 @@
                           "email": "{{current_reply.from_email}}",
                           "first_name": "{{triage.person_name}}",
                           "notes": "{{current_reply.subject}}",
-                          "source": "email_enquiry"
+                          "tags": [
+                            "email-enquiry"
+                          ]
                         }
                       },
                       "output_variable": "filed_contact",

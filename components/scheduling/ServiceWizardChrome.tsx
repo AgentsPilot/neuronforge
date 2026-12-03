@@ -28,6 +28,7 @@
 import React from 'react';
 
 import { CONFIG_ACCENT } from '@/components/business-os/configAccent';
+import { useLanguage } from '@/lib/business-os/LanguageContext';
 import type { WizardStep } from '@/lib/business-os/serviceWizard';
 
 /** Green for answered, accent for here, grey for ahead. */
@@ -87,11 +88,15 @@ export interface RailStop {
  * about a service with no price.
  */
 export function ClientRail({ stops, summary }: { stops: RailStop[]; summary: string }) {
+  /* The stop TITLES arrive translated — the wizard builds them from the
+     dictionary. These two headings are the rail's own, so they are read here. */
+  const { t } = useLanguage();
+
   return (
     <>
       {/* The column, where there is width for one. */}
       <aside className="sw-rail">
-        <p className="sw-rail-head">What your client does</p>
+        <p className="sw-rail-head">{t('scheduling.wizard.rail.head')}</p>
 
         <ol className="sw-rail-list">
           {stops.map((stop, index) => (
@@ -128,7 +133,7 @@ export function ClientRail({ stops, summary }: { stops: RailStop[]; summary: str
       <details className="sw-rail-compact">
         <summary className="sw-rail-summary">
           <span className="sw-rail-summary-text">
-            <span className="sw-rail-summary-title">What your client sees</span>
+            <span className="sw-rail-summary-title">{t('scheduling.wizard.rail.seesHead')}</span>
             <span className="sw-rail-summary-note">{summary}</span>
           </span>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">

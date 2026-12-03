@@ -994,13 +994,116 @@ export async function GET(request: NextRequest) {
       ...new Set((methodRows ?? []).map(row => String(row.payment_method ?? '')).filter(Boolean)),
     ];
 
+    /*
+     * `id`, `amount`, `payment_method` and `created_at` ride along with the fee.
+     *
+     * One read rather than two: the dialog needs to NAME these payments, not
+     * just count them — see `payments` in the response below.
+     */
     const { data: feeRows } = await supabaseServer
       .from('payment_transactions')
-      .select('processor_fee, fee_currency')
+      .select(
+        'id, amount, currency, payment_method, created_at, processor_fee, fee_currency, invoice_id, metadata'
+      )
       .in('id', refundableIds)
       .eq('user_id', user.id);
 
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * THE INVOICE NUMBER, BECAUSE THE AMOUNT AND THE DAY DO NOT SEPARATE THEM.
+     *
+     * Measured on the booking this was built for: two payments of $40.00, both
+     * by card, both on 2 December, two minutes apart, and no installment number
+     * recorded on either. A picker showing amount, method and date renders the
+     * same row twice and asks the owner a question with no answer in it.
+     *
+     * `RefundPanel` reached this conclusion first for the CLIENT's list — "on
+     * this account six bookings share a name, an amount AND a day, and the only
+     * thing that reliably separates them is the clock" — and carries the
+     * invoice number for the same reason. This is that lesson on the owner's
+     * side.
+     *
+     * The invoice row is preferred over `metadata.invoice_number` because
+     * metadata is free-form and written by whatever raised the payment; the
+     * column is the record. Metadata is the fallback, for a payment whose
+     * invoice has since been removed.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    const invoiceIds = [
+      ...new Set((feeRows ?? []).map(row => row.invoice_id).filter((id): id is string => !!id)),
+    ];
+
+    const { data: invoiceRows } = invoiceIds.length
+      ? await supabaseServer
+          .from('payment_invoices')
+          .select('id, invoice_number')
+          .in('id', invoiceIds)
+          .eq('user_id', user.id)
+      : { data: [] as Array<{ id: string; invoice_number: string | null }> };
+
+    const invoiceNumberById = new Map(
+      (invoiceRows ?? []).map(row => [String(row.id), row.invoice_number])
+    );
+
     const fees = (feeRows ?? []).filter(row => Number(row.processor_fee ?? 0) > 0);
+
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * THE PAYMENTS THEMSELVES, NOT JUST HOW MANY THERE ARE.
+     *
+     * This branch sent `payment_count` and nothing else about them, so a dialog
+     * opened on a booking knew there were two payments and could not say which
+     * two or address either. Partial refunds apply to ONE payment — the POST
+     * above refuses an amount with `scope: 'all'`, deliberately — so the only
+     * thing the dialog could offer was all of it, and an owner answering a
+     * client who had asked for part of their money back had no route to it.
+     *
+     * Measured on a live request: the client asked for $40 of a booking paid in
+     * two $40 installments, the agent recommended exactly that, and the dialog
+     * could only offer $80 while advising the owner to go and find the payment
+     * row themselves.
+     *
+     * Only the refundable ones. A blocked payment is already described by
+     * `blocked_count` and its methods, and listing it as choosable would offer
+     * a route that ends in a refusal.
+     *
+     * `remaining` comes from the verdict rather than `amount`, so a payment
+     * already partly returned offers what is actually left.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    const verdictById = new Map(resolved.transactionIds.map((id, index) => [id, verdicts[index]]));
+    const rowById = new Map((feeRows ?? []).map(row => [String(row.id), row]));
+
+    const payments = refundableIds
+      .map(id => {
+        const row = rowById.get(id);
+        const verdict = verdictById.get(id);
+        return {
+          id,
+          /** What can still come back through this payment. */
+          remaining: verdict?.remaining ?? 0,
+          /** What it was originally, so a part-refunded one reads as such. */
+          amount: Number(row?.amount ?? 0),
+          currency: verdict?.currency ?? (row?.currency as string | null) ?? null,
+          /** `card`, `cash`, … so the dialog can name it rather than hint. */
+          method: (row?.payment_method as string | null) ?? null,
+          paid_at: (row?.created_at as string | null) ?? null,
+          /**
+           * `INV-00026`. Often the ONLY thing telling two rows apart, and the
+           * one the owner has already seen in their own invoice list and in
+           * the email this business sent. See the note where it is read.
+           */
+          invoice_number:
+            (row?.invoice_id ? invoiceNumberById.get(String(row.invoice_id)) : null) ??
+            ((row?.metadata as Record<string, unknown> | null)?.invoice_number as
+              | string
+              | undefined) ??
+            null,
+        };
+      })
+      /* Oldest first: an owner thinks in installment order, and "the first
+         one" is how a client describes the payment they want back. */
+      .sort((a, b) => String(a.paid_at ?? '').localeCompare(String(b.paid_at ?? '')));
     const feeCurrencies = new Set(fees.map(row => String(row.fee_currency ?? '')));
 
     const groupFee =
@@ -1033,6 +1136,11 @@ export async function GET(request: NextRequest) {
          * reported today's money, so the two halves disagreed.
          */
         refundable_count: refundable.length,
+        /*
+         * Which payments they are, so the dialog can let the owner pick one and
+         * then refund part of it. See the note where this is built.
+         */
+        payments,
         /* Same two fields the single-payment branch sends, so the dialog's
            existing warning renders without knowing which branch answered. */
         processor_fee: groupFee,

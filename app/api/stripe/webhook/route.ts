@@ -1100,6 +1100,44 @@ async function handleConnectPlanSubscriptionCreated(
  */
 const accountOwnerCache = new Map<string, string>();
 
+/**
+ * What to record a card payment AS, in the owner's own words.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THIS USED TO BE AN ENGLISH SENTENCE, WRITTEN ONCE AND READ BY EVERY LANGUAGE.
+ *
+ * Both call sites stamped `Payment for invoice INV-00002` into
+ * `payment_transactions.description`. That column is not a label the UI can
+ * translate — it is stored text, and three places read it back: the money page,
+ * the Excel ledger (`ledgerService`) and the client statement
+ * (`contactStatement`). A Hebrew business therefore sent its own clients a
+ * statement with an English sentence in it, and nothing in the dictionaries
+ * could reach it.
+ *
+ * The same fault, and the same cure, as `planPeriodText` in `moneyItems`: do
+ * not persist a phrase, persist the thing. The invoice's own first line item is
+ * what was sold, already written by the owner in their language — so a ₪940
+ * payment records as "ייעוץ אישי" rather than as a sentence about an invoice.
+ *
+ * The invoice NUMBER is the fallback, not a word: it identifies the document in
+ * every language and is what the money list shows next anyway
+ * (`serviceLabel ?? invoiceNumber ?? description`). `description` on the row is
+ * required to be a string, so there is no null to return.
+ *
+ * Nothing downstream changes shape. On a linked payment the money page already
+ * preferred the line item over this column, so the 76 rows that have an invoice
+ * attached look identical; it is the ledger, the statement, and any payment
+ * whose invoice link is missing that stop reading English.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function invoicePaymentDescription(invoice: {
+  invoice_number: string;
+  line_items?: Array<{ description?: string | null }> | null;
+}): string {
+  const sold = invoice.line_items?.[0]?.description?.trim();
+  return sold || invoice.invoice_number;
+}
+
 async function accountOwns(
   connectAccountId: string,
   ownerId: string | null | undefined,
@@ -1392,6 +1430,14 @@ async function handleConnectInvoicePaid(invoice: Stripe.Invoice, connectAccountI
     invoice_number: string;
     booking_id?: string | null;
     amount?: number;
+    /*
+     * Declared, not newly fetched. Both lookups below select the whole row —
+     * `findByStripeInvoiceId` defaults to '*' and `findByIdUnscoped` selects
+     * '*' — so this column was always present at runtime and only missing from
+     * this local type. `invoicePaymentDescription` reads it to name the payment
+     * after what was sold instead of after an English sentence.
+     */
+    line_items?: Array<{ description?: string | null }> | null;
   } | null = null;
 
   const { data: invoiceByStripeId, error: lookupError } = await paymentInvoiceRepository.findByStripeInvoiceId(invoice.id);
@@ -1633,7 +1679,7 @@ async function handleConnectInvoicePaid(invoice: Stripe.Invoice, connectAccountI
       currency: invoiceCurrency,
       status: 'succeeded',
       payment_method: 'card',
-      description: `Payment for invoice ${platformInvoice.invoice_number}`,
+      description: invoicePaymentDescription(platformInvoice),
       processor_type: 'stripe',
       stripe_payment_intent_id: paymentIntentId,
       stripe_customer_id: typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id || null,
@@ -2002,7 +2048,7 @@ async function handleConnectCheckoutCompleted(
       payment_method: 'card',
       paid_at: paidAt,
       stripe_payment_intent_id: session.payment_intent as string,
-      description: `Payment for invoice ${platformInvoice.invoice_number}`,
+      description: invoicePaymentDescription(platformInvoice),
       metadata: {
         checkout_session_id: session.id,
         connect_account_id: connectAccountId

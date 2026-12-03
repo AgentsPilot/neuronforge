@@ -161,6 +161,49 @@ export default function BookingManagePage() {
   const quoteOpen = onThisBooking === 'quote';
   const payOpen = onThisBooking === 'pay';
 
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * "I PRESSED IT AND NOTHING HAPPENED."
+   *
+   * Reported on the refund button, and it was true three times over:
+   *
+   *   - the button had `transition-colors` and NOTHING that changes colour. No
+   *     hover, no focus, no active, no open state. The transition animated a
+   *     property nobody ever altered.
+   *   - `openOnly` is a TOGGLE, so a second press closes the panel. With no
+   *     open state on the button, that reads as nothing happening twice.
+   *   - the panel it opens renders hundreds of lines further down the page, so
+   *     on a phone it mounts below the fold. The one piece of feedback the
+   *     press did produce was off screen.
+   *
+   * Not scoped by token, unlike the three above: asking for money back is about
+   * the client and may well mean a booking other than the one whose link they
+   * opened, which is why the button sits beside "book another" rather than on
+   * an appointment card.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const refundOpen = task?.kind === 'refund';
+
+  /** The panel the press opens, so the press can be seen to have worked. */
+  const refundPanelRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!refundOpen) return;
+    const panel = refundPanelRef.current;
+    if (!panel) return;
+
+    /*
+     * Honour a reduced-motion preference: the point is to ARRIVE at the panel,
+     * and a smooth scroll is the decoration, not the function.
+     *
+     * `?.` on `matchMedia` because this runs in jsdom under test, where it is
+     * not implemented and reading `.matches` off undefined would throw inside
+     * an effect — a green suite turning red for a scroll nicety.
+     */
+    const still = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    panel.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'start' });
+  }, [refundOpen]);
+
   /**
    * Whether this page should offer to take money.
    *
@@ -808,11 +851,24 @@ export default function BookingManagePage() {
               <button
                 type="button"
                 onClick={() => openOnly('refund')}
-                className="flex h-10 items-center gap-2 px-4 text-sm font-bold transition-colors"
+                /* It opens and closes a panel, so it says which it has done —
+                   to a screen reader as well as to the eye. */
+                aria-expanded={refundOpen}
+                /*
+                 * `active:` is the one that answers the report: a press now
+                 * shows on the finger, before the panel has rendered or
+                 * scrolled. `transition-colors` finally has colours to move
+                 * between, and the sibling "book another" has carried a hover
+                 * state all along.
+                 */
+                className="flex h-10 items-center gap-2 px-4 text-sm font-bold transition-colors hover:opacity-85 active:opacity-70"
                 style={{
-                  background: 'transparent',
-                  color: 'var(--ap-text)',
-                  border: '1.5px solid var(--ap-border)',
+                  /* Open is a state worth wearing: the panel is a long way down
+                     the page, and this is the only thing on screen that can say
+                     it is already open. */
+                  background: refundOpen ? 'var(--ap-brand-tint)' : 'transparent',
+                  color: refundOpen ? 'var(--ap-brand)' : 'var(--ap-text)',
+                  border: `1.5px solid ${refundOpen ? 'var(--ap-brand)' : 'var(--ap-border)'}`,
                   borderRadius: 'var(--ap-radius-md)',
                 }}
               >
@@ -1601,7 +1657,9 @@ export default function BookingManagePage() {
         screen.
       */}
       {task && task.kind === 'refund' && (
-        <section className="apc-panel p-5">
+        /* Scrolled to when it opens — see `refundPanelRef`. Without it the
+           press produces its only feedback below the fold. */
+        <section ref={refundPanelRef} className="apc-panel p-5">
           <RefundPanel
             token={token}
             bookings={refundableBookings}

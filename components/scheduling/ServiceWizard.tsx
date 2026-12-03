@@ -45,6 +45,7 @@ import {
   StepWhat,
   type GateItem,
 } from '@/components/scheduling/ServiceWizardSteps';
+import { useLanguage } from '@/lib/business-os/LanguageContext';
 import {
   costShapeOf,
   nextStep,
@@ -56,11 +57,17 @@ import {
   type WizardValues,
 } from '@/lib/business-os/serviceWizard';
 
-const LABELS: Record<WizardStep, string> = {
-  what: '1 · What it is',
-  cost: '2 · What it costs',
-  money: '3 · How you get paid',
-  publish: '4 · Publish',
+/*
+ * The four dashes, as keys rather than as words.
+ *
+ * The number travels WITH the name in the dictionary value, so a language can
+ * put it where that language puts it, and nothing here has to know.
+ */
+const LABEL_KEYS: Record<WizardStep, string> = {
+  what: 'scheduling.wizard.step.what',
+  cost: 'scheduling.wizard.step.cost',
+  money: 'scheduling.wizard.step.money',
+  publish: 'scheduling.wizard.step.publish',
 };
 
 export interface ServiceWizardProps {
@@ -156,6 +163,8 @@ export function ServiceWizard({
   onClose,
   onBackFromFirstStep,
 }: ServiceWizardProps) {
+  const { t } = useLanguage();
+
   /*
    * Where it opens.
    *
@@ -174,7 +183,7 @@ export function ServiceWizard({
 
   const faces: StepFace[] = steps.map(id => ({
     id,
-    label: LABELS[id],
+    label: t(LABEL_KEYS[id]),
     answered: stepAnswered(id, values),
   }));
 
@@ -188,72 +197,100 @@ export function ServiceWizard({
    */
   const stops: RailStop[] = useMemo(() => {
     const list: RailStop[] = [];
-    const named = values.name.trim() || 'this service';
+    const named = values.name.trim() || t('scheduling.wizard.rail.thisService');
 
     list.push({
       state: values.name.trim() ? 'done' : 'waiting',
-      title: values.name.trim() ? 'Picks ' + named : 'Picks it from your list',
+      title: values.name.trim()
+        ? t('scheduling.wizard.rail.picks', { name: named })
+        : t('scheduling.wizard.rail.picksList'),
     });
 
     if (values.is_scheduled) {
       list.push({
         state: values.duration.trim() ? 'done' : 'waiting',
         title: values.duration.trim()
-          ? 'Chooses a ' + values.duration.trim() + ' minute slot'
-          : 'Chooses a time',
-        note: hoursReady ? undefined : 'Needs your working hours.',
+          ? t('scheduling.wizard.rail.choosesSlot', { n: values.duration.trim() })
+          : t('scheduling.wizard.rail.choosesTime'),
+        note: hoursReady ? undefined : t('scheduling.wizard.rail.needsHours'),
       });
     }
 
     if (shape === 'free') {
-      list.push({ state: 'done', title: 'Pays nothing', note: 'Nothing is collected.' });
+      list.push({
+        state: 'done',
+        title: t('scheduling.wizard.rail.paysNothing'),
+        note: t('scheduling.wizard.rail.nothingCollected'),
+      });
     } else if (shape === 'quoted') {
       list.push({
         state: 'done',
-        title: 'Asks for a quote',
-        note: 'You send one, they accept, and the invoice follows.',
+        title: t('scheduling.wizard.rail.asksQuote'),
+        note: t('scheduling.wizard.rail.asksQuoteNote'),
       });
     } else if (shape === 'priced') {
       list.push({
         state: 'done',
-        title: 'Sees ' + currencySymbol + values.price.trim(),
-        note: 'Before they book.',
+        title: t('scheduling.wizard.rail.sees', { amount: currencySymbol + values.price.trim() }),
+        note: t('scheduling.wizard.rail.beforeBook'),
       });
 
       if (values.collection === 'online') {
         list.push(
           processorReady
-            ? { state: 'done', title: 'Pays by card', note: 'Charged when they book.' }
+            ? {
+                state: 'done',
+                title: t('scheduling.wizard.rail.paysCard'),
+                note: t('scheduling.wizard.rail.paysCardNote'),
+              }
             : {
                 state: 'caveat',
-                title: 'Gets an invoice, for now',
-                note: 'No card account yet, so the booking still happens and you bill them. Nobody is turned away.',
+                title: t('scheduling.wizard.rail.invoicedForNow'),
+                note: t('scheduling.wizard.rail.invoicedForNowNote'),
               }
         );
       } else if (values.collection === 'invoice') {
-        list.push({ state: 'done', title: 'Gets an invoice', note: 'You bill them afterwards.' });
+        list.push({
+          state: 'done',
+          title: t('scheduling.wizard.rail.getsInvoice'),
+          note: t('scheduling.wizard.rail.getsInvoiceNote'),
+        });
       } else {
-        list.push({ state: 'waiting', title: 'Pays by…', note: 'The next question.' });
+        list.push({
+          state: 'waiting',
+          title: t('scheduling.wizard.rail.paysBy'),
+          note: t('scheduling.wizard.rail.nextQuestion'),
+        });
       }
     } else {
-      list.push({ state: 'waiting', title: 'Pays, or does not', note: 'You answer that next.' });
+      list.push({
+        state: 'waiting',
+        title: t('scheduling.wizard.rail.paysOrNot'),
+        note: t('scheduling.wizard.rail.answerNext'),
+      });
     }
 
     list.push({
       state: 'done',
-      title: 'Gets a confirmation',
-      note: values.is_scheduled ? 'And a reminder the day before.' : undefined,
+      title: t('scheduling.wizard.rail.confirmation'),
+      note: values.is_scheduled ? t('scheduling.wizard.rail.confirmationNote') : undefined,
     });
 
     return list;
-  }, [values, shape, currencySymbol, processorReady, hoursReady]);
+  }, [values, shape, currencySymbol, processorReady, hoursReady, t]);
 
   const railSummary = [
-    values.duration.trim() ? values.duration.trim() + ' min' : null,
-    shape === 'priced' ? currencySymbol + values.price.trim() : shape === 'free' ? 'Free' : shape === 'quoted' ? 'Quoted' : null,
+    values.duration.trim() ? t('scheduling.wizard.minShort', { n: values.duration.trim() }) : null,
+    shape === 'priced'
+      ? currencySymbol + values.price.trim()
+      : shape === 'free'
+        ? t('scheduling.wizard.free')
+        : shape === 'quoted'
+          ? t('scheduling.wizard.quoted')
+          : null,
   ]
     .filter(Boolean)
-    .join(' · ') || 'Not answered yet';
+    .join(' · ') || t('scheduling.wizard.notAnsweredYet');
 
   /*
    * Step 4's list IS the gate.
@@ -269,61 +306,82 @@ export function ServiceWizard({
 
     items.push({
       state: values.name.trim() && (!values.is_scheduled || values.duration.trim()) ? 'done' : 'now',
-      title: values.is_scheduled ? 'A name and a length' : 'A name',
+      title: values.is_scheduled
+        ? t('scheduling.wizard.gate.nameAndLength')
+        : t('scheduling.wizard.gate.nameOnly'),
       note:
         values.name.trim() && (!values.is_scheduled || values.duration.trim())
-          ? [values.name.trim(), values.is_scheduled ? values.duration.trim() + ' minutes' : null]
+          ? [
+              values.name.trim(),
+              values.is_scheduled
+                ? t('scheduling.wizard.minutesLong', { n: values.duration.trim() })
+                : null,
+            ]
               .filter(Boolean)
               .join(', ')
-          : 'Both are typed on the first step.',
+          : t('scheduling.wizard.gate.nameTodo'),
     });
 
     if (values.is_scheduled) {
       items.push({
         state: blockers.includes('hours') ? 'now' : 'done',
-        title: 'Hours a client can pick from',
+        title: t('scheduling.wizard.gate.hours'),
         note: blockers.includes('hours')
-          ? 'Nothing can be booked until there is a time to book.'
-          : 'Set, so a client has slots to choose from.',
-        action: blockers.includes('hours') ? { label: 'Set your hours', onPress: onFixHours } : undefined,
+          ? t('scheduling.wizard.gate.hoursTodo')
+          : t('scheduling.wizard.gate.hoursDone'),
+        action: blockers.includes('hours')
+          ? { label: t('scheduling.wizard.gate.hoursAction'), onPress: onFixHours }
+          : undefined,
       });
     }
 
     if (shape === 'priced' || shape === 'quoted') {
       items.push({
         state: blockers.includes('invoice') ? 'now' : 'done',
-        title: 'Your invoice details',
+        title: t('scheduling.wizard.gate.invoice'),
         note: blockers.includes('invoice')
-          ? 'A bill has to say who sent it and where the money goes. About two minutes.'
-          : 'Filled in, so documents can go out.',
-        action: blockers.includes('invoice') ? { label: 'Fill them in', onPress: onFixInvoice } : undefined,
+          ? t('scheduling.wizard.gate.invoiceTodo')
+          : t('scheduling.wizard.gate.invoiceDone'),
+        action: blockers.includes('invoice')
+          ? { label: t('scheduling.wizard.gate.invoiceAction'), onPress: onFixInvoice }
+          : undefined,
       });
     }
 
     if (shape === 'priced' && values.collection === 'online') {
       items.push({
         state: processorReady ? 'done' : 'optional',
-        title: 'A card account',
+        title: t('scheduling.wizard.gate.card'),
         note: processorReady
-          ? 'Connected. Cards are charged when a client books.'
-          : 'Until it is connected, this service is invoiced instead.',
-        action: processorReady ? undefined : { label: 'Connect', onPress: onConnectProcessor },
+          ? t('scheduling.wizard.gate.cardDone')
+          : t('scheduling.wizard.gate.cardTodo'),
+        action: processorReady
+          ? undefined
+          : { label: t('scheduling.wizard.gate.cardAction'), onPress: onConnectProcessor },
       });
     }
 
     return items;
-  }, [values, shape, blockers, processorReady, onFixHours, onFixInvoice, onConnectProcessor]);
+  }, [values, shape, blockers, processorReady, onFixHours, onFixInvoice, onConnectProcessor, t]);
 
   const back = previousStep(step, values);
   const forward = nextStep(step, values);
   const canGoOn = stepAnswered(step, values);
 
-  const title = values.name.trim() || (isNew ? 'New service' : 'This service');
+  const title =
+    values.name.trim() ||
+    (isNew ? t('scheduling.wizard.newService') : t('scheduling.wizard.thisService'));
   const subtitle = [
-    values.is_scheduled && values.duration.trim() ? values.duration.trim() + ' minute appointment' : null,
+    values.is_scheduled && values.duration.trim()
+      ? t('scheduling.wizard.minuteAppointment', { n: values.duration.trim() })
+      : null,
     shape === 'priced' && values.price.trim() ? currencySymbol + values.price.trim() : null,
-    shape === 'free' ? 'Free' : shape === 'quoted' ? 'Priced per job' : null,
-    isDraft ? 'draft' : 'live',
+    shape === 'free'
+      ? t('scheduling.wizard.free')
+      : shape === 'quoted'
+        ? t('scheduling.wizard.pricedPerJob')
+        : null,
+    isDraft ? t('scheduling.wizard.draft') : t('scheduling.wizard.live'),
   ]
     .filter(Boolean)
     .join(' · ');
@@ -337,7 +395,12 @@ export function ServiceWizard({
           <p className="sw-head-title">{title}</p>
           <p className="sw-head-note">{subtitle}</p>
         </div>
-        <button type="button" onClick={onClose} aria-label="Close" className="sw-quiet">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={t('scheduling.wizard.close')}
+          className="sw-quiet"
+        >
           <X width={18} height={18} aria-hidden="true" />
         </button>
       </div>
@@ -377,10 +440,8 @@ export function ServiceWizard({
           {nothingToSell && (
             <div className="sw-need sw-need-now">
               <span className="sw-need-text">
-                <span className="sw-need-title">There is nothing to book here</span>
-                <span className="sw-need-note">
-                  This takes no appointment and no payment. Give it a price, or switch the appointment on.
-                </span>
+                <span className="sw-need-title">{t('scheduling.wizard.nothing.title')}</span>
+                <span className="sw-need-note">{t('scheduling.wizard.nothing.note')}</span>
               </span>
             </div>
           )}
@@ -396,13 +457,13 @@ export function ServiceWizard({
           disabled={!back && !onBackFromFirstStep}
           className="sw-quiet"
         >
-          <ArrowLeft width={15} height={15} aria-hidden="true" /> Back
+          <ArrowLeft width={15} height={15} aria-hidden="true" /> {t('scheduling.wizard.back')}
         </button>
 
         <div className="sw-foot-side">
           {forward ? (
             <>
-              <span className="sw-note">Saved as a draft as you go</span>
+              <span className="sw-note">{t('scheduling.wizard.autosave')}</span>
               <button
                 type="button"
                 onClick={() => {
@@ -418,7 +479,7 @@ export function ServiceWizard({
                 {saving ? (
                   <Loader2 width={15} height={15} className="animate-spin" aria-hidden="true" />
                 ) : null}
-                Continue
+                {t('scheduling.wizard.continue')}
                 <ArrowRight width={15} height={15} aria-hidden="true" />
               </button>
             </>
@@ -428,10 +489,12 @@ export function ServiceWizard({
                 type="button"
                 onClick={onSave}
                 disabled={saving || !dirty}
-                title={!dirty ? 'Nothing has changed yet' : undefined}
+                title={!dirty ? t('scheduling.wizard.nothingChanged') : undefined}
                 className="sw-quiet"
               >
-                {isDraft ? 'Keep as a draft' : 'Save changes'}
+                {isDraft
+                  ? t('scheduling.wizard.keepDraft')
+                  : t('scheduling.wizard.saveChanges')}
               </button>
 
               {/*
@@ -461,7 +524,9 @@ export function ServiceWizard({
                     button that looks identical mid-flight is the one people
                     press twice.
                   */}
-                  {publishing ? 'Publishing…' : 'Publish'}
+                  {publishing
+                    ? t('scheduling.wizard.publishing')
+                    : t('scheduling.wizard.publishAction')}
                 </button>
               )}
             </>

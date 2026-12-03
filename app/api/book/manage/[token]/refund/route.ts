@@ -38,6 +38,13 @@ const logger = createLogger({ module: 'API', service: 'PortalRefundRequest' });
 
 const schema = z.object({
   booking_id: z.string().uuid(),
+  /*
+   * Which payment, when the client picked one. Optional on purpose: the
+   * booking is the question and this is a refinement, so a client with no view
+   * on it sends nothing and the request behaves as it always has. Checked
+   * against the server's own list for that booking, like `booking_id`.
+   */
+  transaction_id: z.string().uuid().optional(),
   amount: z.number().positive(),
   /* The owner's own five words, so the request reads in the vocabulary their
      refund dialog already uses. */
@@ -136,10 +143,59 @@ export async function POST(
       );
     }
 
-    /* A cent of slack for the float that came back through JSON. */
-    if (parsed.data.amount > target.refundable + 0.001) {
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * AND WHICH PAYMENT, WHEN THEY SAID.
+     *
+     * Optional: the booking is still the question, and a client who has no view
+     * on which charge it comes out of leaves it alone and nothing changes.
+     *
+     * Validated exactly as `booking_id` is, and for the same reason stated at
+     * the top of this file: it arrives from a browser, so it is a CHOICE from
+     * the server's own list and never a widening of it. The list is scoped to
+     * this booking as well as this contact, so a payment belonging to another
+     * of their bookings is refused too.
+     *
+     * What it buys: a deposit paid by card and a balance paid in cash are not
+     * interchangeable, and until now the client had no way to say which they
+     * meant. The business was left to phone and ask.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    const chosenPayment = parsed.data.transaction_id
+      ? target.paymentRows.find(row => row.transactionId === parsed.data.transaction_id)
+      : null;
+
+    if (parsed.data.transaction_id && !chosenPayment) {
+      requestLogger.warn(
+        { contactId: holder.contact_id, asked: parsed.data.transaction_id },
+        'Refund named a payment that is not refundable on that booking'
+      );
       return NextResponse.json(
-        { success: false, error: 'That is more than was paid for that booking.' },
+        { success: false, error: 'There is nothing left to refund on that payment.' },
+        { status: 409 }
+      );
+    }
+
+    /*
+     * The cap follows the choice.
+     *
+     * Checking against the BOOKING's total while a single payment is named
+     * would let a client pick a $40 installment and ask for the $80 behind the
+     * whole booking — a request the owner cannot grant from that payment, and
+     * one the refund route would refuse after they had pressed the button.
+     *
+     * A cent of slack for the float that came back through JSON.
+     */
+    const ceiling = chosenPayment ? chosenPayment.refundable : target.refundable;
+
+    if (parsed.data.amount > ceiling + 0.001) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: chosenPayment
+            ? 'That is more than that payment can return.'
+            : 'That is more than was paid for that booking.',
+        },
         { status: 400 }
       );
     }
@@ -150,6 +206,15 @@ export async function POST(
         user_id: holder.user_id,
         contact_id: holder.contact_id,
         booking_id: target.bookingId,
+        /*
+         * The payment they named, from the SERVER's row rather than the body.
+         *
+         * This column already existed and was written only after a refund, as
+         * a record of which charge the money came out of. A client's choice is
+         * the same fact known earlier, so it goes in the same place; the
+         * decision path still overwrites it with what was actually returned.
+         */
+        ...(chosenPayment ? { transaction_id: chosenPayment.transactionId } : {}),
         amount_requested: parsed.data.amount,
         /* The booking's own currency, from the server's list. Never the
            browser's, and never a default: a business may price one client in

@@ -30,27 +30,49 @@ import React from 'react';
 import { cleanup, render, screen, fireEvent, act } from '@testing-library/react';
 import type { SchedulingService } from '@/lib/repositories/SchedulingRepository';
 
-const COPY: Record<string, string> = {
-  /* The two controls this test drives, by the keys the component really uses. */
-  'scheduling.new_service': 'Add a service',
-  /* "What are you selling?" now comes first; skipping it opens the wizard
-     with exactly the values it opened with before the screen existed. */
-  'config.services.templates.skip': 'Skip, I will fill in the steps myself',
-  'button.save': 'Save',
-  'scheduling.no_services': 'Nothing here yet',
-  'scheduling.no_services_desc': 'Add the first one.',
-};
+/*
+ * The REAL English dictionary, not a hand-kept copy of a few keys.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * This mock used to carry a `COPY` map of the handful of keys the test drives,
+ * and `?? key` for everything else. That held only while the components under
+ * test said most of their words in literals. The service wizard was then wired
+ * to `t()` — 131 keys — and every assertion here that looks for real copy
+ * ("Continue", "What your client does") started reading a dotted key instead,
+ * because no hand-kept map could know about keys added later.
+ *
+ * Resolving against `en` fixes the whole class: a key added to the dictionary
+ * is understood here the moment it exists, and the test now asserts the copy
+ * that actually ships rather than a fixture's idea of it. A missing key still
+ * falls through to the key itself, so a genuinely absent string still fails
+ * loudly.
+ *
+ * `require` inside the factory, not a module-scope import: `jest.mock` is
+ * hoisted above the imports, so a closed-over binding would be undefined.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+jest.mock('@/lib/business-os/LanguageContext', () => {
+  const { en } = require('@/lib/business-os/translations/en');
 
-jest.mock('@/lib/business-os/LanguageContext', () => ({
-  useLanguage: () => ({
-    t: (key: string) => COPY[key] ?? key,
-    isRTL: false,
-    language: 'en',
-    currencyCode: 'ILS',
-    businessCurrency: 'ILS',
-    formatCurrency: (value: number) => `₪${value}`,
-  }),
-}));
+  return {
+    useLanguage: () => ({
+      t: (key: string, vars?: Record<string, string | number>) => {
+        let text: string = en[key] ?? key;
+        if (vars) {
+          for (const [name, value] of Object.entries(vars)) {
+            text = text.replace(new RegExp(`\\{${name}\\}`, 'g'), String(value));
+          }
+        }
+        return text;
+      },
+      isRTL: false,
+      language: 'en',
+      currencyCode: 'ILS',
+      businessCurrency: 'ILS',
+      formatCurrency: (value: number) => `₪${value}`,
+    }),
+  };
+});
 
 jest.mock('@/components/ui/select', () => ({
   Select: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -132,7 +154,10 @@ function renderList() {
  * read a figure only the SERVER could have supplied.
  */
 async function createService() {
-  fireEvent.click(screen.getByText('Add a service'));
+  /* 'New Service' — the shipped copy for `scheduling.new_service`. The old
+     mock asserted "Add a service", which was only ever a fixture's invention;
+     resolving the real dictionary showed the button has never said that. */
+  fireEvent.click(screen.getByText('New Service'));
   await settle();
   fireEvent.click(screen.getByText('Skip, I will fill in the steps myself'));
   await settle();

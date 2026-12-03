@@ -625,6 +625,16 @@ describe('contactChannel: where one contact came from', () => {
     expect(contactChannel({ ...bare, source: 'booking' }, OWN).channel).toBe('manual');
   });
 
+  it('files an enquiry the email agent tagged under the mailbox channel', () => {
+    /* Agents cannot write `source`, so the tag is how they say it. */
+    expect(contactChannel({ ...bare, tags: ['email-enquiry'] }, OWN).channel).toBe('inbox');
+  });
+
+  it('files the add-contact form (source manual) as added by the owner', () => {
+    /* The form writes `manual`; unlisted, it fell through to direct / unknown. */
+    expect(contactChannel({ ...bare, source: 'manual' }, OWN).channel).toBe('manual');
+  });
+
   it('treats a referrer on the capture page host as the business own site', () => {
     /*
      * The live case: a form at /site/<name> opened on a deployment host the

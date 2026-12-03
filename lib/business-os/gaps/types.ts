@@ -592,6 +592,26 @@ export interface GapItem {
    * out of is a decision, and `RefundModal` is where it is made.
    */
   refundPaymentsCount?: number;
+  /**
+   * The payment the CLIENT named, where they named one.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * A booking paid in stages holds several charges and a refund comes out of
+   * one of them. The portal now lets the client say which, so the owner is no
+   * longer left to telephone and ask — and the card is no longer left saying
+   * "Tal wants $40 back" about a booking holding two $40 payments.
+   *
+   * Present together or not at all: an invoice number without its amount
+   * describes half a payment. Absent means the client did not choose, which is
+   * a real answer and the default, and the dialog then asks.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  refundChosenTransactionId?: string;
+  refundChosenInvoice?: string;
+  /** THAT payment's remainder, which is the ceiling once one is named. */
+  refundChosenAmount?: number;
+  refundChosenPaidAt?: string;
+  refundChosenMethod?: string;
   noteKey?: string;
   contextKey?: string;
   /**
@@ -649,6 +669,56 @@ export interface GapItem {
    * ───────────────────────────────────────────────────────────────────────────
    */
   chaserDone?: boolean;
+  /** `invoice_unpaid`: the owner's chasing agent gives up after this many days
+      late, and this invoice is past it. Absent when no agent, or still inside. */
+  agentStoppedAfterDays?: number;
+  /** `invoice_unpaid`: how late it is, set alongside `agentStoppedAfterDays`. */
+  overdueDays?: number;
+  /**
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE INVOICE, IN ENOUGH DETAIL TO DECIDE WITHOUT OPENING IT.
+   *
+   * `invoice_unpaid` carried a name, an amount and a due date, which is all a
+   * one-line row needed. The card asks the owner to chase a client for money,
+   * and the first three questions they have — which invoice, raised when, and
+   * has anybody already asked — were all answers they had to leave the
+   * dashboard to get. These are read on the same two queries the gap was
+   * already making; see `invoice_unpaid.find`.
+   *
+   * Set by `invoice_unpaid` only. Any other gap about an invoice that wants
+   * them sets them the same way rather than the card inferring them.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  /** "INV-00025" — what the client sees on the document. */
+  invoiceNumber?: string;
+  /** When the invoice was raised, which is not when it fell due. */
+  raisedAt?: string;
+  /** The business's own terms, raw: "receipt", "net30", "Due on service date". */
+  paymentTerms?: string;
+  /** How many overdue reminders have actually GONE, not how many are queued. */
+  remindersSent?: number;
+  /** When each of those went, oldest first, so the card can show the trail. */
+  reminderDates?: string[];
+  /**
+   * The next one the platform will send by itself.
+   *
+   * A queued reminder's own time where there is one, otherwise the date the
+   * owner's next milestone falls on — see `nextChaseMilestone`. Absent means
+   * nothing further is coming: the schedule is spent, or it is switched off.
+   */
+  nextReminderAt?: string;
+  /** The owner's own milestone list, in days past the due date, when the
+      chaser is switched on. Absent means it is off. */
+  chaseDays?: number[];
+  /**
+   * An automation that would take this item over, and is not installed.
+   *
+   * Set only where nothing else is working the item and an agent exists for
+   * exactly it — see `invoice_unpaid.find`. The card turns this into an offer,
+   * which is the only place an owner can reach the agent before the insight
+   * that advertises it has fired.
+   */
+  offerAgent?: string;
   /**
    * Who is still working this item for the owner, where someone is.
    *
@@ -713,6 +783,92 @@ export interface GapItem {
    * the whole story.
    */
   eventAt?: string;
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * PASS 2: WHAT THE CARD NEEDS TO SAY MORE THAN ITS QUERY USED TO CARRY.
+   *
+   * Filled by `itemEnrichment.ts` after a gap's own `find()` has decided which
+   * rows exist, so none of these can add or remove a row. Each is ABSENT when
+   * it could not be read, never guessed: the presenter drops the fact rather
+   * than printing a placeholder. Money is always in the currency named beside
+   * it and never summed across currencies.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  /** The currency of `paidAmount`/`paidAt`, where the item has none of its own. */
+  paidCurrency?: string;
+  /** Everything this client has paid the business, net of refunds, in ONE currency. */
+  clientPaidTotal?: number;
+  clientPaidCurrency?: string;
+  /** How many separate jobs (bookings or invoices) that total is spread over. */
+  clientPaidJobs?: number;
+  /** The client's most recent settled payment, in its own currency. */
+  lastPaymentAmount?: number;
+  lastPaymentAt?: string;
+  lastPaymentCurrency?: string;
+  /** When the work behind an invoice was marked done, ISO. */
+  workDoneAt?: string;
+  /** When a held meeting was marked held, ISO (`outcome_at`). */
+  heldAt?: string;
+  /** A quote's own `valid_until`, where the gap does not already use `eventAt` for it. */
+  validUntil?: string;
+  /** When the client first opened the quote. */
+  viewedAt?: string;
+  /** When the quote was sent, where `since` is something else. */
+  sentAt?: string;
+  /** Chases already sent on this quote, oldest first (`proposal_reminder`). */
+  chaseDates?: string[];
+  /** The `valid_until` an extended quote had before it was moved. */
+  extendedFrom?: string;
+  /** The client's most recent OTHER quote, for "their last quote". */
+  lastQuoteStatus?: string;
+  lastQuoteTotal?: number;
+  lastQuoteCurrency?: string;
+  lastQuoteAt?: string;
+  /** A session reminder already sent, read off the booking's own flags. */
+  reminderDayBeforeSent?: boolean;
+  reminderHoursBeforeSent?: boolean;
+  /** The intake form: sent, reminded, returned. */
+  intakeSentAt?: string;
+  intakeRemindedAt?: string;
+  intakeReturnedAt?: string;
+  /** A refund that already happened on this booking (`booking_refunded`). */
+  refundedAmount?: number;
+  refundedAt?: string;
+  /** `payments.refund.reason.<code>`, a key the card translates. */
+  refundReasonKey?: string;
+  /** Why a booking was called off: `cancel.reason.<code>`, and any note typed. */
+  cancelReasonKey?: string;
+  cancelNote?: string;
+  /** The meeting was marked held before the booking was called off. */
+  heldFirst?: boolean;
+  /** What is blocked until a meeting is marked. */
+  waitingOn?: Array<'quote' | 'billing'>;
+  /** An invoice already exists for this booking, and its state. */
+  invoiceRaised?: boolean;
+  invoiceStatus?: string;
+  /** A payment plan: its total, how many stages, and the earlier ones. */
+  planTotal?: number;
+  planStages?: number;
+  stageNumber?: number;
+  priorStages?: Array<{ number: number; status: string; amount: number; at?: string }>;
+  /** A card is saved on the plan behind this stage. */
+  cardOnFile?: boolean;
+  /** Money this client owes on issued invoices, in one currency. */
+  openMoney?: number;
+  openMoneyCurrency?: string;
+  openInvoiceNumber?: string;
+  openInvoiceDueDate?: string;
+  /** The service an enquiry named, kept apart from what they wrote. */
+  serviceInterest?: string;
+  /** What they wrote in the enquiry form, in their own words. */
+  enquiryMessage?: string;
+  /** The run of trouble on `client_needs_a_word`, as counts. */
+  clientRefunds?: number;
+  clientCancellations?: number;
+  lastCancellationAt?: string;
+  clientUpcoming?: number;
+  upcomingDates?: string[];
 }
 
 export interface GapDefinition {

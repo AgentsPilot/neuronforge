@@ -394,3 +394,37 @@ export function isEarlySessionOutcomeEnabled(): boolean {
   );
   return parseBooleanFlag(flag);
 }
+
+/**
+ * Render a Needs-you row with the new card anatomy.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY THIS IS BEHIND A FLAG AT ALL
+ *
+ * `NeedsYouItemCard` replaces markup that exists TWICE in `NeedsYouCard` — once
+ * for the promoted row and once for each list row — and those two copies have
+ * drifted three times in one sitting: the button order differs between them,
+ * "Open the client" was in one and not the other, and a chip added to one was
+ * invisible in the other because the second call site was never updated.
+ *
+ * Mounting one component in both positions is the fix, and it is also the
+ * riskiest edit in the feature: the promoted row is the only thing most owners
+ * ever see, and everything on it either moves money or writes to a client.
+ *
+ * SCOPED TO REFUNDS WHILE IT PROVES ITSELF. The presenter covers all twenty gap
+ * types, but only the refund type has a real handler behind every control it
+ * offers. The others would render buttons with nothing behind them, which is
+ * worse than the layout it replaces — so they keep the old markup until their
+ * actions exist. See `needsYouPresenter`.
+ *
+ * Off, absent, or any value but `true`, and the card renders exactly as it did.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export function isNeedsYouCardV2Enabled(): boolean {
+  const flag = process.env.NEXT_PUBLIC_NEEDS_YOU_CARD_V2;
+  clientLogger.debug(
+    { flag: 'NEXT_PUBLIC_NEEDS_YOU_CARD_V2', value: flag ?? null },
+    'Feature flag evaluated'
+  );
+  return parseBooleanFlag(flag);
+}
