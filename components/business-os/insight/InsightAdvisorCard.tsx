@@ -1983,7 +1983,8 @@ export function InsightAdvisorCard({
 
               {/* Gap lives in the buttons' padding now, so the space between
                   dots is part of a hit area rather than a dead zone. */}
-              <div style={{ display: 'flex', gap: 0 }}>
+              <InsightPagerStyles />
+              <div className="ins-pager-dots" style={{ display: 'flex', gap: 0 }}>
                 {Array.from({ length: totalPages }, (_, i) => (
                   <button
                     key={i}
@@ -3217,6 +3218,36 @@ export function InsightAdvisorCard({
  * is laid out by flexbox inside an RTL document, so the browser reverses it.
  * ─────────────────────────────────────────────────────────────────────────────
  */
+/**
+ * The pager, on a phone.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Seventeen 6px dots in a 240px strip is a progress bar, not a control: each
+ * one answered to a 14x22px box, a third of the 44px a thumb needs, and
+ * missing it reads as the card being stuck rather than as a missed tap. That
+ * was reported from a phone — "the scroller is not accessible to move them".
+ *
+ * Below the breakpoint the dots retire and the arrows do the work: they are
+ * 44px now, they sit either side of "1 of 17", and two big targets plus a
+ * count say everything the dots were saying. Above it nothing changes — on a
+ * pointer the strip is a useful way to jump.
+ *
+ * A plain style element, like `FunnelMap` and `ServiceWizardChrome`, because
+ * the card styles itself inline and there is no stylesheet to extend. NO
+ * BACKTICKS BELOW: the whole sheet is one template literal and one would end
+ * it silently.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+const PAGER_CSS = `
+  @media (max-width: 640px) {
+    .ins-pager-dots { display: none !important; }
+  }
+`;
+
+export function InsightPagerStyles() {
+  return <style dangerouslySetInnerHTML={{ __html: PAGER_CSS }} />;
+}
+
 function PagerArrow({
   direction,
   isRTL,
@@ -3250,6 +3281,19 @@ function PagerArrow({
         justifyContent: 'center',
         width: '26px',
         height: '26px',
+        /*
+         * ── AND A 44px TARGET AROUND THAT 26px PICTURE ────────────────────
+         *
+         * 26px is the drawn circle; 44px is what a thumb needs, and this is
+         * the control that moves between seventeen cards on a phone. The
+         * background is transparent either way, so the box grows without
+         * anything looking bigger — only the space it answers to.
+         *
+         * `min*` rather than a new width, so the painted circle keeps the
+         * size the note above chose.
+         */
+        minWidth: '44px',
+        minHeight: '44px',
         padding: 0,
         border: 'none',
         borderRadius: '50%',

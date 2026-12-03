@@ -106,75 +106,86 @@ const DUE_DATE_PRESETS_BASE = PAYMENT_TERMS_PRESETS;
  * ─────────────────────────────────────────────────────────────────────────────
  */
 const INVOICE_DOCUMENT_CSS = `
+  /*
+   * ── THE PAPER REDEFINES THE THEME FOR ITS OWN SUBTREE ────────────────────
+   *
+   * Everything inside this dialog already colours itself with the --v2-*
+   * tokens: 41 elements carry text-[var(--v2-text-primary)] and friends. In
+   * dark mode those resolve to near-WHITE, so the first version of this sheet
+   * — which painted the paper white and set colour on a handful of selectors —
+   * left most of the dialog white-on-white. A class on an element beats an
+   * inherited colour, so fighting it selector by selector was never going to
+   * hold.
+   *
+   * Custom properties inherit. Redefining the tokens here hands every
+   * descendant the paper palette automatically, borders and fills included,
+   * without touching one line of markup and without a pile of !important.
+   *
+   * These are literals rather than light-mode tokens on purpose: the sheet
+   * previews something printed and emailed, so it reads the same whichever
+   * theme the app is in. The chrome above and below keeps the real tokens.
+   * ─────────────────────────────────────────────────────────────────────────
+   */
   .inv-doc {
+    --v2-bg: #FFFFFF;
+    --v2-surface: #FFFFFF;
+    --v2-surface-hover: #F6F7F9;
+    --v2-border: #E5E7EB;
+    --v2-text-primary: #1F2937;
+    --v2-text-secondary: #4B5563;
+    --v2-text-muted: #6B7280;
+    --v2-text-tertiary: #9CA3AF;
+    --v2-primary: #B45309;
     background: #FFFFFF;
     color: #1F2937;
   }
 
-  /* Section headings become the quiet ruled labels of a document, not form
-     legends. The icon beside them is the one thing that still reads as app
-     chrome, so it loses its weight. */
-  .inv-doc h3 {
-    color: #9CA3AF !important;
-    letter-spacing: 0.06em;
-  }
-  .inv-doc h3 svg { opacity: 0.55; }
+  /* Section headings become the quiet ruled labels of a document. */
+  .inv-doc h3 { letter-spacing: 0.06em; }
+  .inv-doc h3 svg { opacity: 0.5; }
 
-  /* Every typed value: the document's own text with a dashed rule under it.
-     The border, fill and radius of a form control are removed rather than
-     restyled, so what remains looks written rather than entered. */
+  /*
+   * Every typed value: the document's own text on a dashed rule. The border,
+   * fill and radius of a form control are removed rather than restyled, so
+   * what remains reads as written rather than entered.
+   *
+   * Not the SELECT: a native select with no border and no chevron is a word
+   * nobody knows they can press. It keeps a box.
+   */
   .inv-doc input,
   .inv-doc textarea {
-    background: transparent !important;
-    border: none !important;
-    border-bottom: 1px dashed #CBD5E1 !important;
-    border-radius: 0 !important;
-    box-shadow: none !important;
-    color: #1F2937 !important;
-    padding-left: 2px !important;
-    padding-right: 2px !important;
+    background: transparent;
+    border: none;
+    border-bottom: 1px dashed #CBD5E1;
+    border-radius: 0;
+    box-shadow: none;
+    color: #1F2937;
   }
   .inv-doc input::placeholder,
-  .inv-doc textarea::placeholder { color: #9CA3AF !important; }
+  .inv-doc textarea::placeholder { color: #9CA3AF; }
   .inv-doc input:focus,
   .inv-doc textarea:focus {
-    border-bottom-color: #B45309 !important;
-    background: rgba(180, 83, 9, 0.06) !important;
+    border-bottom-color: #B45309;
+    background: rgba(180, 83, 9, 0.06);
   }
   .inv-doc input:disabled {
-    border-bottom-style: solid !important;
-    border-bottom-color: #E5E7EB !important;
-    color: #4B5563 !important;
-    opacity: 1 !important;
+    border-bottom-style: solid;
+    border-bottom-color: #E5E7EB;
+    color: #4B5563;
+    opacity: 1;
   }
 
-  /* The pickers — client, service, currency — are buttons, and they open
-     something. They keep a hit area and the same dashed rule, so they read as
-     part of the document while still inviting a press. */
-  .inv-doc > div > div > button[type="button"],
-  .inv-doc .inv-picker {
-    background: transparent !important;
-    border: none !important;
-    border-bottom: 1px dashed #CBD5E1 !important;
-    border-radius: 0 !important;
-    color: #1F2937 !important;
-  }
-
-  /* The panel a picker opens is NOT on the paper: it floats above it, so it
-     keeps a surface of its own and a shadow to say so. */
+  /*
+   * A panel that OPENS is not on the paper: it floats above it. It keeps its
+   * own surface — now white, through the tokens above — and gains a shadow
+   * so the stack is legible, plus a readable ink for every row in it.
+   */
   .inv-doc [class*="absolute"] {
-    background: #FFFFFF !important;
-    border-color: #E5E7EB !important;
-    color: #1F2937 !important;
-    box-shadow: 0 12px 28px -12px rgba(15, 23, 42, 0.35);
+    box-shadow: 0 14px 30px -14px rgba(15, 23, 42, 0.38);
   }
 
-  /* Anything the document says rather than asks. */
-  .inv-doc p { color: #4B5563; }
-  .inv-doc label { color: #6B7280; }
-
-  /* The running total, where an invoice puts it: under the lines, above the
-     terms, ruled off from what it sums. */
+  /* The running total, where an invoice puts it: under the lines, ruled off
+     from what it sums. */
   .inv-doc-total {
     display: flex;
     align-items: baseline;
@@ -1322,7 +1333,20 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
               Both submit, so the browser still validates the required fields —
               `submitter` is what separates them. Enter submits with no
               submitter, and that saves a draft. */}
-          <div className="flex flex-shrink-0 items-center justify-end gap-2 border-t border-[var(--v2-border)] px-5 py-4">
+          {/*
+            STACKED ON A PHONE, A ROW WHERE THERE IS ROOM.
+
+            Three buttons side by side need about 430px of text before they
+            start wrapping INSIDE themselves — which is what "צור ושלח" did,
+            breaking one action across two lines and leaving the footer looking
+            like a pile rather than a choice.
+
+            Below `sm` they stack and the send action leads, so the order top to
+            bottom is the order of likelihood. `flex-col-reverse` keeps the DOM
+            order — cancel, create, send — which is the tab order and the one
+            `submitter` depends on, while drawing send first.
+          */}
+          <div className="flex flex-shrink-0 flex-col-reverse gap-2 border-t border-[var(--v2-border)] px-5 py-4 sm:flex-row sm:items-center sm:justify-end">
             <Button type="button" variant="outline" onClick={onClose} disabled={loading}>
               {t('invoice.cancel') || 'Cancel'}
             </Button>
