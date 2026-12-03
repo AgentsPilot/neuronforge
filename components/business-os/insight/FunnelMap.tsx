@@ -786,6 +786,28 @@ export function FunnelMap({
             transform: none !important;
             flex: 0 0 auto;
           }
+
+          /*
+           * A STATION's badge comes inside the card.
+           *
+           * It hangs 9px past the corner by design, which reads as a marker
+           * when every station has air around it. Stacked on a phone the
+           * cards are 12px apart, so a 23px badge overhanging 9px lands on
+           * the border of the card above or below and the column looks
+           * broken rather than annotated.
+           *
+           * Logical inset, so it keeps the corner the inline style chose:
+           * the end edge is the right in English and the left in Hebrew.
+           * Marked important because the inline style sets a physical left or
+           * right, and the start edge is cleared so the two cannot both
+           * apply. (No backticks in here: this whole stylesheet is one
+           * template literal, and one would end it.)
+           */
+          .lv-st > .lv-mk {
+            top: 7px !important;
+            inset-inline-start: auto !important;
+            inset-inline-end: 7px !important;
+          }
         }
       `}</style>
     </div>

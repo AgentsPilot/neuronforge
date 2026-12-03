@@ -79,6 +79,125 @@ const REPORTS_COLOR = '#22C58B';
  */
 const DUE_DATE_PRESETS_BASE = PAYMENT_TERMS_PRESETS;
 
+/**
+ * The invoice, drawn as the document the client receives.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY A STYLESHEET AND NOT A REWRITE
+ *
+ * This dialog moves money and its logic is the part worth not breaking, so the
+ * redesign is applied as PRESENTATION ONLY: one scoped stylesheet plus a class
+ * on the scroll container. No handler, no state, no validation and no submit
+ * path is touched, and every field keeps the binding it had.
+ *
+ * The idea it draws (option B on the canvas): there is no form. The owner edits
+ * the invoice itself, on paper, and the only controls outside the paper are the
+ * ones that are not part of the document — the actions in the footer.
+ *
+ * PAPER IS PAPER IN BOTH THEMES. These colours are literals, not `--v2-*`
+ * tokens, on purpose: the sheet is a preview of something printed and emailed,
+ * so it stays white with dark ink whether the app around it is light or dark.
+ * The chrome above and below it keeps the tokens and follows the theme.
+ *
+ * A PLAIN <style>, NOT styled-jsx, and NO BACKTICKS ANYWHERE BELOW, comments
+ * included: the whole sheet is one template literal, and a single backtick ends
+ * it — silently, leaving the dialog unstyled. The same trap is documented in
+ * `ServiceWizardChrome` and `FunnelMap`, where it has bitten before.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+const INVOICE_DOCUMENT_CSS = `
+  .inv-doc {
+    background: #FFFFFF;
+    color: #1F2937;
+  }
+
+  /* Section headings become the quiet ruled labels of a document, not form
+     legends. The icon beside them is the one thing that still reads as app
+     chrome, so it loses its weight. */
+  .inv-doc h3 {
+    color: #9CA3AF !important;
+    letter-spacing: 0.06em;
+  }
+  .inv-doc h3 svg { opacity: 0.55; }
+
+  /* Every typed value: the document's own text with a dashed rule under it.
+     The border, fill and radius of a form control are removed rather than
+     restyled, so what remains looks written rather than entered. */
+  .inv-doc input,
+  .inv-doc textarea {
+    background: transparent !important;
+    border: none !important;
+    border-bottom: 1px dashed #CBD5E1 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    color: #1F2937 !important;
+    padding-left: 2px !important;
+    padding-right: 2px !important;
+  }
+  .inv-doc input::placeholder,
+  .inv-doc textarea::placeholder { color: #9CA3AF !important; }
+  .inv-doc input:focus,
+  .inv-doc textarea:focus {
+    border-bottom-color: #B45309 !important;
+    background: rgba(180, 83, 9, 0.06) !important;
+  }
+  .inv-doc input:disabled {
+    border-bottom-style: solid !important;
+    border-bottom-color: #E5E7EB !important;
+    color: #4B5563 !important;
+    opacity: 1 !important;
+  }
+
+  /* The pickers — client, service, currency — are buttons, and they open
+     something. They keep a hit area and the same dashed rule, so they read as
+     part of the document while still inviting a press. */
+  .inv-doc > div > div > button[type="button"],
+  .inv-doc .inv-picker {
+    background: transparent !important;
+    border: none !important;
+    border-bottom: 1px dashed #CBD5E1 !important;
+    border-radius: 0 !important;
+    color: #1F2937 !important;
+  }
+
+  /* The panel a picker opens is NOT on the paper: it floats above it, so it
+     keeps a surface of its own and a shadow to say so. */
+  .inv-doc [class*="absolute"] {
+    background: #FFFFFF !important;
+    border-color: #E5E7EB !important;
+    color: #1F2937 !important;
+    box-shadow: 0 12px 28px -12px rgba(15, 23, 42, 0.35);
+  }
+
+  /* Anything the document says rather than asks. */
+  .inv-doc p { color: #4B5563; }
+  .inv-doc label { color: #6B7280; }
+
+  /* The running total, where an invoice puts it: under the lines, above the
+     terms, ruled off from what it sums. */
+  .inv-doc-total {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 14px;
+    margin-top: 4px;
+    padding-top: 14px;
+    border-top: 2px solid #1F2937;
+  }
+  .inv-doc-total-label { font-size: 13.5px; font-weight: 600; color: #1F2937; }
+  .inv-doc-total-value {
+    font-size: 21px;
+    font-weight: 700;
+    color: #1F2937;
+    font-variant-numeric: tabular-nums;
+  }
+  .inv-doc-total-note { margin: 6px 0 0; font-size: 12px; color: #6B7280; }
+`;
+
+function InvoiceDocumentStyles() {
+  return <style dangerouslySetInnerHTML={{ __html: INVOICE_DOCUMENT_CSS }} />;
+}
+
 export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, contactEmail }: Props) {
   const { currencyCode, businessCurrency, availableCurrencies, t, isRTL } = useLanguage();
   const { openConfiguration } = useConfigurationDialog();
@@ -589,6 +708,7 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
         className="flex w-full sm:max-w-2xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[90dvh] flex-col rounded-none sm:rounded-lg p-0 overflow-hidden"
         dir={isRTL ? 'rtl' : 'ltr'}
       >
+        <InvoiceDocumentStyles />
         {gateMissing === null ? (
           /* Not asked yet. Neither screen, so nothing is claimed either way. */
           <div className="flex flex-1 items-center justify-center p-10">
@@ -701,25 +821,11 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
             </div>
           </div>
 
-          <div className="mt-4 text-[28px] font-semibold leading-none tabular-nums text-[var(--v2-text-primary)]">
-            <bdi>{formatCurrency(formData.amount)}</bdi>
-          </div>
-
-          {/* Stated under the total it denominates, not offered beside it.
-              Where the amount came from a service, this says so — the owner can
-              see WHY the invoice is in dollars rather than being left to wonder
-              whether they chose it. */}
-          <p className="mt-2 text-[12px] text-[var(--v2-text-secondary)]">
-            <span className="text-[var(--v2-text-primary)]">
-              {availableCurrencies[invoiceCurrency].symbol} {invoiceCurrency}
-            </span>
-            {currencyFromService && (
-              <span className="text-[var(--v2-text-muted)]">
-                {' · '}
-                {t('invoice.currency_from_service') || 'set by the service on this invoice'}
-              </span>
-            )}
-          </p>
+          {/* The total used to lead here, at 28px, above an empty form. It
+              states nothing until something is priced, and it is always zero on
+              arrival — so it moved onto the document, under the lines it sums.
+              See `.inv-doc-total`. The send button in the footer carries it
+              too, which is where it is read at the moment it matters. */}
         </div>
 
           {/*
@@ -735,7 +841,7 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
             so the bar stays a quiet line on either ground rather than a bright
             stripe on the dark one.
           */}
-          <div className="flex-1 overflow-y-auto scrollbar-thin px-5 py-5 space-y-5">
+          <div className="inv-doc flex-1 overflow-y-auto scrollbar-thin px-5 py-5 space-y-5">
           {/* Client Selection */}
           <div className="space-y-3">
             <h3 className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wide text-[var(--v2-text-muted)]">
@@ -886,7 +992,7 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
             <div className="space-y-2">
               {lineItems.map((item, index) => (
                 <div key={index} className="grid grid-cols-12 gap-2 items-start">
-                  <div className="col-span-12 sm:col-span-5 relative">
+                  <div className="col-span-12 min-w-0 sm:col-span-5 relative">
                     <div className="relative">
                       <Input
                         placeholder={t('invoice.item_description') || 'Item description'}
@@ -957,7 +1063,7 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
                       </>
                     )}
                   </div>
-                  <div className="col-span-4 sm:col-span-2">
+                  <div className="col-span-4 min-w-0 sm:col-span-2">
                     <Input
                       type="number"
                       placeholder={t('invoice.qty') || 'Qty'}
@@ -968,7 +1074,7 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
                       required
                     />
                   </div>
-                  <div className="col-span-4 sm:col-span-2">
+                  <div className="col-span-4 min-w-0 sm:col-span-2">
                     <Input
                       type="number"
                       placeholder={t('invoice.price') || 'Price'}
@@ -979,7 +1085,7 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
                       required
                     />
                   </div>
-                  <div className="col-span-3 sm:col-span-2">
+                  <div className="col-span-3 min-w-0 sm:col-span-2">
                     <Input
                       type="text"
                       value={formatCurrency(item.total)}
@@ -1106,7 +1212,7 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
               {t('invoice.notes') || 'Notes (optional)'}
             </label>
             <textarea
-              className="w-full px-3 py-2.5 text-sm border border-[var(--v2-border)] bg-[var(--v2-bg)] rounded-lg focus:outline-none focus:ring-1 focus:ring-[var(--v2-primary)] text-[var(--v2-text-primary)]"
+              className="w-full px-3 py-2.5 text-base sm:text-sm border border-[var(--v2-border)] bg-[var(--v2-bg)] rounded-lg focus:outline-none focus:ring-1 focus:ring-[var(--v2-primary)] text-[var(--v2-text-primary)]"
               rows={3}
               value={formData.notes}
               onChange={(e) => setFormData(prev => ({ ...prev, notes: e.target.value }))}
@@ -1178,6 +1284,29 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
                 </div>
               </div>
             )}
+
+            {/* ── What it comes to ──────────────────────────────────────────
+                The same figure the header used to lead with, moved to where an
+                invoice puts it: ruled off beneath the lines it sums, and on the
+                document rather than in the chrome. The currency line stays with
+                it, because that is what the number is denominated in, and it
+                still says when a service chose that currency rather than the
+                owner. */}
+            <div className="inv-doc-total">
+              <span className="inv-doc-total-label">
+                {t('invoice.total') || 'Total'}
+              </span>
+              <bdi className="inv-doc-total-value">{formatCurrency(formData.amount)}</bdi>
+            </div>
+            <p className="inv-doc-total-note">
+              {availableCurrencies[invoiceCurrency].symbol} {invoiceCurrency}
+              {currencyFromService && (
+                <>
+                  {' · '}
+                  {t('invoice.currency_from_service') || 'set by the service on this invoice'}
+                </>
+              )}
+            </p>
           </div>
 
           {/* ── Footer ──────────────────────────────────────────────────────

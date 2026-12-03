@@ -633,6 +633,29 @@ function describeGap(
    * enrichment failed renders exactly as it did after pass 1.
    * ───────────────────────────────────────────────────────────────────────────
    */
+  /*
+   * ── MONEY AND DATES IN ONE LINE, IN A RIGHT-TO-LEFT LANGUAGE ──────────────
+   *
+   * `isolate` wraps a token in U+2068 FIRST STRONG ISOLATE and U+2069 POP
+   * DIRECTIONAL ISOLATE, so the Unicode bidi algorithm resolves it on its own
+   * and never merges it with whatever sits beside it.
+   *
+   * Without it, a fact built as "{money}, {date}" is ONE bidi run: the Latin
+   * currency code makes "74.99 ILS" strongly left-to-right, the leading digit
+   * of "7 בנוב׳" is weak, and the two get reordered into each other. A Hebrew
+   * owner read "· 7 74.99 ILS בנוב׳" on a stage that was billed for ₪74.99 on
+   * 7 November — the day had jumped across the amount. Reported from a phone,
+   * where the narrow column makes it unmissable, but the fault is the string
+   * and not the width.
+   *
+   * The characters are invisible and carry no width, so a value is unchanged
+   * for a reader and for `toContain`; only the ORDER it is drawn in changes.
+   * Applied at the two places a figure is joined to something in the owner's
+   * own language, rather than inside `deps.money`, so a figure standing alone
+   * stays a plain string.
+   * ──────────────────────────────────────────────────────────────────────────
+   */
+  const isolate = (text: string): string => (text ? `⁨${text}⁩` : text);
   /* Money in a named currency, falling back to the item's own. */
   const moneyIn = (amount: number, currency?: string | null): string =>
     deps.money(amount, currency ?? item.currency);
@@ -1475,7 +1498,15 @@ function describeGap(
         facts.push({
           label: say('gaps.card.fact.stage_n', 'Stage {n}').replace('{n}', String(prior.number)),
           value: word,
-          note: dot([moneyIn(prior.amount), prior.at ? day(prior.at) : ''].filter(Boolean).join(', ')),
+          /* Each part isolated — see `isolate`. The amount is strongly
+             left-to-right and the date begins with a digit, so joined raw the
+             two swap places in Hebrew. */
+          note: dot(
+            [moneyIn(prior.amount), prior.at ? day(prior.at) : '']
+              .filter(Boolean)
+              .map(isolate)
+              .join(', ')
+          ),
         });
       }
       if (typeof item.sessionNumber !== 'number' && typeof item.stageNumber === 'number') {

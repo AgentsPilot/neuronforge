@@ -859,20 +859,47 @@ export function NeedsYouItemCard(props: NeedsYouItemCardProps) {
       {/* ── 3 · EVIDENCE ──────────────────────────────────────────────── */}
       {showDetail && (
       <div className="flex flex-wrap" style={{ borderTop: '1px solid var(--v2-border)' }}>
-        <div className="flex min-w-[280px] flex-1 flex-col gap-3 px-5 py-4">
+        {/* `min-w-0` below `sm`: a 280px floor plus `px-5` cannot fit a 320px
+            phone, and a flex item that will not shrink pushes the card wider
+            than the screen instead of wrapping. The floor still applies from
+            `sm` up, where it is what keeps the two halves side by side. */}
+        <div className="flex min-w-0 flex-1 flex-col gap-3 px-5 py-4 sm:min-w-[280px]">
           <Band>{factsTitle}</Band>
           <div className="flex flex-col gap-2.5">
+            {/*
+                STACKED ON A PHONE, SIDE BY SIDE WHERE THERE IS ROOM.
+
+                The label column was a flat 128px. Inside `px-5` on a 390px
+                screen that leaves barely 200px for the value, so a fact like
+                "billed, not paid yet · 74.99 ILS, 7 Nov" wrapped into a ragged
+                column — and in Hebrew, where labels are longer, worse. Below
+                `sm` the label sits above its value at full width instead.
+
+                `bdi` on each part, which is what `MoneyDetailDrawer`'s own Fact
+                row does: it isolates the value from the label and from the note
+                so a figure cannot reorder itself into the text beside it. The
+                parts WITHIN a note are isolated at the source — see `isolate`
+                in `needsYouPresenter`.
+              */}
             {facts.map(fact => (
-              <div key={fact.label} className="flex items-baseline gap-3.5">
+              <div
+                key={fact.label}
+                className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-3.5"
+              >
                 <span
-                  className="w-[128px] shrink-0 text-[12px]"
+                  className="shrink-0 text-[12px] sm:w-[128px]"
                   style={{ color: 'var(--v2-text-muted)' }}
                 >
                   {fact.label}
                 </span>
                 <span className="min-w-0 flex-1 text-[13px]" style={{ color: 'var(--v2-text-primary)' }}>
-                  {fact.value}
-                  {fact.note && <span style={{ color: 'var(--v2-text-muted)' }}> {fact.note}</span>}
+                  <bdi>{fact.value}</bdi>
+                  {fact.note && (
+                    <span style={{ color: 'var(--v2-text-muted)' }}>
+                      {' '}
+                      <bdi>{fact.note}</bdi>
+                    </span>
+                  )}
                 </span>
               </div>
             ))}
@@ -888,7 +915,11 @@ export function NeedsYouItemCard(props: NeedsYouItemCardProps) {
             show, and an empty half with a heading over it reads as a failure. */}
         {verdict && (
           <div
-            className="flex w-[352px] shrink-0 flex-col gap-2.5 px-5 py-4"
+            /* Full width on a phone, a fixed column beside the facts above
+               `sm`. At a flat 352px with `shrink-0` it was wider than a 360px
+               screen on its own, so the agent's note set the card's width and
+               the whole row scrolled sideways. */
+            className="flex w-full shrink-0 flex-col gap-2.5 px-5 py-4 sm:w-[352px]"
             style={{ borderInlineStart: '1px solid var(--v2-border)' }}
           >
             <Band>{say(t, 'gaps.card.agent', 'What the agent thinks')}</Band>
