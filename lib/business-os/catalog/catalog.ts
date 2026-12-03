@@ -1100,8 +1100,18 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
         labels: { en: 'draft reply', he: 'טיוטת תשובה', es: 'borrador de respuesta' },
         writable: true,
       },
-      /* The payment behind the booking, resolved once so the owner's approval
-         names a transaction rather than a booking that may have two. */
+      /*
+       * WHICH payment this request is about.
+       *
+       * Written at two moments, and the earlier one is newer. The portal form
+       * now lets the client name the charge they want back, so a booking paid
+       * in stages arrives already answered; the approval path still writes it
+       * afterwards as the record of which charge the money actually left.
+       *
+       * The agent reads it to cap its recommendation at that charge rather
+       * than at the booking's total, and the Needs-you card reads it to say
+       * which money is being asked for.
+       */
       transaction_id: {
         column: 'transaction_id',
         type: 'uuid',
@@ -2439,10 +2449,33 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
         requiresConfirmation: false,
         writesRow: false,
         needsTarget: false,
-        /* Scoped by the CLIENT, because that is the one query the underlying
-           function makes. `booking_id` narrows the answer to one booking. */
+        /*
+         * Scoped by the CLIENT, because that is the one query the underlying
+         * function makes. `booking_id` narrows the answer to one booking.
+         *
+         * `transaction_id` narrows it one level further, to the single charge
+         * the client named on their request, and the action RESOLVES it rather
+         * than leaving the caller to search.
+         *
+         * ───────────────────────────────────────────────────────────────────
+         * WHY IT IS RESOLVED HERE AND NOT IN THE PROMPT.
+         *
+         * The refund agent was first told to find the chosen `transactionId`
+         * among the booking's `paymentRows` and treat that row's figure as the
+         * ceiling. Every fact it needed was in front of it, and it did not:
+         * it read the booking's own `refundable` — $80, prominent, with "never
+         * recommend more" printed beside it — and reported "$40, within the
+         * $80 still refundable" about a charge holding $40. Correct by luck,
+         * because the client had asked for exactly $40.
+         *
+         * A model asked to pick one row out of an array and then reason
+         * against it, while a contradicting figure sits higher up the same
+         * prompt, will sometimes take the wrong one. So the pick happens in
+         * code and the prompt is handed a single number.
+         * ───────────────────────────────────────────────────────────────────
+         */
         requiredFields: ['contact_id'],
-        optionalFields: ['booking_id'],
+        optionalFields: ['booking_id', 'transaction_id'],
       },
 
       /**

@@ -37,10 +37,20 @@ import { useLanguage } from '@/lib/business-os/LanguageContext';
 import type { CurrencyCode } from '@/lib/business-os/LanguageContext';
 // One definition, in the registry that owns the vocabulary. Declared here too,
 // the two would drift the first time an action was added.
-import type { GapAction, GapItem } from '@/lib/business-os/gaps/types';
+import type { GapAction, GapId, GapItem } from '@/lib/business-os/gaps/types';
 import { RefundModal } from '@/components/payments/RefundModal';
 import { ExtendQuoteDialog } from './ExtendQuoteDialog';
 import { RefundGapBlock } from '@/components/business-os/insight/RefundGapBlock';
+/* The one card anatomy, mounted in BOTH positions so they cannot drift again.
+   Behind `isNeedsYouCardV2Enabled` and refunds only while it proves itself. */
+import { NeedsYouItemCard } from '@/components/business-os/insight/NeedsYouItemCard';
+import {
+  presentGap,
+  ageInWords,
+  type CardTarget,
+  type PresentableItem,
+} from '@/lib/business-os/gaps/needsYouPresenter';
+import { isNeedsYouCardV2Enabled } from '@/lib/utils/featureFlags';
 import { MailGapBlock } from './MailGapBlock';
 import { MailReplyBox } from './MailReplyBox';
 import { mostUrgent, tasksOf } from '@/lib/business-os/gaps/mostUrgent';
@@ -229,6 +239,19 @@ export interface GapItemView {
   /** What is left to return, which is the ceiling on any amount offered. */
   refundableAmount?: number | null;
   refundPaymentsCount?: number | null;
+  /**
+   * The payment the CLIENT named in the portal, where they named one.
+   *
+   * The card says which money is being asked for, and the dialog opens on it
+   * rather than asking the owner to choose a second time. Absent means they
+   * did not choose, which is the default and a real answer.
+   */
+  refundChosenTransactionId?: string | null;
+  refundChosenInvoice?: string | null;
+  /** That payment's remainder: the ceiling once one is named. */
+  refundChosenAmount?: number | null;
+  refundChosenPaidAt?: string | null;
+  refundChosenMethod?: string | null;
   /* The booking a refund is about, and who is asking. Named here or the
      card never sees them — the same silent drop as every field above. */
   paidAmount?: number | null;
@@ -245,6 +268,19 @@ export interface GapItemView {
   clientSince?: string | null;
   refundsBefore?: number | null;
   bookingsWithYou?: number | null;
+  /** True where an automation has finished its schedule on this row and left
+      it unresolved — so the card can say nobody is working it any more. */
+  chaserDone?: boolean | null;
+  /** The invoice, in enough detail to decide without opening it. Set by
+      `invoice_unpaid`; see `GapItem.invoiceNumber`. */
+  invoiceNumber?: string | null;
+  raisedAt?: string | null;
+  paymentTerms?: string | null;
+  remindersSent?: number | null;
+  reminderDates?: string[] | null;
+  nextReminderAt?: string | null;
+  chaseDays?: number[] | null;
+  offerAgent?: string | null;
   /**
    * False when the money did not arrive through a processor, so the platform
    * can only RECORD that the owner returned it. Changes the button's word.
@@ -258,6 +294,60 @@ export interface GapItemView {
   bookingOutcomeKey?: string | null;
   bookingWhen?: string | null;
   bookingContradicts?: boolean | null;
+  /*
+   * PASS 2: the facts the cards state, read after the row exists. Declared so
+   * the view matches what the route sends; see `GapItem` for each one. The
+   * card hands the item to `presentGap`, which is where they are read.
+   */
+  staleFrom?: string | null;
+  paidCurrency?: string | null;
+  clientPaidTotal?: number | null;
+  clientPaidCurrency?: string | null;
+  clientPaidJobs?: number | null;
+  lastPaymentAmount?: number | null;
+  lastPaymentAt?: string | null;
+  lastPaymentCurrency?: string | null;
+  workDoneAt?: string | null;
+  heldAt?: string | null;
+  validUntil?: string | null;
+  viewedAt?: string | null;
+  sentAt?: string | null;
+  chaseDates?: string[] | null;
+  extendedFrom?: string | null;
+  lastQuoteStatus?: string | null;
+  lastQuoteTotal?: number | null;
+  lastQuoteCurrency?: string | null;
+  lastQuoteAt?: string | null;
+  reminderDayBeforeSent?: boolean | null;
+  reminderHoursBeforeSent?: boolean | null;
+  intakeSentAt?: string | null;
+  intakeRemindedAt?: string | null;
+  intakeReturnedAt?: string | null;
+  refundedAmount?: number | null;
+  refundedAt?: string | null;
+  refundReasonKey?: string | null;
+  cancelReasonKey?: string | null;
+  cancelNote?: string | null;
+  heldFirst?: boolean | null;
+  waitingOn?: Array<'quote' | 'billing'> | null;
+  invoiceRaised?: boolean | null;
+  invoiceStatus?: string | null;
+  planTotal?: number | null;
+  planStages?: number | null;
+  stageNumber?: number | null;
+  priorStages?: GapItem['priorStages'] | null;
+  cardOnFile?: boolean | null;
+  openMoney?: number | null;
+  openMoneyCurrency?: string | null;
+  openInvoiceNumber?: string | null;
+  openInvoiceDueDate?: string | null;
+  serviceInterest?: string | null;
+  enquiryMessage?: string | null;
+  clientRefunds?: number | null;
+  clientCancellations?: number | null;
+  lastCancellationAt?: string | null;
+  clientUpcoming?: number | null;
+  upcomingDates?: string[] | null;
   /*
    * `concerns`, `score` and `band` are declared ONCE, above.
    *
@@ -563,36 +653,30 @@ function firstNameOf(name: string): string {
  * confident "no refunds" on an unreadable count is a claim about somebody's
  * history that nobody checked.
  */
-function ClientLine({
-  item,
-  contextKey,
-  age,
-  t,
-  language,
-}: {
-  /** Where the request came from, as a key — see the note below. */
-  contextKey?: string | null;
-  /** How long ago they asked, relative — "3h ago", "just now". */
-  age?: string | null;
-  /*
-   * The four fields this reads, not the whole view type.
-   *
-   * `GapItem` and `GapItemView` have drifted — the view's optional strings are
-   * `| null` where the item's are `| undefined` — so demanding the view here
-   * made every list row that passes a plain `GapItem` a type error, for a
-   * component that touches four fields. Asking for the shape it uses makes it
-   * work from both, and stops this line inheriting a disagreement it has no
-   * part in.
-   */
+/**
+ * What is known about this client, as phrases.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Pulled out of `ClientLine` so the new card's footer and the legacy row's
+ * line say the same three things in the same words. The owner asked for this
+ * history "inside the card" rather than under it, which is a placement change
+ * — and a placement change that copied the copy would be the fourth time this
+ * file grew two of something.
+ *
+ * Every part is optional and only what is known is said. `refundsBefore === 0`
+ * is deliberately kept: "no refunds before this" is a fact about a client, and
+ * a useful one when deciding whether to return money.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function clientHistoryParts(
   item: {
-    contactEmail?: string | null;
     clientSince?: string | null;
     refundsBefore?: number | null;
     bookingsWithYou?: number | null;
-  };
-  t: (key: string) => string;
-  language?: string;
-}) {
+  },
+  t: (key: string) => string,
+  language?: string
+): string[] {
   const parts: string[] = [];
 
   if (typeof item.refundsBefore === 'number') {
@@ -625,6 +709,51 @@ function ClientLine({
       )
     );
   }
+
+  return parts;
+}
+
+function ClientLine({
+  item,
+  contextKey,
+  age,
+  t,
+  language,
+}: {
+  /** Where the request came from, as a key — see the note below. */
+  contextKey?: string | null;
+  /** How long ago they asked, relative — "3h ago", "just now". */
+  age?: string | null;
+  /*
+   * The four fields this reads, not the whole view type.
+   *
+   * `GapItem` and `GapItemView` have drifted — the view's optional strings are
+   * `| null` where the item's are `| undefined` — so demanding the view here
+   * made every list row that passes a plain `GapItem` a type error, for a
+   * component that touches five fields. Asking for the shape it uses makes it
+   * work from both, and stops this line inheriting a disagreement it has no
+   * part in.
+   */
+  item: {
+    contactEmail?: string | null;
+    clientSince?: string | null;
+    refundsBefore?: number | null;
+    bookingsWithYou?: number | null;
+    /*
+     * The fifth field, and the one that can carry the row on its own.
+     *
+     * Added when the refund card stopped asking the owner to pick a payment and
+     * started naming the one the CLIENT chose. The header line renders for it
+     * even when nothing else is known, so leaving it off this shape made the
+     * three places that read it type errors while the UI worked.
+     */
+    refundChosenInvoice?: string | null;
+  };
+  t: (key: string) => string;
+  language?: string;
+}) {
+  /* The three phrases, built once — see `clientHistoryParts`. */
+  const parts = clientHistoryParts(item, t, language);
 
   /* Nothing known about them is not a line worth a row of its own. */
   /*
@@ -662,7 +791,12 @@ function ClientLine({
   const [beforeWhere, afterWhere] = hasWhere ? asked.split('{where}') : ['', ''];
   const origin = hasWhere ? null : contextKey ? t(contextKey) : null;
 
-  if (!parts.length && !item.contactEmail && !contextKey) return null;
+  /* `refundChosenInvoice` counts: it is the only thing on this line that says
+     which money a one-click refund will take, so a row carrying nothing else
+     must still render for it. */
+  if (!parts.length && !item.contactEmail && !contextKey && !item.refundChosenInvoice) {
+    return null;
+  }
 
 
   return (
@@ -702,14 +836,54 @@ function ClientLine({
             )}
           </>
         )}
+        {/*
+          ── WHICH MONEY, WHERE IT CANNOT BE COLLAPSED AWAY ──────────────────
+
+          This started life inside the booking block, which is shut by default —
+          so the card read "Tal wants $40 back" above a one-click REFUND button
+          and said nothing about which of their two $40 charges it would take
+          the money from. The identity of the money cannot sit behind a
+          disclosure on a row whose main action moves it.
+
+          So it lives on the header line, beside where the request came from,
+          and the in-block chip stays for the expanded view.
+        */}
+        {item.refundChosenInvoice && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="font-medium" style={{ color: 'var(--v2-text-secondary)' }}>
+              {t('gaps.refund.for_payment').replace('{invoice}', item.refundChosenInvoice)}
+            </span>
+          </>
+        )}
       </p>
 
       {parts.length > 0 && (
         <p className="text-[11.5px] text-[var(--v2-text-muted)] mb-1.5 flex flex-wrap items-center gap-x-1.5">
+          {/*
+            THE SEPARATOR TRAILS ITS ITEM, AND EACH ITEM STAYS WHOLE.
+
+            It used to LEAD: the dot sat inside the following item's span, so a
+            line that wrapped began with "· client since Nov 19, 2026" — a
+            separator with nothing before it to separate. Seen the moment this
+            row narrowed.
+
+            Trailing instead leaves the dot at the end of the line it belongs
+            to, which is what a reader expects of a continuation. And
+            `whitespace-nowrap` keeps a phrase like "client since Nov 19, 2026"
+            from breaking across lines in the middle of a date.
+          */}
           {parts.map((part, i) => (
-            <span key={part} className={i === 0 ? 'font-medium text-[var(--v2-text-secondary)]' : ''}>
-              {i > 0 && <span aria-hidden="true" className="me-1.5">·</span>}
+            <span
+              key={part}
+              className={`whitespace-nowrap ${i === 0 ? 'font-medium text-[var(--v2-text-secondary)]' : ''}`}
+            >
               {part}
+              {i < parts.length - 1 && (
+                <span aria-hidden="true" className="ms-1.5">
+                  ·
+                </span>
+              )}
             </span>
           ))}
         </p>
@@ -910,12 +1084,60 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
      * nothing left to refund would have read "Refundable right now · Free"
      * over money the owner had just sent back.
      */
-    return SUPPORTED_CURRENCIES.includes(code as CurrencyCode)
-      ? formatCurrency(amount, { currencyOverride: code as CurrencyCode, showFree: false })
-      : `${amount.toLocaleString()}${code ? ` ${code}` : ''}`;
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * THE CENTS, WHERE THERE ARE ANY.
+     *
+     * `LanguageContext.formatCurrency` ends in `toFixed(0)` — deliberately, and
+     * right across a price list, where "$111" is what a service costs. It is
+     * wrong on this card: an invoice for $111.02 printed "$111", and the owner
+     * chasing it reconciles against the figure the client was sent. A number
+     * that does not match the invoice is worse than no number.
+     *
+     * Rebuilt FROM the shared formatter's own output rather than composed from
+     * a symbol table of its own, so the symbol and which side it sits on still
+     * come from one place. Whole amounts are untouched, so nothing else this
+     * card shows changes.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    const exact = (value: number) =>
+      value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+    if (!SUPPORTED_CURRENCIES.includes(code as CurrencyCode)) {
+      return `${Number.isInteger(amount) ? amount.toLocaleString() : exact(amount)}${code ? ` ${code}` : ''}`;
+    }
+
+    const rounded = formatCurrency(amount, {
+      currencyOverride: code as CurrencyCode,
+      showFree: false,
+    });
+    if (Number.isInteger(amount)) return rounded;
+
+    /* `toFixed(0)` ROUNDS, so on 0.5 or 1.6 the whole part is not in the
+       string to swap. Fall back to the bare exact figure rather than return a
+       figure that is off by a unit. */
+    const whole = Math.trunc(amount).toLocaleString();
+    return rounded.includes(whole)
+      ? rounded.replace(whole, exact(amount))
+      : `${exact(amount)}${code ? ` ${code}` : ''}`;
   };
   const router = useRouter();
   const [rows, setRows] = useState<Record<string, RowState>>({});
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * ONE CARD OPEN AT A TIME.
+   *
+   * Asked for directly — "when I expand one card it shall collapse the rest" —
+   * and it is also what made two invoices look like different features: with
+   * several open at once the owner was comparing a card they had expanded
+   * against one they had not.
+   *
+   * Held here rather than in each card, because a card cannot collapse its
+   * neighbours. `null` is the resting state: every card folded, which is what
+   * the list looks like on arrival.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const [openCard, setOpenCard] = useState<string | null>(null);
   /*
    * ───────────────────────────────────────────────────────────────────────────
    * ROWS THE OWNER HAS CLEARED, REMEMBERED HERE RATHER THAN REFETCHED.
@@ -961,6 +1183,14 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
     /** The client's own reason and words — the same keys the dialog uses. */
     reasonKey?: string;
     reasonNote?: string;
+    /**
+     * The payment the CLIENT named, so the dialog opens on it.
+     *
+     * Without this the owner met a picker asking which charge to return,
+     * about a booking whose client had already said. Answering a question
+     * twice is the dead end this whole change exists to close.
+     */
+    transactionId?: string;
   } | null>(null);
   /**
    * The lapsed quote whose extend dialog is open, if any.
@@ -1105,12 +1335,27 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
        confident button under "I cannot decide this" would contradict it. */
     typeof item.refundRecommendedAmount === 'number' &&
     item.refundRecommendedAmount > 0 &&
-    /* And it is within what is actually left — never what was asked for. */
-    typeof item.refundableAmount === 'number' &&
-    item.refundRecommendedAmount <= item.refundableAmount &&
-    /* One payment behind the booking. Two means choosing which, and that is
-       the dialog's job — it already knows how to ask. */
-    item.refundPaymentsCount === 1 &&
+    /*
+     * And it is within what is actually left — never what was asked for.
+     *
+     * The CHOSEN payment's remainder where the client named one, because that
+     * is the real ceiling: a $40 charge cannot return the booking's $80, and a
+     * one-click button offering it would fail at the processor after the owner
+     * had pressed it.
+     */
+    typeof (item.refundChosenAmount ?? item.refundableAmount) === 'number' &&
+    item.refundRecommendedAmount <= (item.refundChosenAmount ?? item.refundableAmount ?? 0) &&
+    /*
+     * One payment behind the booking, OR the client has already said which.
+     *
+     * Two payments used to rule out the one-click outright, because choosing
+     * between them is a decision and the dialog is where decisions are made.
+     * That still holds when nobody has chosen — but once the client has named
+     * the charge, there is nothing left to decide and sending the owner into a
+     * dialog to re-answer a question that has been answered is the dead end
+     * this whole change exists to remove.
+     */
+    (item.refundPaymentsCount === 1 || Boolean(item.refundChosenTransactionId)) &&
     /* No live payment plan: stopping future charges is its own decision. */
     !item.planLive;
 
@@ -1475,8 +1720,44 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
 
   const openRecord = (
     gapId: string,
-    item: { contactId: string; bookingId?: string | null; entityId?: string | null }
+    item: {
+      contactId: string;
+      bookingId?: string | null;
+      entityId?: string | null;
+      threadId?: string | null;
+      viaProvider?: string | null;
+    },
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * WHAT THE CARD'S SECOND LINK NAMED, where it named something.
+     *
+     * "Open the invoice" and "Open the thread" both landed on the client's
+     * drawer, because this only ever knew bookings. Each now goes to the page
+     * that already exists for it:
+     *
+     *   invoice   the orders page, which highlights `?invoice=`
+     *   thread    the conversation in the owner's own mailbox
+     *   payment   the client's payments section
+     *
+     * A quote and a plan have no page of their own, so they keep the booking
+     * or the client exactly as before. Absent, as from the legacy rows, means
+     * the old behaviour.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    target?: CardTarget
   ) => {
+    if (target === 'invoice' && item.entityId) {
+      router.push(`/business-os/orders?invoice=${encodeURIComponent(item.entityId)}`);
+      return;
+    }
+    if (target === 'thread' && item.threadId) {
+      window.open(mailThreadUrl(item.threadId, item.viaProvider), '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (target === 'payment') {
+      router.push(`/business-os/crm?contact=${item.contactId}&section=payments`);
+      return;
+    }
     const booking = bookingFor(gapId, item);
     router.push(
       booking
@@ -1589,6 +1870,8 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
               : 0,
         currency: item.currency || '',
         name: item.name,
+        /* Where the client named a charge, the dialog opens on it. */
+        transactionId: item.refundChosenTransactionId ?? undefined,
       });
       return;
     }
@@ -1720,6 +2003,28 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
   const leadGap = lead ? visibleGaps.find(g => g.id === lead.gapId) ?? null : null;
 
   /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHETHER A ROW USES THE NEW CARD.
+   *
+   * Read through ONE function, used by both the promoted row and the list
+   * rows, so the two rendering paths cannot disagree about which is active —
+   * the exact drift the owner saw when expanding "and 3 more waiting" dropped
+   * a refund back into the old layout.
+   *
+   * ALL TWENTY TYPES now, on the owner's instruction, with adjustments to
+   * follow. `presentGap` already answers every one; what the host has to do is
+   * refuse to draw a control it cannot run — see `canRun` in `itemCardFor`.
+   * A card with a dead button is worse than the layout it replaces, so a
+   * secondary with no handler is dropped rather than shown, and the primary
+   * falls back to the gap system's own label whenever the presenter's
+   * suggested action is not the one that will actually fire.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const showV2 = isNeedsYouCardV2Enabled();
+  const showV2Lead = Boolean(showV2 && lead && leadGap);
+  const leadRowKey = lead && leadGap ? rowKey(leadGap, lead.item as GapItemView) : '';
+
+  /*
    * The promoted row's decline, resolved once.
    *
    * The reply box, the controls under it and the row above it all have to
@@ -1737,6 +2042,687 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
 
   const openContact = (contactId: string) =>
     router.push(`/business-os/crm?contact=${contactId}`);
+
+  /**
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE REPLY BAND, BUILT ONCE FOR EVERY POSITION.
+   *
+   * The promoted row and each list row used to mount their own `MailReplyBox`
+   * with their own props, and the copies drifted: the promoted one learned
+   * `seedKey`, `onTextChange` and `answering` while the list ones did not, so
+   * a decline started in the list drafted a message the box never showed and
+   * confirmed through a button that was never drawn.
+   *
+   * One builder, keyed off the ROW's own state rather than any `lead…`
+   * variable, is what makes the same card safe in both places.
+   *
+   * Returns `undefined` where there is nothing to send. That is a real answer,
+   * not a missing feature: `NeedsYouItemCard` then prints the card's
+   * `nothingToSend` line instead of an empty composer.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const replySlotFor = (
+    gap: GapView,
+    item: GapItemView,
+    state: RowState
+  ): React.ReactNode => {
+    if (!item.subject || !canAnswerHere(gap.id, item)) return undefined;
+
+    /* Only a refund's confirmation lives inside this box. Every other
+       irreversible action confirms on the decision band, because it has no
+       message to check first. */
+    const declining = gap.id === 'refund_requested' && state.kind === 'confirming';
+    /* Narrowed once: `draft` belongs to the `confirming` variant alone. */
+    const draftHeld = state.kind === 'confirming' ? state.draft : undefined;
+    const key = rowKey(gap, item);
+
+    return (
+      <MailReplyBox
+        contactId={item.contactId}
+        threadId={item.threadId}
+        draftId={item.draftId}
+        /* While declining, the box holds the message the client will be told. */
+        draftBody={declining ? (draftHeld ?? '') : (item.draftBody ?? item.refundClientDraft)}
+        /*
+         * THE SECOND PRESS, WHERE THE MESSAGE IS.
+         *
+         * `answerRefund(…, 'declined')` is deliberately two presses: the first
+         * drafts what the client will be told and sets the row `confirming`,
+         * the second records it. Without `answering` the second press has
+         * nowhere to live, so the decline silently never completes.
+         */
+        answering={
+          declining
+            ? refundDecisions(gap, item, state, {
+                withMessageBox: false,
+                withApprove: false,
+              })
+            : undefined
+        }
+        /*
+         * `MailReplyBox` re-seeds only when `seedKey` CHANGES — deliberately,
+         * so a keystroke never wipes what is being typed. A new `draftBody`
+         * alone does nothing, which is why a decline's draft used to arrive
+         * invisibly behind the original suggestion.
+         */
+        seedKey={declining ? (draftHeld ? 'decline-drafted' : 'decline-drafting') : 'reply'}
+        /* Edits have to land back on the ROW: the confirm button sends what
+           the row holds, not what the textarea holds. */
+        onTextChange={
+          declining
+            ? text => setRow(key, { kind: 'confirming', draft: text, drafting: false })
+            : undefined
+        }
+        subject={item.subject}
+        provider={item.viaProvider}
+        answeredAt={item.answeredAt}
+        language={language}
+        onDone={onChanged}
+        /* REQUIRED, and omitting it threw at runtime rather than at build:
+           `MailReplyBox` calls `t()` directly. */
+        t={t}
+      />
+    );
+  };
+
+  /**
+   * ───────────────────────────────────────────────────────────────────────────
+   * ONE ROW, IN THE NEW ANATOMY, FOR BOTH POSITIONS.
+   *
+   * `presentGap` turns the gap's own fields into the card's four bands and this
+   * binds the bands to the handlers that already exist above. The card itself
+   * owns no data and makes no calls, so everything that moves money still goes
+   * through `approveRefund`, `answerRefund` and `RefundModal` exactly as it did.
+   *
+   * The reply band takes `MailReplyBox` as a SLOT rather than a composer of its
+   * own: that control already sends, already knows a draft from a suggestion,
+   * and already hosts the decline message. A fourth copy of it is how this file
+   * came to have two of everything.
+   *
+   * ALL TWENTY TYPES. The presenter describes every one; this binds what it
+   * describes to the handlers that exist and REFUSES the rest, so no card can
+   * offer a button that does nothing. See `canRun` and `primaryLabel` below.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const itemCardFor = (
+    gap: GapView,
+    item: GapItemView,
+    state: RowState,
+    replySlot: React.ReactNode,
+    /*
+     * The promoted row opens on its evidence; a list row does not.
+     *
+     * Asked for directly: after a refresh the owner wants the one card they
+     * are being asked to act on fully open, and the rest quiet. That is also
+     * the whole argument of the calmer layout — one card earns its height, the
+     * list stays one line each until opened.
+     */
+    promoted?: boolean
+  ) => {
+    const card = presentGap(gap.id as GapId, item as unknown as PresentableItem, {
+      t,
+      money,
+      /* The business's own clock, never the browser's. CLAUDE.md § Timezone. */
+      /* In the reader's language, never the browser's: a Hebrew card printed
+         "Nov 17" because `undefined` takes the browser locale. */
+      day: iso =>
+        iso
+          ? new Date(iso).toLocaleString(
+              localeFor(language),
+              timeZoneOptions({ day: 'numeric', month: 'short' })
+            )
+          : '',
+      /*
+       * `waitedFor`, NOT `agoOf`.
+       *
+       * The dep is documented as a bare span — "4 days", "17 hours" — and
+       * seventeen branches write `${waiting} ago` around it. `agoOf` already
+       * wraps the span in `gaps.ago`, so passing it rendered "fell due 5d ago
+       * ago" on every card. One line here rather than seventeen there, because
+       * the contract was right and the argument was wrong.
+       */
+      /*
+       * …and now `ageInWords` rather than `waitedFor`.
+       *
+       * `waitedFor` is the LIST ROW's clock, "5d" and "17h", terse because a
+       * row has no width. Inside the card's sentences it read "the hour passed
+       * 5d ago", and under an hour "arrived just now ago". Same contract, a
+       * bare span; in words, in the reader's language.
+       */
+      ago: iso => (iso ? ageInWords(iso, t) : ''),
+      /* The hour and the weekday, both in the business's clock. */
+      time: iso =>
+        new Date(iso).toLocaleString(
+          localeFor(language),
+          timeZoneOptions({ hour: '2-digit', minute: '2-digit' })
+        ),
+      longDay: iso =>
+        new Date(iso).toLocaleString(
+          localeFor(language),
+          timeZoneOptions({ weekday: 'long', day: 'numeric', month: 'short' })
+        ),
+    });
+
+    const key = rowKey(gap, item);
+
+    /*
+     * One POST, the shape every direct answer on this card shares: show
+     * working, clear the row on success, show what the server said on a
+     * refusal. See the note in `commit`, where it used to live.
+     */
+    const post = async (url: string, body: Record<string, unknown> = {}) => {
+      setRow(key, { kind: 'working' });
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const data = await response.json();
+        if (data?.success) {
+          setRow(key, { kind: 'done' });
+          setTimeout(() => onChanged?.(), 1200);
+          return;
+        }
+        setRow(key, {
+          kind: 'refused',
+          message: data?.detail || translateReason(t, data?.reason || data?.code),
+        });
+      } catch {
+        setRow(key, { kind: 'refused', message: t('gaps.refused.generic') });
+      }
+    };
+
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * WHAT THE PRIMARY WILL ACTUALLY DO, AND WHAT IT IS ALLOWED TO SAY.
+     *
+     * The presenter names a primary action per type from the owner's point of
+     * view — `mark_held`, `confirm_held`, `chase_delivery`, `answer_client`.
+     * Some of those are not actions this card can perform: the gap system's
+     * own `actionFor` is the one that resolves to a real endpoint or a real
+     * screen, and for a meeting nobody marked that is `mark_meeting`, which
+     * OPENS the booking because the answer is one of three and no single
+     * button can offer three answers.
+     *
+     * So the handler is always the real one, and the LABEL only keeps the
+     * presenter's words where the two agree. Otherwise it falls back to the
+     * gap system's existing copy, which already describes what will happen.
+     * A button that reads "It went ahead" and opens a drawer instead is how a
+     * redesign loses an owner's trust in one press.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    const realAction = actionFor(gap, item);
+    const autoHeldStage = Boolean(item.autoHeld) && realAction === 'bill_stage';
+    const realActionKey = autoHeldStage ? 'bill_stage_auto_held' : realAction;
+    /*
+     * NO BUTTON AT ALL on the two gaps that carry no action, and none on a row
+     * whose answer IS the reply: `client_reply_waiting` is answered by writing
+     * back, and `act` would refuse `answer_client` with a generic error. A
+     * button that cannot work is the one thing worse than no button.
+     */
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * TWO ANSWERS THIS CARD RUNS ITSELF, BECAUSE ONE BUTTON IS ENOUGH FOR THEM.
+     *
+     * `mark_meeting` opens the booking because a meeting has three possible
+     * answers. On the card those three are already split into a primary and
+     * two secondaries, so "It went ahead" no longer has to stand for all of
+     * them: it posts to `…/complete`, the same call the drawer's "mark as held"
+     * makes, and that writes `outcome_by: 'owner'`, which is what takes a row
+     * off both meeting gaps.
+     *
+     * Only where the booking is known. Without `entityId` the press would
+     * have nowhere to go, so the gap's own navigation stands instead.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    const hostPrimary =
+      (card.primaryAction === 'mark_held' && gap.id === 'meeting_unmarked') ||
+      (card.primaryAction === 'confirm_held' && gap.id === 'meeting_auto_completed') ||
+      /* Recording the handover: the same `…/complete` the drawer's mark-held
+         makes, which takes the booking off this gap. */
+      (card.primaryAction === 'confirm_delivery' && gap.id === 'delivery_unconfirmed')
+        ? Boolean(item.entityId)
+        : false;
+    const hasPrimary =
+      hostPrimary ||
+      (Boolean(realAction) && !THE_REPLY_BOX_DOES_THIS.has(realAction as string));
+    const primaryLabel =
+      /* The auto-held stage keeps ITS wording: "mark done and bill" is the
+         wrong request over an hour only a clock vouched for. */
+      hostPrimary ||
+      (!autoHeldStage && (gap.id === 'refund_requested' || card.primaryAction === realAction))
+        ? card.primaryLabel
+        : t(`gaps.action.${realActionKey}`);
+
+    /*
+     * A refund's primary is the agent's recommendation, which `approveRefund`
+     * records against the request. Everything else goes through `act`, which
+     * owns the endpoint table, the navigations and the ask-once rule.
+     */
+    const onPrimary = () => {
+      if (gap.id === 'refund_requested') {
+        void approveRefund(gap, item);
+        return;
+      }
+      if (hostPrimary && item.entityId) {
+        void post(`/api/scheduling/bookings/${item.entityId}/complete`);
+        return;
+      }
+      void act(gap, item);
+    };
+
+    /*
+     * WHICH SECONDARIES ARE REAL.
+     *
+     * The presenter offers alternatives for every type; four of its action
+     * names have a handler here. The rest — `mark_no_show`, `mark_cancelled`,
+     * `reschedule`, `confirm_delivery`, `defer` — live on the booking row in
+     * the contact drawer, which is exactly where this card's "Open the
+     * booking" link goes. Dropping them keeps the card honest until each one
+     * has a call behind it.
+     */
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * …AND THE ONES THAT DO NOW, each on a call that already exists:
+     *
+     *   mark_no_show      `…/no-show`, with no body: mark it, tell nobody,
+     *                     the route's own default for a caller not asked.
+     *   confirm_delivery  `…/complete`. `delivery_unconfirmed` drops a booking
+     *                     once `meeting_status` is `held`, which is exactly
+     *                     what completing writes.
+     *   handled           per gap: `keep-after-refund` on a refunded booking,
+     *                     `keep-payment` on a cancelled one holding money,
+     *                     `gaps/reply` on a client's mail. Refund requests
+     *                     keep `answerRefund`.
+     *   refund_dialog     also on a cancelled booking that holds money, which
+     *                     `RefundModal` already refunds for the legacy row.
+     *
+     * Still dropped, because nothing behind them can do what they say:
+     * `defer` and every "remind me later", `reschedule` (the update route
+     * needs a time and an end, a day picker gives neither), `mark_cancelled`
+     * (`meeting-cancel` emails the client and promises a quote, neither of
+     * which the note says), the invoice and quote edits, and the dismissals
+     * no route records. `extend_quote` runs only on `quote_expired`: the
+     * extend route moves EXPIRED quotes and refuses every live one.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    const canRun = (action: string) =>
+      (action === 'refund_dialog' &&
+        (gap.id === 'refund_requested' || (gap.id === 'booking_cancelled' && moneyHeld(item)))) ||
+      (action === 'extend_quote' && gap.id === 'quote_expired') ||
+      action === 'acknowledge' ||
+      action === 'mark_paid' ||
+      /* `decline` only. A refund request never offers `handled` — the presenter
+         gives it `refund_dialog` and `decline` — and admitting it here claimed
+         a button the card had already removed on purpose. */
+      (action === 'decline' && gap.id === 'refund_requested') ||
+      (action === 'handled' &&
+        (gap.id === 'booking_refunded' ||
+          (gap.id === 'booking_cancelled' && moneyHeld(item)) ||
+          gap.id === 'client_reply_waiting')) ||
+      (action === 'mark_no_show' &&
+        (gap.id === 'meeting_unmarked' || gap.id === 'meeting_auto_completed') &&
+        Boolean(item.entityId)) ||
+      (action === 'confirm_delivery' && gap.id === 'delivery_unconfirmed' && Boolean(item.entityId));
+
+    /*
+     * A secondary's panel hands back what the owner typed. `refund_amount`
+     * carries it into the dialog rather than refunding straight from the card:
+     * a figure typed into a small box and sent without the dialog's own ceiling
+     * check is the one shortcut not worth taking on money.
+     */
+    const commit = (action: string, value: string) => {
+      /*
+       * ─────────────────────────────────────────────────────────────────────
+       * THE TWO ANSWERS AN UNPAID INVOICE HAS BESIDES CHASING IT.
+       *
+       * Both post to endpoints that already exist and are already used
+       * elsewhere, so neither is a second way of doing something:
+       *
+       *   acknowledge  → writes `invoice_chase_acknowledged`, which THIS
+       *                  card's own route reads to stop showing the row. The
+       *                  reminders carry on, which is what the note says.
+       *   mark_paid    → records the full amount as received outside the
+       *                  platform. It takes no body: the route defaults the
+       *                  method to a bank transfer and the amount to the
+       *                  invoice's own, and refuses any other amount.
+       *
+       * `post` holds the shape they share, ask once, show working, clear the
+       * row on success, show what the server said on a refusal, so a third
+       * one does not arrive with its own idea of what a failure looks like.
+       * It lives one level up now, because the primary uses it too.
+       * ─────────────────────────────────────────────────────────────────────
+       */
+      if (action === 'mark_no_show') {
+        if (!item.entityId) {
+          setRow(key, { kind: 'refused', message: t('gaps.refused.generic') });
+          return;
+        }
+        void post(`/api/scheduling/bookings/${item.entityId}/no-show`);
+        return;
+      }
+
+      if (action === 'confirm_delivery') {
+        if (!item.entityId) {
+          setRow(key, { kind: 'refused', message: t('gaps.refused.generic') });
+          return;
+        }
+        void post(`/api/scheduling/bookings/${item.entityId}/complete`);
+        return;
+      }
+
+      if (action === 'handled' && gap.id === 'booking_refunded') {
+        void keepAfterRefund(gap, item);
+        return;
+      }
+      if (action === 'handled' && gap.id === 'booking_cancelled') {
+        void keepThePayment(gap, item);
+        return;
+      }
+      if (action === 'handled' && gap.id === 'client_reply_waiting') {
+        void settleMailRow(gap, item);
+        return;
+      }
+
+      if (action === 'acknowledge') {
+        /* The card's OWN acknowledge, not a second copy of it. It clears the
+           row through `clearedRows` rather than refetching, which is the
+           behaviour the legacy "Got it" button has always had. */
+        void acknowledgeLateInvoice(gap, item);
+        return;
+      }
+
+      if (action === 'mark_paid') {
+        if (!item.entityId) {
+          setRow(key, { kind: 'refused', message: t('gaps.refused.generic') });
+          return;
+        }
+        void post(`/api/payments/invoices/${item.entityId}/mark-paid`);
+        return;
+      }
+
+      if (action === 'extend_quote') {
+        /* The dialog asks for the date itself, so the panel's value is not
+           carried in: one place decides how long a price is held. */
+        if (!item.entityId) {
+          setRow(key, { kind: 'refused', message: t('gaps.refused.generic') });
+          return;
+        }
+        setExtending({
+          proposalId: item.entityId,
+          name: item.name,
+          lapsedOn: item.eventAt ?? null,
+        });
+        return;
+      }
+      if (action === 'decline') {
+        void answerRefund(gap, item, 'declined');
+        return;
+      }
+      /*
+       * ── NO GENERIC 'handled' FALLTHROUGH ────────────────────────────────
+       *
+       * This passed the `handled` decision to `answerRefund` for any gap that
+       * reached here, and `theRefundAgentNeverPicksUpAnAnsweredRequest` forbids
+       * that call by source match — so this note must not spell it out either.
+       * The guard is right, and it is not merely about a string:
+       * closing a refund request as "handled" tells the client nothing while
+       * the ledger goes on saying they were never refunded. The owner asked
+       * for that button to go, and it did.
+       *
+       * Nothing needs the fallthrough. Every gap that offers `handled` is
+       * routed by name above — `booking_refunded`, `booking_cancelled` and
+       * `client_reply_waiting` — and `refund_requested` offers only
+       * `refund_dialog` and `decline`, so it can never arrive with this
+       * action. `enquiry_unanswered` does present a `handled` secondary, but
+       * `canRun` does not admit it, so that button is dropped rather than
+       * shown; had it reached here it would have hit `answerRefund`'s
+       * `requestId` guard and refused with a generic message, which is a dead
+       * end rather than a decision.
+       * ────────────────────────────────────────────────────────────────────
+       */
+      if (action === 'refund_dialog') {
+        /* No prefill from the card: `RefundModal` opens on the recommendation
+           and checks its own ceiling against the server. The inline box this
+           replaced could accept a figure the dialog would then refuse. */
+        const asked = Number(value);
+        setRefunding({
+          bookingId: item.entityId as string,
+          amount:
+            typeof item.refundChosenAmount === 'number'
+              ? item.refundChosenAmount
+              : typeof item.refundableAmount === 'number'
+                ? item.refundableAmount
+                : /* A cancelled booking carries what it holds as `value`,
+                     which is the same ceiling `act` opens the dialog on. */
+                  gap.id === 'booking_cancelled' && typeof item.value === 'number'
+                  ? item.value
+                  : 0,
+          currency: item.currency || '',
+          name: item.name,
+          startPartial: true,
+          prefillAmount: Number.isFinite(asked) && asked > 0 ? asked : undefined,
+          transactionId: item.refundChosenTransactionId ?? undefined,
+          reasonKey: item.noteKey?.replace('payments.refund.reason.', ''),
+        });
+      }
+    };
+
+    /*
+     * THE TWO SHAPES A CONFIRMATION TAKES, DERIVED FROM THIS ROW ONLY.
+     *
+     * A refund decline has a message to check, so its confirmation belongs in
+     * the reply box and all the decision band has to do is say the press
+     * worked and where to look. Everything else irreversible has no message,
+     * so it confirms here — the same pair the list row has always drawn, which
+     * is why `act` is called straight back in: the row is already
+     * `confirming`, so the second press falls through to the send.
+     *
+     * Read off `state`, never a `lead…` variable. Reading the promoted row's
+     * state is what made an expanded list row show a confirmation belonging to
+     * a different row.
+     */
+    const declining = gap.id === 'refund_requested' && state.kind === 'confirming';
+    /* Narrowed once: `draft` belongs to the `confirming` variant alone. */
+    const draftHeld = state.kind === 'confirming' ? state.draft : undefined;
+    const askingGeneric =
+      state.kind === 'confirming' &&
+      !declining &&
+      Boolean(realAction) &&
+      !THE_REPLY_BOX_DOES_THIS.has(realAction as string);
+
+    return (
+      <NeedsYouItemCard
+        kind={card.kind}
+        how={card.how}
+        iconPath={card.iconPath}
+        who={item.name}
+        whoEmail={item.contactEmail ?? undefined}
+        figure={card.figure}
+        figureOf={card.figureOf}
+        words={card.words}
+        why={card.why}
+        handledNote={item.handledBy ? t(`gaps.handled_by.${item.handledBy}`) : undefined}
+        primaryLabel={hasPrimary ? primaryLabel : undefined}
+        onPrimary={hasPrimary ? onPrimary : undefined}
+        primaryBusy={state.kind === 'working'}
+        primaryDone={state.kind === 'done'}
+        /*
+         * THE REAL CONFIRM PAIR, WHERE THE PRESS HAPPENED.
+         *
+         * `refundDecisions` is the same function the legacy row uses for this,
+         * with the approve button withheld — so the second press runs the
+         * identical code path it always has. Passing it here rather than only
+         * into the reply box is the fix for a decline that was recorded from
+         * one press because the first produced nothing visible.
+         */
+        /*
+         * ─────────────────────────────────────────────────────────────────
+         * THE DECLINE, AS THREE VISIBLE STEPS.
+         *
+         *   press    the row spins and says "working…", the stack stays put
+         *   drafted  the stack gives way to the signpost, and the reply band
+         *            lights up with the message and its confirm button
+         *   sent     the row clears
+         *
+         * `confirmSlot` is deliberately WITHHELD while the draft is being
+         * fetched. Passing it immediately swapped the whole stack for a line
+         * of text the instant the owner pressed Decline — the controls
+         * vanished, nothing appeared to be happening, and the next press
+         * went somewhere they had not aimed at. Holding it until there is
+         * something to confirm means the press has a spinner on it and the
+         * layout only moves when the content is ready to justify it.
+         * ─────────────────────────────────────────────────────────────────
+         */
+        confirmSlot={
+          askingGeneric ? (
+            /*
+             * ASK ONCE, HERE, FOR THE THINGS THAT CANNOT BE TAKEN BACK.
+             *
+             * Copied from the list row rather than invented, including the
+             * quiet way out: backing out of something irreversible should not
+             * need deciding between two loud buttons.
+             */
+            <span className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => void act(gap, item)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg ap-primary-lift transition-all hover:brightness-110 active:scale-[0.97]"
+                style={{ background: 'var(--v2-primary)', color: '#fff' }}
+              >
+                {(realAction === 'cancel_booking'
+                  ? t('gaps.confirm.cancel_booking') !== 'gaps.confirm.cancel_booking'
+                    ? t('gaps.confirm.cancel_booking')
+                    : 'Cancel and tell {name}'
+                  : t('gaps.confirm.email') !== 'gaps.confirm.email'
+                    ? t('gaps.confirm.email')
+                    : 'Email {name} now'
+                ).replace('{name}', item.name)}
+              </button>
+              <button
+                type="button"
+                onClick={() => setRow(key, { kind: 'idle' })}
+                aria-label={t('common.cancel') !== 'common.cancel' ? t('common.cancel') : 'Cancel'}
+                title={t('common.cancel') !== 'common.cancel' ? t('common.cancel') : 'Cancel'}
+                className="px-2 py-1.5 text-xs rounded-lg text-[var(--v2-text-muted)] hover:text-[var(--v2-text-primary)] transition-colors"
+              >
+                ✕
+              </button>
+            </span>
+          ) : declining && draftHeld && !replySlot ? (
+            /*
+             * NO BOX, SO THE WHOLE CONFIRMATION COMES HERE.
+             *
+             * `replySlotFor` returns nothing where there is no conversation and
+             * no drafted reply — see `canAnswerHere`. The signpost below points
+             * at a box that would not exist, which would leave the owner with a
+             * decline they had started and no way to finish it. `withMessageBox`
+             * brings the message with the buttons instead.
+             *
+             * The legacy row has the same branch, for the same reason.
+             */
+            refundDecisions(gap, item, state, {
+              withMessageBox: true,
+              withApprove: false,
+            })
+          ) : undefined
+        }
+        /*
+         * THE SIGNPOST, AS A HAND-OFF RATHER THAN A CONFIRMATION.
+         *
+         * It used to travel in `confirmSlot`, which wraps its contents in a
+         * panel — right for the real confirm pair above, wrong for a
+         * sentence, which then sat inside an empty bordered control with
+         * nothing to press. `handoff` draws it as an arrow and a line
+         * pointing at the reply band, with no frame.
+         *
+         * The confirmation itself belongs with the message it sends, in the
+         * reply box. All this has to do is tell the eye where to look.
+         */
+        handoff={
+          declining && draftHeld && replySlot
+            ? t('gaps.refund.decline_check') !== 'gaps.refund.decline_check'
+              ? t('gaps.refund.decline_check').replace('{name}', firstNameOf(item.name))
+              : `Check what ${firstNameOf(item.name)} will be told, below, then send it.`
+            : undefined
+        }
+        /* The band the owner should look at next. Set only once the message
+           exists, which is the moment the work moves down there. */
+        replyAccent={declining && Boolean(draftHeld)}
+        secondaries={card.secondaries.filter(s => canRun(s.action)).map(s => ({
+          label: s.label,
+          /* THIS row is working, not the card. `answerRefund` fetches the
+             message on the first press; until it lands the row spins and the
+             refund button beside it stays live. */
+          busy: s.action === 'decline' && declining && !draftHeld,
+          /*
+           * ONE ASK, NOT TWO, FOR A NEW EXPIRY DATE.
+           *
+           * The presenter offers this as a `date` panel, which is the right
+           * shape in the abstract — but `ExtendQuoteDialog` asks for the day
+           * itself, and it is the authority on what a valid new date is. An
+           * inline picker in front of it made the owner choose twice and
+           * silently threw the first answer away.
+           */
+          kind: s.action === 'extend_quote' ? ('confirm' as const) : s.kind,
+          note:
+            s.action === 'extend_quote'
+              ? t('gaps.card.pick_day_next') !== 'gaps.card.pick_day_next'
+                ? t('gaps.card.pick_day_next')
+                : 'You pick the new day on the next screen.'
+              : s.note,
+          draft: s.draft,
+          commit: s.commit,
+          onCommit: (value: string) => commit(s.action, value),
+        }))}
+        links={[
+          {
+            label: t('gaps.lead.open_contact') || 'Open the client',
+            onOpen: () => openContact(item.contactId),
+          },
+          /* A second link to the client is the first one again, under the
+             same label, which is also a duplicate React key. */
+          ...(card.secondLink && card.secondLink.target !== 'client'
+            ? [
+                {
+                  label: card.secondLink.label,
+                  onOpen: () => openRecord(gap.id, item, card.secondLink?.target),
+                },
+              ]
+            : []),
+        ]}
+        factsTitle={card.factsTitle}
+        facts={card.facts}
+        story={card.story}
+        verdict={card.verdict}
+        because={card.because}
+        replyTitle={card.reply?.title}
+        /*
+         * The line under the composer, which the presenter has always written
+         * and nothing passed on. Only under a real composer, and not on the
+         * two cards built first, whose reply band is signed off as it is.
+         */
+        replyHint={
+          replySlot && gap.id !== 'refund_requested' && gap.id !== 'invoice_unpaid'
+            ? card.reply?.hint || undefined
+            : undefined
+        }
+        replySlot={replySlot}
+        nothingToSend={card.nothingToSend}
+        agentHint={card.agentHint}
+        /* The same three phrases the legacy row's `ClientLine` says, in the
+           card's own last band rather than under it. */
+        history={clientHistoryParts(item, t, language)}
+        /* The list decides, so opening one folds the rest. `promoted` seeds
+           nothing now; it stays as the knob for a card rendered alone. */
+        openDetail={openCard === key}
+        onToggleOpen={() => setOpenCard(prev => (prev === key ? null : key))}
+        defaultOpen={promoted}
+        t={t}
+      />
+    );
+  };
 
 
   /**
@@ -1830,11 +2816,27 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
               type="button"
               onClick={() => void approveRefund(gap, item)}
               disabled={state.kind === 'working' || state.kind === 'done'}
-              className="shrink-0 self-start inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-all hover:brightness-110 active:scale-[0.97] disabled:opacity-50"
+              /*
+               * ─────────────────────────────────────────────────────────────
+               * THE SAME PRIMARY BUTTON AS EVERY OTHER ONE ON THIS CARD.
+               *
+               * It was the odd one out in three ways at once, which is why it
+               * read as heavier than its neighbours: `font-bold` where the
+               * house idiom is `font-semibold`, a 1px border in the primary's
+               * own colour (invisible against the fill and adding a pixel of
+               * height nothing else has), and no `ap-primary-lift`.
+               *
+               * `ap-primary-lift` has to be the CLASS and not an inline
+               * shadow, for the reason `globals.css` records: the glow is a
+               * colour-mix of the primary and dark mode swaps it for a plain
+               * dark shadow. Written inline it would lose that and go on
+               * glowing on the dark ground.
+               * ─────────────────────────────────────────────────────────────
+               */
+              className="shrink-0 self-start inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg ap-primary-lift transition-all hover:brightness-110 active:scale-[0.97] disabled:opacity-50"
               style={{
                 background: 'var(--v2-primary)',
                 color: '#fff',
-                border: '1px solid var(--v2-primary)',
               }}
             >
               {state.kind === 'done' ? (
@@ -1890,6 +2892,9 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                    nothing, which is what it already does — the cast simply
                    says so instead of failing a check the build ignores. */
                 prefillAmount: item.refundRecommendedAmount ?? undefined,
+                /* And which charge, where the client said. The dialog then
+                   shows it chosen instead of asking a second time. */
+                transactionId: item.refundChosenTransactionId ?? undefined,
                 reasonKey: item.noteKey?.replace('payments.refund.reason.', ''),
                 /*
                  * ───────────────────────────────────────────────────────────
@@ -2055,6 +3060,60 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         ─────────────────────────────────────────────────────────────────────
       */}
       {lead && !expanded && (
+        /*
+         * ──────────────────────────────────────────────────────────────────
+         * THE NEW ANATOMY, BEHIND A FLAG, REFUNDS ONLY.
+         *
+         * `NeedsYouItemCard` replaces this entire promoted body, which is the
+         * point: the same component renders the list rows too, so the two
+         * positions can stop drifting. Until the flag graduates both paths
+         * exist, which is what a flag is for — the legacy block below goes
+         * with the flag, so this is a parallel path rather than a second copy
+         * to maintain.
+         *
+         * `MailReplyBox` is handed in as the reply band rather than rebuilt:
+         * it already sends, and a fourth composer is how this file grew two
+         * of everything in the first place.
+         *
+         * A BLOCK COMMENT, not a `{/* … *\/}` child: this sits directly
+         * inside `(` and that takes ONE expression. The JSX form made the
+         * comment a second child and the file stopped parsing — caught by
+         * esbuild, not by the language server.
+         * ──────────────────────────────────────────────────────────────────
+         */
+        showV2Lead ? (
+          (() => {
+            /*
+             * THE SAME TWO CALLS THE LIST ROWS MAKE, IN THE SAME ORDER.
+             *
+             * The reply box used to be written out here in full, with its own
+             * `leadDeclining` / `leadDeclineState` variables. That second copy
+             * is what drifted: this one learned `seedKey`, `onTextChange` and
+             * `answering`, and the list rows never did, so the same decline
+             * behaved differently depending on which position the row happened
+             * to be in. `replySlotFor` is now the only place those props live.
+             */
+            const leadItem = lead.item as GapItemView;
+            const leadState: RowState = rows[leadRowKey] ?? { kind: 'idle' };
+            return itemCardFor(
+              leadGap!,
+              leadItem,
+              leadState,
+              replySlotFor(leadGap!, leadItem, leadState)
+              /*
+               * NOT `promoted: true`, deliberately.
+               *
+               * The promoted row opened on its evidence for one release and
+               * the owner asked twice for it to stop: "why the first card is
+               * fully open after refresh", then "still open, the first card is
+               * always opened fully". Every card now rests the same way and
+               * opens when it is asked to, which is also the whole argument of
+               * the calmer layout. The parameter stays because that is the
+               * knob, not because anything passes it.
+               */
+            );
+          })()
+        ) : (
         <div className="mb-1">
           <p className="text-[11px] font-semibold mb-2" style={{ color: leadUrgent ? 'var(--v2-warning)' : 'var(--v2-primary)' }}>
             {leadUrgent ? t('gaps.lead.urgent') : t('gaps.lead.next')}
@@ -2087,7 +3146,11 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
             headline shrink rather than push them off the card.
             ─────────────────────────────────────────────────────────────────
           */}
-          <div className="flex items-start justify-between gap-3 flex-wrap mb-1">
+          {/* `gap-x-5` between the sentence and the controls, and `mb-2`
+              under them: at `gap-3` / `mb-1` the headline ran almost into the
+              first button and the email line sat straight under the row, so
+              the whole header read as one dense block. */}
+          <div className="flex items-start justify-between gap-x-5 gap-y-2 flex-wrap mb-2">
             <p className="text-[15px] leading-relaxed font-medium text-[var(--v2-text-primary)] flex-1 min-w-0">
               {leadSentence(lead.gapId, lead.item, t, money)}
             </p>
@@ -2301,6 +3364,11 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
               serviceMinutes={lead.item.serviceMinutes}
               servicePrice={lead.item.servicePrice}
               refundableAmount={lead.item.refundableAmount}
+              /* Which payment the client named, so the card says which money. */
+              chosenInvoice={lead.item.refundChosenInvoice}
+              chosenAmount={lead.item.refundChosenAmount}
+              chosenPaidAt={lead.item.refundChosenPaidAt}
+              chosenMethod={lead.item.refundChosenMethod}
               askedAt={lead.item.since}
               money={money}
               /* Every hour on the card read on the business's clock. */
@@ -2487,6 +3555,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
           )}
 
         </div>
+        )
       )}
 
       {/*
@@ -2584,6 +3653,36 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                 const actionKey =
                   item.autoHeld && action === 'bill_stage' ? 'bill_stage_auto_held' : action;
 
+                /*
+                 * ─────────────────────────────────────────────────────────────
+                 * THE LIST ROW GETS THE SAME CARD AS THE PROMOTED ONE.
+                 *
+                 * Reported exactly this way: "when clicking on 'and 3 more
+                 * waiting' the refund card going back to its old layout". It
+                 * was true — the new card was wired into the promoted body
+                 * only, which lives inside `{lead && !expanded && (…)}`, so
+                 * opening the list swapped the design out from under the
+                 * owner mid-task.
+                 *
+                 * One flag, one component, both positions. A queued row is
+                 * left on the legacy markup on purpose: its "send now /
+                 * cancel" strip is the whole reason that row is on screen,
+                 * and the new card has nowhere to put it yet.
+                 *
+                 * A TERNARY AROUND THE WHOLE RETURN, not a wrapper inside the
+                 * row: the new card brings its own surface, and nesting it in
+                 * the row's rail-and-hover shell would draw a card inside a
+                 * rail. The legacy block below is the else branch, untouched.
+                 * ─────────────────────────────────────────────────────────────
+                 */
+                if (showV2 && !item.queued) {
+                  return (
+                    <div key={key}>
+                      {itemCardFor(gap, item, state, replySlotFor(gap, item, state))}
+                    </div>
+                  );
+                }
+
                 return (
                   <div
                     key={key}
@@ -2679,8 +3778,23 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                       the crowding the column was avoiding, and the crowding no
                       longer happens.
                     */}
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
-                      <div className="min-w-0 flex-1">
+                    {/* `sm:flex-wrap` so the control group drops to its own
+                        line when it no longer fits, instead of taking the
+                        space out of the headline — see the note on that group
+                        below for what five controls did without it. */}
+                    <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between sm:gap-3">
+                      {/*
+                        `min-w-[15rem]`, not a bare `min-w-0`.
+
+                        `min-w-0` lets flexbox take this column down to nothing,
+                        and the decline message box in the control group beside
+                        it asks for real width — so a refund row mid-decline
+                        squeezed its own headline to about forty pixels and
+                        stacked "Tal O…" one letter per line. With a floor, the
+                        controls wrap to their own line instead, which is what
+                        `sm:flex-wrap` on the parent is there to allow.
+                      */}
+                      <div className="min-w-[15rem] flex-1">
                         {/*
                           * WHO, and WHICH THING OF THEIRS, on one line.
                           *
@@ -3367,16 +4481,30 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                         empty mailbox reads as a broken product.
                       */}
                       {/*
-                        THE CONTROLS AS ONE WRAPPING ROW ON A PHONE.
+                        THE CONTROLS AS ONE WRAPPING ROW, AT EVERY WIDTH.
 
                         These are direct children of the row, which is a column
                         under `sm` — so four of them stacked, one per line, and
-                        the text they belong to scrolled off the top. Wrapped,
-                        they sit on one line that wraps as needed; `sm:contents`
-                        dissolves this wrapper from `sm` up, so the desktop
-                        layout is byte-for-byte what it was.
+                        the text they belong to scrolled off the top. Wrapping
+                        them fixed the phone, and `sm:contents` dissolved this
+                        wrapper from `sm` up so that the desktop layout stayed
+                        "byte-for-byte what it was".
+
+                        That held at four controls and broke at five. Dissolved,
+                        the buttons are individual children of a row that does
+                        NOT wrap, so they cannot drop to a second line — flexbox
+                        takes the space out of the text block instead, which is
+                        `min-w-0 flex-1` and shrinks without complaint. The
+                        headline squeezed and the client line wrapped mid-phrase
+                        the moment "Open the client" joined the row.
+
+                        So the wrapper stays a wrapper. `gap-3` matches what the
+                        parent's `sm:gap-3` was already producing between these
+                        buttons on desktop, so nothing moves closer or further
+                        apart; the group simply becomes one block that the row
+                        can wrap as a unit.
                       */}
-                      <div className="flex flex-wrap items-center gap-2 sm:contents">
+                      <div className="flex flex-wrap items-center gap-3 shrink-0">
                       {item.sourceThreadId && (
                         <a
                           href={mailThreadUrl(item.sourceThreadId, item.sourceThreadProvider)}
@@ -3402,6 +4530,46 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                           <UserRound className="w-4 h-4" aria-hidden="true" />
                         )}
                       </button>
+
+                      {/*
+                        ─────────────────────────────────────────────────────
+                        THE DOOR TO THE CLIENT, ON EVERY ROW.
+
+                        The promoted row has carried a labelled "Open the
+                        client" since it was built; the list rows never did.
+                        Expanding "and 3 more waiting" therefore turned the one
+                        affordance that LEAVES this card into nothing — the
+                        same request, one press from the contact drawer when it
+                        was on top and nowhere when it was not.
+
+                        The icon beside it is not the same thing and is not a
+                        substitute: `openRecord` opens the specific BOOKING a
+                        row is about. This opens the person. Two destinations,
+                        two controls.
+
+                        Labelled rather than a second icon, because a row of
+                        unlabelled glyphs asks the owner to learn which is
+                        which, and this is the one they reach for before
+                        deciding anything.
+                        ─────────────────────────────────────────────────────
+                      */}
+                      {item.contactId && (
+                        <button
+                          type="button"
+                          onClick={() => openContact(item.contactId)}
+                          /* The promoted row's button, metrics and all, so the
+                             two positions cannot drift the way the order of
+                             this row already has. */
+                          className="shrink-0 self-start inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors hover:border-[var(--v2-text-muted)]"
+                          style={{
+                            background: 'transparent',
+                            color: 'var(--v2-text-secondary)',
+                            border: '1px solid var(--v2-border)',
+                          }}
+                        >
+                          {t('gaps.lead.open_contact')}
+                        </button>
+                      )}
 
                       {/*
                         THE ROW'S OWN FINISH BUTTON, beside the door to the
@@ -3618,6 +4786,12 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                           servicePrice={item.servicePrice}
                           refundableAmount={item.refundableAmount}
                           askedAt={item.since}
+                          /* The same four as the lead position: this markup has
+                             drifted from that one twice already. */
+                          chosenInvoice={item.refundChosenInvoice}
+                          chosenAmount={item.refundChosenAmount}
+                          chosenPaidAt={item.refundChosenPaidAt}
+                          chosenMethod={item.refundChosenMethod}
                           money={money}
                           timeZoneOptions={timeZoneOptions}
                           dense
@@ -3835,6 +5009,9 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
            * owner re-entering facts the system already has.
            */
           startPartial={refunding.startPartial}
+          /* The charge the client named, so the picker opens on it rather than
+             asking the owner a question that has been answered. */
+          prefillPaymentId={refunding.transactionId}
           prefillAmount={refunding.prefillAmount}
           prefillReasonKey={refunding.reasonKey}
           prefillReasonNote={refunding.reasonNote}

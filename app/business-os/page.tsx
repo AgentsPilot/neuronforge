@@ -1158,11 +1158,15 @@ function BusinessOSContent() {
            */
           setWeeklyStats({
             found: weekChannelVisits ?? s.website?.visitors_7d ?? 0,
-            contacts: s.crm?.new_this_week || 0,
-            // Placed this week, not starting this week: `bookings_this_week`
-            // is dated by start_time with no upper bound, so it also counts
-            // every appointment already on the books for any future date.
-            booked: s.scheduling?.bookings_placed_this_week || 0,
+            // People who got in touch BY THEMSELVES: contacts the owner typed
+            // in or an agent imported never reached out, and counting them
+            // read "4 got in touch" in a week when nobody had.
+            contacts: s.crm?.self_arrived_this_week ?? s.crm?.new_this_week ?? 0,
+            // Clients who booked, not appointments: nine bookings for one
+            // client is one person booking. Placed this week, not starting
+            // this week (`bookings_this_week` is dated by start_time with no
+            // upper bound, so it counts every future appointment too).
+            booked: s.scheduling?.clients_booked_this_week ?? s.scheduling?.bookings_placed_this_week ?? 0,
             // The closing beat for a business that books nothing. Counted the
             // same way the money is, so "2 paid" and the total beside it always
             // describe the same two payments.

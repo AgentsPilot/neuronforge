@@ -637,6 +637,83 @@ export async function GET(request: NextRequest) {
        */
       .filter(gap => gap.items.length > 0);
 
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * THE CLIENT'S EMAIL, ON EVERY CARD, FROM ONE QUERY.
+     *
+     * Reported from a live account: the email shows on a refund and nowhere
+     * else. Exactly right — ONE of the twenty definitions looks it up
+     * (`refund_requested`, which needed it for its reply box), so every other
+     * card drew a header with the name and an empty space beside it. Two cards
+     * about the same person did not look like the same card.
+     *
+     * Resolved HERE rather than in each `find()`: it is one lookup for the
+     * whole response instead of twenty, it cannot drift between types, and a
+     * gap type added later gets the header right without knowing to ask.
+     *
+     * `item.contactEmail` still wins where a definition already resolved it:
+     * `refund_requested` reads the same table and there is no reason to make
+     * its value worse, and a future type may legitimately know a better
+     * address than the contact record (the one a thread actually came from).
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    const emailFor = new Map<string, string>();
+    /* The client history the card shows in its footer, for EVERY gap rather
+       than refunds alone — same reasoning as the email above. */
+    const sinceFor = new Map<string, string>();
+    const bookingsFor = new Map<string, number>();
+    const everyContact = Array.from(
+      new Set(
+        visible.flatMap(gap => gap.items.map(item => item.contactId).filter(Boolean))
+      )
+    ) as string[];
+    if (everyContact.length > 0) {
+      /* Chunked for the same reason every other `.in()` here is: a busy
+         account's Needs-you card can name more contacts than one URL holds. */
+      for (let i = 0; i < everyContact.length; i += 100) {
+        const { data: people } = await supabaseServer
+          .from('crm_contacts')
+          /* `created_at` is "client since". One column on a read already being
+             made, rather than a query of its own. */
+          .select('id, email, created_at')
+          /* CLAUDE.md rule 4 — this is a service-role client. `user.id`, which
+             is what this handler calls it; `userId` is the PARAMETER name the
+             helpers above take, and writing it here threw a ReferenceError on
+             every request to this route. */
+          .eq('user_id', user.id)
+          .in('id', everyContact.slice(i, i + 100));
+        for (const person of people || []) {
+          const email = typeof person.email === 'string' ? person.email.trim() : '';
+          if (email) emailFor.set(person.id as string, email);
+          if (person.created_at) sinceFor.set(person.id as string, String(person.created_at));
+        }
+      }
+
+      /*
+       * HOW MANY TIMES THEY HAVE BOOKED, which is the other half of the
+       * footer. Counted the way `refund_requested` counts it, so one client
+       * does not read as two different clients on two different cards.
+       *
+       * Fails soft: an unreadable count costs the footer a phrase, never the
+       * card. Wrapped on its own so a failure here cannot take the emails
+       * down with it.
+       */
+      try {
+        const { data: theirBookings } = await supabaseServer
+          .from('scheduling_bookings')
+          .select('contact_id')
+          .eq('user_id', user.id)
+          .in('contact_id', everyContact);
+        for (const row of theirBookings || []) {
+          const cid = row.contact_id as string | null;
+          if (!cid) continue;
+          bookingsFor.set(cid, (bookingsFor.get(cid) ?? 0) + 1);
+        }
+      } catch {
+        /* Left empty on purpose — see above. */
+      }
+    }
+
     const gaps = visible.map(gap => ({
       id: gap.id,
       action: gap.action,
@@ -695,6 +772,14 @@ export async function GET(request: NextRequest) {
           refundableAmount: item.refundableAmount ?? null,
           refundViaProcessor: item.refundViaProcessor ?? null,
           refundPaymentsCount: item.refundPaymentsCount ?? null,
+          /* The payment the client named. Listed explicitly like every other
+             field here: this serializer is a whitelist, so a field added to
+             the gap and not to this list never reaches the card. */
+          refundChosenTransactionId: item.refundChosenTransactionId ?? null,
+          refundChosenInvoice: item.refundChosenInvoice ?? null,
+          refundChosenAmount: item.refundChosenAmount ?? null,
+          refundChosenPaidAt: item.refundChosenPaidAt ?? null,
+          refundChosenMethod: item.refundChosenMethod ?? null,
           /* The booking a refund is about, and who is asking. Named here one
              by one like everything else in this list — an unnamed field is
              dropped in silence, which is how the drafted reply reached the
@@ -709,10 +794,14 @@ export async function GET(request: NextRequest) {
           bookedAt: item.bookedAt ?? null,
           serviceMinutes: item.serviceMinutes ?? null,
           servicePrice: item.servicePrice ?? null,
-          contactEmail: item.contactEmail ?? null,
-          clientSince: item.clientSince ?? null,
+          /* The definition's own value first, then the one query above. See
+             `emailFor`: without the fallback this was refunds only. */
+          contactEmail: item.contactEmail ?? emailFor.get(item.contactId) ?? null,
+          /* The definition's own value first, then the shared lookup above —
+             the same precedence as `contactEmail`. */
+          clientSince: item.clientSince ?? sinceFor.get(item.contactId) ?? null,
           refundsBefore: item.refundsBefore ?? null,
-          bookingsWithYou: item.bookingsWithYou ?? null,
+          bookingsWithYou: item.bookingsWithYou ?? bookingsFor.get(item.contactId) ?? null,
           /* The subject of the message that started this row, on the mail gaps.
              Named here because this list is written out field by field — see the
              note below, which this field is the second instance of. */
@@ -728,6 +817,28 @@ export async function GET(request: NextRequest) {
           answeredAt: item.answeredAt ?? null,
           /* How many conversations this person has open, when more than one. */
           openThreads: item.openThreads ?? null,
+          /*
+           * WHETHER THE PLATFORM HAS ALREADY RUN OUT OF MOVES ON THIS ONE.
+           *
+           * Computed in `find()` and used right here in this route — see the
+           * chaser filter above — but never passed on, so the card could not
+           * say it. An invoice the chaser has finished with and one it is
+           * still working read identically to the owner, which is the one
+           * thing they need to tell apart before chasing it themselves.
+           */
+          chaserDone: item.chaserDone ?? null,
+          agentStoppedAfterDays: item.agentStoppedAfterDays ?? null,
+          overdueDays: item.overdueDays ?? null,
+          /* The invoice, in enough detail to decide without opening it. See
+             `GapItem.invoiceNumber`. */
+          invoiceNumber: item.invoiceNumber ?? null,
+          raisedAt: item.raisedAt ?? null,
+          paymentTerms: item.paymentTerms ?? null,
+          remindersSent: item.remindersSent ?? null,
+          reminderDates: item.reminderDates ?? null,
+          nextReminderAt: item.nextReminderAt ?? null,
+          chaseDays: item.chaseDays ?? null,
+          offerAgent: item.offerAgent ?? null,
           since: item.since,
           entityId: item.entityId ?? null,
           /*
@@ -798,6 +909,61 @@ export async function GET(request: NextRequest) {
            * `mostUrgent` ranks on it.
            */
           eventAt: item.eventAt ?? null,
+          /*
+           * PASS 2: what each card states about a row, read after `find()`
+           * decided the row exists. Named one by one for the reason this list
+           * keeps giving: it is a whitelist, and an unnamed field is dropped in
+           * silence. Every one is null where it could not be read.
+           */
+          staleFrom: item.staleFrom ?? null,
+          paidCurrency: item.paidCurrency ?? null,
+          clientPaidTotal: item.clientPaidTotal ?? null,
+          clientPaidCurrency: item.clientPaidCurrency ?? null,
+          clientPaidJobs: item.clientPaidJobs ?? null,
+          lastPaymentAmount: item.lastPaymentAmount ?? null,
+          lastPaymentAt: item.lastPaymentAt ?? null,
+          lastPaymentCurrency: item.lastPaymentCurrency ?? null,
+          workDoneAt: item.workDoneAt ?? null,
+          heldAt: item.heldAt ?? null,
+          validUntil: item.validUntil ?? null,
+          viewedAt: item.viewedAt ?? null,
+          sentAt: item.sentAt ?? null,
+          chaseDates: item.chaseDates ?? null,
+          extendedFrom: item.extendedFrom ?? null,
+          lastQuoteStatus: item.lastQuoteStatus ?? null,
+          lastQuoteTotal: item.lastQuoteTotal ?? null,
+          lastQuoteCurrency: item.lastQuoteCurrency ?? null,
+          lastQuoteAt: item.lastQuoteAt ?? null,
+          reminderDayBeforeSent: item.reminderDayBeforeSent ?? null,
+          reminderHoursBeforeSent: item.reminderHoursBeforeSent ?? null,
+          intakeSentAt: item.intakeSentAt ?? null,
+          intakeRemindedAt: item.intakeRemindedAt ?? null,
+          intakeReturnedAt: item.intakeReturnedAt ?? null,
+          refundedAmount: item.refundedAmount ?? null,
+          refundedAt: item.refundedAt ?? null,
+          refundReasonKey: item.refundReasonKey ?? null,
+          cancelReasonKey: item.cancelReasonKey ?? null,
+          cancelNote: item.cancelNote ?? null,
+          heldFirst: item.heldFirst ?? null,
+          waitingOn: item.waitingOn ?? null,
+          invoiceRaised: item.invoiceRaised ?? null,
+          invoiceStatus: item.invoiceStatus ?? null,
+          planTotal: item.planTotal ?? null,
+          planStages: item.planStages ?? null,
+          stageNumber: item.stageNumber ?? null,
+          priorStages: item.priorStages ?? null,
+          cardOnFile: item.cardOnFile ?? null,
+          openMoney: item.openMoney ?? null,
+          openMoneyCurrency: item.openMoneyCurrency ?? null,
+          openInvoiceNumber: item.openInvoiceNumber ?? null,
+          openInvoiceDueDate: item.openInvoiceDueDate ?? null,
+          serviceInterest: item.serviceInterest ?? null,
+          enquiryMessage: item.enquiryMessage ?? null,
+          clientRefunds: item.clientRefunds ?? null,
+          clientCancellations: item.clientCancellations ?? null,
+          lastCancellationAt: item.lastCancellationAt ?? null,
+          clientUpcoming: item.clientUpcoming ?? null,
+          upcomingDates: item.upcomingDates ?? null,
         };
       }),
     }));

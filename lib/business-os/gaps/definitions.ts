@@ -16,13 +16,31 @@ import { OPEN_REFUND_REQUEST_STATUSES } from '@/lib/repositories/RefundRequestRe
 import { supabaseServer } from '@/lib/supabaseServer';
 import { appointmentDetailsBetween } from '@/lib/scheduling/appointmentFacts';
 import { createLogger } from '@/lib/logger';
+import { agentRepository } from '@/lib/repositories/AgentRepository';
 import type { GapDefinition, GapItem } from './types';
 import { CLIENT_CANCELLED_PREFIX } from '@/lib/services/bookingCancellationReason';
 import { PLAN_STOPPED_STATUSES } from '@/lib/payments/planStatus';
 /* The milestone rule. Its own module so the gaps layer does not pull the email
    stack in to ask one arithmetic question — see the note there. */
-import { chaserWillSendAgain } from '@/lib/payments/overdueMilestones';
+import {
+  chaserWillSendAgain,
+  nextChaseMilestone,
+  overdueMilestones,
+} from '@/lib/payments/overdueMilestones';
 import { coveredByAgent } from './coverage';
+/* Pass 2: the facts a card states about a row that already exists. Separate so
+   no read there can add or remove a row. See the module note. */
+import {
+  addBookingInvoice,
+  addBookingPaid,
+  addClientMoney,
+  addClientRecord,
+  addOpenMoney,
+  addPlanShape,
+  addQuoteTrail,
+  bookingRows,
+  quietly,
+} from './itemEnrichment';
 
 const logger = createLogger({ service: 'BusinessGaps' });
 
@@ -172,11 +190,18 @@ const enquiryUnanswered: GapDefinition = {
           const attribution = (r.source_metadata ?? null) as
             { via?: string; provider?: string } | null;
 
+          /* The service they named and what they wrote, kept apart so the
+             card can say each in its own place. `note` is unchanged. */
+          const serviceInterest = str(custom.service_interest);
+          const enquiryMessage =
+            str(custom.first_website_message) || str(custom.last_website_message);
           return {
             contactId: r.id,
             name: personName(r),
             note,
             since: r.created_at as string,
+            ...(serviceInterest ? { serviceInterest } : {}),
+            ...(enquiryMessage ? { enquiryMessage } : {}),
             ...(attribution?.via ? { via: attribution.via } : {}),
             /* WHICH mailbox the agent was reading. Stored beside `via` by
                `captureEnquiry` and, like it, a key rather than a sentence. */
@@ -273,7 +298,7 @@ const quoteUnwritten: GapDefinition = {
 
           const { data: bookings } = await supabaseServer
             .from('scheduling_bookings')
-            .select('id, contact_id, service_id, start_time')
+            .select('id, contact_id, service_id, start_time, created_at, meeting_status, outcome_by, outcome_at')
             .eq('user_id', userId)
             .in('id', scopedJobs)
             .in('service_id', [...byService.keys()])
@@ -397,8 +422,19 @@ const quoteUnwritten: GapDefinition = {
            * time this gap is worth showing, is usually not on the first page.
            */
           entityId: b.id as string,
+          /* When it was booked, for the card's timeline. */
+          bookedAt: str(b.created_at),
+          /* Whether the meeting was marked, and by a person: "you marked it". */
+          ...(b.meeting_status === 'held' && b.outcome_by && b.outcome_by !== 'system'
+            ? { heldAt: str(b.outcome_at) ?? (b.start_time as string) }
+            : {}),
         });
       }
+
+      /* What they have already paid you, for "they have paid you". */
+      await quietly('quote_unwritten', 'client money', () =>
+        addClientMoney(userId, items, { total: true })
+      );
 
       return items;
     }),
@@ -426,7 +462,7 @@ const quoteUnsent: GapDefinition = {
         .order('created_at', { ascending: true })
         .limit(50);
 
-      return (data || []).map(row => {
+      const items: GapItem[] = (data || []).map(row => {
         const contact = (Array.isArray(row.contact) ? row.contact[0] : row.contact) || {};
         return {
           contactId: row.contact_id as string,
@@ -438,6 +474,11 @@ const quoteUnsent: GapDefinition = {
           currency: str(row.currency) || undefined,
         };
       });
+      /* Its own date, and the client's last other quote. */
+      await quietly('quote_unsent', 'quote trail', () =>
+        addQuoteTrail(userId, items, { lastQuote: true })
+      );
+      return items;
     }),
 };
 
@@ -499,18 +540,22 @@ const invoiceUnsent: GapDefinition = {
 
       /* Which of them a payment stage raised. */
       const staged = new Set<string>();
+      /* When the stage behind each was marked done, for "marked done". */
+      const doneAt = new Map<string, string>();
       for (const ids of chunked(candidates.map(row => row.id as string))) {
         const { data: stages } = await supabaseServer
           .from('payment_plan_installments')
-          .select('invoice_id')
+          .select('invoice_id, completed_at')
           .eq('user_id', userId)
           .in('invoice_id', ids);
         for (const stage of stages || []) {
           if (stage.invoice_id) staged.add(stage.invoice_id as string);
+          const completed = str((stage as { completed_at?: unknown }).completed_at);
+          if (stage.invoice_id && completed) doneAt.set(stage.invoice_id as string, completed);
         }
       }
 
-      return candidates
+      const items: GapItem[] = candidates
         .filter(
           row =>
             staged.has(row.id as string) ||
@@ -529,8 +574,30 @@ const invoiceUnsent: GapDefinition = {
             bookingId: (row.booking_id as string | null) ?? undefined,
             value: Number(row.amount) || undefined,
             currency: str(row.currency) || undefined,
+            workDoneAt: doneAt.get(row.id as string),
           };
         });
+
+      /* The booking: when it was made, and when its meeting was marked held
+         where no stage said when the work was done. */
+      await quietly('invoice_unsent', 'booking dates', async () => {
+        const rows = await bookingRows(
+          userId,
+          items.map(i => i.bookingId).filter(Boolean) as string[],
+          'id, created_at, outcome_at, meeting_status'
+        );
+        for (const item of items) {
+          const row = item.bookingId ? rows.get(item.bookingId) : undefined;
+          if (!row) continue;
+          item.bookedAt = str(row.created_at);
+          if (!item.workDoneAt && row.meeting_status === 'held') item.workDoneAt = str(row.outcome_at);
+        }
+      });
+      /* Their last payment, for "their last payment". */
+      await quietly('invoice_unsent', 'client money', () =>
+        addClientMoney(userId, items, { last: true })
+      );
+      return items;
     }),
 };
 
@@ -578,7 +645,7 @@ const quoteAwaitingClient: GapDefinition = {
         .order('sent_at', { ascending: true })
         .limit(50);
 
-      return (data || []).map(row => {
+      const items: GapItem[] = (data || []).map(row => {
         const contact = (Array.isArray(row.contact) ? row.contact[0] : row.contact) || {};
         return {
           contactId: row.contact_id as string,
@@ -597,6 +664,9 @@ const quoteAwaitingClient: GapDefinition = {
           currency: str(row.currency) || undefined,
         };
       });
+      /* When they opened it, its date, and the chases already sent. */
+      await quietly('quote_awaiting_client', 'quote trail', () => addQuoteTrail(userId, items));
+      return items;
     }),
 };
 
@@ -617,7 +687,7 @@ const intakeOutstanding: GapDefinition = {
     safely('intake_outstanding', async () => {
       const { data } = await supabaseServer
         .from('scheduling_bookings')
-        .select('id, contact_id, start_time, intake_sent_at, contact:crm_contacts(first_name, last_name, email)')
+        .select('id, contact_id, start_time, intake_sent_at, intake_reminded_at, contact:crm_contacts(first_name, last_name, email)')
         .eq('user_id', userId)
         .eq('status', 'confirmed')
         .not('intake_sent_at', 'is', null)
@@ -627,15 +697,23 @@ const intakeOutstanding: GapDefinition = {
         .order('start_time', { ascending: true })
         .limit(50);
 
-      return (data || []).map(row => {
+      const items: GapItem[] = (data || []).map(row => {
         const contact = (Array.isArray(row.contact) ? row.contact[0] : row.contact) || {};
         return {
           contactId: row.contact_id as string,
           name: personName(contact),
           since: (row.intake_sent_at as string) || (row.start_time as string),
           entityId: row.id as string,
+          /* The session the form is for, selected all along and never passed. */
+          bookingWhen: str(row.start_time),
+          intakeSentAt: str(row.intake_sent_at),
+          /* The one reminder `IntakeReminderService` sends, where it went. */
+          intakeRemindedAt: str((row as { intake_reminded_at?: unknown }).intake_reminded_at),
         };
       });
+      /* Whether the session is paid. */
+      await addBookingPaid(userId, items, item => item.entityId);
+      return items;
     }),
 };
 
@@ -658,7 +736,14 @@ const invoiceUnpaid: GapDefinition = {
         /* `booking_id` so the card can open the appointment this invoice is FOR.
            The invoice id is what the chase posts to, which is a different
            question from what the owner wants to look at. */
-        .select('id, contact_id, amount, currency, due_date, created_at, client_name, booking_id')
+        /*
+           `invoice_number`, `line_items` and `payment_terms` are for the card,
+           not for the test below: which document this is, what it was for, and
+           on what terms. Three more columns on a read this gap was already
+           making — see `GapItem.invoiceNumber`. */
+        .select(
+          'id, contact_id, amount, currency, due_date, created_at, client_name, booking_id, invoice_number, line_items, payment_terms'
+        )
         .eq('user_id', userId)
         .in('status', ISSUED)
         .order('due_date', { ascending: true })
@@ -729,18 +814,42 @@ const invoiceUnpaid: GapDefinition = {
        */
       const { data: reminderProfile } = await supabaseServer
         .from('business_profiles')
-        .select('payment_overdue_reminder_days')
+        /* `payment_reminder_enabled` so the card can tell "the chaser will get
+           to this on the 4th" from "the chaser is switched off, so nothing
+           will". Both read "no reminder queued" without it. */
+        .select('payment_overdue_reminder_days, payment_reminder_enabled')
         .eq('user_id', userId)
         .maybeSingle();
       const milestones = (reminderProfile?.payment_overdue_reminder_days ?? null) as
         | number[]
         | null;
+      const chaseOn = reminderProfile?.payment_reminder_enabled !== false;
 
       const queued = new Set<string>();
+      /*
+       * WHAT THE PLATFORM HAS ALREADY DONE ABOUT THIS INVOICE.
+       *
+       * "The platform has reminded them twice, the next goes on 4 December" is
+       * the single most useful sentence this card can say: without it the
+       * owner cannot tell whether chasing by hand would be the second ask or
+       * the fourth.
+       *
+       * Both ride on reads this gap already makes, but DIFFERENT ones, and the
+       * split is deliberate:
+       *
+       *   nextDue  the overdue read — only an overdue reminder is a chase
+       *   sentOn   the all-types read — every message the client received
+       *
+       * Filling `sentOn` from the overdue read undercounted: an invoice sent a
+       * courtesy `due_today` note and then an overdue chase reported one
+       * reminder when the client had had two emails.
+       */
+      const sentOn = new Map<string, number[]>();
+      const nextDue = new Map<string, number>();
       for (const ids of chunked(invoiceIds)) {
         const { data: reminders } = await supabaseServer
           .from('payment_reminders')
-          .select('invoice_id, status, reminder_type')
+          .select('invoice_id, status, reminder_type, scheduled_at, sent_at')
           .eq('user_id', userId)
           /*
            * OVERDUE ONLY, and this was wrong before.
@@ -763,7 +872,15 @@ const invoiceUnpaid: GapDefinition = {
           if (!invoiceId) continue;
           if (reminder.reminder_type !== 'overdue') continue;
           const status = reminder.status as string;
-          if (status === 'pending' || status === 'processing') queued.add(invoiceId);
+          if (status === 'pending' || status === 'processing') {
+            queued.add(invoiceId);
+            /* The EARLIEST queued one, which is the next the client will get. */
+            const due = Date.parse(String(reminder.scheduled_at ?? ''));
+            if (Number.isFinite(due)) {
+              const held = nextDue.get(invoiceId);
+              if (held === undefined || due < held) nextDue.set(invoiceId, due);
+            }
+          }
         }
       }
 
@@ -791,11 +908,30 @@ const invoiceUnpaid: GapDefinition = {
           const at = Date.parse(String(reminder.sent_at ?? ''));
           if (!Number.isFinite(at)) continue;
           lastSentAt.set(invoiceId, Math.max(lastSentAt.get(invoiceId) ?? 0, at));
+          /*
+           * AND THE CARD'S COUNT, FROM THIS READ RATHER THAN THE OVERDUE ONE.
+           *
+           * "Has anybody already asked them?" is a question about EVERY
+           * message the client received about this invoice, not just the
+           * overdue class. Collected from the overdue-only read first, which
+           * undercounted: an invoice sent a `due_today` courtesy note and then
+           * an overdue chase showed "Reminders sent 1" when the client had
+           * had two emails.
+           *
+           * The overdue filter above must stay overdue-only — see its note —
+           * because it answers a different question: whether the chaser has
+           * work left. This read is already all-types for exactly the same
+           * reason the spacing rule is, so the count belongs here.
+           */
+          const list = sentOn.get(invoiceId) ?? [];
+          list.push(at);
+          sentOn.set(invoiceId, list);
         }
       }
 
       /* Who is still working each invoice. See `GapItem.handledBy`. */
       const handledBy = new Map<string, 'chaser' | 'agent'>();
+      const agentStoppedAt = new Map<string, { lastDay: number; overdueDays: number }>();
 
       /* The injected clock, not the wall clock. `findGaps` passes one so every
          gap in a pass measures from the same instant — and so this is testable
@@ -838,6 +974,13 @@ const invoiceUnpaid: GapDefinition = {
         if (coveredByAgent(coverage, 'invoice_unpaid', overdueDays)) {
           handledBy.set(id, 'agent');
           continue;
+        }
+        /* The owner HAS a chasing agent and this invoice is past its last day:
+           the card says so, or "nobody is chasing this" reads as if the agent
+           were missing or broken. */
+        const agentLastDay = coverage.get('invoice_unpaid');
+        if (agentLastDay !== undefined && Number.isFinite(overdueDays) && overdueDays > agentLastDay) {
+          agentStoppedAt.set(id, { lastDay: agentLastDay, overdueDays });
         }
 
         /*
@@ -943,6 +1086,62 @@ const invoiceUnpaid: GapDefinition = {
        * Every late invoice is listed either way: the owner asked to see them
        * all, with the handled ones saying so.
        */
+      /*
+       * WHEN THE AGENT CHASES NEXT, for invoices it is working.
+       *
+       * The milestone chaser queues its reminders, so `nextReminderAt` has a
+       * date for it. The chasing agent queues nothing: it decides on each run.
+       * So a Hebrew card under the agent said "your agent is on it" with no
+       * next date, where an English card under the chaser named one. Its next
+       * chase is its next run, held back by its seven-day cooldown, which is
+       * keyed on the CLIENT (InsightActionDispatchService), so the latest send
+       * to any of that client's invoices counts.
+       */
+      const agentNextChase = new Map<string, number>();
+      if ([...handledBy.values()].includes('agent')) {
+        try {
+          const { data: scheduled } = await agentRepository.findScheduled(userId);
+          const chaser = (scheduled ?? []).find(agent => {
+            const config = (agent.agent_config ?? {}) as Record<string, Record<string, unknown>>;
+            return config.business_os_automation?.id === 'chase_overdue_invoices' && agent.status === 'active';
+          });
+          /*
+           * Cast, because the shared `Agent` type does not carry this column.
+           *
+           * `next_run` is real (timestamptz on `agents`) and `findScheduled`
+           * selects '*', so the value arrives — the type is simply missing it,
+           * and `automations/install.ts` reads it through this same cast.
+           *
+           * Not `next_run_at`, which the shared type DOES declare and the
+           * database does not have: that field is a phantom, and anything
+           * reading it gets undefined for ever.
+           */
+          const nextRun = (chaser as { next_run?: string | null } | undefined)?.next_run;
+          const nextRunMs = nextRun ? Date.parse(String(nextRun)) : NaN;
+          if (Number.isFinite(nextRunMs)) {
+            const lastToClient = new Map<string, number>();
+            for (const row of owing) {
+              const sent = lastSentAt.get(row.id as string);
+              const client = (row.contact_id as string | null) ?? (row.id as string);
+              if (sent !== undefined) lastToClient.set(client, Math.max(lastToClient.get(client) ?? 0, sent));
+            }
+            const lastDay = coverage.get('invoice_unpaid');
+            for (const row of owing) {
+              if (handledBy.get(row.id as string) !== 'agent') continue;
+              const client = (row.contact_id as string | null) ?? (row.id as string);
+              const sent = lastToClient.get(client);
+              const at = Math.max(nextRunMs, sent === undefined ? 0 : sent + 7 * 86_400_000, nowMs);
+              /* Past its last day by then: it will not chase, so no date. */
+              const lateThen = invoiceAgeDays(row.due_date as string | null, at);
+              if (lastDay !== undefined && Number.isFinite(lateThen) && lateThen > lastDay) continue;
+              agentNextChase.set(row.id as string, at);
+            }
+          }
+        } catch (err) {
+          logger.warn({ err, userId }, 'Could not work out the agent next chase');
+        }
+      }
+
       const ordered = [
         ...owing.filter(row => !handledBy.has(row.id as string)),
         ...owing.filter(row => handledBy.has(row.id as string)),
@@ -962,6 +1161,120 @@ const invoiceUnpaid: GapDefinition = {
         currency: str(row.currency) || undefined,
         chaserDone: spent.has(row.id as string) || undefined,
         handledBy: handledBy.get(row.id as string),
+        agentStoppedAfterDays: agentStoppedAt.get(row.id as string)?.lastDay,
+        overdueDays: agentStoppedAt.get(row.id as string)?.overdueDays,
+        /*
+         * ─────────────────────────────────────────────────────────────────────
+         * WHAT THE CARD NEEDS TO ANSWER "WHICH INVOICE, AND WHO HAS ASKED".
+         *
+         * Every one of these rides on a read this gap was already making. See
+         * `GapItem.invoiceNumber` for why a one-line row did not need them and
+         * a card does.
+         * ─────────────────────────────────────────────────────────────────────
+         */
+        invoiceNumber: str(row.invoice_number) || undefined,
+        raisedAt: (row.created_at as string | null) ?? undefined,
+        paymentTerms: str(row.payment_terms) || undefined,
+        /*
+         * WHAT THE INVOICE IS FOR, from the document itself.
+         *
+         * `line_items[0].description` is what the client reads on the invoice
+         * — "CleanUp office quotation: Meeting 7" — so the card and the
+         * document name the same thing. The service row is not a reliable
+         * source here: two thirds of live invoices carry no `service_id` at
+         * all, because an invoice can be raised without one.
+         */
+        subject: (() => {
+          const items = Array.isArray(row.line_items) ? row.line_items : [];
+          const first = items[0] as { description?: unknown } | undefined;
+          return str(first?.description) || undefined;
+        })(),
+        remindersSent: (sentOn.get(row.id as string) ?? []).length || undefined,
+        reminderDates: (() => {
+          const list = sentOn.get(row.id as string);
+          if (!list || list.length === 0) return undefined;
+          /* Oldest first: the card reads it as a trail, left to right. */
+          return [...list].sort((a, b) => a - b).map(at => new Date(at).toISOString());
+        })(),
+        /*
+         * ─────────────────────────────────────────────────────────────────────
+         * WHEN THE NEXT CHASE GOES, WHICH IS NOT THE SAME AS WHAT IS QUEUED.
+         *
+         * A queued row wins where one exists — that is a reminder with a time
+         * already on it. Where there is none, the schedule is still known:
+         * `processOverdueItems` writes a reminder on the day its milestone
+         * falls and nothing for the steps after it, so an invoice sitting
+         * between two milestones has nothing queued and is nonetheless about
+         * to be chased.
+         *
+         * Reading only the queue is what made the card say "No reminder is
+         * queued for this invoice, so nothing will go out unless you send it"
+         * about an invoice whose day-7 reminder was four days away. Reported
+         * as plainly untrue, and it was.
+         *
+         * `nextChaseMilestone` is the chaser's own rule, including the spacing
+         * floor, so this date is the one it will really send on.
+         * ─────────────────────────────────────────────────────────────────────
+         */
+        nextReminderAt: (() => {
+          const queuedAt = nextDue.get(row.id as string);
+          if (queuedAt !== undefined) return new Date(queuedAt).toISOString();
+          /* Under the agent: its next run, past the client's cooldown. */
+          const agentAt = agentNextChase.get(row.id as string);
+          if (agentAt !== undefined) return new Date(agentAt).toISOString();
+          /* Switched off means nothing is coming, whatever the list says. */
+          if (!chaseOn) return undefined;
+
+          const due = row.due_date as string | null;
+          if (!due) return undefined;
+          const lastSent = lastSentAt.get(row.id as string);
+          const milestone = nextChaseMilestone(
+            invoiceAgeDays(due, nowMs),
+            milestones,
+            lastSent === undefined ? null : (nowMs - lastSent) / 3_600_000
+          );
+          if (milestone === null) return undefined;
+
+          /* Midday on the milestone day, not midnight: `due_date` is a DATE,
+             and a bare date parses as UTC midnight, which renders as the day
+             before in any timezone behind UTC. The hour is never shown. */
+          const at = new Date(`${String(due).slice(0, 10)}T12:00:00Z`);
+          at.setUTCDate(at.getUTCDate() + milestone);
+          return at.toISOString();
+        })(),
+        /* The owner's own schedule, so the card can state it rather than imply
+           it: "your reminders go on days 1, 3 and 7 after the due date". */
+        chaseDays: chaseOn ? overdueMilestones(milestones) : undefined,
+        /*
+         * ─────────────────────────────────────────────────────────────────────
+         * AN AGENT EXISTS FOR EXACTLY THIS INVOICE, AND IT IS NOT SWITCHED ON.
+         *
+         * `chase_overdue_invoices` is catalogued to work the tail the
+         * milestone chaser leaves behind — `worksAlongside: 'chase_invoices'`,
+         * and its plan deliberately excludes anything still inside the
+         * milestone days. The moment an invoice runs past the last milestone
+         * is precisely the moment that agent becomes the right answer.
+         *
+         * Until now the owner could only find it through an insight, and the
+         * detector that advertises it (`cash_ar_overdue`) needs an invoice
+         * more than seven days past due — so they met the capability for the
+         * first time at the moment its absence had already cost them. Asked
+         * for directly: "so first you must mention it in the needs you card",
+         * then "show it unconditionally".
+         *
+         * NOT GATED ON `spent`. The card says what WILL be possible if an
+         * invoice runs past the reminders, which is true while the chaser is
+         * still mid-schedule, and is the point: the owner learns it exists
+         * before they need it rather than after.
+         *
+         * `coverage` is the live-agent map — a gap id is in it only when an
+         * agent with a real schedule covers that gap. Absent therefore means
+         * NOT INSTALLED, which is the only case worth saying anything about:
+         * telling an owner they could switch on something already running is
+         * the one way this line could be wrong.
+         * ─────────────────────────────────────────────────────────────────────
+         */
+        offerAgent: coverage.has('invoice_unpaid') ? undefined : 'chase_overdue_invoices',
       }));
     }),
 };
@@ -1043,7 +1356,7 @@ const meetingUpcoming: GapDefinition = {
         ? await keptAfterRefund(userId, refunded.map(row => row.id as string))
         : new Set<string>();
 
-      return upcoming
+      const items: GapItem[] = upcoming
         .filter(row => row.payment_status !== 'refunded' || kept.has(row.id as string))
         .map(row => {
           const contact = (row as { contact?: { first_name?: string; last_name?: string; email?: string } | null }).contact;
@@ -1057,8 +1370,29 @@ const meetingUpcoming: GapDefinition = {
             since: (row.created_at as string) ?? (row.start_time as string),
             eventAt: row.start_time as string,
             entityId: row.id as string,
+            bookedAt: str(row.created_at),
           };
         });
+
+      /* Whether it is ready: reminders already sent, and the intake form. */
+      await quietly('meeting_upcoming', 'reminders and intake', async () => {
+        const rows = await bookingRows(
+          userId,
+          items.map(i => i.entityId).filter(Boolean) as string[],
+          'id, reminder_24hr_sent, reminder_2hr_sent, intake_sent_at, intake_completed_at'
+        );
+        for (const item of items) {
+          const row = item.entityId ? rows.get(item.entityId) : undefined;
+          if (!row) continue;
+          item.reminderDayBeforeSent = row.reminder_24hr_sent === true;
+          item.reminderHoursBeforeSent = row.reminder_2hr_sent === true;
+          item.intakeSentAt = str(row.intake_sent_at);
+          item.intakeReturnedAt = str(row.intake_completed_at);
+        }
+      });
+      /* And whether it is paid. */
+      await addBookingPaid(userId, items, item => item.entityId);
+      return items;
     }),
 };
 
@@ -1125,7 +1459,13 @@ const refundRequested: GapDefinition = {
     safely('refund_requested', async () => {
       const { data } = await supabaseServer
         .from('refund_requests')
-        .select('id, contact_id, booking_id, amount_requested, currency, reason, note, created_at, source, source_thread_id, recommendation, recommended_amount, reasoning, client_message_draft, assessed_at')
+        /* `transaction_id` is WHICH CHARGE the client named, and it has to be
+           asked for here as well as serialized in the route and typed on the
+           card. Left out of this list, the resolver below reads `undefined`
+           and silently produces no chosen payment at all — which is exactly
+           what happened: the card showed "$40 back" over a booking with two
+           $40 charges, and the one-click button stayed hidden. */
+        .select('id, contact_id, booking_id, amount_requested, currency, reason, note, created_at, source, source_thread_id, recommendation, recommended_amount, reasoning, client_message_draft, assessed_at, transaction_id')
         .eq('user_id', userId)
         /*
          * ─────────────────────────────────────────────────────────────────────
@@ -1367,6 +1707,16 @@ const refundRequested: GapDefinition = {
           paid: number;
           paidAt: string | null;
           method: string | null;
+          /* Each payment behind the booking, so the one the client NAMED can
+             be found by id. See `refundChosen*` on the card item. */
+          rows: Array<{
+            transactionId: string;
+            refundable: number;
+            invoiceNumber: string | null;
+            method: string | null;
+            paidAt: string | null;
+            viaProcessor: boolean;
+          }>;
         }
       >();
       try {
@@ -1395,6 +1745,7 @@ const refundRequested: GapDefinition = {
               /* Card or cash: the card says it beside the amount, because it
                  decides whether the money goes back in a click or by hand. */
               method: b.method,
+              rows: b.paymentRows ?? [],
             });
           }
         }
@@ -1541,6 +1892,44 @@ const refundRequested: GapDefinition = {
         bookingsWithYou: bookingsWithYouFor.get(r.contact_id as string),
         /* More than one payment behind the booking: no one-click. */
         refundPaymentsCount: moneyFor.get(str(r.booking_id) ?? '')?.payments,
+        /*
+         * ─────────────────────────────────────────────────────────────────────
+         * THE PAYMENT THE CLIENT NAMED, WHERE THEY NAMED ONE.
+         *
+         * A booking paid in stages has several charges and a refund comes out
+         * of ONE of them. Until the portal let the client say which, the owner
+         * had to telephone and ask — and the card could not say either, so it
+         * read "Tal wants $40 back" about a booking holding two $40 payments
+         * with no clue which $40 was meant.
+         *
+         * `transaction_id` on the request is the client's own answer, written
+         * at submission. Resolved against the booking's payments here rather
+         * than sent raw, so the card can NAME it ("INV-00009, paid 24 Nov")
+         * instead of printing an id at somebody, and so a stale id that no
+         * longer matches a refundable payment simply falls away.
+         *
+         * All four fields or none: a card that knows the invoice but not the
+         * amount would describe half a payment.
+         * ─────────────────────────────────────────────────────────────────────
+         */
+        ...(() => {
+          const chosenId = str(r.transaction_id);
+          if (!chosenId) return {};
+          const row = moneyFor
+            .get(str(r.booking_id) ?? '')
+            ?.rows.find(p => p.transactionId === chosenId);
+          if (!row) return {};
+          return {
+            /* The dialog opens on this one rather than asking again. */
+            refundChosenTransactionId: row.transactionId,
+            refundChosenInvoice: row.invoiceNumber ?? undefined,
+            /* THAT payment's remainder, which is the real ceiling once one is
+               named — not the booking's total. */
+            refundChosenAmount: row.refundable,
+            refundChosenPaidAt: row.paidAt ?? undefined,
+            refundChosenMethod: row.method ?? undefined,
+          };
+        })(),
         bookingContradicts:
           str(r.reason) === 'no_show' &&
           outcomeFor.get(str(r.booking_id) ?? '')?.outcome === 'held'
@@ -1584,7 +1973,7 @@ const bookingCancelled: GapDefinition = {
     safely('booking_cancelled', async () => {
       const { data } = await supabaseServer
         .from('scheduling_bookings')
-        .select('id, contact_id, start_time, updated_at, created_at, cancellation_reason, cancelled_by, service:scheduling_services(service_name), contact:crm_contacts(first_name, last_name, email)')
+        .select('id, contact_id, start_time, updated_at, created_at, cancellation_reason, cancelled_by, cancel_reason, cancel_note, meeting_status, service:scheduling_services(service_name), contact:crm_contacts(first_name, last_name, email)')
         .eq('user_id', userId)
         .eq('status', 'cancelled')
         /*
@@ -1700,7 +2089,10 @@ const bookingCancelled: GapDefinition = {
         payments.set(row.id as string, row);
       }
 
-      const heldByBooking = new Map<string, { amount: number; currency?: string }>();
+      const heldByBooking = new Map<
+        string,
+        { amount: number; currency?: string; paidAt?: string; method?: string }
+      >();
       for (const payment of payments.values()) {
         const bookingId =
           (payment.booking_id as string) ||
@@ -1712,9 +2104,15 @@ const bookingCancelled: GapDefinition = {
         if (net <= 0) continue;
 
         const current = heldByBooking.get(bookingId);
+        /* HOW and WHEN the held money arrived, from the newest payment. */
+        const paidAt = str(payment.paid_at) ?? str(payment.created_at);
+        const isNewer =
+          paidAt && (!current?.paidAt || Date.parse(paidAt) > Date.parse(current.paidAt));
         heldByBooking.set(bookingId, {
           amount: (current?.amount ?? 0) + net,
           currency: current?.currency ?? (str(payment.currency) || undefined),
+          paidAt: isNewer ? paidAt : current?.paidAt,
+          method: isNewer ? str(payment.payment_method) : current?.method,
         });
       }
 
@@ -1893,6 +2291,18 @@ const bookingCancelled: GapDefinition = {
             value: held?.amount,
             currency: held?.currency,
             planLive: livePlanBookings.has(row.id as string) || undefined,
+            /* Pass 2: how it was paid, why it was called off, and whether the
+               meeting had already happened. Each absent where unknown. */
+            paidAt: held?.paidAt,
+            paidMethod: held?.method,
+            bookedAt: str(row.created_at),
+            cancelReasonKey: str(row.cancel_reason) ? `cancel.reason.${row.cancel_reason}` : undefined,
+            cancelNote:
+              str(row.cancel_note) ??
+              (str(row.cancellation_reason)?.startsWith(CLIENT_CANCELLED_PREFIX)
+                ? str(str(row.cancellation_reason)?.slice(CLIENT_CANCELLED_PREFIX.length).replace(/^:\s*/, ''))
+                : undefined),
+            heldFirst: row.meeting_status === 'held' || undefined,
           };
         });
     }),
@@ -1960,7 +2370,7 @@ const bookingRefunded: GapDefinition = {
       // Already answered "keep it" — asked once, not every morning.
       const kept = await keptAfterRefund(userId, rows.map(r => r.id as string));
 
-      return rows
+      const items: GapItem[] = rows
         .filter(row => !kept.has(row.id as string))
         .map(row => {
           const service = (Array.isArray(row.service) ? row.service[0] : row.service) as { service_name?: string } | undefined;
@@ -1972,8 +2382,32 @@ const bookingRefunded: GapDefinition = {
             since: (row.updated_at as string) || (row.created_at as string),
             entityId: row.id as string,
             eventAt: row.start_time as string,
+            bookedAt: str(row.created_at),
           };
         });
+
+      /*
+       * WHAT ACTUALLY WENT BACK, AND WHEN. Only a full refund reaches this gap,
+       * so there is no remainder to state and none is set: `refundableAmount`
+       * stays absent. What is true is the amount returned, its date and the
+       * reason recorded with it.
+       */
+      await quietly('booking_refunded', 'refund details', async () => {
+        const money = await addBookingPaid(userId, items, item => item.entityId, { amount: false });
+        if (!money) return;
+        for (const item of items) {
+          const m = item.entityId ? money.get(item.entityId) : undefined;
+          if (!m || m.mixed || m.refunded <= 0) continue;
+          item.paidAmount = m.gross;
+          item.refundedAmount = m.refunded;
+          item.paidCurrency = m.currency;
+          item.paidAt = m.paidAt;
+          item.paidMethod = m.method;
+          item.refundedAt = m.refundedAt;
+          item.refundReasonKey = m.refundReason ? `payments.refund.reason.${m.refundReason}` : undefined;
+        }
+      });
+      return items;
     }),
 };
 
@@ -2215,7 +2649,7 @@ const stageAwaitingCompletion: GapDefinition = {
        * fall due at different times, and each is its own invoice. Collapsing them
        * would tell the owner one thing was waiting and hide the rest.
        */
-      return rows.map(row => {
+      const items: GapItem[] = rows.map(row => {
         const meeting = row.meeting_id ? meetingById.get(row.meeting_id as string) : undefined;
 
         return {
@@ -2329,6 +2763,22 @@ const stageAwaitingCompletion: GapDefinition = {
         currency: str(row.currency) || undefined,
         };
       });
+
+      /* The plan this stage is part of: its total, its stages, the earlier
+         ones and whether a card is saved on it. */
+      const stageOf = new Map<string, { proposalId?: string; bookingId?: string }>(
+        rows.map(row => [
+          row.id as string,
+          {
+            proposalId: (row.proposal_id as string | null) ?? undefined,
+            bookingId: (row.booking_id as string | null) ?? undefined,
+          },
+        ])
+      );
+      await quietly('stage_awaiting_completion', 'plan shape', () =>
+        addPlanShape(userId, items, stageOf)
+      );
+      return items;
     }),
 };
 
@@ -2380,7 +2830,7 @@ const meetingUnmarked: GapDefinition = {
     safely('meeting_unmarked', async () => {
       const { data: bookings } = await supabaseServer
         .from('scheduling_bookings')
-        .select('id, contact_id, start_time, end_time, status, meeting_status, service:scheduling_services(service_name)')
+        .select('id, contact_id, start_time, end_time, status, meeting_status, created_at, service:scheduling_services(service_name, sale_mode)')
         .eq('user_id', userId)
         .in('status', ['confirmed', 'pending'])
         /*
@@ -2427,11 +2877,17 @@ const meetingUnmarked: GapDefinition = {
        * One row per MEETING. Two unmarked sessions with the same client are two
        * answers the owner owes, and they may differ — one held, one missed.
        */
-      return rows.map(row => {
+      /* Quote-priced services: marking the meeting is what lets the quote move. */
+      const quoted = new Set<string>();
+      const items: GapItem[] = rows.map(row => {
         const service = Array.isArray(row.service) ? row.service[0] : row.service;
+        if ((service as { sale_mode?: string } | null)?.sale_mode === 'proposal') {
+          quoted.add(row.id as string);
+        }
         return {
           contactId: row.contact_id as string,
           name: nameById.get(row.contact_id as string) || 'Someone',
+          bookedAt: str(row.created_at),
           // The service, so the row says which meeting it is asking about.
           note: str((service as { service_name?: string } | null)?.service_name),
           /*
@@ -2448,6 +2904,27 @@ const meetingUnmarked: GapDefinition = {
           entityId: row.id as string,
         };
       });
+
+      /*
+       * WHAT WAITS ON THE ANSWER, AND WHAT MONEY IS HELD.
+       *
+       * A quote waits where the service is quote-priced. Billing waits where
+       * nothing has been paid and no invoice raised. Both read, never assumed:
+       * if either read fails, `waitingOn` is left absent rather than half-said.
+       */
+      await quietly('meeting_unmarked', 'what waits', async () => {
+        const money = await addBookingPaid(userId, items, item => item.entityId, { withZero: true });
+        await addBookingInvoice(userId, items, item => item.entityId);
+        if (!money) return;
+        for (const item of items) {
+          const id = item.entityId as string;
+          const waits: Array<'quote' | 'billing'> = [];
+          if (quoted.has(id)) waits.push('quote');
+          else if (item.paidAmount === 0 && item.invoiceRaised === false) waits.push('billing');
+          item.waitingOn = waits;
+        }
+      });
+      return items;
     }),
 };
 
@@ -2525,7 +3002,7 @@ const meetingAutoCompleted: GapDefinition = {
            `GenericStringError` — which is dozens of "Property 'x' does not
            exist" errors from this one query. */
         .select(
-          'id, contact_id, start_time, status, meeting_status, outcome_by, service:scheduling_services(service_name)'
+          'id, contact_id, start_time, created_at, status, meeting_status, outcome_by, service:scheduling_services(service_name)'
         )
         .eq('user_id', userId)
         /*
@@ -2574,7 +3051,7 @@ const meetingAutoCompleted: GapDefinition = {
 
       const nameById = new Map((contacts || []).map(c => [c.id as string, personName(c)]));
 
-      return rows.map(row => {
+      const items: GapItem[] = rows.map(row => {
         const service = Array.isArray(row.service) ? row.service[0] : row.service;
         return {
           contactId: row.contact_id as string,
@@ -2584,8 +3061,18 @@ const meetingAutoCompleted: GapDefinition = {
              Tuesday" is what the owner recognises, here as everywhere else. */
           since: row.start_time as string,
           entityId: row.id as string,
+          bookedAt: str(row.created_at),
+          /* When the clock marked it. */
+          heldAt: markedAt.get(row.id as string),
         };
       });
+
+      /* What it triggered: paid so far, and whether an invoice exists. */
+      await quietly('meeting_auto_completed', 'money', async () => {
+        await addBookingPaid(userId, items, item => item.entityId, { withZero: true });
+        await addBookingInvoice(userId, items, item => item.entityId);
+      });
+      return items;
     }),
 };
 
@@ -2668,7 +3155,7 @@ const quoteExpired: GapDefinition = {
         .order('valid_until', { ascending: false })
         .limit(50);
 
-      return (data || []).map(row => {
+      const items: GapItem[] = (data || []).map(row => {
         const contact = (Array.isArray(row.contact) ? row.contact[0] : row.contact) || {};
         return {
           contactId: row.contact_id as string,
@@ -2692,6 +3179,12 @@ const quoteExpired: GapDefinition = {
           currency: str(row.currency) || undefined,
         };
       });
+      /* When they opened it, the extension it already had, the chases sent,
+         and their last other quote. */
+      await quietly('quote_expired', 'quote trail', () =>
+        addQuoteTrail(userId, items, { lastQuote: true })
+      );
+      return items;
     }),
 };
 
@@ -2721,7 +3214,7 @@ const quoteDeadlineUnanswered: GapDefinition = {
         .order('valid_until', { ascending: true })
         .limit(50);
 
-      return (data || []).map(row => {
+      const items: GapItem[] = (data || []).map(row => {
         const contact = (Array.isArray(row.contact) ? row.contact[0] : row.contact) || {};
         return {
           contactId: row.contact_id as string,
@@ -2773,6 +3266,9 @@ const quoteDeadlineUnanswered: GapDefinition = {
           currency: str(row.currency) || undefined,
         };
       });
+      /* When they opened it, and the chases already sent. */
+      await quietly('quote_deadline_unanswered', 'quote trail', () => addQuoteTrail(userId, items));
+      return items;
     }),
 };
 
@@ -2817,7 +3313,7 @@ const bookingUnbilled: GapDefinition = {
            `GenericStringError` — which is dozens of "Property 'x' does not
            exist" errors from this one query. */
         .select(
-          'id, contact_id, start_time, created_at, status, meeting_status, service:scheduling_services(service_name, price), contact:crm_contacts(first_name, last_name)'
+          'id, contact_id, start_time, created_at, status, meeting_status, outcome_at, service:scheduling_services(service_name, price, currency), contact:crm_contacts(first_name, last_name)'
         )
         .eq('user_id', userId)
         /* `complete()` writes this for an appointment AND for a handover, so
@@ -2872,7 +3368,7 @@ const bookingUnbilled: GapDefinition = {
 
       const nowMs = new Date(now).getTime();
 
-      return held
+      const items: GapItem[] = held
         .filter(row => {
           if (settled.has(row.id as string)) return false;
           /* Said again in memory, not only as a query filter. Billing for a
@@ -2894,7 +3390,7 @@ const bookingUnbilled: GapDefinition = {
         })
         .map(row => {
           const service = (Array.isArray(row.service) ? row.service[0] : row.service) as
-            | { service_name?: string; price?: number | null }
+            | { service_name?: string; price?: number | null; currency?: string | null }
             | undefined;
           const contact = ((Array.isArray(row.contact) ? row.contact[0] : row.contact) ||
             {}) as { first_name?: string; last_name?: string };
@@ -2906,8 +3402,20 @@ const bookingUnbilled: GapDefinition = {
             entityId: row.id as string,
             bookingId: row.id as string,
             value: Number(service?.price) || undefined,
+            /* The price's own currency. `scheduling_services.currency` is the
+               authority for what a client is charged (CLAUDE.md). */
+            currency: str(service?.currency),
+            bookedAt: str(row.created_at),
+            /* When it was marked held. */
+            heldAt: str(row.outcome_at) ?? str(row.start_time),
           };
         });
+
+      /* What they have paid for other work, for "paid for others". */
+      await quietly('booking_unbilled', 'client money', () =>
+        addClientMoney(userId, items, { total: true })
+      );
+      return items;
     }),
 };
 
@@ -3078,7 +3586,7 @@ const deliveryUnconfirmed: GapDefinition = {
         }
       }
 
-      return waiting
+      const items: GapItem[] = waiting
         .filter(
           row =>
             paid.has(row.id as string) &&
@@ -3099,8 +3607,16 @@ const deliveryUnconfirmed: GapDefinition = {
             since: (row.created_at as string),
             entityId: row.id as string,
             bookingId: row.id as string,
+            bookedAt: str(row.created_at),
           };
         });
+
+      /* What was paid and when, and the invoice behind it, if any. */
+      await quietly('delivery_unconfirmed', 'money', async () => {
+        await addBookingPaid(userId, items, item => item.entityId);
+        await addBookingInvoice(userId, items, item => item.entityId);
+      });
+      return items;
     }),
 };
 
@@ -3318,7 +3834,7 @@ const clientReplyWaiting: GapDefinition = {
         openThreadsFor.set(id, (openThreadsFor.get(id) ?? 0) + 1);
       }
 
-      return open
+      const items: GapItem[] = open
         .filter(r => {
           const id = r.contact_id as string;
           if (seen.has(id)) return false;
@@ -3453,6 +3969,10 @@ const clientReplyWaiting: GapDefinition = {
           entityId: r.contact_id as string,
           };
         });
+
+      /* Money they still owe, which an answer may well touch. */
+      await quietly('client_reply_waiting', 'open money', () => addOpenMoney(userId, items));
+      return items;
     }),
 };
 
@@ -3564,7 +4084,7 @@ const clientNeedsAWord: GapDefinition = {
         ])
       );
 
-      return flagged
+      const items: GapItem[] = flagged
         .map(({ entry, scored, driving }) => {
           const name = nameOf.get(entry.contactId);
           if (!name) return null;
@@ -3608,6 +4128,15 @@ const clientNeedsAWord: GapDefinition = {
           };
         })
         .filter((item): item is NonNullable<typeof item> => item !== null);
+
+      /* The run of trouble, counted: refunds, cancellations, what is still
+         booked and what they have spent. */
+      await addClientRecord(userId, items, now, row =>
+        row.cancelled_by
+          ? row.cancelled_by === 'client'
+          : (row.cancellation_reason ?? '').startsWith(CLIENT_CANCELLED_PREFIX)
+      );
+      return items;
     }),
 };
 
@@ -3663,7 +4192,7 @@ async function settledPayments(
 ): Promise<Record<string, unknown>[]> {
   const { data } = await supabaseServer
     .from('payment_transactions')
-    .select('id, booking_id, invoice_id, amount, refunded_amount, currency')
+    .select('id, booking_id, invoice_id, amount, refunded_amount, currency, paid_at, created_at, payment_method')
     .eq('user_id', userId)
     .eq('status', 'succeeded')
     .in(column, ids);

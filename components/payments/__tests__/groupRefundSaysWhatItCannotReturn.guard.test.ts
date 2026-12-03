@@ -161,8 +161,145 @@ describe('the dialog spends what it is given', () => {
   });
 });
 
+describe('a group refund offers a way to return part of it', () => {
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE DEAD END THIS CLOSES.
+   *
+   * A partial refund applies to one payment: the route refuses an amount with
+   * `scope: 'all'` on purpose, because no split of an arbitrary sum across
+   * several charges matches what the client sees on their statement. The dialog
+   * honoured that by hiding the partial controls for any booking with more than
+   * one payment and advising the owner to find the payment row themselves.
+   *
+   * Which broke the case the feature exists for. A client asked for $40 of a
+   * booking paid in two $40 installments, the agent recommended exactly $40,
+   * the card offered "a different amount", and the dialog that opened could
+   * only offer $80. The owner could not grant what had been asked for.
+   *
+   * Both ends again: the server has to name the payments, and the dialog has to
+   * let one be chosen and then refund against THAT id.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  it('names the payments, not just how many there are', () => {
+    // `payment_count` alone is a dialog that knows there are two and cannot
+    // address either.
+    expect(route).toMatch(/^\s*payments,$/m);
+    expect(route).toMatch(/const payments = refundableIds/);
+  });
+
+  it('offers only the refundable ones', () => {
+    // A blocked payment is already described by `blocked_count`. Listing it as
+    // choosable offers a route that ends in a refusal.
+    expect(route).toMatch(/const payments = refundableIds\s*\n\s*\.map/);
+  });
+
+  it('lets the dialog leave the group case by picking one', () => {
+    // Without `&& !chosenPayment` the partial box stays hidden however the
+    // owner answers the picker, and the whole control is decoration.
+    expect(modal).toMatch(/const isGroup = paymentCount > 1 && !chosenPayment/);
+  });
+
+  it('refunds the payment that was picked, not the booking', () => {
+    /*
+     * The failure this prevents is the quiet one: the picker works, the amount
+     * is accepted, and the POST still sends `booking_id`. The route then
+     * resolves the whole group again, refuses the amount, and the owner is
+     * told their partial refund is not allowed by a dialog that just offered
+     * it to them.
+     */
+    expect(modal).toMatch(/transaction_id: chosenPayment\?\.id \?\? transactionId/);
+    expect(modal).toMatch(/chosenPayment \|\| transactionId \|\| invoiceId \? undefined : bookingId/);
+  });
+
+  it('caps a partial at the chosen payment, not at the group total', () => {
+    // `serverRemaining` is the sum of every payment. Left as the ceiling, the
+    // dialog would accept $80 against a $40 charge and the route would refuse
+    // it after the owner pressed the button.
+    expect(modal).toMatch(/chosenPayment\s*\n?\s*\?\s*chosenPayment\.remaining/);
+  });
+
+  it('gives each payment something that tells it apart', () => {
+    /*
+     * Amount, method and date are not enough and this is not hypothetical: the
+     * booking this was built for has two payments of $40.00, both by card, both
+     * on 2 December, two minutes apart, with no installment number recorded on
+     * either. The picker rendered the same row twice and asked the owner to
+     * choose between them.
+     *
+     * The invoice number is the field that always differs, and the one the
+     * owner has already read in their own invoice list. `RefundPanel` carries
+     * it in the client's list for exactly this reason.
+     */
+    expect(route).toMatch(/invoice_number:/);
+    expect(modal).toMatch(/payment\.invoice_number,/);
+  });
+
+  it('shows the clock only when the day cannot separate two payments', () => {
+    // A timestamp on every row is noise; on two rows taken minutes apart it is
+    // the whole difference between them.
+    expect(modal).toMatch(/const sameDayCollision =/);
+    expect(modal).toMatch(/sameDayCollision\s*\n?\s*\?\s*\(\{ hour: '2-digit', minute: '2-digit' \}/);
+  });
+
+  it('adds no React hook below the dialog early return', () => {
+    /*
+     * ── A RULE THIS FILE STATES IN PROSE AND NOTHING ENFORCED ────────────────
+     *
+     * `RefundModal` returns null when closed, and a closed render is a
+     * supported state. A hook placed after that return is skipped on a closed
+     * render and called on an open one, so the first reopen throws "rendered
+     * more hooks than during the previous render" and takes the page with it.
+     *
+     * The component carries the warning in capitals above the return. It was
+     * still broken by a `useMemo` added for the payment picker, because a
+     * comment cannot fail a build. This can.
+     *
+     * Matches call syntax only, so prose naming a hook in backticks is fine.
+     */
+    const belowReturn = modal.slice(modal.indexOf('if (!isOpen) return null;'));
+    expect(belowReturn).not.toMatch(/\buse[A-Z]\w*\(/);
+  });
+
+  it('forgets the choice when the dialog closes', () => {
+    // A closed render is a supported state here, so a payment picked for one
+    // booking would still be selected when it reopens on another — and this is
+    // the id the money is sent against.
+    /* Generous window: the reset block carries long notes about why each flag
+       is in it, and this guard must fail for a missing reset, never for a
+       paragraph added above one. */
+    const reset = modal.slice(modal.indexOf('if (!isOpen) {'));
+    /*
+     * Either form of reset, because the destination changed and the invariant
+     * did not.
+     *
+     * This demanded `setChosenPaymentId(null)` exactly. The client now picks
+     * the charge themselves in the portal and the card carries that answer in,
+     * so closing returns the field to `prefillPaymentId ?? null` — the client's
+     * own choice — rather than to nothing. Reopening on the same request has to
+     * show what they asked for again.
+     *
+     * What this guard is for is unaffected: `prefillPaymentId` is a PROP, so it
+     * is the new booking's value on the next open, and an ad-hoc pick the owner
+     * made about one booking still cannot survive into another. A reset that
+     * vanished altogether would still fail here.
+     */
+    expect(reset.slice(0, 3000)).toMatch(
+      /setChosenPaymentId\((null|prefillPaymentId \?\? null)\)/
+    );
+  });
+});
+
 describe('the copy exists in every language', () => {
-  it.each(['payments.refund.group_notice_manual', 'payments.refund.group_notice_partial'])(
+  it.each([
+    'payments.refund.group_notice_manual',
+    'payments.refund.group_notice_partial',
+    /* The label over the payment picker, which is the way OUT of the group
+       case. A missing key here renders a dotted string where the offer to
+       refund part of one payment should be, and the owner reads the dialog as
+       all-or-nothing again. */
+    'payments.refund.pick_payment',
+  ])(
     '%s is translated three times',
     key => {
       /*

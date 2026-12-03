@@ -22,6 +22,7 @@ import React, { useState } from 'react';
 import { AlertTriangle, Check, Clock, CreditCard, FileText } from 'lucide-react';
 
 import { CONFIG_ACCENT } from '@/components/business-os/configAccent';
+import { useLanguage } from '@/lib/business-os/LanguageContext';
 import {
   applyCostShape,
   costShapeOf,
@@ -90,44 +91,46 @@ const LENGTHS = ['30', '45', '60', '90'];
 const GAPS = ['0', '10', '15', '30'];
 
 export function StepWhat({ values, onChange }: Omit<StepProps, 'currencySymbol' | 'currencyCode'>) {
+  const { t } = useLanguage();
   const set = (patch: Partial<WizardValues>) => onChange({ ...values, ...patch });
 
   return (
     <>
       <div>
-        <h2 className="sw-title">What are you selling?</h2>
-        <p className="sw-lede">The name a client sees when they pick from your list.</p>
+        <h2 className="sw-title">{t('scheduling.wizard.what.title')}</h2>
+        <p className="sw-lede">{t('scheduling.wizard.what.lede')}</p>
       </div>
 
       <label className="sw-field">
-        <span className="sw-label">Name</span>
+        <span className="sw-label">{t('scheduling.wizard.what.name')}</span>
         <input
           type="text"
           value={values.name}
           onChange={event => set({ name: event.target.value })}
-          placeholder="Renovation Consultation"
+          placeholder={t('scheduling.wizard.what.namePlaceholder')}
           className="sw-input"
         />
       </label>
 
       <label className="sw-field">
         <span className="sw-label">
-          What it includes <span className="sw-optional">— optional</span>
+          {t('scheduling.wizard.what.includes')}{' '}
+          <span className="sw-optional">{t('scheduling.wizard.optional')}</span>
         </span>
         <textarea
           rows={2}
           value={values.description}
           onChange={event => set({ description: event.target.value })}
-          placeholder="An hour on site, measurements, and a written scope you keep."
+          placeholder={t('scheduling.wizard.what.includesPlaceholder')}
           className="sw-input sw-textarea"
         />
-        <span className="sw-hint">Your booking page and your invoices both use this.</span>
+        <span className="sw-hint">{t('scheduling.wizard.what.includesHint')}</span>
       </label>
 
       <div className="sw-rule" />
 
       <div>
-        <p className="sw-question">Does a client book a time for this?</p>
+        <p className="sw-question">{t('scheduling.wizard.what.booksTime')}</p>
         <div className="sw-choices">
           <button
             type="button"
@@ -137,9 +140,9 @@ export function StepWhat({ values, onChange }: Omit<StepProps, 'currencySymbol' 
           >
             <span className="sw-choice-head">
               <Clock className="sw-choice-icon" aria-hidden="true" />
-              <span className="sw-choice-title">Yes, they pick a time</span>
+              <span className="sw-choice-title">{t('scheduling.wizard.what.yes')}</span>
             </span>
-            <span className="sw-choice-note">A slot is held in your diary.</span>
+            <span className="sw-choice-note">{t('scheduling.wizard.what.yesNote')}</span>
           </button>
 
           <button
@@ -150,9 +153,9 @@ export function StepWhat({ values, onChange }: Omit<StepProps, 'currencySymbol' 
           >
             <span className="sw-choice-head">
               <Check className="sw-choice-icon" aria-hidden="true" />
-              <span className="sw-choice-title">No, there is no appointment</span>
+              <span className="sw-choice-title">{t('scheduling.wizard.what.no')}</span>
             </span>
-            <span className="sw-choice-note">A product, a package, a job you schedule yourself.</span>
+            <span className="sw-choice-note">{t('scheduling.wizard.what.noNote')}</span>
           </button>
         </div>
       </div>
@@ -160,7 +163,7 @@ export function StepWhat({ values, onChange }: Omit<StepProps, 'currencySymbol' 
       {/* Asked only of something that holds a slot. A product has no length. */}
       {values.is_scheduled && (
         <div>
-          <p className="sw-label sw-label-block">How long does it take?</p>
+          <p className="sw-label sw-label-block">{t('scheduling.wizard.what.howLong')}</p>
           <div className="sw-pills">
             {LENGTHS.map(minutes => (
               <button
@@ -170,7 +173,7 @@ export function StepWhat({ values, onChange }: Omit<StepProps, 'currencySymbol' 
                 onClick={() => set({ duration: minutes })}
                 className={values.duration === minutes ? 'sw-pill sw-pill-on' : 'sw-pill'}
               >
-                {minutes} min
+                {t('scheduling.wizard.minShort', { n: minutes })}
               </button>
             ))}
             <label className="sw-pill sw-pill-other">
@@ -181,8 +184,8 @@ export function StepWhat({ values, onChange }: Omit<StepProps, 'currencySymbol' 
                 step={5}
                 value={LENGTHS.includes(values.duration) ? '' : values.duration}
                 onChange={event => set({ duration: event.target.value })}
-                placeholder="Another length"
-                aria-label="Another length in minutes"
+                placeholder={t('scheduling.wizard.what.otherLength')}
+                aria-label={t('scheduling.wizard.what.otherLengthAria')}
                 className="sw-pill-input"
               />
             </label>
@@ -208,7 +211,7 @@ export function StepWhat({ values, onChange }: Omit<StepProps, 'currencySymbol' 
             Asked only of something that holds a slot, like the length above.
           */}
           <p className="sw-label sw-label-block" style={{ marginTop: 14 }}>
-            And how long do you need after it?
+            {t('scheduling.wizard.what.gap')}
           </p>
           <div className="sw-pills">
             {GAPS.map(minutes => {
@@ -227,7 +230,9 @@ export function StepWhat({ values, onChange }: Omit<StepProps, 'currencySymbol' 
                   onClick={() => set({ buffer: minutes })}
                   className={chosen ? 'sw-pill sw-pill-on' : 'sw-pill'}
                 >
-                  {minutes === '0' ? 'No gap' : minutes + ' min'}
+                  {minutes === '0'
+                    ? t('scheduling.wizard.what.noGap')
+                    : t('scheduling.wizard.minShort', { n: minutes })}
                 </button>
               );
             })}
@@ -239,15 +244,14 @@ export function StepWhat({ values, onChange }: Omit<StepProps, 'currencySymbol' 
                 step={5}
                 value={GAPS.includes(values.buffer.trim()) ? '' : values.buffer}
                 onChange={event => set({ buffer: event.target.value })}
-                placeholder="Another gap"
-                aria-label="Another gap in minutes"
+                placeholder={t('scheduling.wizard.what.otherGap')}
+                aria-label={t('scheduling.wizard.what.otherGapAria')}
                 className="sw-pill-input"
               />
             </label>
           </div>
           <p className="sw-hint" style={{ marginTop: 8 }}>
-            Kept clear before the next client can be offered a time. It comes out
-            of your day, so leave it at none unless you need it.
+            {t('scheduling.wizard.what.gapHint')}
           </p>
         </div>
       )}
@@ -260,6 +264,7 @@ export function StepWhat({ values, onChange }: Omit<StepProps, 'currencySymbol' 
    ═══════════════════════════════════════════════════════════════════════════ */
 
 export function StepCost({ values, onChange, currencySymbol, currencyCode }: StepProps) {
+  const { t } = useLanguage();
   const shape = costShapeOf(values);
 
   /*
@@ -296,8 +301,8 @@ export function StepCost({ values, onChange, currencySymbol, currencyCode }: Ste
   return (
     <>
       <div>
-        <h2 className="sw-title">What does it cost?</h2>
-        <p className="sw-lede">One answer. Everything after it follows from this.</p>
+        <h2 className="sw-title">{t('scheduling.wizard.cost.title')}</h2>
+        <p className="sw-lede">{t('scheduling.wizard.cost.lede')}</p>
       </div>
 
       <div className="sw-shapes">
@@ -309,10 +314,8 @@ export function StepCost({ values, onChange, currencySymbol, currencyCode }: Ste
         >
           <span className="sw-radio" data-on={shape === 'free' ? '1' : '0'} />
           <span className="sw-shape-text">
-            <span className="sw-shape-title">It is free</span>
-            <span className="sw-shape-note">
-              A consultation you give away, a first session, a class. Nothing is collected and nothing else is asked.
-            </span>
+            <span className="sw-shape-title">{t('scheduling.wizard.cost.free')}</span>
+            <span className="sw-shape-note">{t('scheduling.wizard.cost.freeNote')}</span>
           </span>
         </button>
 
@@ -330,15 +333,15 @@ export function StepCost({ values, onChange, currencySymbol, currencyCode }: Ste
           >
             <span className="sw-radio" data-on={pricedOpen ? '1' : '0'} />
             <span className="sw-shape-text">
-              <span className="sw-shape-title">I charge a set price</span>
-              <span className="sw-shape-note">The same amount every time. A client sees it before they book.</span>
+              <span className="sw-shape-title">{t('scheduling.wizard.cost.priced')}</span>
+              <span className="sw-shape-note">{t('scheduling.wizard.cost.pricedNote')}</span>
             </span>
           </button>
 
           {pricedOpen && (
             <div className="sw-priced">
               <label className="sw-money">
-                <span className="sw-label">Price</span>
+                <span className="sw-label">{t('scheduling.wizard.cost.price')}</span>
                 <span className="sw-money-box">
                   <span className="sw-money-code">
                     {currencySymbol} {currencyCode}
@@ -349,25 +352,25 @@ export function StepCost({ values, onChange, currencySymbol, currencyCode }: Ste
                     value={values.price}
                     onChange={event => onChange({ ...values, price: event.target.value })}
                     className="sw-money-input"
-                    aria-label={'Price in ' + currencyCode}
+                    aria-label={t('scheduling.wizard.cost.priceAria', { code: currencyCode })}
                   />
                 </span>
               </label>
 
               <div className="sw-plan">
-                <span className="sw-label">Paid</span>
+                <span className="sw-label">{t('scheduling.wizard.cost.paid')}</span>
                 <Segment
                   options={[
                     {
                       value: 'full',
-                      label: 'in full',
+                      label: t('scheduling.wizard.cost.inFull'),
                       active: values.payment_type !== 'installments',
                       onClick: () =>
                         onChange({ ...values, payment_type: 'full', installment_count: 1 }),
                     },
                     {
                       value: 'installments',
-                      label: 'in instalments',
+                      label: t('scheduling.wizard.cost.inInstalments'),
                       active: values.payment_type === 'installments',
                       /* Two is the smallest number that IS a plan. Landing on
                          1 would be "paid in full" with extra steps, and
@@ -404,7 +407,7 @@ export function StepCost({ values, onChange, currencySymbol, currencyCode }: Ste
                       grid: a label and ONE control. The input and the word
                       after it are one control, so they travel together. */}
                   <label className="sw-schedule-row">
-                    <span className="sw-label">Split into</span>
+                    <span className="sw-label">{t('scheduling.wizard.cost.splitInto')}</span>
                     <span className="sw-count-group">
                       <input
                         type="number"
@@ -419,20 +422,20 @@ export function StepCost({ values, onChange, currencySymbol, currencyCode }: Ste
                           })
                         }
                         className="sw-schedule-count"
-                        aria-label="Number of payments"
+                        aria-label={t('scheduling.wizard.cost.paymentsAria')}
                       />
-                      <span className="sw-label">payments</span>
+                      <span className="sw-label">{t('scheduling.wizard.cost.payments')}</span>
                     </span>
                   </label>
 
                   <div className="sw-schedule-row">
-                    <span className="sw-label">every</span>
+                    <span className="sw-label">{t('scheduling.wizard.cost.every')}</span>
                     <Segment
                       options={[
-                        ['weekly', 'week'],
-                        ['biweekly', 'two weeks'],
-                        ['monthly', 'month'],
-                        ['quarterly', 'quarter'],
+                        ['weekly', t('scheduling.wizard.cost.week')],
+                        ['biweekly', t('scheduling.wizard.cost.twoWeeks')],
+                        ['monthly', t('scheduling.wizard.cost.month')],
+                        ['quarterly', t('scheduling.wizard.cost.quarter')],
                       ].map(([value, label]) => ({
                         value,
                         label,
@@ -447,12 +450,12 @@ export function StepCost({ values, onChange, currencySymbol, currencyCode }: Ste
                   </div>
 
                   <div className="sw-schedule-row sw-schedule-row-wrap">
-                    <span className="sw-label">first payment</span>
+                    <span className="sw-label">{t('scheduling.wizard.cost.firstPayment')}</span>
                     <Segment
                       options={[
                         {
                           value: 'on_booking',
-                          label: 'when they book',
+                          label: t('scheduling.wizard.cost.whenBook'),
                           active: values.first_payment_due === 'on_booking',
                           /* Zero days, because there is no delay to remember. */
                           onClick: () =>
@@ -460,7 +463,7 @@ export function StepCost({ values, onChange, currencySymbol, currencyCode }: Ste
                         },
                         {
                           value: 'days_after',
-                          label: 'later',
+                          label: t('scheduling.wizard.cost.later'),
                           active: values.first_payment_due === 'days_after',
                           /* Seven, the old panel's default: "later" with no
                              number is not an answer, and landing on 0 would
@@ -498,9 +501,9 @@ export function StepCost({ values, onChange, currencySymbol, currencyCode }: Ste
                             })
                           }
                           className="sw-schedule-count"
-                          aria-label="Days after booking"
+                          aria-label={t('scheduling.wizard.cost.daysAfterAria')}
                         />
-                        <span className="sw-label">days after</span>
+                        <span className="sw-label">{t('scheduling.wizard.cost.daysAfter')}</span>
                       </>
                     )}
                   </div>
@@ -509,18 +512,22 @@ export function StepCost({ values, onChange, currencySymbol, currencyCode }: Ste
                   {/* The arrangement in the owner's own figures. */}
                   {Number(values.price) > 0 && values.installment_count >= 2 && (
                     <p className="sw-schedule-sum">
-                      {values.installment_count} payments of{' '}
-                      {currencySymbol +
-                        (Number(values.price) / values.installment_count).toFixed(2).replace(/\.00$/, '')}
-                      , one every{' '}
-                      {values.installment_frequency === 'weekly'
-                        ? 'week'
-                        : values.installment_frequency === 'biweekly'
-                          ? 'two weeks'
-                          : values.installment_frequency === 'monthly'
-                            ? 'month'
-                            : 'quarter'}
-                      .
+                      {t('scheduling.wizard.cost.planSummary', {
+                        count: values.installment_count,
+                        amount:
+                          currencySymbol +
+                          (Number(values.price) / values.installment_count)
+                            .toFixed(2)
+                            .replace(/\.00$/, ''),
+                        period:
+                          values.installment_frequency === 'weekly'
+                            ? t('scheduling.wizard.cost.week')
+                            : values.installment_frequency === 'biweekly'
+                              ? t('scheduling.wizard.cost.twoWeeks')
+                              : values.installment_frequency === 'monthly'
+                                ? t('scheduling.wizard.cost.month')
+                                : t('scheduling.wizard.cost.quarter'),
+                      })}
                     </p>
                   )}
                 </div>
@@ -537,10 +544,8 @@ export function StepCost({ values, onChange, currencySymbol, currencyCode }: Ste
         >
           <span className="sw-radio" data-on={shape === 'quoted' ? '1' : '0'} />
           <span className="sw-shape-text">
-            <span className="sw-shape-title">I price it per job</span>
-            <span className="sw-shape-note">
-              Every job is different, so you send a quote and the amount is settled there. No price is needed now.
-            </span>
+            <span className="sw-shape-title">{t('scheduling.wizard.cost.quotedOption')}</span>
+            <span className="sw-shape-note">{t('scheduling.wizard.cost.quotedNote')}</span>
           </span>
         </button>
       </div>
@@ -574,13 +579,16 @@ export function StepMoney({
   onChange,
   currencySymbol,
 }: Omit<StepProps, 'currencyCode'>) {
-  const amount = values.price.trim() ? currencySymbol + values.price.trim() : 'the amount';
+  const { t } = useLanguage();
+  const amount = values.price.trim()
+    ? currencySymbol + values.price.trim()
+    : t('scheduling.wizard.money.theAmount');
 
   return (
     <>
       <div>
-        <h2 className="sw-title">How does {amount} reach you?</h2>
-        <p className="sw-lede">The amount is settled. This is only about how it arrives.</p>
+        <h2 className="sw-title">{t('scheduling.wizard.money.title', { amount })}</h2>
+        <p className="sw-lede">{t('scheduling.wizard.money.lede')}</p>
       </div>
 
       <div className="sw-pair">
@@ -592,11 +600,9 @@ export function StepMoney({
         >
           <span className="sw-way-head">
             <CreditCard className="sw-choice-icon" aria-hidden="true" />
-            <span className="sw-way-title">They pay by card</span>
+            <span className="sw-way-title">{t('scheduling.wizard.money.card')}</span>
           </span>
-          <span className="sw-way-note">
-            Charged when they book. The money lands in your bank on Stripe&rsquo;s schedule.
-          </span>
+          <span className="sw-way-note">{t('scheduling.wizard.money.cardNote')}</span>
         </button>
 
         <button
@@ -607,11 +613,9 @@ export function StepMoney({
         >
           <span className="sw-way-head">
             <FileText className="sw-choice-icon" aria-hidden="true" />
-            <span className="sw-way-title">You invoice them</span>
+            <span className="sw-way-title">{t('scheduling.wizard.money.invoice')}</span>
           </span>
-          <span className="sw-way-note">
-            They book now and you bill afterwards. Bank transfer, cash, however you already work.
-          </span>
+          <span className="sw-way-note">{t('scheduling.wizard.money.invoiceNote')}</span>
         </button>
       </div>
 
@@ -656,6 +660,7 @@ export interface GateItem {
 }
 
 export function StepPublish({ items }: { items: GateItem[] }) {
+  const { t } = useLanguage();
   const outstanding = items.filter(item => item.state === 'now');
 
   return (
@@ -663,12 +668,12 @@ export function StepPublish({ items }: { items: GateItem[] }) {
       <div>
         <h2 className="sw-title">
           {outstanding.length === 0
-            ? 'Nothing stands between this and your clients'
+            ? t('scheduling.wizard.publish.clear')
             : outstanding.length === 1
-              ? 'One thing stands between this and your clients'
-              : outstanding.length + ' things stand between this and your clients'}
+              ? t('scheduling.wizard.publish.one')
+              : t('scheduling.wizard.publish.many', { n: outstanding.length })}
         </h2>
-        <p className="sw-lede">This list is the publish gate itself, not a copy of it.</p>
+        <p className="sw-lede">{t('scheduling.wizard.publish.lede')}</p>
       </div>
 
       <div className="sw-needs">
@@ -679,17 +684,17 @@ export function StepPublish({ items }: { items: GateItem[] }) {
             title={item.title}
             note={item.note}
             action={item.action}
-            trailing={item.state === 'optional' ? 'Not blocking' : undefined}
+            trailing={item.state === 'optional' ? t('scheduling.wizard.publish.notBlocking') : undefined}
           />
         ))}
       </div>
 
       <div className="sw-card">
-        <p className="sw-card-head">Publishing does three things</p>
+        <p className="sw-card-head">{t('scheduling.wizard.publish.doesThree')}</p>
         <ul className="sw-card-list">
-          <li>Puts it on your booking page, where clients can pick it.</li>
-          <li>Opens your Money tab, because something can now be sold.</li>
-          <li>Starts the reminders: a confirmation now, a nudge the day before.</li>
+          <li>{t('scheduling.wizard.publish.does1')}</li>
+          <li>{t('scheduling.wizard.publish.does2')}</li>
+          <li>{t('scheduling.wizard.publish.does3')}</li>
         </ul>
       </div>
     </>

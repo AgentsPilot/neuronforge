@@ -45,6 +45,21 @@ const COPY: Record<string, string> = {
   'refund.reason.duplicate_payment': 'I was charged twice',
   'refund.reason.no_show': 'I did not attend',
   'refund.reason.goodwill': 'Something else',
+  /* The payment picker. `t` here falls back to the KEY on a miss, so a key
+     left out of this map renders as "refund.any_payment" and the queries
+     below would look for text that is never on screen. */
+  'refund.paid_in_parts': 'You paid this in {count} payments',
+  'refund.paid_this': 'This is what you paid',
+  'refund.any_payment': 'Any of them',
+  'refund.any_payment_hint': 'we will pick one',
+  'refund.by_hand': 'By hand',
+  'refund.method.card': 'card',
+  'refund.method.cash': 'cash',
+  'refund.across_payments': 'across {count} payments',
+  /* Without these two, `t` falls back to the key and the "nothing matches"
+     assertion below passes whether the message is on screen or not. */
+  'refund.search': 'Search by name, amount or invoice',
+  'refund.no_match': 'Nothing matches that.',
 };
 
 const t = (key: string) => COPY[key] ?? key;
@@ -225,5 +240,253 @@ describe('the amount is still bounded by what is refundable', () => {
     fillNote('Because.');
 
     expect(sendButton()).toBeEnabled();
+  });
+});
+
+/*
+ * ─────────────────────────────────────────────────────────────────────────────
+ * CHOOSING ONE PAYMENT OUT OF A BOOKING
+ *
+ * The booking is still the question; this refines it. It exists for the client
+ * who paid a deposit by card and a balance in cash and wants the deposit back:
+ * before it, they could only name the booking and the business had to phone and
+ * ask which half they meant.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+const split: RefundableBooking = {
+  ...booking,
+  refundable: 800,
+  paid: 800,
+  paymentRows: [
+    {
+      transactionId: 'tx-deposit',
+      refundable: 200,
+      paid: 200,
+      currency: 'USD',
+      method: 'card',
+      paidAt: '2026-11-10T09:00:00Z',
+      invoiceNumber: 'INV-00031',
+      viaProcessor: true,
+    },
+    {
+      transactionId: 'tx-balance',
+      refundable: 600,
+      paid: 600,
+      currency: 'USD',
+      method: 'cash',
+      paidAt: '2026-11-26T09:00:00Z',
+      invoiceNumber: 'INV-00034',
+      viaProcessor: false,
+    },
+  ],
+};
+
+const splitPanel = () =>
+  render(<RefundPanel token="tok" bookings={[split]} locale="en" t={t} />);
+
+describe('which payment', () => {
+  it('still shows the single payment, without asking anything', () => {
+    /*
+     * ── THE INCONSISTENCY THIS CLOSES ────────────────────────────────────────
+     *
+     * The list used to render from two payments up, so a one-payment booking
+     * showed its amount and invoice inline on the row while a two-payment one
+     * showed them nested beneath. The same fact in two places, and the client
+     * had to work out which kind of row they were reading.
+     *
+     * So the payment is always listed. With one there is nothing to choose, so
+     * no "Any of them" appears and the row stands selected without a press.
+     */
+    const single: RefundableBooking = {
+      ...booking,
+      paymentRows: [
+        {
+          transactionId: 'tx-only',
+          refundable: 400,
+          paid: 400,
+          currency: 'USD',
+          method: 'card',
+          paidAt: '2026-11-10T09:00:00Z',
+          invoiceNumber: 'INV-00042',
+          viaProcessor: true,
+        },
+      ],
+    };
+
+    render(<RefundPanel token="tok" bookings={[single]} locale="en" t={t} />);
+
+    expect(screen.getByText('This is what you paid')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Any of them/ })).toBeNull();
+
+    const row = screen.getByRole('button', { name: /INV-00042/ });
+    expect(row.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('asks nothing extra when the payments are not known', () => {
+    // No rows in the payload at all — an older route during a deploy. The form
+    // behaves exactly as it did before any of this existed.
+    panel();
+
+    expect(screen.queryByText('This is what you paid')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Any of them/ })).toBeNull();
+  });
+
+  it('defaults to any of them, so nobody is forced to answer', () => {
+    /*
+     * A client who paid two equal installments has no more idea which one than
+     * the business does. Forcing the choice there moves the shrug rather than
+     * resolving it, so the default stands and the cap is the booking's total.
+     */
+    splitPanel();
+
+    const any = screen.getByRole('button', { name: /Any of them/ });
+    expect(any.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('up to $800.00')).toBeTruthy();
+  });
+
+  it('drops the cap to the payment once one is picked', () => {
+    /*
+     * The failure this prevents is the quiet one: the client picks the $200
+     * deposit, asks for $800 because the form still said they could, and the
+     * route refuses it after they press send. The server applies the same
+     * rule, so the two cannot disagree.
+     */
+    splitPanel();
+
+    fireEvent.click(screen.getByRole('button', { name: /INV-00031/ }));
+
+    expect(screen.getByText('up to $200.00')).toBeTruthy();
+
+    fillAmount('800');
+    pickReason();
+    fillNote('The deposit, please.');
+    expect(sendButton()).toBeDisabled();
+
+    fillAmount('200');
+    expect(sendButton()).toBeEnabled();
+  });
+
+  it('names every invoice on the row, not one of them and not none', () => {
+    /*
+     * Three attempts at this line, and the first two were wrong.
+     *
+     * It printed ONE number — whichever the query returned first — beside the
+     * date of a different payment, describing a pairing that never existed.
+     * Then it printed NONE on a staged booking, which left the list showing an
+     * invoice on some rows and nothing on others, and threw away the thing the
+     * client actually has in their email.
+     *
+     * The amount still says how many payments there are; the meta line says
+     * which invoices they were.
+     */
+    splitPanel();
+
+    expect(screen.getByText(/across 2 payments/)).toBeTruthy();
+    /*
+     * Each number in its OWN element, which is the fourth attempt at this line.
+     *
+     * The history above stops one step short. The numbers are still all shown
+     * — the promise of this test is intact — but they are no longer joined into
+     * one meta string. The client now picks which charge they want back, so
+     * every payment is its own row and carries its own invoice number beside
+     * the amount and date it belongs to.
+     *
+     * So the old `/INV-00031, INV-00034/` could never match again: it was
+     * looking for a comma that only existed while the numbers shared a line.
+     * Matched one at a time, which is also the stronger assertion — a joined
+     * string would pass a regex for either number, a per-row lookup would not.
+     */
+    expect(screen.getByText('INV-00031')).toBeTruthy();
+    expect(screen.getByText('INV-00034')).toBeTruthy();
+  });
+
+  it('gives a long plan one row per payment, each with its own invoice', () => {
+    // A twelve-period plan would otherwise turn one row into four lines.
+    const many: RefundableBooking = {
+      ...split,
+      paymentRows: [1, 2, 3, 4].map(n => ({
+        transactionId: `tx-${n}`,
+        refundable: 25,
+        paid: 25,
+        currency: 'USD',
+        method: 'card',
+        paidAt: `2026-11-0${n}T09:00:00Z`,
+        invoiceNumber: `INV-0010${n}`,
+        viaProcessor: true,
+      })),
+    };
+
+    render(<RefundPanel token="tok" bookings={[many]} locale="en" t={t} />);
+
+    /*
+     * Every number, not the first two and a tally.
+     *
+     * This expected `INV-00101, INV-00102 +2` — a capped list, which is what a
+     * single shared meta line needed to stay one line long. The capping is gone
+     * because the line is gone: the client picks a charge, so each payment is
+     * its own row and nothing has to be truncated to fit.
+     *
+     * All four asserted rather than a sample. The old `+2` was a count of the
+     * numbers it had DROPPED, and a client cannot pick a charge it was not
+     * shown — so "none of them is missing" is the thing worth guarding here.
+     */
+    for (const number of ['INV-00101', 'INV-00102', 'INV-00103', 'INV-00104']) {
+      expect(screen.getByText(number)).toBeTruthy();
+    }
+  });
+
+  it('still finds a booking by an invoice number the row no longer prints', () => {
+    /*
+     * The search placeholder promises invoices, and the filter only ever read
+     * the one field. On a staged booking that made exactly one of its numbers
+     * findable, arbitrarily chosen — and now that the row prints a count
+     * instead, a client typing the number from their email would have got
+     * "Nothing matches that."
+     *
+     * The box appears from six bookings (`FILTER_FROM`), so the list is padded
+     * to that. The split booking is found by its SECOND invoice, which was
+     * never the one the row could have printed.
+     */
+    const filler = Array.from({ length: 4 }, (_, i) => ({
+      ...booking,
+      bookingId: `bk-filler-${i}`,
+      title: `Other thing ${i}`,
+      invoiceNumber: `INV-9000${i}`,
+    }));
+
+    render(
+      <RefundPanel token="tok" bookings={[...filler, booking, split]} locale="en" t={t} />
+    );
+
+    const search = document.querySelector('input[type="search"]') as HTMLInputElement;
+    expect(search).toBeTruthy();
+
+    fireEvent.change(search, { target: { value: 'INV-00034' } });
+
+    expect(screen.queryByText(/Nothing matches/)).toBeNull();
+    expect(screen.queryByText('Other thing 0')).toBeNull();
+    expect(screen.getByText(/2 payments/)).toBeTruthy();
+  });
+
+  it('says which money has to be handed back', () => {
+    // The whole reason the choice is worth offering: a card payment returns in
+    // a click and cash does not, and only the client knows which they want.
+    splitPanel();
+
+    expect(screen.getByText('By hand')).toBeTruthy();
+  });
+
+  it('clears a typed figure when the payment changes', () => {
+    // $600 is valid against the balance and an over-ask against the deposit.
+    // Carrying it across would leave the send button live on a figure the
+    // route will refuse.
+    splitPanel();
+
+    fireEvent.click(screen.getByRole('button', { name: /INV-00034/ }));
+    fillAmount('600');
+    expect(amountBox().value).toBe('600');
+
+    fireEvent.click(screen.getByRole('button', { name: /INV-00031/ }));
+    expect(amountBox().value).toBe('');
   });
 });

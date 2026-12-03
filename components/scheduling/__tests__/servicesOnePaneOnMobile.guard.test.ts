@@ -245,7 +245,19 @@ describe('the flow along the card', () => {
     /* Deleting it would leave a phone with no account at all. Below 640px the
        column is replaced by a collapsible carrying the same stops. */
     expect(chrome).toContain('.sw-rail-compact { display: block; }');
-    expect(chrome).toContain('What your client sees');
+    /*
+     * The KEY, not the sentence.
+     *
+     * This read `toContain('What your client sees')` while the heading was an
+     * English literal in the JSX. The wizard is translated now, so the source
+     * carries the key and the words live in en/he/es — asserting the sentence
+     * here would fail for a heading that renders perfectly, and would also
+     * quietly pass again the moment somebody pasted the English back in.
+     *
+     * What this guard is actually for is that the phone still gets a heading at
+     * all, and the key proves that as well as the sentence did.
+     */
+    expect(chrome).toContain('scheduling.wizard.rail.seesHead');
   });
 
   it('only one of the two is ever on screen', () => {

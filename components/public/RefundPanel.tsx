@@ -55,6 +55,19 @@ function Required({ t }: { t: (key: string) => string }) {
   );
 }
 
+/** One payment behind a booking. Mirrors `RefundablePayment` on the server. */
+export interface RefundablePaymentRow {
+  transactionId: string;
+  refundable: number;
+  paid: number;
+  currency: string;
+  method: string | null;
+  paidAt: string | null;
+  invoiceNumber: string | null;
+  /** False means somebody has to hand it back. See the picker below. */
+  viaProcessor: boolean;
+}
+
 /** One line the client can choose. Shaped by `/api/book/manage/[token]`. */
 export interface RefundableBooking {
   bookingId: string;
@@ -67,6 +80,17 @@ export interface RefundableBooking {
   /** When they already asked about this one. Set means it cannot be chosen. */
   requestedAt: string | null;
   invoiceNumber: string | null;
+  /**
+   * The payments behind this booking, so one of them can be chosen.
+   *
+   * OPTIONAL, and read through a `?? []` at every use. The field is sent by
+   * `/api/book/manage/[token]` today, but during a rolling deploy a new bundle
+   * can reach an old route for a few minutes, and `paymentRows.length` on
+   * `undefined` would throw and take the whole refund form down rather than
+   * just hide a picker. Absent means "we were not told", which renders as the
+   * form behaved before this existed.
+   */
+  paymentRows?: RefundablePaymentRow[];
 }
 
 interface Props {
@@ -122,6 +146,23 @@ export function RefundPanel({ token, bookings, locale, t, onSent, onChoose }: Pr
   /* Open while there is a choice to make, closed once it is made. A client
      with exactly one refundable payment never opens it at all. */
   const [picking, setPicking] = useState(false);
+  /**
+   * Which payment, when the client has a view on it.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * NULL IS AN ANSWER, AND IT IS THE DEFAULT.
+   *
+   * The booking is still the question this form asks. A client who paid once,
+   * or who paid twice and does not mind which half comes back, never touches
+   * this and the request goes as it always did.
+   *
+   * It exists for the client who DOES mind: a deposit by card and a balance in
+   * cash are not interchangeable, one returns in a click and the other has to
+   * be handed over. Without this the business had to telephone and ask which
+   * one they meant.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const [payment, setPayment] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -227,6 +268,24 @@ export function RefundPanel({ token, bookings, locale, t, onSent, onChoose }: Pr
   const isAmbiguous = (b: RefundableBooking) =>
     (ambiguous.get(`${b.title}|${b.refundable}|${(b.paidAt ?? '').slice(0, 10)}`) ?? 0) > 1;
 
+  /**
+   * Do two payments of the CHOSEN booking fall on the same day?
+   *
+   * The same rule as `ambiguous` above, one level down. Measured on this
+   * account: a plan taken in two $40 card installments two minutes apart,
+   * where "today" on both rows makes them a matched pair and the minute is the
+   * only thing between them.
+   *
+   * A property of the set again, so it is asked once for the whole list rather
+   * than per row.
+   */
+  const ambiguousPayments = useMemo(() => {
+    const days = (booking?.paymentRows ?? [])
+      .map(p => (p.paidAt ?? '').slice(0, 10))
+      .filter(Boolean);
+    return new Set(days).size !== days.length;
+  }, [booking]);
+
   const shown = useMemo(() => {
     const needle = filter.trim().toLowerCase();
     if (!needle) return bookings;
@@ -234,7 +293,21 @@ export function RefundPanel({ token, bookings, locale, t, onSent, onChoose }: Pr
        The amount as plain digits, so "400" finds ₪400 whatever the locale
        renders around it. */
     return bookings.filter(b =>
-      [b.title, b.invoiceNumber ?? '', String(b.refundable)]
+      /*
+       * EVERY invoice behind the booking, not just the one on the row.
+       *
+       * The placeholder promises a search by invoice, and the row now prints
+       * "2 payments" rather than naming one of them — so a client typing the
+       * number from the email they are holding would have found nothing on a
+       * staged booking. It was already broken before that: only one of the
+       * numbers was ever matchable, and which one was arbitrary.
+       */
+      [
+        b.title,
+        b.invoiceNumber ?? '',
+        ...(b.paymentRows ?? []).map(p => p.invoiceNumber ?? ''),
+        String(b.refundable),
+      ]
         .join(' ')
         .toLowerCase()
         .includes(needle)
@@ -273,7 +346,103 @@ export function RefundPanel({ token, bookings, locale, t, onSent, onChoose }: Pr
    * the cap: it can be reduced, never raised, because the database would refuse
    * anyway. What changed is that the figure has to be typed.
    */
-  const max = booking?.refundable ?? 0;
+  /** See `paymentRows`: absent means we were not told, never a crash. */
+  const paymentRows = booking?.paymentRows ?? [];
+
+  /**
+   * What identifies a row: its invoice number, or how many invoices it has.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * ONE NUMBER IS A LIE ON A BOOKING THAT HAS SEVERAL.
+   *
+   * A booking billed in stages carries an invoice per stage, and the row has
+   * space for one. It used to print whichever the server happened to pick,
+   * beside the date of a DIFFERENT payment, so the client was asked to
+   * recognise a pairing that never existed.
+   *
+   * The server no longer mismatches them, but naming one of three invoices is
+   * still a half-truth on a line whose whole job is to be recognised. So a row
+   * with several says how many it has, and the numbers themselves appear in the
+   * picker underneath, where each sits beside its own amount and date. A row
+   * with exactly one keeps the number, which is where it identifies anything.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const rowMark = (b: RefundableBooking) => {
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * EVERY INVOICE THE BOOKING HAS, NOT ONE OF THEM AND NOT NONE.
+     *
+     * Three attempts, and the first two were both wrong:
+     *
+     *   1. One number, whichever the query returned first, beside the date of
+     *      a DIFFERENT payment. It described a pairing that never existed.
+     *   2. No number at all on a booking with several, so the list showed an
+     *      invoice on some rows and nothing on others. Consistent only in
+     *      being unhelpful: the number is what the client has in the email
+     *      they are holding, and it is the best identifier the row has.
+     *
+     * So: all of them. A staged booking names its stages, a single payment
+     * names its one, and every row answers the same question. Capped at two
+     * with a count, because a twelve-period plan would otherwise wrap the row
+     * to four lines — and the amount already says how many there are.
+     *
+     * Empty when no payment carried an invoice at all, which happens: booking
+     * `034000ad` on this account has one payment and no invoice. The clock
+     * added by `isAmbiguous` is then the only thing separating it from its
+     * twin, and the payment list below it carries its own date.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    const rows = b.paymentRows ?? [];
+
+    /* No rows in the payload at all: the server's single answer is all there
+       is. See `paymentRows` on the interface. */
+    if (rows.length === 0) return b.invoiceNumber ?? '';
+
+    const numbers = rows
+      .map(r => r.invoiceNumber)
+      .filter((n): n is string => Boolean(n));
+
+    if (numbers.length === 0) return '';
+    if (numbers.length <= 2) return numbers.join(', ');
+    return `${numbers.slice(0, 2).join(', ')} +${numbers.length - 2}`;
+  };
+
+  /**
+   * "across 2 payments", or nothing when the figure is one payment.
+   *
+   * The amount still leads the row — people remember what they paid far better
+   * than a service name they did not write, and several bookings on a real
+   * account share a name — but a SUM in that slot reads as a payment and is
+   * not one. On this account the $50.00 row is $10 left of one payment plus
+   * $40 of another: a figure the client has never seen on a statement, an
+   * invoice or an email.
+   *
+   * So the figure keeps its place and stops claiming to be a payment.
+   */
+  const rowSpread = (b: RefundableBooking) => {
+    const count = b.paymentRows?.length ?? 0;
+    return count > 1 ? t('refund.across_payments').replace('{count}', String(count)) : '';
+  };
+
+  /**
+   * The payment they picked, resolved from the booking rather than remembered.
+   *
+   * A booking with exactly ONE payment needs no choosing: that payment is the
+   * booking's money, so it stands selected without anybody pressing it. Derived
+   * rather than pushed into state by an effect, so there is no moment where the
+   * two disagree and no hook to place.
+   */
+  const soleRow = paymentRows.length === 1 ? paymentRows[0] : null;
+  const chosenPayment = payment
+    ? paymentRows.find(p => p.transactionId === payment) ?? null
+    : soleRow;
+
+  /*
+   * The ceiling follows the choice: the booking's total, or the one payment's
+   * own remainder once they have named it. The server applies the same rule,
+   * so a figure this form accepts is never refused after the press.
+   */
+  const max = chosenPayment ? chosenPayment.refundable : booking?.refundable ?? 0;
   const asked = Number(amount);
   const amountMissing = amount.trim() === '' || !Number.isFinite(asked);
   const overMax = !amountMissing && asked > max + 1e-9;
@@ -292,10 +461,19 @@ export function RefundPanel({ token, bookings, locale, t, onSent, onChoose }: Pr
       const response = await fetch(`/api/book/manage/${token}/refund`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        /* The booking, never a transaction. The server resolves the money from
-           its own list, so nothing the browser sends can name a payment. */
+        /*
+         * The booking, and the payment only when the client named one.
+         *
+         * This used to send the booking and nothing else, on the reasoning
+         * that nothing from the browser may name a payment. The id is still
+         * never trusted: the route validates it against its own list for this
+         * booking, exactly as it already does with `booking_id`. What changed
+         * is that a client who knows which charge they want can now say so,
+         * instead of the business phoning to ask.
+         */
         body: JSON.stringify({
           booking_id: booking.bookingId,
+          ...(chosenPayment ? { transaction_id: chosenPayment.transactionId } : {}),
           amount: asked,
           reason,
           /* Always present now, so the owner never reads a request with the
@@ -385,6 +563,16 @@ export function RefundPanel({ token, bookings, locale, t, onSent, onChoose }: Pr
                 style={{ color: 'var(--ap-text)', fontVariantNumeric: 'tabular-nums' }}
               >
                 {money(booking.refundable, booking.currency)}
+                {/* The figure keeps its place and stops claiming to be a single
+                    payment. See `rowSpread`. */}
+                {rowSpread(booking) && (
+                  <span
+                    className="ms-1.5 text-xs font-medium"
+                    style={{ color: 'var(--ap-text-muted)' }}
+                  >
+                    {rowSpread(booking)}
+                  </span>
+                )}
               </span>
               <span className="block text-sm font-medium" style={{ color: 'var(--ap-text)' }}>
                 {booking.title || t('refund.untitled')}
@@ -395,7 +583,16 @@ export function RefundPanel({ token, bookings, locale, t, onSent, onChoose }: Pr
                     ? exactly(booking.paidAt)
                     : relative(booking.paidAt)
                   : ''}
-                {booking.invoiceNumber ? ` · ${booking.invoiceNumber}` : ''}
+                {/*
+                  Nothing once the payments are listed below: this row is the
+                  BOOKING now, and each invoice number sits on the payment that
+                  carries it, beside its own amount and date. Kept only for a
+                  payload with no rows at all, where it is the one identifier
+                  there is (see `paymentRows`).
+                */}
+                {paymentRows.length === 0 && rowMark(booking)
+                  ? ` · ${rowMark(booking)}`
+                  : ''}
               </span>
             </span>
 
@@ -485,6 +682,11 @@ export function RefundPanel({ token, bookings, locale, t, onSent, onChoose }: Pr
                           /* The amount belongs to the row, so choosing another
                              clears a figure typed against the previous one. */
                           setAmount('');
+                          /* And so does the payment: an id from the previous
+                             booking would not be found on this one, so the
+                             cap would silently jump back to the booking total
+                             while a row still looked selected. */
+                          setPayment(null);
                           setPicking(false);
                         }}
                         className="flex w-full items-start gap-3 p-3 text-start transition-colors disabled:cursor-default"
@@ -513,6 +715,16 @@ export function RefundPanel({ token, bookings, locale, t, onSent, onChoose }: Pr
                             style={{ color: 'var(--ap-text)', fontVariantNumeric: 'tabular-nums' }}
                           >
                             {money(b.refundable, b.currency)}
+                            {/* A sum in this slot reads as a payment and is
+                                not one. See `rowSpread`. */}
+                            {rowSpread(b) && (
+                              <span
+                                className="ms-1.5 text-xs font-medium"
+                                style={{ color: 'var(--ap-text-muted)' }}
+                              >
+                                {rowSpread(b)}
+                              </span>
+                            )}
                           </span>
                           <span
                             className="block text-sm font-medium"
@@ -525,7 +737,7 @@ export function RefundPanel({ token, bookings, locale, t, onSent, onChoose }: Pr
                             style={{ color: 'var(--ap-text-muted)' }}
                           >
                             {stamp}
-                            {b.invoiceNumber ? ` · ${b.invoiceNumber}` : ''}
+                            {rowMark(b) ? ` · ${rowMark(b)}` : ''}
                           </span>
 
                           {b.requestedAt && (
@@ -551,6 +763,147 @@ export function RefundPanel({ token, bookings, locale, t, onSent, onChoose }: Pr
               ))}
             </div>
           </>
+        )}
+
+        {/* ── WHICH PAYMENT, WHEN THERE IS MORE THAN ONE ───────────────────
+            Nested inside the booking's own fieldset, indented under the
+            chosen row, because it refines that answer rather than asking a
+            second question of equal rank.
+
+            Only while the list is closed: open, the client is still choosing
+            a booking and payments of the one previously picked are noise.
+
+            "Any of them" is a real option and the default. A client who paid
+            two equal installments has no more idea which one than the
+            business does, and forcing a choice there would move the shrug
+            rather than resolve it. */}
+        {/*
+            ALWAYS, NOT ONLY WHEN THERE IS A CHOICE.
+
+            This rendered from two payments up, on the reasoning that one
+            payment is not a choice. True, and beside the point: the list is
+            also where a client SEES what they are asking about. Gated, a
+            one-payment booking showed its amount and invoice inline on the row
+            while a two-payment booking showed them nested underneath — the
+            same fact in two places, and the client had to learn which kind of
+            row they were looking at.
+
+            So the row always carries the booking and the payments always sit
+            beneath it. With one, it is a statement rather than a question, and
+            it comes selected.
+        */}
+        {booking && !picking && paymentRows.length > 0 && (
+          <div
+            className="mt-1 flex flex-col gap-1.5"
+            style={{
+              paddingInlineStart: '0.75rem',
+              borderInlineStart: '2px solid var(--ap-border)',
+            }}
+          >
+            <span className="text-xs font-bold" style={{ color: 'var(--ap-text-muted)' }}>
+              {/* "You paid this in 2 payments" asks a question; "This is what
+                  you paid" states a fact. One payment is the second. */}
+              {paymentRows.length > 1
+                ? t('refund.paid_in_parts').replace('{count}', String(paymentRows.length))
+                : t('refund.paid_this')}
+            </span>
+
+            {/* Only where there is something to be any OF. With one payment,
+                "any of them" and that payment are the same row twice. */}
+            {paymentRows.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPayment(null);
+                  /* The cap rises back to the booking total, so a figure typed
+                     against one payment must not survive as an over-ask. */
+                  setAmount('');
+                }}
+                aria-pressed={payment === null}
+                className="flex w-full items-center justify-between gap-2 p-2.5 text-start transition-colors"
+                style={{
+                  borderRadius: 'var(--ap-radius-md)',
+                  border: `1.5px solid ${payment === null ? 'var(--ap-brand)' : 'var(--ap-border)'}`,
+                  background: payment === null ? 'var(--ap-brand-tint)' : 'var(--ap-surface)',
+                  color: 'var(--ap-text)',
+                }}
+              >
+                <span className="text-sm font-bold">{t('refund.any_payment')}</span>
+                <span className="text-xs" style={{ color: 'var(--ap-text-muted)' }}>
+                  {t('refund.any_payment_hint')}
+                </span>
+              </button>
+            )}
+
+            {paymentRows.map(p => {
+              /* `chosenPayment`, not `payment`: a sole payment is selected
+                 without having been pressed, and must look it. */
+              const pickedRow = p.transactionId === chosenPayment?.transactionId;
+              return (
+                <button
+                  key={p.transactionId}
+                  type="button"
+                  onClick={() => {
+                    setPayment(p.transactionId);
+                    setAmount('');
+                  }}
+                  aria-pressed={pickedRow}
+                  className="flex w-full items-start justify-between gap-2 p-2.5 text-start transition-colors"
+                  style={{
+                    borderRadius: 'var(--ap-radius-md)',
+                    border: `1.5px solid ${pickedRow ? 'var(--ap-brand)' : 'var(--ap-border)'}`,
+                    background: pickedRow ? 'var(--ap-brand-tint)' : 'var(--ap-surface)',
+                    color: 'var(--ap-text)',
+                  }}
+                >
+                  <span className="min-w-0">
+                    <span
+                      className="block text-sm font-bold"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                    >
+                      {money(p.refundable, p.currency)}
+                    </span>
+                    {p.invoiceNumber && (
+                      <span
+                        className="mt-0.5 block text-xs"
+                        style={{ color: 'var(--ap-text-muted)' }}
+                      >
+                        {p.invoiceNumber}
+                      </span>
+                    )}
+                  </span>
+                  <span className="shrink-0 text-end">
+                    <span className="block text-xs" style={{ color: 'var(--ap-text-muted)' }}>
+                      {[
+                        p.method ? t(`refund.method.${p.method}`) || p.method : null,
+                        /* The exact clock where the day cannot separate two
+                           payments — the same rule the booking rows above
+                           already follow, for the same reason. */
+                        p.paidAt ? (ambiguousPayments ? exactly(p.paidAt) : relative(p.paidAt)) : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                    {/* The difference that makes this choice worth offering:
+                        one of these comes back in a click and the other has to
+                        be handed over. */}
+                    {!p.viaProcessor && (
+                      <span
+                        className="mt-1 inline-block px-1.5 py-0.5 text-xs font-bold"
+                        style={{
+                          borderRadius: '999px',
+                          background: 'var(--ap-surface-2)',
+                          color: 'var(--ap-text)',
+                        }}
+                      >
+                        {t('refund.by_hand')}
+                      </span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         )}
       </fieldset>
 

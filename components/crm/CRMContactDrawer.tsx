@@ -15,7 +15,7 @@ import {
   Calendar, CreditCard, Clock, File, FileText, AlertCircle, Check,
   Upload, Download, Eye, MoreVertical, FolderOpen, UserX, Send,
   StickyNote, Video, CheckSquare, Circle, Flag, ClipboardList,
-  ChevronDown, ChevronUp, Edit2, ArrowUpDown
+  ChevronDown, ChevronUp, Edit2, ArrowUpDown, Loader2
 } from 'lucide-react';
 import { SchedulingBookingModal } from '@/components/scheduling/SchedulingBookingModal';
 import type { SchedulingService, SchedulingBooking } from '@/lib/repositories/SchedulingRepository';
@@ -717,6 +717,49 @@ export function CRMContactDrawer({ contact, stages, enabledCapabilities = [], is
     chosenPhoneCountry ?? phoneLib?.phoneFieldCountry(phoneSeed);
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
+
+  /*
+   * ANOTHER CONTACT ALREADY HAS THIS ADDRESS — said under the field, as typed.
+   *
+   * The server refuses the save (409 duplicate_email), but that answer landed
+   * in the banner above the tabs, as a raw code, after the owner pressed Save.
+   * The add-contact form already checks while the address is typed; the drawer
+   * now does the same, and Save waits until the address is free.
+   *
+   * Only an address that CHANGED is checked: a contact that already shares its
+   * address with another must still be saveable, a phone fix included, and the
+   * server holds the same rule.
+   */
+  const [duplicateContact, setDuplicateContact] = useState<
+    { id: string; first_name?: string; last_name?: string; email: string } | null
+  >(null);
+  const [checkingEmail, setCheckingEmail] = useState(false);
+  const typedEmail = formData.email?.trim() ?? '';
+  useEffect(() => {
+    const unchanged = typedEmail.toLowerCase() === (contact?.email ?? '').trim().toLowerCase();
+    if (!typedEmail || unchanged || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typedEmail)) {
+      setDuplicateContact(null);
+      setCheckingEmail(false);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setCheckingEmail(true);
+      try {
+        const res = await fetch(`/api/crm/contacts/check-email?email=${encodeURIComponent(typedEmail)}`);
+        const data = await res.json();
+        if (cancelled) return;
+        setDuplicateContact(data.success && data.exists && data.contact?.id !== contact?.id ? data.contact : null);
+      } catch (error) {
+        if (!cancelled) setDuplicateContact(null);
+        logger.error({ err: error }, 'Failed to check email');
+      } finally {
+        if (!cancelled) setCheckingEmail(false);
+      }
+    }, 500);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [typedEmail, contact?.id, contact?.email]);
+
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [showDeactivateConfirm, setShowDeactivateConfirm] = useState(false);
@@ -1271,6 +1314,11 @@ export function CRMContactDrawer({ contact, stages, enabledCapabilities = [], is
         setTimeout(() => {
           setSuccessMessage('');
         }, 2000);
+      } else if (data.error === 'duplicate_email') {
+        // The server caught what the field check missed (a save before the
+        // check finished): say it under the email field, never as the code.
+        if (data.existingContact) setDuplicateContact(data.existingContact);
+        else setErrorMessage(t('crm.modal.duplicate_email'));
       } else {
         setErrorMessage(data.error || t('crm.drawer.save_error'));
       }
@@ -1555,9 +1603,35 @@ export function CRMContactDrawer({ contact, stages, enabledCapabilities = [], is
                       onChange={(e) => setFormData(prev => ({ ...prev, email: e.target.value }))}
                       placeholder={t('crm.modal.email_placeholder')}
                       required
-                      className="ps-10 bg-[var(--v2-surface)] border-[var(--v2-border)] focus:border-[#8B5CF6] focus:ring-[#8B5CF6] text-start"
+                      className={`ps-10 pe-10 bg-[var(--v2-surface)] border-[var(--v2-border)] focus:border-[#8B5CF6] focus:ring-[#8B5CF6] text-start ${
+                        duplicateContact ? 'border-amber-500 focus:border-amber-500 focus:ring-amber-500' : ''
+                      }`}
                     />
+                    {checkingEmail && (
+                      <Loader2 className="absolute end-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--v2-text-muted)] animate-spin" />
+                    )}
+                    {!checkingEmail && duplicateContact && (
+                      <AlertCircle className="absolute end-3 top-1/2 -translate-y-1/2 h-4 w-4 text-amber-500" />
+                    )}
                   </div>
+                  {duplicateContact && (
+                    <div className="mt-2 p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg">
+                      <div className="flex items-start gap-2">
+                        <AlertCircle className="h-4 w-4 text-amber-500 mt-0.5 flex-shrink-0" />
+                        <div className="text-sm text-start">
+                          <p className="font-medium text-amber-600 dark:text-amber-400">
+                            {t('crm.modal.email_exists_warning')}
+                          </p>
+                          <p className="text-[var(--v2-text-secondary)] mt-1">
+                            {t('crm.modal.duplicate_email_details').replace(
+                              '{name}',
+                              [duplicateContact.first_name, duplicateContact.last_name].filter(Boolean).join(' ') || duplicateContact.email
+                            )}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -2621,7 +2695,7 @@ export function CRMContactDrawer({ contact, stages, enabledCapabilities = [], is
               </Button>
               <Button
                 onClick={() => handleSubmit()}
-                disabled={loading || !formData.first_name || !formData.last_name || !formData.email || !formData.phone}
+                disabled={loading || checkingEmail || !!duplicateContact || !formData.first_name || !formData.last_name || !formData.email || !formData.phone}
                 className="text-white disabled:opacity-50"
                 style={{
                   background: 'linear-gradient(135deg, #8B5CF6 0%, #7C3AED 100%)'

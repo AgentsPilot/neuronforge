@@ -2082,11 +2082,40 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
       const bookings = bookingId ? all.filter(b => b.bookingId === bookingId) : all;
 
       /*
+       * ───────────────────────────────────────────────────────────────────────
+       * AND THE ONE CHARGE THE CLIENT NAMED, RESOLVED RATHER THAN SEARCHED.
+       *
+       * A booking paid in stages holds several charges and a refund comes out
+       * of one. The client now says which on their request, and the first
+       * attempt at using that told the agent to find the id among the
+       * `paymentRows` below and treat THAT row's figure as its ceiling.
+       *
+       * It did not. On a live request it read the booking's own `refundable`,
+       * $80, printed higher up the prompt with "never recommend more" beside
+       * it, and wrote "$40, within the $80 still refundable" about a charge
+       * that holds $40. The answer was right only because the client had asked
+       * for exactly $40.
+       *
+       * So the search happens here. The prompt gets one number and one invoice
+       * number, with nothing to choose between.
+       *
+       * Null when no charge was named, which is the ordinary case and means
+       * the booking's own figure is the ceiling.
+       * ───────────────────────────────────────────────────────────────────────
+       */
+      const chosenId = typeof data?.transaction_id === 'string' ? data.transaction_id : null;
+      const chosen = chosenId
+        ? bookings
+            .flatMap(b => b.paymentRows ?? [])
+            .find(p => p.transactionId === chosenId) ?? null
+        : null;
+
+      /*
        * `found: false` rather than an empty list with no explanation. The
        * model is being asked to decide something about money, and "we looked
        * and there is none" has to be distinguishable from "we did not look".
        */
-      return { data: { found: bookings.length > 0, bookings }, error: null };
+      return { data: { found: bookings.length > 0, bookings, chosen }, error: null };
     },
     /*
      * Re-send the confirmation for a booking that already exists.

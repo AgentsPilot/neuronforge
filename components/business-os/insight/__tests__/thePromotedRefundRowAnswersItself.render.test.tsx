@@ -83,8 +83,22 @@ const refundAsked = (): GapView => ({
 
 /** The lead's action row, found through the one control only it renders. */
 function leadActions(): HTMLElement {
-  const openClient = screen.getByText('gaps.lead.open_contact');
-  const row = openClient.closest('div');
+  /*
+   * THE FIRST ONE, because there are two now and both are meant to be there.
+   *
+   * This used `getByText`, which throws on more than one match. The list row
+   * has since been given its own door to the client — deliberately, so the
+   * promoted position and the row position cannot drift apart — and a gap with
+   * one item renders that item promoted AND in the list, so the key appears
+   * twice.
+   *
+   * The promoted row is rendered first, so index 0 is it. Scoping by position
+   * rather than loosening the query keeps the rest of this suite honest: every
+   * assertion below is about the PROMOTED row specifically, and a door that
+   * went missing from it would still fail here.
+   */
+  const doors = screen.getAllByText('gaps.lead.open_contact');
+  const row = doors[0]?.closest('div');
   if (!row) throw new Error('the promoted row has no action row');
   return row as HTMLElement;
 }

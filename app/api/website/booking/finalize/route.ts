@@ -366,7 +366,31 @@ export async function POST(request: NextRequest) {
           status: data.payment_status === 'paid' ? 'succeeded' : 'pending',
           payment_method: 'card',
           processor_type: 'stripe', // Required for refunds to work correctly
-          description: `Booking: ${service?.service_name || 'Service'}`,
+          /*
+           * The service's own name, with no English word in front of it.
+           *
+           * This wrote `Booking: <service>` into
+           * `payment_transactions.description` — a column that is stored text,
+           * not a translatable label, and that the money page, the Excel
+           * ledger and the client statement all read back verbatim. So a
+           * Hebrew business got "Booking: קורס קשב", half of it in a language
+           * it does not use, on documents it sends to its own clients.
+           *
+           * `CRMActivityRepository` already removed exactly this prefix for the
+           * same reason (see its note on writing `Booking: {service}`), and the
+           * payment webhook does the same through
+           * `invoicePaymentDescription`. The name alone identifies the row, and
+           * the UI already says what KIND of row it is from `payment_method`
+           * and `processor_type`.
+           *
+           * NULL, not an empty string, when there is no service name. The
+           * column is nullable and the readers are built for null — but
+           * `moneyItems` reaches the title through `??`, which falls through
+           * null and NOT through `''`. An empty string would therefore be
+           * accepted as the row's title and render a blank line, which is worse
+           * than the English word it replaced.
+           */
+          description: service?.service_name?.trim() || null,
           metadata: {
             // Kept alongside the column, not instead of it: rows written before
             // this fix carry it only here, and reconciliation reads both.
