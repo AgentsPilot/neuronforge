@@ -51,7 +51,6 @@ const READERS: Record<string, Array<() => boolean>> = {
   NEXT_PUBLIC_USE_AI_DATA_LAYER: [featureFlags.isAIDataLayerEnabled],
   NEXT_PUBLIC_ENABLE_BUSINESS_DELETE: [featureFlags.isBusinessDeleteSurfaceVisible, isBusinessDeleteSurfaceEnabled],
   NEXT_PUBLIC_BUSINESS_OS_CREDIT_HISTORY: [featureFlags.isBusinessOsCreditHistoryEnabled, isCreditHistoryRouteEnabled],
-  NEXT_PUBLIC_NEEDS_YOU_CARD_V2: [featureFlags.isNeedsYouCardV2Enabled],
   ADMIN_BUSINESS_DELETE_ENABLED: [featureFlags.isAdminBusinessDeleteEnabled],
   AGENT_SCHEDULER_ENABLED: [featureFlags.isAgentSchedulerEnabled],
   BUSINESS_OS_CREDITS_BOOST_ENABLED: [featureFlags.isBusinessOsCreditsBoostEnabled],

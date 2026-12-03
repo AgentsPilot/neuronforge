@@ -42,7 +42,8 @@ import { RefundModal } from '@/components/payments/RefundModal';
 import { ExtendQuoteDialog } from './ExtendQuoteDialog';
 import { RefundGapBlock } from '@/components/business-os/insight/RefundGapBlock';
 /* The one card anatomy, mounted in BOTH positions so they cannot drift again.
-   Behind `isNeedsYouCardV2Enabled` and refunds only while it proves itself. */
+   Every gap type, unconditionally: the flag that used to gate this is gone, and
+   `canRun` decides per CONTROL whether a button can be drawn. */
 import { NeedsYouItemCard } from '@/components/business-os/insight/NeedsYouItemCard';
 import {
   presentGap,
@@ -50,7 +51,6 @@ import {
   type CardTarget,
   type PresentableItem,
 } from '@/lib/business-os/gaps/needsYouPresenter';
-import { isNeedsYouCardV2Enabled } from '@/lib/utils/featureFlags';
 import { MailGapBlock } from './MailGapBlock';
 import { MailReplyBox } from './MailReplyBox';
 import { mostUrgent, tasksOf } from '@/lib/business-os/gaps/mostUrgent';
@@ -2018,10 +2018,22 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
    * secondary with no handler is dropped rather than shown, and the primary
    * falls back to the gap system's own label whenever the presenter's
    * suggested action is not the one that will actually fire.
+   *
+   * ── AND NO LONGER BEHIND A FLAG ──────────────────────────────────────────
+   *
+   * `NEXT_PUBLIC_NEEDS_YOU_CARD_V2` is gone. It had stopped meaning what its
+   * name said: the scoping it was written for — refunds only, while the other
+   * nineteen types had controls with nothing behind them — was replaced by
+   * `canRun`, which decides per control rather than per type. What the flag
+   * actually did by then was hide the whole card from production while showing
+   * it on localhost, because a NEXT_PUBLIC_ value is inlined at BUILD time and
+   * only `.env.local` had it. The card shipped and nobody saw it.
+   *
+   * So the new layout is simply the layout. There is no second rendering path
+   * left to drift, which is the fault that started this work.
    * ───────────────────────────────────────────────────────────────────────────
    */
-  const showV2 = isNeedsYouCardV2Enabled();
-  const showV2Lead = Boolean(showV2 && lead && leadGap);
+  const showV2Lead = Boolean(lead && leadGap);
   const leadRowKey = lead && leadGap ? rowKey(leadGap, lead.item as GapItemView) : '';
 
   /*
@@ -3675,7 +3687,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                  * rail. The legacy block below is the else branch, untouched.
                  * ─────────────────────────────────────────────────────────────
                  */
-                if (showV2 && !item.queued) {
+                if (!item.queued) {
                   return (
                     <div key={key}>
                       {itemCardFor(gap, item, state, replySlotFor(gap, item, state))}
