@@ -779,12 +779,26 @@ export function FunnelMap({
             min-width: 0;
           }
 
-          /* The tip badge joins the row instead of floating over the middle
-             of a now full-width connector. */
+          /*
+           * The tip badge on a CONNECTOR lines up with the ones on the cards.
+           *
+           * It used to join the row as a flex item, so where it landed came
+           * from the width of the line and the label beside it — a few pixels
+           * off the station badges above and below it, which are inset from
+           * the card edge. Three numbers down one column, none of them in a
+           * column.
+           *
+           * The same inline inset as a station badge puts all of them on one
+           * line: the connector row stretches to the same width as the cards,
+           * so one offset from the inline end is the same offset for both.
+           */
+          .lv-gap { position: relative; }
           .lv-gap > .lv-mk {
-            position: static !important;
-            transform: none !important;
-            flex: 0 0 auto;
+            position: absolute !important;
+            top: 50% !important;
+            transform: translateY(-50%) !important;
+            inset-inline-start: auto !important;
+            inset-inline-end: 7px !important;
           }
 
           /*
