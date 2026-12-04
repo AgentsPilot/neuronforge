@@ -121,6 +121,26 @@ interface Props {
    */
   timeZoneOptions?: (options?: Intl.DateTimeFormatOptions) => Intl.DateTimeFormatOptions;
 
+  /**
+   * The payment the CLIENT named, where they named one.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHICH MONEY, WHICH THE CARD COULD NEVER SAY.
+   *
+   * A booking paid in stages holds several charges, and the card read "Tal
+   * wants $40 back" over a booking holding two $40 payments — so the owner had
+   * to telephone and ask which $40 was meant. The portal now asks the client
+   * instead, and this is their answer.
+   *
+   * Absent means they did not choose, which is the default and a real answer.
+   * The dialog then asks, as it already does.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  chosenInvoice?: string | null;
+  chosenAmount?: number | null;
+  chosenPaidAt?: string | null;
+  chosenMethod?: string | null;
+
   dense?: boolean;
   t: (key: string) => string;
 }
@@ -146,6 +166,10 @@ export function RefundGapBlock({
   servicePrice,
   refundableAmount,
   askedAt,
+  chosenInvoice,
+  chosenAmount,
+  chosenPaidAt,
+  chosenMethod,
   money: moneyProp,
   timeZoneOptions,
   dense,
@@ -388,6 +412,27 @@ export function RefundGapBlock({
               {t('gaps.refund.whole_amount')}
             </span>
           )}
+          {/*
+            WHICH PAYMENT, ON THE SAME LINE AS THE FIGURE.
+
+            Not down with the booking facts: on a staged booking this is the
+            first thing the owner needs, because "$40 back" is ambiguous until
+            it is said. Printed only when the client actually named one, so a
+            single-payment booking reads exactly as it always has.
+          */}
+          {chosenInvoice && (
+            <span
+              className="shrink-0 rounded-md px-2 py-1 text-[11.5px] font-medium"
+              style={{
+                background: 'var(--v2-surface)',
+                color: 'var(--v2-text-secondary)',
+                unicodeBidi: 'plaintext',
+              }}
+            >
+              {t('gaps.refund.for_payment').replace('{invoice}', chosenInvoice)}
+              {paidOn(chosenPaidAt) ? ` · ${paidOn(chosenPaidAt)}` : ''}
+            </span>
+          )}
           {reason && (
             <span
               className="ms-auto shrink-0 rounded-md px-2 py-1 text-[11.5px] font-medium"
@@ -530,8 +575,22 @@ export function RefundGapBlock({
                   className="text-[12.5px] font-semibold text-[var(--v2-text-primary)]"
                   style={{ fontVariantNumeric: 'tabular-nums' }}
                 >
-                  {money(refundableAmount)}
+                  {/*
+                    THE CHOSEN CHARGE'S CEILING, where the client named one.
+                    The booking's $80 is the sum of two $40 charges and is not
+                    available from either, so printing it here told the owner
+                    they could return twice what this request can.
+                  */}
+                  {money(typeof chosenAmount === 'number' ? chosenAmount : refundableAmount)}
                 </p>
+                {typeof chosenAmount === 'number' && chosenAmount !== refundableAmount && (
+                  <p className="text-[11px] text-[var(--v2-text-secondary)]">
+                    {t('gaps.refund.fact.refundable_on_payment').replace(
+                      '{total}',
+                      money(refundableAmount) ?? ''
+                    )}
+                  </p>
+                )}
                 {/*
                   WHAT HAS ALREADY GONE BACK, rather than a standing claim that
                   nothing has.

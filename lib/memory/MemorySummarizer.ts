@@ -9,6 +9,7 @@ import { MemoryConfigService } from './MemoryConfigService';
 import { AuditTrailService } from '@/lib/services/AuditTrailService';
 import { AUDIT_EVENTS } from '@/lib/audit/events';
 import { createLogger } from '@/lib/logger';
+import { runCallFields, type RunCallAttribution } from '@/lib/memory/runCallAttribution';
 
 const logger = createLogger({ module: 'MemorySummarizer' });
 
@@ -56,6 +57,14 @@ export interface SummarizationInput {
   }>;
 
   user_feedback?: string;
+
+  /**
+   * X-1 slice X1-0: the run that caused this summary. Only the AI call
+   * contexts read it; it is never stored and never reaches the prompt. The
+   * call contexts take their ids from here and never from `execution_id`
+   * above, which on the AgentKit path is a stored id, not the run's.
+   */
+  attribution?: RunCallAttribution;
 }
 
 export interface RunMemory {
@@ -156,6 +165,9 @@ export class MemorySummarizer {
         category: 'memory_creation',
         activity_type: 'memory_summarization',
         activity_name: 'summarize_execution',
+        // X-1 slice X1-0: tie the call to the agent and run that caused it.
+        agent_id: input.agent_id,
+        ...runCallFields(input.attribution),
       };
 
       const completion = await provider.chatCompletion({
@@ -218,7 +230,11 @@ export class MemorySummarizer {
       logger.debug({ executionId: input.execution_id, memoryId }, 'Memory saved, generating embedding');
 
       // 6. Generate embedding immediately (async, non-blocking)
-      this.generateEmbeddingAsync(memoryId, memory).catch((err) => {
+      this.generateEmbeddingAsync(memoryId, memory, {
+        userId: input.user_id,
+        agentId: input.agent_id,
+        attribution: input.attribution,
+      }).catch((err) => {
         logger.error({ err, memoryId }, 'Embedding generation failed (non-critical)');
       });
 
@@ -852,7 +868,11 @@ Response (JSON only):`;
    *
    * @private
    */
-  private async generateEmbeddingAsync(memoryId: string, memory: RunMemory): Promise<void> {
+  private async generateEmbeddingAsync(
+    memoryId: string,
+    memory: RunMemory,
+    owner: { userId: string; agentId: string; attribution?: RunCallAttribution }
+  ): Promise<void> {
     try {
       logger.debug({ memoryId }, 'Generating embedding');
 
@@ -864,13 +884,18 @@ Response (JSON only):`;
 
       // Get provider from factory for centralized token tracking
       const provider = ProviderFactory.getProvider(PROVIDERS.OPENAI);
+      // X-1 slice X1-0: this embedding is caused by the run whose summary it
+      // indexes, so it is recorded on the owner and the run, not the
+      // platform account.
       const embeddingContext: CallContext = {
-        userId: 'system',
+        userId: owner.userId,
         feature: 'memory_system',
         component: 'MemorySummarizer',
         category: 'embedding_generation',
         activity_type: 'async_embedding',
         activity_name: 'generate_embedding_async',
+        agent_id: owner.agentId,
+        ...runCallFields(owner.attribution),
       };
 
       // Generate embedding with retry logic

@@ -39,14 +39,49 @@ import { NeedsYouCard, type GapView } from '../NeedsYouCard';
 
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }));
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
-jest.mock('@/lib/business-os/LanguageContext', () => ({
-  useLanguage: () => ({
-    t: (key: string) => key,
-    isRTL: false,
-    language: 'en',
-    formatCurrency: (n: number) => String(n),
-  }),
-}));
+/*
+ * The REAL English dictionary, because `say()` reads the answer differently.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * This returned the key for every lookup, and the assertions below matched
+ * those keys. That worked while the promoted row rendered `t(key)` straight
+ * into the DOM, so a missing-or-not dictionary made no difference to the test.
+ *
+ * The card is drawn by `needsYouPresenter` now, and its `sayWith(t)` helper
+ * treats `t(k) === k` as "no such key" and returns the English fallback
+ * instead. So a key-returning mock made the card render `Decline` while this
+ * suite looked for `gaps.refund.decline` — the one string it could never find.
+ *
+ * Resolving the real dictionary removes the ambiguity in both directions: a key
+ * that exists renders its copy, and one that does not still falls through to
+ * itself and fails loudly.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+jest.mock('@/lib/business-os/LanguageContext', () => {
+  const { en } = require('@/lib/business-os/translations/en');
+
+  return {
+    useLanguage: () => ({
+      t: (key: string, vars?: Record<string, string | number>) => {
+        let text: string = en[key] ?? key;
+        if (vars) {
+          for (const [name, value] of Object.entries(vars)) {
+            text = text.replace(new RegExp(`\\{${name}\\}`, 'g'), String(value));
+          }
+        }
+        return text;
+      },
+      isRTL: false,
+      /* The card formats dates through this; the legacy markup did not, so the
+         mocks never carried it and the new path threw "timeZoneOptions is not a
+         function". Identity is right for a test: it adds a timeZone to the
+         options in real use, and these assertions are about copy, not clocks. */
+      timeZoneOptions: (options: Intl.DateTimeFormatOptions = {}) => options,
+      language: 'en',
+      formatCurrency: (n: number) => String(n),
+    }),
+  };
+});
 jest.mock('@/components/payments/RefundModal', () => ({ RefundModal: () => null }));
 jest.mock('../ExtendQuoteDialog', () => ({ ExtendQuoteDialog: () => null }));
 
@@ -83,8 +118,22 @@ const refundAsked = (): GapView => ({
 
 /** The lead's action row, found through the one control only it renders. */
 function leadActions(): HTMLElement {
-  const openClient = screen.getByText('gaps.lead.open_contact');
-  const row = openClient.closest('div');
+  /*
+   * THE FIRST ONE, because there are two now and both are meant to be there.
+   *
+   * This used `getByText`, which throws on more than one match. The list row
+   * has since been given its own door to the client — deliberately, so the
+   * promoted position and the row position cannot drift apart — and a gap with
+   * one item renders that item promoted AND in the list, so the key appears
+   * twice.
+   *
+   * The promoted row is rendered first, so index 0 is it. Scoping by position
+   * rather than loosening the query keeps the rest of this suite honest: every
+   * assertion below is about the PROMOTED row specifically, and a door that
+   * went missing from it would still fail here.
+   */
+  const doors = screen.getAllByText('Open the client');
+  const row = doors[0]?.closest('div');
   if (!row) throw new Error('the promoted row has no action row');
   return row as HTMLElement;
 }
@@ -101,11 +150,11 @@ describe('a refund request promoted to the top of the card', () => {
      * a different amount, and saying no are one answer with three shapes, and
      * an owner offered any two of them is still being steered.
      */
-    expect(within(actions).getByText('gaps.refund.decline')).toBeTruthy();
-    expect(within(actions).getByText('gaps.refund.partial')).toBeTruthy();
+    expect(within(actions).getByText('Decline')).toBeTruthy();
+    expect(within(actions).getByText('A different amount')).toBeTruthy();
     /* The one-click approve carries its figure, so it is matched loosely:
        its label is built from the amount, not from a bare key. */
-    expect(within(actions).getByText(/gaps\.refund\.(approve|mark_returned)/)).toBeTruthy();
+    expect(within(actions).getByText(/^(Refund|Mark) /)).toBeTruthy();
   });
 
   it('still opens the client and the booking from the same row', () => {
@@ -114,7 +163,7 @@ describe('a refund request promoted to the top of the card', () => {
     /* The decisions were inserted beside these, so a mistake in that insert
        shows up here as something displaced rather than as a silent pass. */
     const actions = leadActions();
-    expect(within(actions).getByText('gaps.lead.open_contact')).toBeTruthy();
+    expect(within(actions).getByText('Open the client')).toBeTruthy();
     expect(actions.querySelectorAll('button').length).toBeGreaterThanOrEqual(4);
   });
 
@@ -143,8 +192,8 @@ describe('a refund request promoted to the top of the card', () => {
     );
 
     const actions = leadActions();
-    expect(within(actions).queryByText('gaps.refund.decline')).toBeNull();
-    expect(within(actions).queryByText('gaps.refund.partial')).toBeNull();
+    expect(within(actions).queryByText('Decline')).toBeNull();
+    expect(within(actions).queryByText('A different amount')).toBeNull();
   });
 
   it('keeps the message to the client out of the button row', async () => {
@@ -161,7 +210,7 @@ describe('a refund request promoted to the top of the card', () => {
     render(<NeedsYouCard gaps={[refundAsked()]} />);
 
     const actions = leadActions();
-    fireEvent.click(within(actions).getByText('gaps.refund.decline'));
+    fireEvent.click(within(actions).getByText('Decline'));
 
     /* The draft arrives, and lands somewhere that is not the button row. */
     await waitFor(() =>
@@ -203,10 +252,19 @@ describe('a refund request promoted to the top of the card', () => {
     const editor = () =>
       container.querySelector('[contenteditable="true"]') as HTMLElement | null;
 
+    /*
+     * Opened first: the reply band is part of the detail, which the new card
+     * does not render until the row is expanded. An owner reading or editing
+     * what their client will be told has the row open by definition.
+     */
+    fireEvent.click(
+      screen.getAllByText('The money, what the agent thinks, and your reply')[0]
+    );
+
     /* It opens on the agent's reply suggestion. */
     await waitFor(() => expect(editor()?.textContent).toContain('arrange a new time'));
 
-    fireEvent.click(within(leadActions()).getByText('gaps.refund.decline'));
+    fireEvent.click(within(leadActions()).getByText('Decline'));
 
     /* And the refusal replaces it, rather than sitting in state unseen. */
     await waitFor(() => expect(editor()?.textContent).toContain('I cannot refund this one'));
@@ -221,10 +279,10 @@ describe('a refund request promoted to the top of the card', () => {
     ) as unknown as typeof fetch;
 
     render(<NeedsYouCard gaps={[refundAsked()]} />);
-    fireEvent.click(within(leadActions()).getByText('gaps.refund.decline'));
+    fireEvent.click(within(leadActions()).getByText('Decline'));
 
     await waitFor(() =>
-      expect(screen.queryAllByText('gaps.refund.decline_confirm').length).toBeGreaterThan(0)
+      expect(screen.queryAllByText('Yes, tell them no').length).toBeGreaterThan(0)
     );
     expect(within(leadActions()).queryByText('common.cancel')).toBeNull();
   });
@@ -246,21 +304,36 @@ describe('a refund request promoted to the top of the card', () => {
     }) as unknown as typeof fetch;
 
     render(<NeedsYouCard gaps={[refundAsked()]} />);
-    fireEvent.click(within(leadActions()).getByText('gaps.refund.decline'));
+    fireEvent.click(within(leadActions()).getByText('Decline'));
 
-    /* Mid-draft: the button names what it is doing and refuses the press. */
-    const waiting = await screen.findAllByText('gaps.refund.decline_drafting');
-    expect(waiting.length).toBeGreaterThan(0);
-    const confirm = waiting
+    /*
+     * Mid-draft: the control says it is working and refuses the press.
+     *
+     * The words changed, the guarantee did not. The old row printed
+     * "Writing something you can edit…" as its own line; the new card marks
+     * the secondary busy instead — a spinner in place of its icon, the hint
+     * beside it replaced with "working…", `aria-busy` set and the button
+     * disabled.
+     *
+     * `disabled` is the half that matters and it is asserted directly: a
+     * second tap during the draft used to record the decline and tell the
+     * client nothing. The label is asserted too, so a button that merely
+     * went dead without saying why would still fail.
+     */
+    const working = await screen.findAllByText('working…');
+    expect(working.length).toBeGreaterThan(0);
+    const confirm = working
       .map(node => node.closest('button'))
       .find(Boolean) as HTMLButtonElement | undefined;
     expect(confirm?.disabled).toBe(true);
+    /* Read off the DOM, not via jest-dom: this suite does not import it. */
+    expect(confirm?.getAttribute('aria-busy')).toBe('true');
 
     release(null);
 
     /* And once the sentence exists, it asks for the second tap. */
     await waitFor(() =>
-      expect(screen.queryAllByText('gaps.refund.decline_confirm').length).toBeGreaterThan(0)
+      expect(screen.queryAllByText('Yes, tell them no').length).toBeGreaterThan(0)
     );
     const posted = (global.fetch as jest.Mock).mock.calls.map(call => String(call[0]));
     expect(posted.some(url => url.endsWith('/refund-requests/decide'))).toBe(false);

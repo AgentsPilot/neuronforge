@@ -24,6 +24,11 @@ jest.mock('@/lib/business-os/LanguageContext', () => ({
   useLanguage: () => ({
     t: (key: string) => key,
     isRTL: false,
+      /* The card formats dates through this; the legacy markup did not, so the
+         mocks never carried it and the new path threw "timeZoneOptions is not a
+         function". Identity is right for a test: it adds a timeZone to the
+         options in real use, and these assertions are about copy, not clocks. */
+      timeZoneOptions: (options: Intl.DateTimeFormatOptions = {}) => options,
     language: 'en',
     formatCurrency: (n: number) => String(n),
   }),
@@ -55,12 +60,30 @@ beforeEach(() => {
   ) as unknown as typeof fetch;
 });
 
+/*
+ * `t` returns the key here, which is why most assertions below match keys —
+ * but the row's controls are drawn by `needsYouPresenter` now, and its
+ * `sayWith(t)` reads `t(k) === k` as "no such key" and renders the English
+ * fallback instead. So this button reads "Mark as handled" while a direct
+ * `t()` render in the same suite still reads its key. Both are correct; they
+ * come through different paths.
+ */
 describe('clearing a reply row', () => {
   it('removes the row without asking the dashboard to reload', async () => {
     const onChanged = jest.fn();
     render(<NeedsYouCard gaps={[waiting()]} onChanged={onChanged} />);
 
-    fireEvent.click(screen.getAllByText('gaps.reply.mark_handled')[0]);
+    /*
+     * TWO presses, because the new card asks first.
+     *
+     * The presenter gives this secondary `kind: 'confirm'`, so pressing it
+     * raises "Clears the card. Nothing is sent." with a Confirm beside it, and
+     * only that second press runs the action. The legacy row fired on the
+     * first press, which is the behaviour this change deliberately replaces:
+     * clearing a client's reply row is not undoable from the card.
+     */
+    fireEvent.click(screen.getAllByText('Mark as handled')[0]);
+    fireEvent.click(screen.getAllByText('Confirm')[0]);
 
     /*
      * Asserted on the QUOTE, not the name: `t` is stubbed to return its key, so
@@ -85,7 +108,17 @@ describe('clearing a reply row', () => {
 
   it('posts handled with the thread, so the server settles the right one', async () => {
     render(<NeedsYouCard gaps={[waiting()]} />);
-    fireEvent.click(screen.getAllByText('gaps.reply.mark_handled')[0]);
+    /*
+     * TWO presses, because the new card asks first.
+     *
+     * The presenter gives this secondary `kind: 'confirm'`, so pressing it
+     * raises "Clears the card. Nothing is sent." with a Confirm beside it, and
+     * only that second press runs the action. The legacy row fired on the
+     * first press, which is the behaviour this change deliberately replaces:
+     * clearing a client's reply row is not undoable from the card.
+     */
+    fireEvent.click(screen.getAllByText('Mark as handled')[0]);
+    fireEvent.click(screen.getAllByText('Confirm')[0]);
 
     await waitFor(() => expect(global.fetch).toHaveBeenCalled());
     const [url, init] = (global.fetch as jest.Mock).mock.calls[0];

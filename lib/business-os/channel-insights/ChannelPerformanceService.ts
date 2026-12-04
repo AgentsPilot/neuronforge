@@ -201,8 +201,16 @@ const SOURCE_CHANNEL: Record<string, Channel> = {
 /** The tag the spreadsheet import has always written on what it files. */
 const SPREADSHEET_IMPORT_TAG = 'spreadsheet-import';
 
+/** The tag the email agent writes on an enquiry it files as a contact. */
+const EMAIL_ENQUIRY_TAG = 'email-enquiry';
+
 /** Created by the owner's side, never by a visitor. */
 const OWNER_SOURCES = new Set([
+  /* The CRM's add-contact form. Missing from this list, every contact the
+     owner typed in fell through to the end and counted as `direct`: two of
+     eight on one live account, under "Direct / unknown" beside an "Added by
+     you" tile that was missing them. */
+  'manual',
   /* The owner's own booking dialog; the public page writes `website_booking`. */
   'booking',
   'chat',
@@ -275,10 +283,16 @@ export function contactChannel(
   }
   if (fromSource) return { channel: fromSource, basis: 'tag' };
 
-  /* Filed by the sheet import before it recorded a source. */
-  if ((contact.tags ?? []).includes(SPREADSHEET_IMPORT_TAG)) {
-    return { channel: 'spreadsheet', basis: 'tag' };
-  }
+  /*
+   * Filed by one of the owner's agents, known by the TAG it writes.
+   *
+   * Not by `source`: the agents file through `create_contacts`, and the
+   * catalog does not let a plan write `contacts.source`. Plans that tried were
+   * refused outright, so the sheet import filed nobody at all.
+   */
+  const tags = contact.tags ?? [];
+  if (tags.includes(SPREADSHEET_IMPORT_TAG)) return { channel: 'spreadsheet', basis: 'tag' };
+  if (tags.includes(EMAIL_ENQUIRY_TAG)) return { channel: 'inbox', basis: 'tag' };
 
   if (!source || OWNER_SOURCES.has(source)) return { channel: 'manual', basis: 'tag' };
 

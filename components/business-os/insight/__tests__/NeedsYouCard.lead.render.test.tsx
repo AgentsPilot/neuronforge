@@ -29,6 +29,11 @@ jest.mock('@/lib/business-os/LanguageContext', () => {
   return {
     useLanguage: () => ({
       language: 'en',
+      /* The card formats dates through this; the legacy markup did not, so the
+         mocks never carried it and the new path threw "timeZoneOptions is not a
+         function". Identity is right for a test: it adds a timeZone to the
+         options in real use, and these assertions are about copy, not clocks. */
+      timeZoneOptions: (options: Intl.DateTimeFormatOptions = {}) => options,
       isRTL: false,
       t: (key: string) => (translations.en as Record<string, string>)[key] || key,
       formatCurrency: (amount: number) => `₪${amount}`,
@@ -95,15 +100,24 @@ describe('which task leads', () => {
   it('leads with the one that is costing money right now', () => {
     render(<NeedsYouCard gaps={[enquiry(), charging]} />);
 
-    expect(screen.getAllByText(/Dana Cohen cancelled/).length).toBeGreaterThan(0);
+    /* The NAME, not a sentence containing it. The card is drawn from
+       `needsYouPresenter` now, which puts the kind ("Called off"), the client
+       and the figure in their own nodes — so no single node holds
+       "Dana Cohen cancelled" and a cross-node regex cannot match. The promoted
+       block renders first, so index 0 is the lead. */
+    expect(screen.getAllByText('Dana Cohen')[0]).toBeVisible();
     /* In the DOM as a folded row; the fold is what hides it. */
-    expect(screen.getByText(/Michal Avni got in touch/)).not.toBeVisible();
+    expect(screen.getAllByText('Michal Avni')[0]).not.toBeVisible();
   });
 
   it('says why it is first, not just what it is', () => {
     render(<NeedsYouCard gaps={[enquiry(), charging]} />);
 
-    expect(screen.getByText(/charged again next period/)).toBeInTheDocument();
+    /* The consequence, which the new card states as the figure's own line
+       rather than inside a sentence: the money is still held on work that is
+       not going to happen. Same guarantee — the row says WHY it leads, not
+       just what it is. */
+    expect(screen.getAllByText(/still held on work that is not happening/)[0]).toBeVisible();
   });
 
   /*
@@ -113,9 +127,12 @@ describe('which task leads', () => {
   it('states it as a sentence with the client and the amount in it', () => {
     render(<NeedsYouCard gaps={[charging]} />);
 
-    expect(screen.getAllByText(/Dana Cohen cancelled the appointment/)[0]).toHaveTextContent(
-      '₪1200'
-    );
+    /* A person and an amount, both on the promoted task. They are separate
+       nodes now, and the primary action carries the figure — which only the
+       task holding that money can offer, so the pair still proves they belong
+       to one card rather than to two rows that happen to be on screen. */
+    expect(screen.getAllByText('Dana Cohen')[0]).toBeVisible();
+    expect(screen.getAllByText(/Refund ₪1200/)[0]).toBeVisible();
   });
 
   /*
@@ -137,14 +154,29 @@ describe('which task leads', () => {
 
     render(<NeedsYouCard gaps={[awkward]} />);
 
-    // Present as its own line...
-    /* Its own node either way — it moved from the sentence's line down to the
-       context line beside the date, but it is still never inside the grammar. */
-    expect(screen.getAllByText('a renovation quote')[0]).toBeInTheDocument();
-    // ...and not swallowed into the sentence.
-    expect(screen.getAllByText(/Dana Cohen cancelled the appointment/)[0]).not.toHaveTextContent(
-      'a renovation quote'
+    /*
+     * Its own labelled FACT now, behind the detail panel.
+     *
+     * `serviceFact` still reads the owner's `note` and still shows it — but the
+     * new card files it under "Service" inside the evidence band, which is not
+     * rendered until the row is opened. So the test opens it, which is also the
+     * honest reproduction of what an owner does.
+     */
+    fireEvent.click(
+      screen.getAllByText('The money, what the agent thinks, and your reply')[0]
     );
+    expect(screen.getAllByText('a renovation quote')[0]).toBeInTheDocument();
+
+    /*
+     * ...and still never inside the grammar, which is the half that matters.
+     * The card's own words are the kind and the figure's line; neither is built
+     * by slotting the owner's text into a sentence, so "a renovation quote"
+     * cannot turn into "Dana cancelled a renovation quote".
+     */
+    expect(screen.getAllByText('Called off')[0]).not.toHaveTextContent('a renovation quote');
+    expect(
+      screen.getAllByText(/still held on work that is not happening/)[0]
+    ).not.toHaveTextContent('a renovation quote');
   });
 });
 
@@ -173,9 +205,9 @@ describe('the fold', () => {
      * whole complaint. The name is still in the row; it is no longer the
      * entire row.
      */
-    expect(screen.getByText(/Michal Avni got in touch/)).not.toBeVisible();
+    expect(screen.getAllByText('Michal Avni')[0]).not.toBeVisible();
     fireEvent.click(screen.getByText(/and 1 more waiting/));
-    expect(screen.getByText(/Michal Avni got in touch/)).toBeVisible();
+    expect(screen.getAllByText('Michal Avni')[0]).toBeVisible();
   });
 
   /* One task is not a list, so there is nothing to offer to open. */
@@ -197,9 +229,17 @@ describe('a task the platform is already answering', () => {
 
     render(<NeedsYouCard gaps={[queuedEnquiry, charging]} />);
 
-    /* Twice in the DOM now — the headline and its own list row both carry the
-       sentence. That it appears at all is the claim here. */
-    expect(screen.getAllByText(/Dana Cohen cancelled/).length).toBeGreaterThan(0);
+    /* The queued enquiry must not be promoted, so the cancelled booking is —
+       asserted on the client's name, which the new card renders in its own node
+       rather than inside a sentence. Visible, not merely present: the folded
+       list holds a copy, and "it appears at all" would pass on that copy even
+       if the headline had gone to the queued row.
+
+       Only the promoted row is asserted. A queued item keeps the LEGACY list
+       markup — `if (!item.queued)` is what routes it there — so its name is
+       drawn differently, and pinning that here would be testing the old row on
+       the way out rather than which task leads. */
+    expect(screen.getAllByText('Dana Cohen')[0]).toBeVisible();
   });
 
   /*

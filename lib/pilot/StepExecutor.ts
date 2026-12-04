@@ -2268,6 +2268,9 @@ export class StepExecutor {
         workflow_step: stepId,
         agent_id: context.agentId,
         execution_id: context.executionId,
+        // X-1 slice X1-0: the run's grouping id, so this call can be tied to
+        // the run that caused it.
+        sessionId: context.sessionId,
       }
     );
 

@@ -155,7 +155,6 @@
                       "email": "{{person.email}}",
                       "phone": "{{person.phone}}",
                       "notes": "Imported from the spreadsheet {{input.range}}.",
-                      "source": "spreadsheet_import",
                       "tags": [
                         "spreadsheet-import"
                       ]

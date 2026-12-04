@@ -103,13 +103,46 @@ export function chaserWillSendAgain(
   fromProfile: number[] | null | undefined,
   hoursSinceLastSent: number | null
 ): boolean {
+  return nextChaseMilestone(daysOverdue, fromProfile, hoursSinceLastSent) !== null;
+}
+
+/**
+ * WHICH milestone the chaser will send on next, as a day count past the due
+ * date — or null where it will send no more.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE SAME TEST AS `chaserWillSendAgain`, KEEPING ITS ANSWER.
+ *
+ * That function walked the milestones, found the one that will fire, and
+ * returned `true` — throwing away the only fact the owner actually wants. The
+ * Needs-you card could therefore say "something will chase this" and not "the
+ * next reminder goes on the 4th", and reported as a defect in exactly those
+ * words: "you shall fetch it and also explain what chasing and when is the
+ * next chaser".
+ *
+ * It cannot be answered by looking for a queued `payment_reminders` row.
+ * `processOverdueItems` writes one reminder on the day its milestone falls and
+ * nothing for the steps after it, so an invoice between milestones has no row
+ * to find and a card reading the queue concluded nobody was chasing it. The
+ * schedule lives in the owner's own milestone list, and this is where it is
+ * read.
+ *
+ * `chaserWillSendAgain` is now this function with its answer discarded, so the
+ * suppression rule and the sentence on the card cannot drift apart.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export function nextChaseMilestone(
+  daysOverdue: number,
+  fromProfile: number[] | null | undefined,
+  hoursSinceLastSent: number | null
+): number | null {
   for (const milestone of overdueMilestones(fromProfile)) {
     if (milestone < daysOverdue) continue;
-    if (hoursSinceLastSent === null) return true;
+    if (hoursSinceLastSent === null) return milestone;
 
     const hoursUntil = (milestone - daysOverdue) * 24;
-    if (hoursSinceLastSent + hoursUntil >= MIN_HOURS_BETWEEN_REMINDERS) return true;
+    if (hoursSinceLastSent + hoursUntil >= MIN_HOURS_BETWEEN_REMINDERS) return milestone;
   }
 
-  return false;
+  return null;
 }

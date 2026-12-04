@@ -49,7 +49,25 @@ const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLI
         ref={ref}
         type={type}
         className={cn(
-          'flex h-10 w-full rounded-md border border-[var(--v2-border,var(--border))] bg-[var(--v2-surface,var(--background))] text-[var(--v2-text-primary,inherit)] px-3 py-2 text-sm shadow-sm placeholder:text-[var(--v2-text-muted,var(--muted-foreground))] focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+          /*
+           * ── 16px ON A PHONE, 14px FROM `sm` UP ───────────────────────────
+           *
+           * `text-sm` is 14px, and iOS Safari ZOOMS THE WHOLE PAGE when a
+           * focused input is under 16px. It does not zoom back, so every tap
+           * on a field shifts the layout under the reader's thumb — reported
+           * as the invoice dialog "wiggling when I move it inside the card".
+           *
+           * The service wizard's own stylesheet already carries this note on
+           * its price field ("17px, not 15: iOS zooms the whole page on a
+           * focused input under 16"), but that fix lived in one component and
+           * every other form still used this primitive.
+           *
+           * `text-base` is 16px, exactly the threshold, and `sm:text-sm`
+           * keeps the denser size everywhere a pointer is likely. Nothing
+           * changes above 640px.
+           * ─────────────────────────────────────────────────────────────────
+           */
+          'flex h-10 w-full rounded-md border border-[var(--v2-border,var(--border))] bg-[var(--v2-surface,var(--background))] text-[var(--v2-text-primary,inherit)] px-3 py-2 text-base sm:text-sm shadow-sm placeholder:text-[var(--v2-text-muted,var(--muted-foreground))] focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
           isDateInput && 'min-w-0 [&::-webkit-calendar-picker-indicator]:opacity-80 [&::-webkit-calendar-picker-indicator]:hover:opacity-100 [&::-webkit-calendar-picker-indicator]:cursor-pointer',
           className
         )}

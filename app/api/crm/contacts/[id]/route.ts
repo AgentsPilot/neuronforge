@@ -237,6 +237,42 @@ export async function PUT(
     // say what the value changed FROM — passing the request payload alone
     // records only where a field landed, which is the less useful half.
     const before = await crmContactRepository.findById(id, user.id);
+
+    /*
+     * ONE ADDRESS, ONE CONTACT — on edit as well as on create.
+     *
+     * POST refused a duplicate address, PUT did not: a contact created with a
+     * typo could be edited onto another contact's address from the drawer, and
+     * the two then shared one inbox, one booking match and one chase.
+     *
+     * Only when the address CHANGES. The drawer sends every field on every
+     * save, so checking any address present would lock a contact that is
+     * already a duplicate out of every later save, a phone fix included. A
+     * change in case only (`Roni@` to `roni@`) finds this same contact, which
+     * is why the match is compared by id.
+     */
+    const nextEmail = typeof updates.email === 'string' ? updates.email.trim() : '';
+    const prevEmail = (before.data?.email ?? '').trim();
+    if (nextEmail && nextEmail.toLowerCase() !== prevEmail.toLowerCase()) {
+      const existing = await crmContactRepository.findByEmail(nextEmail, user.id);
+      if (existing.data && existing.data.id !== id) {
+        requestLogger.info({ userId: user.id, contactId: id }, 'Duplicate contact email on update');
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'duplicate_email',
+            existingContact: {
+              id: existing.data.id,
+              first_name: existing.data.first_name,
+              last_name: existing.data.last_name,
+              email: existing.data.email,
+            },
+          },
+          { status: 409 }
+        );
+      }
+    }
+
     const result = await crmContactRepository.update(id, user.id, updates);
 
     if (result.error) {

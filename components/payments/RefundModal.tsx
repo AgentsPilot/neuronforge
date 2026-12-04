@@ -25,6 +25,31 @@ import {
 } from '@/components/ui/select';
 import { STOP_REASONS, cancelReasonKey, type StopReason } from '@/lib/business-os/cancellationReasons';
 
+/**
+ * One refundable charge, as the DIALOG holds it.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Deliberately not `RefundablePayment` from `lib/payments/refundableBookings`.
+ * That module imports `supabaseServer`, and CLAUDE.md rule 1 keeps server-side
+ * modules out of `'use client'` components — `describePayment` named the server
+ * type and nothing imported it, which is why the typecheck could not find it.
+ *
+ * `components/public/RefundPanel` already answered this the same way, with a
+ * row type of its own that "mirrors `RefundablePayment` on the server". This is
+ * that pattern, and it is the shape the `payments` state was already declaring
+ * inline — named here so the state and the label it feeds cannot drift.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+type ModalPayment = {
+  id: string;
+  remaining: number;
+  amount: number;
+  currency: string | null;
+  method: string | null;
+  paid_at: string | null;
+  invoice_number: string | null;
+};
+
 interface RefundModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -105,6 +130,15 @@ interface RefundModalProps {
   startPartial?: boolean;
   /** The figure to start from, in major units. Capped by the server as ever. */
   prefillAmount?: number;
+  /**
+   * The payment the CLIENT named in the portal, where they named one.
+   *
+   * The picker opens on it instead of asking the owner which charge to return
+   * about a booking whose client has already said. Matched against the rows the
+   * endpoint returns, so an id that no longer refunds simply leaves the picker
+   * as it was rather than selecting nothing visible.
+   */
+  prefillPaymentId?: string;
   /** One of `REFUND_REASON_KEYS`. Anything else is ignored rather than shown. */
   prefillReasonKey?: string;
   /** The sentence the key cannot carry — usually the client's own words. */
@@ -172,10 +206,48 @@ export function RefundModal({
   isRTL = false,
   startPartial,
   prefillAmount,
+  prefillPaymentId,
   prefillReasonKey,
   prefillReasonNote,
 }: RefundModalProps) {
   const { t, language } = useLanguage();
+  /**
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHICH QUESTION THE OWNER IS ON.
+   *
+   * 1 how much · 2 why · 3 what else happens · 4 read it back
+   *
+   * This dialog moves money and cannot be undone, and every field of it used to
+   * be on screen at once with the red button among them. The only thing between
+   * a therapist and an irreversible payment was how carefully they read.
+   *
+   * NOTHING ABOUT THE LOGIC CHANGED. Every piece of state, every guard and the
+   * submit path are exactly as they were; this decides only what is VISIBLE at
+   * a time. The sections are hidden with `hidden`, not unmounted, so no effect
+   * re-runs, nothing remounts, no field loses focus or value, and the DOM the
+   * submit sees is identical to the one it saw before.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  /* Four short words, in the order they are asked. English fallbacks until
+     the dictionaries catch up — `t()` returns the KEY for a missing entry,
+     so each is compared against its own key rather than `|| 'fallback'`. */
+  const STEP_NAMES = [
+    t('payments.refund.step.amount') !== 'payments.refund.step.amount'
+      ? t('payments.refund.step.amount')
+      : 'How much',
+    t('payments.refund.step.reason') !== 'payments.refund.step.reason'
+      ? t('payments.refund.step.reason')
+      : 'Reason',
+    t('payments.refund.step.else') !== 'payments.refund.step.else'
+      ? t('payments.refund.step.else')
+      : 'What else',
+    t('payments.refund.step.check') !== 'payments.refund.step.check'
+      ? t('payments.refund.step.check')
+      : 'Check it',
+  ];
+
+  const [step, setStep] = useState(1);
+
   const [loading, setLoading] = useState(false);
   /*
    * SEEDED FROM THE CALLER, where one knew. A lazy initialiser rather than an
@@ -302,6 +374,44 @@ export function RefundModal({
    * been fetched must say nothing rather than imply the refund is free.
    */
   const [processorFee, setProcessorFee] = useState<{ amount: number; currency: string } | null>(null);
+
+  /**
+   * The individual payments behind a booking, and which one the owner picked.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHY A PICKER EXISTS AT ALL.
+   *
+   * A partial refund applies to ONE payment — the route refuses an amount with
+   * `scope: 'all'`, because there is no split of an arbitrary sum across
+   * several charges that the client's card statement would agree with. This
+   * dialog honoured that by hiding the partial controls whenever a booking had
+   * more than one payment, and telling the owner to go and find the payment row
+   * themselves.
+   *
+   * Which made the one case that matters a dead end: the client asks for part
+   * of their money back, the card offers "a different amount", and the dialog
+   * that opens cannot take one. Seen live on a $40 request against a booking
+   * paid in two $40 installments, where the agent had recommended exactly $40.
+   *
+   * So the choice is offered here instead. Pick a payment and this becomes an
+   * ordinary single-payment refund on that id, partial box and all. Pick
+   * nothing and it stays the all-or-nothing group refund it always was.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const [payments, setPayments] = useState<ModalPayment[]>([]);
+  /*
+   * Seeded from the CLIENT's own choice where there is one.
+   *
+   * The portal now asks which charge they want back, and the card carries the
+   * answer through. Opening the picker blank would put the same question to the
+   * owner a second time, which is the dead end this was built to remove.
+   *
+   * Still a plain initial value, not a lock: the owner may disagree, and
+   * pressing another row or the same one again works exactly as before.
+   */
+  const [chosenPaymentId, setChosenPaymentId] = useState<string | null>(
+    prefillPaymentId ?? null
+  );
   /**
    * The payment plan still billing this booking, if there is one.
    *
@@ -378,6 +488,21 @@ export function RefundModal({
       // only disarms it when the option is not offered; if the next refund also
       // offers it, it would stay on.
       setDeleteBooking(false);
+      /*
+       * The picked payment, for the same reason as every flag above it: a
+       * closed render is a supported state, so a choice made about one booking
+       * would otherwise still be selected when the dialog reopens on another —
+       * and `chosenPaymentId` decides which charge the refund is sent against.
+       * The list goes too, or a stale row could be matched by id.
+       */
+      /* Back to the CLIENT's choice, not to nothing: reopening on the same
+         request must show what they asked for again. */
+      setChosenPaymentId(prefillPaymentId ?? null);
+      setPayments([]);
+      /* And back to the first question. Reopening halfway through the last
+         refund's flow would show a summary of answers belonging to a
+         different payment. */
+      setStep(1);
     }
   }, [isOpen]);
 
@@ -434,6 +559,9 @@ export function RefundModal({
         /* How many will actually come back, which differs from how many exist
            the moment one has been refunded already. */
         if (typeof data.refundable_count === 'number') setRefundableCount(data.refundable_count);
+        /* The rows themselves, so one of them can be chosen. Only the group
+           branch sends these; a single-payment target needs no picker. */
+        if (Array.isArray(data.payments)) setPayments(data.payments);
         /*
          * What will NOT come back, which this dialog used to drop on the floor.
          *
@@ -625,7 +753,94 @@ export function RefundModal({
    * card statement would agree with. So the group case offers everything, and
    * the owner refunds a specific period from the payments list instead.
    */
-  const isGroup = paymentCount > 1;
+  /*
+   * The payment the owner picked out of the group, if they picked one.
+   *
+   * Resolved from the list rather than held as an object, so a refetch that
+   * lowers a remaining figure is reflected instead of frozen at open time.
+   */
+  const chosenPayment = chosenPaymentId
+    ? payments.find(payment => payment.id === chosenPaymentId) ?? null
+    : null;
+
+  /**
+   * One payment, said one way.
+   *
+   * Written out twice — once per row of the picker, once on the read-only
+   * line that replaces it — and the two would drift the moment either gained
+   * a field. The invoice number comes FIRST because it is the only part
+   * guaranteed to differ: two $40 card payments on the same day are an
+   * identical string without it.
+   */
+  const describePayment = (payment: ModalPayment): string =>
+    [
+      payment.invoice_number,
+      /* `payments.payment_method.*` is the existing key family —
+         `payments.method.*` does not exist, and `t()` on a missing key would
+         print the key itself into the row. */
+      payment.method
+        ? t(`payments.payment_method.${payment.method}`) || payment.method
+        : null,
+      payment.paid_at
+        ? new Date(payment.paid_at).toLocaleString(isRTL ? 'he-IL' : undefined, {
+            day: 'numeric',
+            month: 'short',
+            /* The clock only where the day cannot separate them — see
+               `sameDayCollision`. A time on every row is noise; a time on two
+               rows taken minutes apart is the difference between them. */
+            ...(sameDayCollision ? ({ hour: '2-digit', minute: '2-digit' } as const) : {}),
+          })
+        : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE CLIENT ALREADY NAMED THE PAYMENT, SO THE OWNER DOES NOT CHOOSE ONE.
+   *
+   * The public refund form asks the client WHICH charge they want back, and
+   * that answer travels here as `prefillPaymentId`. Offering the owner a list
+   * of every payment on the booking after that asks them to re-make a
+   * decision that has already been made — and lets them answer a request
+   * about INV-00009 by refunding INV-00027.
+   *
+   * So the picker is replaced by a line stating which payment this is, and
+   * the dialog behaves exactly as it does for any single-payment refund.
+   * Where no payment was named — an older request, or a refund started from
+   * somewhere else — the picker is still the right control and still appears.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const clientChosePayment = Boolean(prefillPaymentId) && Boolean(chosenPayment);
+
+  /*
+   * Choosing one ENDS the group case: from here the dialog is refunding a
+   * single payment and every rule for one applies, partial included.
+   */
+  const isGroup = paymentCount > 1 && !chosenPayment;
+
+  /**
+   * Do two of these payments fall on the same day?
+   *
+   * If so the date alone cannot tell them apart and the row shows the time as
+   * well. Seen on the booking this picker was built for: two $40 card payments
+   * on 2 December, 15:30 and 15:32. Without the clock the owner is choosing
+   * between two rows that read identically.
+   *
+   * Only then, because a timestamp on every row is noise on the common case of
+   * payments weeks apart.
+   *
+   * NOT `useMemo`, deliberately: this sits below `if (!isOpen) return null`,
+   * and the warning a hundred lines above that return says every hook must
+   * stay ABOVE it. A hook here is skipped on a closed render and called on an
+   * open one, which is "rendered more hooks than during the previous render"
+   * the first time the dialog reopens. It is a set over a handful of strings;
+   * there is nothing here worth memoising.
+   */
+  const paidDays = payments
+    .map(payment => (payment.paid_at ? payment.paid_at.slice(0, 10) : null))
+    .filter(Boolean);
+  const sameDayCollision = new Set(paidDays).size !== paidDays.length;
 
   /* Decided in one place, by rules that can be enumerated — see the helper. */
   const noticeVariant = groupNoticeVariant({
@@ -634,10 +849,48 @@ export function RefundModal({
     blockedMethod: blocked?.method ?? null,
   });
 
-  const maxRefundable = serverRemaining ?? originalAmount - alreadyRefunded;
+  /*
+   * The ceiling. `serverRemaining` is the GROUP's total, so once a single
+   * payment has been chosen that figure is no longer the limit — the chosen
+   * payment's own remaining is, and submitting against the group total would
+   * ask the route for more than that charge holds.
+   */
+  const maxRefundable = chosenPayment
+    ? chosenPayment.remaining
+    : serverRemaining ?? originalAmount - alreadyRefunded;
   const effectiveType = isGroup ? 'full' : refundType;
 
   const refundAmount = effectiveType === 'full' ? maxRefundable : parseFloat(partialAmount) || 0;
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHAT EACH QUESTION NEEDS BEFORE IT WILL LET THE OWNER PAST.
+   *
+   * Every clause here is LIFTED VERBATIM from the submit button's own
+   * `disabled` expression, split by the question that owns it. Nothing new is
+   * asked for and nothing is relaxed: the button below still carries the whole
+   * condition unchanged, so these gates can only ever be stricter than the
+   * thing they guard, never looser.
+   *
+   *   1 how much    the server has not blocked it, and a partial has a figure
+   *   2 why         a category AND words, and for a partial, words of the
+   *                 owner's own — the five chips explain a full refund
+   *   3 what else   a cancelling switch has a reason behind it
+   *   4 read it back nothing left to ask
+   *
+   * Written as a lookup rather than a chain of ifs so a question cannot be
+   * added without choosing what it requires.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const stepReady: Record<number, boolean> = {
+    1: !blockMessage && !(effectiveType === 'partial' && refundAmount <= 0),
+    2: Boolean(reason) && Boolean(reasonNote) && !(effectiveType === 'partial' && nothingWritten),
+    3: !((stopPlan || deleteBooking) && !cancelReason),
+    4: true,
+  };
+
+  /* The last question is the only one with a press that does anything. */
+  const LAST_STEP = 4;
 
 
   /**
@@ -696,11 +949,18 @@ export function RefundModal({
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({
-          // Whichever the caller has. The invoices tab knows an invoice, the
-          // payments tab a transaction, the CRM drawer a booking.
-          transaction_id: transactionId,
-          invoice_id: invoiceId,
-          booking_id: transactionId || invoiceId ? undefined : bookingId,
+          /*
+           * Whichever the caller has. The invoices tab knows an invoice, the
+           * payments tab a transaction, the CRM drawer a booking.
+           *
+           * A payment picked out of a group outranks all three: the owner has
+           * just told us which charge they mean, and sending the booking would
+           * hand the route the whole group again and lose the choice.
+           */
+          transaction_id: chosenPayment?.id ?? transactionId,
+          invoice_id: chosenPayment ? undefined : invoiceId,
+          booking_id:
+            chosenPayment || transactionId || invoiceId ? undefined : bookingId,
           amount: effectiveType === 'partial' ? refundAmount : undefined,
           // Said explicitly, never inferred by the server. Without it a target
           // with several payments is refused rather than guessed at.
@@ -810,7 +1070,21 @@ export function RefundModal({
   return (
     <Dialog open={isOpen} onOpenChange={open => !open && onClose()}>
       <DialogContent
-        className="flex w-full sm:max-w-md h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[90dvh] flex-col rounded-none sm:rounded-lg p-0 overflow-hidden"
+        /*
+         * ───────────────────────────────────────────────────────────────────
+         * WIDER, FOR THE FLOW.
+         *
+         * `sm:max-w-md` is 448px, and the four-step rail alone — four dots,
+         * four labels and three connectors — very nearly fills it, so the
+         * steps wrapped onto two lines and the read-back's label column
+         * squeezed its values. `sm:max-w-xl` (576px) gives the rail one line
+         * and the summary a readable second column.
+         *
+         * The phone case is untouched: full width, full height, square
+         * corners, exactly as before.
+         * ───────────────────────────────────────────────────────────────────
+         */
+        className="flex w-full sm:max-w-xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[90dvh] flex-col rounded-none sm:rounded-lg p-0 overflow-hidden"
         dir={isRTL ? 'rtl' : 'ltr'}
       >
       {/* ── Header ────────────────────────────────────────────────────────
@@ -855,8 +1129,104 @@ export function RefundModal({
         </div>
       </div>
 
-      <div className="scrollbar-thin flex-1 overflow-y-auto px-5 py-4">
-        <form id="refund-form" onSubmit={handleSubmit} className="space-y-4">
+      {/*
+        ── WHERE YOU ARE, AND HOW MANY ARE LEFT ───────────────────────────
+        A long form hides its own length. Four named questions say up front
+        that nothing moves until the last one, which is the most calming
+        thing a dialog that cannot be undone can do.
+
+        Not pressable. Jumping to question four would skip the gates that
+        make the answers coherent, and the owner has a Back button for the
+        only direction that is always safe.
+      */}
+      <div
+        className="flex-shrink-0 flex items-center gap-2 border-b border-[var(--v2-border)] px-5 py-3"
+        aria-label={t('payments.refund.title')}
+      >
+        {STEP_NAMES.map((name, index) => {
+          const number = index + 1;
+          const here = number === step;
+          const done = number < step;
+          return (
+            <span key={name} className="flex items-center gap-2">
+              <span
+                aria-hidden="true"
+                className="grid h-[21px] w-[21px] flex-shrink-0 place-items-center rounded-full text-[10.5px] font-bold"
+                style={{
+                  background: here
+                    ? 'var(--v2-primary)'
+                    : done
+                      ? 'color-mix(in srgb, var(--v2-success, #10B981) 18%, transparent)'
+                      : 'transparent',
+                  color: here ? '#fff' : done ? 'var(--v2-success, #10B981)' : 'var(--v2-text-muted)',
+                  border: here ? 'none' : '1px solid var(--v2-border)',
+                }}
+              >
+                {done ? '✓' : number}
+              </span>
+              <span
+                className="whitespace-nowrap text-[12px]"
+                style={{
+                  fontWeight: here ? 600 : 500,
+                  color: here
+                    ? 'var(--v2-text-primary)'
+                    : done
+                      ? 'var(--v2-text-secondary)'
+                      : 'var(--v2-text-muted)',
+                }}
+                aria-current={here ? 'step' : undefined}
+              >
+                {name}
+              </span>
+              {number < STEP_NAMES.length && (
+                <span aria-hidden="true" className="mx-1 h-px w-4 bg-[var(--v2-border)]" />
+              )}
+            </span>
+          );
+        })}
+      </div>
+
+      {/*
+        A FLOOR UNDER THE BODY, so the dialog does not resize between
+        questions. "Reason" is half the height of "How much", and a dialog
+        that grows and shrinks as the owner steps through it makes the
+        footer — where the only irreversible button lives — move under the
+        pointer. Scrolls past the floor exactly as it did before.
+      */}
+      <div className="scrollbar-thin flex-1 overflow-y-auto px-5 py-4 sm:min-h-[332px]">
+        <form
+          id="refund-form"
+          onSubmit={handleSubmit}
+          /*
+           * ───────────────────────────────────────────────────────────────────
+           * RETURN MUST NOT MOVE MONEY.
+           *
+           * A single press of Enter in the amount box submits a form. On one
+           * screen that was merely surprising — the owner had at least seen
+           * every field. Across four questions it would jump from "how much"
+           * straight to the refund, skipping the reason, the switches and the
+           * read-back, and `handleSubmit` does not re-check the reason: that
+           * was enforced only by the submit button being disabled.
+           *
+           * So Enter is stopped from submitting everywhere. On the last
+           * question there is nothing to type anyway, which leaves the red
+           * button as the only thing in this dialog that can move money — and
+           * it carries the whole original `disabled` condition.
+           *
+           * Textareas are left alone: Enter inserts a newline there and never
+           * submitted in the first place.
+           * ───────────────────────────────────────────────────────────────────
+           */
+          onKeyDown={event => {
+            if (
+              event.key === 'Enter' &&
+              (event.target as HTMLElement).tagName !== 'TEXTAREA'
+            ) {
+              event.preventDefault();
+            }
+          }}
+          className="space-y-4"
+        >
           {/* The server says this cannot be refunded.
               Shown before the form rather than after a failed submit — a payment
               with no Stripe reference, or on an unresolved account, can never be
@@ -900,6 +1270,7 @@ export function RefundModal({
             </div>
           )}
 
+          <div className={step === 3 ? 'space-y-4' : 'hidden'}>
           {/* ── The arrangement this money belongs to ──────────────────────
               Opened from a booking, this dialog said nothing about the plan
               behind the payment, while the money drawer showed the whole
@@ -969,6 +1340,84 @@ export function RefundModal({
             </div>
           )}
 
+          </div>
+          <div className={step === 1 ? 'space-y-4' : 'hidden'}>
+          {/* ── Which payment ──────────────────────────────────────────────
+              The way out of the group case, offered rather than described.
+
+              The notice above says a partial refund has to come from one
+              payment; until this list existed that was the end of the road,
+              and the owner was sent off to find the payment row on another
+              screen. Picking here turns the dialog into an ordinary
+              single-payment refund on that charge, with the partial box live.
+
+              Shown only when there is a real choice to make: one refundable
+              payment is not a group, however many were taken. */}
+          {clientChosePayment && chosenPayment && (
+            <div className="space-y-1.5">
+              <div className="text-[12.5px] text-[var(--v2-text-secondary)]">
+                {t('payments.refund.their_payment') !== 'payments.refund.their_payment'
+                  ? t('payments.refund.their_payment')
+                  : 'The payment they asked about'}
+              </div>
+              <div
+                className="flex items-center justify-between gap-3 px-3 py-2 text-[13px]"
+                style={{
+                  borderRadius: 'var(--v2-radius-button)',
+                  border: '1px solid var(--v2-border)',
+                  background: 'var(--v2-surface-hover)',
+                  color: 'var(--v2-text-primary)',
+                }}
+              >
+                <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  {formatMoney(chosenPayment.remaining, chosenPayment.currency || currency)}
+                </span>
+                <span className="text-[12px] text-[var(--v2-text-secondary)]">
+                  {describePayment(chosenPayment)}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {!clientChosePayment && paymentCount > 1 && payments.length > 1 && (
+            <div className="space-y-1.5">
+              <div className="text-[12.5px] text-[var(--v2-text-secondary)]">
+                {t('payments.refund.pick_payment') || 'Or return part of one payment'}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {payments.map(payment => {
+                  const selected = payment.id === chosenPaymentId;
+                  return (
+                    <button
+                      key={payment.id}
+                      type="button"
+                      /* Toggles, so a mis-click is undone by pressing it again
+                         rather than by closing the dialog and starting over. */
+                      onClick={() => setChosenPaymentId(selected ? null : payment.id)}
+                      className="flex items-center justify-between gap-3 px-3 py-2 text-left text-[13px] transition-colors"
+                      style={{
+                        borderRadius: 'var(--v2-radius-button)',
+                        border: `1px solid ${selected ? 'var(--v2-primary)' : 'var(--v2-border)'}`,
+                        background: selected ? 'var(--v2-surface-hover)' : 'transparent',
+                        color: 'var(--v2-text-primary)',
+                      }}
+                      aria-pressed={selected}
+                    >
+                      <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                        {formatMoney(payment.remaining, payment.currency || currency)}
+                      </span>
+                      <span className="text-[12px] text-[var(--v2-text-secondary)]">
+                        {describePayment(payment)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          </div>
+          <div className={step === 1 ? 'space-y-4' : 'hidden'}>
           {/* ── Full or partial ────────────────────────────────────────────
               A segmented control, not two radio buttons. Two mutually exclusive
               options that fit on one line read as one control; radios read as a
@@ -1010,6 +1459,8 @@ export function RefundModal({
             </div>
           )}
 
+          </div>
+          <div className={step === 1 ? 'space-y-4' : 'hidden'}>
           {/* ── How much ───────────────────────────────────────────────────
               The currency sits INSIDE the field rather than beside it, and the
               quick fractions are there because a partial refund is nearly
@@ -1079,6 +1530,8 @@ export function RefundModal({
             </div>
           )}
 
+          </div>
+          <div className={step === 2 ? 'space-y-4' : 'hidden'}>
           {/* ── Why ────────────────────────────────────────────────────────
               Worth asking properly: this reaches the ledger, the transaction,
               the refund-pattern detector and the CSV export. */}
@@ -1224,6 +1677,8 @@ export function RefundModal({
             />
           </div>
 
+          </div>
+          <div className={step === 3 ? 'space-y-4' : 'hidden'}>
           {/* ── Switches ───────────────────────────────────────────────────
               Both options are the same kind of thing — something that will
               happen as well as the refund — so they are the same control,
@@ -1316,6 +1771,72 @@ export function RefundModal({
             )}
           </div>
 
+          </div>
+          <div className={step === 4 ? 'space-y-4' : 'hidden'}>
+          {/*
+            ── READ IT BACK ─────────────────────────────────────────────────
+            Every answer in one place, in the order it was given, built from
+            the SAME state the submit sends — not a second description of it.
+            A summary that could disagree with what is about to happen would
+            be worse than no summary at all.
+          */}
+          <div
+            className="overflow-hidden border border-[var(--v2-border)]"
+            style={{ borderRadius: 'var(--v2-radius-button)' }}
+          >
+            {[
+              {
+                k: t('payments.refund.amount_label'),
+                v: `${formatCurrency(refundAmount)}${
+                  effectiveType === 'partial' ? ` of ${formatCurrency(maxRefundable)}` : ''
+                }`,
+              },
+              ...(chosenPayment
+                ? [{ k: t('payments.refund.their_payment') !== 'payments.refund.their_payment'
+                      ? t('payments.refund.their_payment')
+                      : 'The payment',
+                    v: describePayment(chosenPayment) }]
+                : []),
+              { k: t('payments.refund.reason_label'), v: reasonNote || reason },
+              {
+                k: t('payments.refund.notify_contact'),
+                v: notifyContact
+                  ? t('common.yes') !== 'common.yes' ? t('common.yes') : 'Yes'
+                  : t('common.no') !== 'common.no' ? t('common.no') : 'No',
+              },
+              ...(livePlan
+                ? [{
+                    k: t('payments.refund.stop_plan_label'),
+                    v: stopPlan
+                      ? t('payments.refund.stop_plan_on').replace(
+                          '{count}',
+                          String(livePlan.periodsRemaining)
+                        )
+                      : t('payments.refund.stop_plan_off').replace(
+                          '{count}',
+                          String(livePlan.periodsRemaining)
+                        ),
+                  }]
+                : []),
+              ...(deleteBooking
+                ? [{ k: t('payments.refund.delete_booking_label'),
+                     v: cancelReason || '—' }]
+                : []),
+            ].map(row => (
+              <div
+                key={row.k}
+                className="flex items-baseline gap-3.5 border-t border-[var(--v2-border)] bg-[var(--v2-surface-hover)] px-3.5 py-2.5 first:border-t-0"
+              >
+                <span className="w-[132px] flex-shrink-0 text-[11.5px] text-[var(--v2-text-muted)]">
+                  {row.k}
+                </span>
+                <span className="min-w-0 flex-1 text-[13px] text-[var(--v2-text-primary)]">
+                  {row.v}
+                </span>
+              </div>
+            ))}
+          </div>
+
           {/* ── What this costs ────────────────────────────────────────────
               Refunds cannot be undone, and Stripe keeps the processing fee —
               two facts an owner should meet before the button, not after. */}
@@ -1354,6 +1875,7 @@ export function RefundModal({
               </div>
             </div>
           </div>
+          </div>
         </form>
       </div>
 
@@ -1361,9 +1883,55 @@ export function RefundModal({
           Pinned, so the action is reachable without scrolling past the warning
           on a phone — the same pattern the booking and payment dialogs use. */}
       <div className="flex-shrink-0 flex items-center justify-end gap-2 border-t border-[var(--v2-border)] px-5 py-4">
-        <Button type="button" variant="outline" onClick={onClose} disabled={loading}>
-          {t('payments.refund.cancel')}
+        {/*
+          ONE WAY BACK, ALWAYS, AND IT IS THE SAFE DIRECTION.
+
+          On the first question it closes the dialog, as it always did. After
+          that it steps back, because an owner who has changed their mind about
+          an answer should not have to abandon the whole refund to fix it.
+          Backwards is never gated: the gates exist to stop someone going
+          FORWARD with an incoherent answer.
+        */}
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => (step === 1 ? onClose() : setStep(step - 1))}
+          disabled={loading}
+        >
+          {step === 1
+            ? t('payments.refund.cancel')
+            : t('common.back') !== 'common.back'
+              ? t('common.back')
+              : 'Back'}
         </Button>
+
+        {/* The step counter, where the eye already is when deciding whether to
+            press something. */}
+        <span className="me-auto text-[12px] text-[var(--v2-text-muted)]">
+          {step === LAST_STEP
+            ? t('payments.refund.cannot_undo_short') !== 'payments.refund.cannot_undo_short'
+              ? t('payments.refund.cannot_undo_short')
+              : 'This cannot be undone'
+            : t('payments.refund.nothing_yet') !== 'payments.refund.nothing_yet'
+              ? t('payments.refund.nothing_yet')
+              : 'Nothing has happened yet'}
+        </span>
+
+        {/*
+          NEXT IS NOT SUBMIT. It carries `type="button"` and no `form`, so it
+          cannot reach `handleSubmit` however it is pressed — the red button
+          below is the only control in this dialog wired to the form.
+        */}
+        {step < LAST_STEP && (
+          <Button
+            type="button"
+            onClick={() => setStep(step + 1)}
+            disabled={loading || !stepReady[step]}
+            className="bg-orange-600 hover:bg-orange-700"
+          >
+            {t('common.next') !== 'common.next' ? t('common.next') : 'Next'}
+          </Button>
+        )}
         {/* The money cannot come back, but the plan can still be stopped.
             Without this the only route to stopping a plan ran THROUGH a refund,
             so a plan whose payments have no Stripe reference — every plan
@@ -1380,7 +1948,11 @@ export function RefundModal({
           </Button>
         )}
 
-        {!(blockMessage && livePlan) && (
+        {/* `step === LAST_STEP` is the ONLY addition to this condition. Every
+            other clause, and the whole `disabled` expression below, is exactly
+            as it was: the flow decides when the button is on screen, never
+            whether it is allowed to fire. */}
+        {step === LAST_STEP && !(blockMessage && livePlan) && (
         <Button
           type="submit"
           form="refund-form"

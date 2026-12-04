@@ -7,6 +7,7 @@ import { AuditTrailService } from '@/lib/services/AuditTrailService';
 import { AUDIT_EVENTS } from '@/lib/audit/events';
 import { ProviderFactory, PROVIDERS } from '@/lib/ai/providerFactory';
 import type { CallContext } from '@/lib/ai/providers/baseProvider';
+import { runCallFields, type RunCallAttribution } from '@/lib/memory/runCallAttribution';
 
 export interface MemoryContext {
   // Recent chronological runs
@@ -66,12 +67,15 @@ export class MemoryInjector {
    * @param agentId - Agent identifier
    * @param userId - User identifier
    * @param currentInput - Current execution input (for semantic search)
+   * @param attribution - X-1 slice X1-0: the run this load belongs to.
+   *   Optional and trailing; it only tags the search embedding's AI call.
    * @returns Memory context within token budget
    */
   async buildMemoryContext(
     agentId: string,
     userId: string,
-    currentInput: any
+    currentInput: any,
+    attribution?: RunCallAttribution
   ): Promise<MemoryContext> {
     console.log(`🧠 [MemoryInjector] Building context for agent ${agentId}`);
 
@@ -93,7 +97,9 @@ export class MemoryInjector {
             agentId,
             currentInput,
             config.semantic_search_limit,
-            config.semantic_threshold
+            config.semantic_threshold,
+            userId,
+            attribution
           );
           console.log(`🔍 [MemoryInjector] Found ${relevantMemories.length} semantically similar memories`);
         } catch (error) {
@@ -291,17 +297,24 @@ export class MemoryInjector {
     agentId: string,
     query: any,
     limit: number,
-    threshold: number
+    threshold: number,
+    userId: string,
+    attribution?: RunCallAttribution
   ): Promise<Array<any>> {
     // Get provider from factory for centralized token tracking
     const provider = ProviderFactory.getProvider(PROVIDERS.OPENAI);
+    // X-1 slice X1-0: this search runs because a run loads its memory, so it
+    // is recorded on the owner, the agent and the run, not the platform
+    // account.
     const context: CallContext = {
-      userId: 'system',
+      userId,
       feature: 'memory_system',
       component: 'MemoryInjector',
       category: 'memory_search',
       activity_type: 'semantic_memory_search',
       activity_name: 'generate_query_embedding',
+      agent_id: agentId,
+      ...runCallFields(attribution),
     };
 
     // Load embedding config

@@ -33,6 +33,7 @@ import {
   appointmentOutcomes,
 } from '@/lib/scheduling/appointmentFacts';
 import { bookedValueInRange } from '@/lib/business-os/reports/bookedValue';
+import { selfArrivedContactsSince, clientsWhoBookedSince } from '@/lib/business-os/reports/weekFunnel';
 import { abandonedContactCount } from '@/lib/business-os/reports/abandonedContacts';
 import { WebsiteAnalyticsRepository } from '@/lib/repositories/WebsiteAnalyticsRepository';
 import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
@@ -240,6 +241,8 @@ interface CapabilityStats {
     status: 'active' | 'inactive';
     total_contacts: number;
     new_this_week: number;
+    /** New this week AND came by themselves: not added by the owner or an agent. */
+    self_arrived_this_week: number;
     became_clients_this_week: number;
     went_quiet: number;
     pipeline_stages: PipelineStageCount[];
@@ -306,6 +309,8 @@ interface CapabilityStats {
      * the count and the value describe the same set of bookings.
      */
     bookings_placed_this_week: number;
+    /** The same bookings counted by client: nine appointments for one client is 1. */
+    clients_booked_this_week: number;
     // Detailed breakdown
     confirmed_30d: number;
     completed_30d: number;
@@ -1209,6 +1214,16 @@ export async function GET(request: NextRequest) {
       intakeFormRepository.getDraft(user.id),
       // Connected social/analytics channels, for the readiness chips
       channelConnectionRepository.findByUser(user.id),
+    ]);
+
+    /*
+     * The week's funnel as people who came by themselves: contacts not added
+     * by the owner or an agent, and clients rather than appointments. Kept out
+     * of the positional batch above, where one more slot shifts every name.
+     */
+    const [selfArrivedThisWeek, clientsBookedThisWeek] = await Promise.all([
+      selfArrivedContactsSince(supabaseServer, user.id, sevenDaysAgo),
+      clientsWhoBookedSince(supabaseServer, user.id, sevenDaysAgo),
     ]);
 
     // Settled long ago — started before the batch above, read now.
@@ -2960,6 +2975,7 @@ export async function GET(request: NextRequest) {
         status: activeCapabilityKeys.has('crm') ? 'active' : 'inactive',
         total_contacts: totalContacts || 0,
         new_this_week: newContactsThisWeek || 0,
+        self_arrived_this_week: selfArrivedThisWeek,
         became_clients_this_week: becameClientsThisWeek || 0,
         went_quiet: wentQuietCount,
         pipeline_stages: pipelineStagesWithCounts,
@@ -3013,6 +3029,7 @@ export async function GET(request: NextRequest) {
           (total, n) => total + n,
           0
         ),
+        clients_booked_this_week: clientsBookedThisWeek,
         // Detailed breakdown
         confirmed_30d: bookingStatusCounts.confirmed,
         completed_30d: bookingStatusCounts.completed,

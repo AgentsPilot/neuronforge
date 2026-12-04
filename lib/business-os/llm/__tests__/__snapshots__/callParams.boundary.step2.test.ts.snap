@@ -56,7 +56,7 @@ exports[`T2-S: the request each Step 2 call site puts on the wire (AC-2) insight
       "max_tokens": 800,
       "messages": [
         {
-          "content": "sha256:e6c282756ffdc6fd1a1827feabe249a5f5093c640fb3af004729700c2dc4168c (len 7952)",
+          "content": "sha256:abcbf0474c4c45b749b7d7706ca7b3a7e7008fdb0bb812106db8dab32570f6a8 (len 8202)",
           "role": "user",
         },
       ],

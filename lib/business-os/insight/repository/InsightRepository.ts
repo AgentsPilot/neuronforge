@@ -3765,19 +3765,43 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
        * something, and a note that solemnly reports 2% every week teaches the
        * owner to skip the paragraph that matters when it reaches 40%.
        */
+      /*
+       * NOT MONEY THAT WENT OUT.
+       *
+       * `lost` is agreed work cancelled before it was paid: plan instalments
+       * nobody was billed for, and cancelled invoices. None of it ever reached
+       * the account. Handed to the model as "Lost to cancellations" beside "That
+       * is 111% of what was collected", it wrote "you collected USD 813 but lost
+       * USD 902 to cancellations, more than you brought in" — which an owner
+       * reads as having paid back more than they took. Refunds are the money
+       * that goes back, and they are a separate figure.
+       *
+       * So the block names what the figure is, says outright that it never came
+       * in, and no longer prints the ratio: income that will not come, set as a
+       * percentage of income that did, is the comparison that read as a loss.
+       * The share still decides whether the note leads with it.
+       */
       const MATERIAL_SHARE = 10;
+      const cancelledLabel = cancelMoney
+        ? `${cancelMoney.currency} ${cancelMoney.lost.toLocaleString()}`
+        : '';
+      const neverCameIn =
+        '- This money NEVER came in and was NOT paid back. Never say it was lost, returned, refunded or paid back, and never compare it with what was collected as if one cancels the other. Say it as work that was agreed and then cancelled before it was paid. Refunds, if any, are a different thing.';
       const cancelMoneyBlock =
         !cancelMoney || cancelMoney.currency === null || cancelMoney.lost <= 0
-          ? '- Nothing was written off in this period.'
+          ? '- No agreed work was cancelled before it was paid in this period.'
           : cancelMoney.shareOfCollected === null
-            ? `- ${cancelMoney.currency} ${cancelMoney.lost.toLocaleString()} was written off, and nothing at all was collected in these 28 days.`
+            ? [
+                `- Agreed, then cancelled before it was paid: ${cancelledLabel}. Nothing at all was collected in these 28 days.`,
+                neverCameIn,
+              ].join('\n')
             : [
                 `- Collected: ${cancelMoney.currency} ${cancelMoney.collected.toLocaleString()}`,
-                `- Lost to cancellations: ${cancelMoney.currency} ${cancelMoney.lost.toLocaleString()}`,
-                `- That is ${cancelMoney.shareOfCollected}% of what was collected`,
+                `- Agreed, then cancelled before it was paid: ${cancelledLabel}`,
+                neverCameIn,
                 cancelMoney.shareOfCollected >= MATERIAL_SHARE
-                  ? '- This is a big share of the period. Say so plainly, and say it early in the note.'
-                  : '- This is a small share. Mention it only if there is room; do not lead with it.',
+                  ? '- This is large next to what came in. Say it plainly, and early in the note.'
+                  : '- This is small next to what came in. Mention it only if there is room; do not lead with it.',
                 cancelMoney.mixedCurrency
                   ? `- This business also billed in other currencies. These figures are ${cancelMoney.currency} only, so say "in ${cancelMoney.currency}" rather than implying it is everything.`
                   : null,
@@ -3805,7 +3829,7 @@ ${measuredList || 'Nothing yet — this business is too new to measure anything 
 WHAT COULD NOT BE MEASURED:
 ${unmeasuredList || 'Everything could be measured.'}
 
-WHAT CANCELLATIONS COST, over the same 28 days:
+WORK THAT WAS AGREED AND THEN CANCELLED BEFORE IT WAS PAID, over the same 28 days:
 ${cancelMoneyBlock}
 
 RULES ABOUT THESE NUMBERS — these matter more than the writing:
@@ -3908,6 +3932,9 @@ HOW TO WRITE IT — this matters as much as the facts:
 - Short sentences. If a sentence needs reading twice, rewrite it.
 - Never use a dash in place of punctuation. No "—", no "–". A comma, a colon or
   a full stop says the same thing and reads as something a person wrote.
+- Get the direction of money right. A refund is money THEY paid back to a
+  client: refunds are "given", "paid back" or "issued", never "received". Only
+  payments from clients are received.
 - Be concrete. "Two people asked about massages last week and never heard back"
   beats "your response rate has declined".
 - No pep talk and no filler. Do not open with "Hey there!" or "Great news!".

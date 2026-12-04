@@ -779,12 +779,48 @@ export function FunnelMap({
             min-width: 0;
           }
 
-          /* The tip badge joins the row instead of floating over the middle
-             of a now full-width connector. */
+          /*
+           * The tip badge on a CONNECTOR lines up with the ones on the cards.
+           *
+           * It used to join the row as a flex item, so where it landed came
+           * from the width of the line and the label beside it — a few pixels
+           * off the station badges above and below it, which are inset from
+           * the card edge. Three numbers down one column, none of them in a
+           * column.
+           *
+           * The same inline inset as a station badge puts all of them on one
+           * line: the connector row stretches to the same width as the cards,
+           * so one offset from the inline end is the same offset for both.
+           */
+          .lv-gap { position: relative; }
           .lv-gap > .lv-mk {
-            position: static !important;
-            transform: none !important;
-            flex: 0 0 auto;
+            position: absolute !important;
+            top: 50% !important;
+            transform: translateY(-50%) !important;
+            inset-inline-start: auto !important;
+            inset-inline-end: 7px !important;
+          }
+
+          /*
+           * A STATION's badge comes inside the card.
+           *
+           * It hangs 9px past the corner by design, which reads as a marker
+           * when every station has air around it. Stacked on a phone the
+           * cards are 12px apart, so a 23px badge overhanging 9px lands on
+           * the border of the card above or below and the column looks
+           * broken rather than annotated.
+           *
+           * Logical inset, so it keeps the corner the inline style chose:
+           * the end edge is the right in English and the left in Hebrew.
+           * Marked important because the inline style sets a physical left or
+           * right, and the start edge is cleared so the two cannot both
+           * apply. (No backticks in here: this whole stylesheet is one
+           * template literal, and one would end it.)
+           */
+          .lv-st > .lv-mk {
+            top: 7px !important;
+            inset-inline-start: auto !important;
+            inset-inline-end: 7px !important;
           }
         }
       `}</style>

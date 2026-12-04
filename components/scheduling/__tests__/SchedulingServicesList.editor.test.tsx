@@ -29,16 +29,44 @@ import '@testing-library/jest-dom';
 import { render, screen, fireEvent, act, cleanup } from '@testing-library/react';
 import type { SchedulingService } from '@/lib/repositories/SchedulingRepository';
 
-jest.mock('@/lib/business-os/LanguageContext', () => ({
-  useLanguage: () => ({
-    t: (key: string) => key,
-    isRTL: false,
-    language: 'en',
-    currencyCode: 'ILS',
-    businessCurrency: 'ILS',
-    formatCurrency: (value: number) => `₪${value}`,
-  }),
-}));
+/*
+ * The REAL English dictionary, because this test asserts on real copy.
+ *
+ * `t: key => key` was honest while the wizard said its words in literals: the
+ * assertions below look for "Continue", "What your client does" and "Gets an
+ * invoice, for now", and those came straight from the JSX. Wiring the wizard to
+ * `t()` turned every one of them into a dotted key, so the test looked for copy
+ * the component no longer renders.
+ *
+ * Returning the key is also the wrong shape for an assertion: it cannot tell a
+ * key that resolves from one that is missing. Resolving against `en` asserts
+ * what actually ships, and an absent key still falls through to itself and
+ * fails loudly.
+ *
+ * `require` inside the factory: `jest.mock` is hoisted above the imports.
+ */
+jest.mock('@/lib/business-os/LanguageContext', () => {
+  const { en } = require('@/lib/business-os/translations/en');
+
+  return {
+    useLanguage: () => ({
+      t: (key: string, vars?: Record<string, string | number>) => {
+        let text: string = en[key] ?? key;
+        if (vars) {
+          for (const [name, value] of Object.entries(vars)) {
+            text = text.replace(new RegExp(`\\{${name}\\}`, 'g'), String(value));
+          }
+        }
+        return text;
+      },
+      isRTL: false,
+      language: 'en',
+      currencyCode: 'ILS',
+      businessCurrency: 'ILS',
+      formatCurrency: (value: number) => `₪${value}`,
+    }),
+  };
+});
 
 jest.mock('@/components/ui/select', () => ({
   Select: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,

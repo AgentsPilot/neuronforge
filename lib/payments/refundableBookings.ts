@@ -33,6 +33,37 @@ import { fromMinorUnits, remainingRefundableMinor } from './refundMath';
 
 const logger = createLogger({ module: 'RefundableBookings' });
 
+/**
+ * One settled payment behind a booking, as the client may pick it.
+ *
+ * Deliberately the same four facts the owner's dialog shows, in the same
+ * order of usefulness: what is left, which invoice it was, how it arrived and
+ * when. The invoice number is first among the identifiers because it is the
+ * only one guaranteed to differ — two payments of one plan can share an
+ * amount, a method AND a day.
+ */
+export interface RefundablePayment {
+  /** `payment_transactions.id`. Validated against this list before any use. */
+  transactionId: string;
+  /** Still refundable through this payment, in major units. */
+  refundable: number;
+  /** What it was before anything came back, so a part-refunded one reads so. */
+  paid: number;
+  currency: string;
+  /** `card`, `cash`, `bank_transfer`, or null where nothing was recorded. */
+  method: string | null;
+  paidAt: string | null;
+  invoiceNumber: string | null;
+  /**
+   * This one can go back the way it came.
+   *
+   * False means somebody has to hand it over, which is the difference that
+   * makes the choice worth offering at all: a card deposit and a cash balance
+   * are not interchangeable, and only the client knows which they want.
+   */
+  viaProcessor: boolean;
+}
+
 /** A booking the client could ask for money back on. */
 export interface RefundableBooking {
   bookingId: string;
@@ -95,6 +126,29 @@ export interface RefundableBooking {
    * made. `RefundModal` already knows how to ask.
    */
   payments: number;
+  /**
+   * Those same payments, one by one.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHY THE CLIENT IS NOW SHOWN THEM.
+   *
+   * This module's whole premise is that a client asking for money back thinks
+   * "the session I cancelled", not "transaction a876d569", and that premise
+   * still holds for CHOOSING a booking. It stops holding for the amount. A
+   * client who paid a deposit by card and a balance in cash, and wants the
+   * deposit back, has no way to say so: they pick the booking, type a figure,
+   * and the business is left to guess which payment it comes out of. Measured
+   * on this account, that guess is a phone call.
+   *
+   * So the booking stays the question and the payment becomes an OPTIONAL
+   * refinement, listed under it. `payments` above is still the count, which is
+   * what callers that only need "is this a group" already read.
+   *
+   * Not every caller shows these. The owner's own dialog builds its list from
+   * `/api/payments/refunds`, which has the same rows plus the fee.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  paymentRows: RefundablePayment[];
   /**
    * Every one of those payments can be refunded through the processor.
    *
@@ -219,11 +273,16 @@ export async function refundableBookingsFor(params: {
       /* How the money arrived — 'card', 'cash', 'bank_transfer'. See the
          interface. */
       method: string | null;
+      /* The same payments kept individually rather than only counted, so the
+         client can name one. See `paymentRows` on the interface. */
+      rows: RefundablePayment[];
     }
   >();
 
   for (const row of rows) {
     const tx = row as {
+      /* Selected all along and never read until the client could pick one. */
+      id: string;
       amount: number;
       refunded_amount?: number | null;
       currency: string;
@@ -274,23 +333,72 @@ export async function refundableBookingsFor(params: {
      */
     const txViaProcessor = Boolean(tx.stripe_payment_intent_id || tx.stripe_charge_id);
 
+    /*
+     * Is this the payment the row will describe?
+     *
+     * The latest one, and the date and the invoice number BOTH follow it — see
+     * the note on `invoiceNumber` below for what happened when only one did.
+     * Undated payments lose to a dated one and win over nothing.
+     */
+    const thisIsLatest = !seen?.paidAt || Boolean(paidAt && paidAt > seen.paidAt);
+
     byBooking.set(bookingId, {
       minor: (seen?.minor ?? 0) + remaining,
       paid: (seen?.paid ?? 0) + Number(tx.amount ?? 0),
       currency: seen?.currency ?? tx.currency,
       /* The most recent payment on this booking: what the client remembers
          doing, and what the list is ordered by. */
-      paidAt:
-        seen?.paidAt && paidAt ? (seen.paidAt > paidAt ? seen.paidAt : paidAt) : (paidAt ?? seen?.paidAt ?? null),
-      /* The first invoice number found. A booking billed in stages has
-         several; naming one the client has actually seen beats naming none. */
-      invoiceNumber: seen?.invoiceNumber ?? invoiceNumber,
+      paidAt: thisIsLatest ? (paidAt ?? seen?.paidAt ?? null) : (seen?.paidAt ?? null),
+      /*
+       * ───────────────────────────────────────────────────────────────────────
+       * THE INVOICE OF THE PAYMENT WHOSE DATE IS SHOWN, NOT WHICHEVER CAME
+       * BACK FIRST.
+       *
+       * This took `seen?.invoiceNumber ?? invoiceNumber` — the first row in the
+       * result — while `paidAt` above took the LATEST. The transactions query
+       * carries no ORDER BY, so "first" is whatever Postgres returned, and the
+       * two fields ended up describing different payments on the same line.
+       *
+       * Seen on this account: a booking paid $40 on 24 November (INV-00009) and
+       * $40 on 2 December (INV-00027) rendered as "today · INV-00009". The date
+       * belonged to one payment and the number to the other, and the row
+       * invited the client to recognise a combination that never existed. A
+       * sibling booking picked the opposite end, so the list disagreed with
+       * itself about which end it chose.
+       *
+       * Tied to `paidAt` now, so the pair is always one real payment. Which
+       * payments a booking has is a question the picker answers underneath,
+       * where every number is listed.
+       * ───────────────────────────────────────────────────────────────────────
+       */
+      invoiceNumber: thisIsLatest
+        ? (invoiceNumber ?? seen?.invoiceNumber ?? null)
+        : (seen?.invoiceNumber ?? null),
       payments: (seen?.payments ?? 0) + 1,
       viaProcessor: (seen?.viaProcessor ?? true) && txViaProcessor,
       /* The first one found. Two payments on one booking can differ — a card
          deposit and a cash balance — and naming one route is better than
          naming none; the dialog states each payment's own. */
       method: seen?.method ?? tx.payment_method ?? null,
+      /*
+       * Kept whole, including the ones with nothing left: a payment already
+       * refunded in full must not be offered as a choice, and it is filtered
+       * where the list is built rather than here, so the count above and these
+       * rows go on describing the same set of payments.
+       */
+      rows: [
+        ...(seen?.rows ?? []),
+        {
+          transactionId: String(tx.id),
+          refundable: fromMinorUnits(remaining, tx.currency),
+          paid: Number(tx.amount ?? 0),
+          currency: tx.currency,
+          method: tx.payment_method ?? null,
+          paidAt,
+          invoiceNumber,
+          viaProcessor: txViaProcessor,
+        },
+      ],
     });
   }
 
@@ -383,6 +491,18 @@ export async function refundableBookingsFor(params: {
         requestedAt: askedAt.get(bookingId) ?? null,
         invoiceNumber: money.invoiceNumber,
         payments: money.payments,
+        /*
+         * Only the ones with money left, oldest first.
+         *
+         * A payment already returned in full cannot be chosen — offering it
+         * would be a route that ends in a refusal, the same mistake the
+         * `requestedAt` marking above exists to undo. Oldest first because an
+         * owner and a client both think in order: "the deposit", "the first
+         * one".
+         */
+        paymentRows: money.rows
+          .filter(row => row.refundable > 0)
+          .sort((a, b) => (a.paidAt ?? '').localeCompare(b.paidAt ?? '')),
         viaProcessor: money.viaProcessor,
       };
     })

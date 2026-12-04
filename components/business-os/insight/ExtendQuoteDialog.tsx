@@ -26,6 +26,7 @@
 
 import { useState } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Switch } from '@/components/ui/switch';
 
 /** A fortnight, as a date key in the viewer's own reckoning. */
 function twoWeeksOut(): string {
@@ -133,15 +134,17 @@ export function ExtendQuoteDialog({
           />
         </label>
 
-        <label className="mt-3 flex items-start gap-2 text-sm text-[var(--v2-text-secondary)] cursor-pointer">
-          <input
-            type="checkbox"
+        <div className="mt-3 flex items-start gap-3 text-sm text-[var(--v2-text-secondary)]">
+          <Switch
+            id="extend-quote-notify"
             checked={notifyClient}
-            onChange={event => setNotifyClient(event.target.checked)}
-            className="mt-0.5 h-4 w-4 shrink-0 accent-[#8B5CF6]"
+            onCheckedChange={setNotifyClient}
+            className="mt-0.5"
           />
-          <span>{t('gaps.extend_quote.notify').replace('{name}', contactName)}</span>
-        </label>
+          <label htmlFor="extend-quote-notify" className="cursor-pointer">
+            {t('gaps.extend_quote.notify').replace('{name}', contactName)}
+          </label>
+        </div>
 
         <div className="mt-4 flex items-center justify-end gap-2">
           <button
@@ -158,7 +161,11 @@ export function ExtendQuoteDialog({
             /* An empty or past date is refused by the server anyway; disabling
                here means the owner is told before the round trip. */
             disabled={working || !validUntil || validUntil < tomorrow()}
-            className="rounded-lg bg-[#8B5CF6] px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50"
+            /* The Needs-you card's own primary: the token for the fill, and
+               `ap-primary-lift` for the deeper dark-mode fill and its shadow.
+               A fixed #8B5CF6 painted this one purple beside orange buttons. */
+            className="inline-flex items-center px-3 py-1.5 text-sm font-semibold rounded-lg ap-primary-lift transition-all hover:brightness-110 active:scale-[0.97] disabled:opacity-50"
+            style={{ background: 'var(--v2-primary)', color: '#fff' }}
           >
             {working ? t('gaps.extend_quote.working') : t('gaps.extend_quote.confirm')}
           </button>
