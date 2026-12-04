@@ -768,7 +768,7 @@ Probe:   ON  GET /business-os → 503 ra=1800 cc=[no-store] ct=[text/html; chars
          unset + VERCEL_ENV → 1 × "maintenanceSwitch":"not_configured"
 ```
 
-Scratch artefacts (outside the repo, not committed): `C:\Users\Barak\AppData\Local\Temp\claude\16f10c4fb74381f8\7f00adab-ebb7-4547-8bec-418b56cebdf2\scratchpad\qa\` (`maintenance.html`, the screenshots, `mock-store.js`, `probe.sh`, `server.log`). The QA servers and the mock store were stopped afterwards. No file in the worktree was changed apart from this report and `.next/`, the build output, which git ignores.
+Scratch artefacts (outside the repo, not committed): the QA session's scratchpad (`maintenance.html`, the screenshots, `mock-store.js`, `probe.sh`, `server.log`). The QA servers and the mock store were stopped afterwards. No file in the worktree was changed apart from this report and `.next/`, the build output, which git ignores.
 
 ### Final Status
 - [x] All acceptance criteria that can be proven before deployment pass. **Ready for commit.** The runbook rehearsal, and the end-to-end checks that need real data, a real admin, a signed Stripe event and a real store, belong to MM-2 and the §8 DevOps steps, as listed above.
