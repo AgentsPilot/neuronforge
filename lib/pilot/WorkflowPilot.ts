@@ -632,7 +632,13 @@ export class WorkflowPilot {
         // Default: 10s (allows for cold starts and database queries on Vercel)
         const memoryTimeout = this.options?.memoryLoadTimeoutMs || 10000;
         const memoryContext = await Promise.race([
-          memoryInjector.buildMemoryContext(agent.id, userId, { userInput, inputValues }),
+          // X-1 slice X1-0: the run's ids tag the memory search's AI call.
+          memoryInjector.buildMemoryContext(
+            agent.id,
+            userId,
+            { userInput, inputValues },
+            { sessionId: context.sessionId, executionId: context.executionId }
+          ),
           new Promise<null>((_, reject) =>
             setTimeout(() => reject(new Error(`Memory loading timeout (${memoryTimeout}ms)`)), memoryTimeout)
           )
@@ -773,7 +779,9 @@ export class WorkflowPilot {
           agent.agent_name || 'unnamed',
           JSON.stringify({ userInput, inputValues }),
           JSON.stringify((context as any).finalOutput || {}),
-          agent.user_prompt || agent.system_prompt || ''
+          agent.user_prompt || agent.system_prompt || '',
+          // X-1 slice X1-0: the run's ids tag the extraction's AI call.
+          { sessionId: context.sessionId, executionId: context.executionId }
         ).then(() => {
           log.debug('User memory extraction complete');
         }).catch((err) => {
@@ -2571,6 +2579,9 @@ export class WorkflowPilot {
         model_used: 'workflow_orchestrator',
         credits_consumed: 0, // Will be calculated after adding memory tokens
         execution_time_ms: context.totalExecutionTime,
+        // X-1 slice X1-0: the run's ids tag the summary's AI calls. Serves
+        // both the main and the resume path.
+        attribution: { sessionId: context.sessionId, executionId: context.executionId },
       });
 
       memoryTokens = memoryResult.tokensUsed.total;

@@ -12,6 +12,7 @@ import { SystemConfigService } from '@/lib/services/SystemConfigService';
 import { MemoryInjector } from '@/lib/memory/MemoryInjector';
 import { MemorySummarizer } from '@/lib/memory/MemorySummarizer';
 import { UserMemoryService } from '@/lib/memory/UserMemoryService';
+import type { RunCallAttribution } from '@/lib/memory/runCallAttribution';
 import { v4 as uuidv4 } from 'uuid';
 
 // Note: AI Analytics tracking happens automatically via OpenAIProvider and BaseProvider
@@ -294,7 +295,13 @@ export async function runAgentKit(
 
       // Load memory with 3000ms timeout (increased from 1000ms to prevent premature timeouts)
       memoryContext = await Promise.race([
-        memoryInjector.buildMemoryContext(agent.id, userId, { userInput, inputValues }),
+        // X-1 slice X1-0: the caller's ids tag the memory search's AI call.
+        memoryInjector.buildMemoryContext(
+          agent.id,
+          userId,
+          { userInput, inputValues },
+          { sessionId, executionId }
+        ),
         new Promise<null>((_, reject) =>
           setTimeout(() => reject(new Error('Memory loading timeout (3000ms)')), 3000)
         )
@@ -699,7 +706,10 @@ Please use these input values when executing the task.`;
           executionResult,
           runNumber,
           { userInput, inputValues },
-          memoryInjector
+          memoryInjector,
+          // X-1 slice X1-0: the caller's ids tag the summary and extraction
+          // AI calls. The stored memory keeps its own id (see below).
+          { sessionId, executionId }
         ).catch((err: any) => {
           console.error('❌ [Memory] Async summarization failed (non-critical):', err);
         });
@@ -992,7 +1002,8 @@ async function summarizeExecutionAsync(
   executionResult: any,
   runNumber: number,
   input: { userInput: string; inputValues?: Record<string, any> },
-  memoryInjector: MemoryInjector
+  memoryInjector: MemoryInjector,
+  attribution?: RunCallAttribution
 ): Promise<void> {
   try {
     console.log(`🧠 [Memory] Starting async summarization for run #${runNumber}`);
@@ -1023,7 +1034,12 @@ async function summarizeExecutionAsync(
       ais_score: undefined,
       error_logs: undefined,
 
-      recent_runs: recentRuns
+      recent_runs: recentRuns,
+
+      // X-1 slice X1-0: tags the AI calls only. `execution_id` above is the
+      // id stored with the memory and is unchanged; the call contexts never
+      // read it.
+      attribution,
     };
 
     // Call summarizer
@@ -1041,7 +1057,8 @@ async function summarizeExecutionAsync(
       agent.agent_name,
       JSON.stringify(input),
       executionResult.response,
-      agent.system_prompt || agent.enhanced_prompt || agent.user_prompt
+      agent.system_prompt || agent.enhanced_prompt || agent.user_prompt,
+      attribution
     );
     console.log(`✅ [UserMemory] User preference extraction completed for run #${runNumber}`);
 

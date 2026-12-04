@@ -7,6 +7,7 @@ import { OPENAI_MODELS } from '@/lib/ai/providers/openaiProvider';
 import type { CallContext } from '@/lib/ai/providers/baseProvider';
 import { AuditTrailService } from '@/lib/services/AuditTrailService';
 import { AUDIT_EVENTS } from '@/lib/audit/events';
+import { runCallFields, type RunCallAttribution } from '@/lib/memory/runCallAttribution';
 
 export interface UserMemory {
   id?: string;
@@ -185,7 +186,10 @@ export class UserMemoryService {
     agentName: string,
     userInput: string,
     agentOutput: string,
-    agentDescription?: string
+    agentDescription?: string,
+    // X-1 slice X1-0: the run that caused this extraction. Optional and
+    // trailing, so an existing caller records what it recorded before.
+    attribution?: RunCallAttribution
   ): Promise<ExtractedMemory[]> {
     try {
       console.log(`🧠 [UserMemoryService] Extracting user memories from execution ${executionId}`);
@@ -206,6 +210,11 @@ export class UserMemoryService {
         category: 'memory_extraction',
         activity_type: 'user_memory_extraction',
         activity_name: 'extract_memories_from_execution',
+        // X-1 slice X1-0: tie the call to the agent and run that caused it.
+        // The ids come from `attribution` only, never from `executionId`
+        // above, which on the AgentKit path is a stored id, not the run's.
+        agent_id: agentId,
+        ...runCallFields(attribution),
       };
 
       const completion = await provider.chatCompletion({

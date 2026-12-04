@@ -76,7 +76,7 @@ export class TokenReconciliationService {
       // 1. Get total from token_usage table (sum all records for this execution)
       const { data: tokenUsageRecords, error: tokenUsageError } = await this.supabase
         .from('token_usage')
-        .select('input_tokens, output_tokens, activity_type, component')
+        .select('input_tokens, output_tokens, activity_type, component, feature')
         .eq('execution_id', executionId);
 
       if (tokenUsageError) {
@@ -92,10 +92,18 @@ export class TokenReconciliationService {
       const tokenUsageTotal = (tokenUsageRecords || []).reduce((sum, record) => {
         const recordTotal = (record.input_tokens || 0) + (record.output_tokens || 0);
 
-        // Categorize by activity type
-        if (record.activity_type === 'memory_summarization') {
+        // X-1 slice X1-0: memory calls now carry the run's execution id, but
+        // `logs.tokensUsed` counts the run's steps only and never included
+        // them. They are reported in the breakdown and kept out of the
+        // compared total, which gives exactly the comparison made before
+        // memory calls were tagged with the run.
+        if (record.feature === 'memory_system') {
           memoryTokens += recordTotal;
-        } else if (record.component === 'intent_classifier') {
+          return sum;
+        }
+
+        // Categorize by activity type
+        if (record.component === 'intent_classifier') {
           classificationTokens += recordTotal;
         } else if (record.activity_type === 'plugin_call') {
           pluginTokens += recordTotal;  // ✅ Include plugin token costs in total
