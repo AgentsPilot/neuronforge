@@ -303,6 +303,8 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
   secret('PEXELS_API_KEY', 'external', 'Key for Pexels stock images.'),
   secret('EXCHANGE_RATE_API_KEY', 'external', 'Key for one exchange-rate provider used by the currency service.'),
   secret('FIXER_API_KEY', 'external', 'Key for the Fixer exchange-rate provider used by the currency service.'),
+  // Maintenance mode (MM-1, SA R-1): one Global Config store per environment.
+  secret('GLOBAL_CONFIG', 'external', 'Connection to this environment\'s Vercel Global Config store, which holds the maintenance switch; unset means maintenance mode can never be switched on here.', exp('R', 'R', 'O'), { docLink: FLAGS_DOC }),
 
   // 7. Payments (Stripe)
   secret('STRIPE_SECRET_KEY', 'payments', 'The platform\'s Stripe key: plan and boost checkouts, price lookups, Connect calls.', exp('R', 'R', 'O')),
@@ -359,6 +361,8 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
   // PROD-1 P1: required where real visitors arrive; the code has no fallback salt.
   secret('IP_HASH_SALT', 'tokens', 'Salt for hashing visitor IP addresses, so analytics never stores a raw IP. When unset no visitor hash is stored and an error is logged.', exp('R', 'R', 'O')),
   secret('DELETION_RECEIPT_FINGERPRINT_KEY', 'tokens', 'Keys the email fingerprint stored in deletion receipts; without it admin deletions are refused.'),
+  // Maintenance mode (MM-1, SA R-2, D-4).
+  secret('MAINTENANCE_BYPASS_SECRET', 'tokens', 'Signs the cookie that lets an admin past the maintenance page; unset or shorter than 32 characters means no bypass can be issued.', exp('R', 'R', 'O'), { docLink: FLAGS_DOC }),
 
   // 11. Feature switches
   flag('NEXT_PUBLIC_USE_V6_AGENT_GENERATION', 'features', 'Uses the V6 agent generation pipeline in agent creation.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),

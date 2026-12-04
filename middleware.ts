@@ -1,5 +1,6 @@
 // middleware.ts
 // Route middleware to handle:
+// 0. Maintenance gate (owner app only; customer surfaces, webhooks and crons stay up)
 // 1. Subdomain routing for public websites (*.agentspilot.ai)
 // 2. Onboarding-v2 redirect for new users
 // 3. V1/V2 UI version routing
@@ -11,6 +12,8 @@ import { isReservedPrefix } from '@/lib/business-os/reservedPrefixes'
 import { publicSiteHost, publicSitePath, resolvePlatformOrigin } from '@/lib/utils/origins'
 import { onboardingVerdict } from '@/lib/security/onboardingVerdict'
 import { readSessionAccessToken, supabaseAuthStorageKey } from '@/lib/supabaseAuthCookie'
+import { maintenanceGate } from '@/lib/maintenance/maintenanceGate'
+import { isCustomerSurfacePath, STATIC_FILE_EXTENSION_RE } from '@/lib/routing/customerSurfacePaths'
 
 /*
  * Middleware runs in the Edge Runtime, where Pino cannot initialise — no
@@ -118,12 +121,6 @@ export async function middleware(request: NextRequest) {
   const correlationId = request.headers.get('x-correlation-id') || crypto.randomUUID()
   const requestLogger = logger.child({ correlationId, pathname })
 
-  // EXPLICIT BYPASS: Never process onboarding-chat through middleware
-  if (pathname === '/onboarding-chat' || pathname.startsWith('/onboarding-chat/')) {
-    requestLogger.debug('Bypassing all checks for onboarding chat')
-    return NextResponse.next()
-  }
-
   /*
    * === A BUSINESS'S PUBLIC PAGES ===
    *
@@ -164,6 +161,25 @@ export async function middleware(request: NextRequest) {
   }
 
   /*
+   * === MAINTENANCE MODE (requirement MAINTENANCE_MODE_REQUIREMENT.md, SA R-3, R-4) ===
+   *
+   * After the subdomain rewrite, so a business's own site is never gated, and
+   * before everything else that can return early, so nothing can skip it.
+   * Customer surfaces (`/invite` included), sign-in surfaces, static fetches
+   * and API calls without a session pass straight through without reading the
+   * switch. Off, unset or unreadable: `null`, and the request carries on.
+   */
+  const maintenanceResponse = await maintenanceGate(request, requestLogger)
+  if (maintenanceResponse) return maintenanceResponse
+
+  // EXPLICIT BYPASS: Never process onboarding-chat through middleware.
+  // Below the maintenance gate on purpose (SA R-3): it must not skip maintenance.
+  if (pathname === '/onboarding-chat' || pathname.startsWith('/onboarding-chat/')) {
+    requestLogger.debug('Bypassing all checks for onboarding chat')
+    return NextResponse.next()
+  }
+
+  /*
    * === THE PUBLIC INVITE PAGE (Business OS invite-only signup) ===
    *
    * `/invite#t=…` is opened by people who have no account yet, and by admins
@@ -197,39 +213,9 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/api') ||
     pathname.startsWith('/oauth') ||
     pathname.startsWith('/static') ||
-    pathname.startsWith('/site') || // Public website routes
-    pathname.startsWith('/c/') || // Public conversion pages (standalone booking, contact, payment)
-    pathname.startsWith('/go/') || // Smart link redirects
-    // Public booking management pages (reschedule, cancel, intake).
-    // The bare `/book` fallback is matched explicitly: a `startsWith('/book/')`
-    // test alone lets `/book` fall through to the V2 rewrite below and redirect
-    // to `/v2/book`, which does not exist. A truncated link in a customer's
-    // email is exactly the case that page is supposed to catch.
-    pathname === '/book' ||
-    pathname.startsWith('/book/') ||
-    pathname.startsWith('/invoice/') || // Public invoice pages
-    // The quote a client opens from their email. Unauthenticated by design —
-    // the signed token in the URL is the authorisation — so it must never be
-    // rewritten under /v2, where it 404s.
-    pathname.startsWith('/proposal/') ||
-    // The marketing-consent confirmation a client opens from their email.
-    // Public for the same reason as the two above — the signed token in the
-    // URL is the authorisation — and it was the one client-facing surface
-    // missing from this list. A visitor with no session fell through
-    // harmlessly, but a client who also happens to be a signed-in AgentPilot
-    // user with onboarding unfinished was redirected into onboarding instead
-    // of being allowed to confirm, which is a consent decision silently lost.
-    pathname.startsWith('/consent/') ||
-    // The two generic post-Stripe screens. Matched exactly, because the
-    // owner-facing `/payments` dashboard lives under the same first segment and
-    // must keep its auth and onboarding checks.
-    pathname === '/payments/success' ||
-    pathname === '/payments/cancelled' ||
-    // Where a customer lands after deleting their own account (data export
-    // DE-10b.2). They have just been signed out and the account is gone, so
-    // the onboarding check has nothing to look at. Matched exactly; also on
-    // PlatformChrome's public list.
-    pathname === '/account-deleted' ||
+    // Customer-facing public surfaces: one predicate shared with the
+    // maintenance gate, so the two lists cannot drift (SA R-3).
+    isCustomerSurfacePath(pathname) ||
     /*
      * Anything a browser or a tool fetches on its own.
      *
@@ -239,9 +225,7 @@ export async function middleware(request: NextRequest) {
      * remote `auth.getUser` below took 1.58s and the profile read another
      * 262ms. For a file no human asked for.
      */
-    pathname.match(
-      /\.(ico|png|jpg|jpeg|svg|gif|webp|avif|woff|woff2|ttf|eot|html|json|txt|xml|map|webmanifest)$/
-    ) ||
+    STATIC_FILE_EXTENSION_RE.test(pathname) ||
     pathname.startsWith('/.well-known/') ||
     pathname.startsWith('/login') ||
     pathname.startsWith('/signup') ||

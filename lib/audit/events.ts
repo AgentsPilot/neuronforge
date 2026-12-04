@@ -277,6 +277,11 @@ export const AUDIT_EVENTS = {
   // Environment page. Details carry the environment label and counts only,
   // never a variable name or value.
   ADMIN_ENVIRONMENT_VIEWED: 'ADMIN_ENVIRONMENT_VIEWED',
+  // Maintenance mode (MM-1, SA R-2, R-5): an admin took the signed cookie that
+  // lets them past the maintenance page. Flips of the switch itself happen on
+  // Vercel and are recorded by its Activity Log, so SYSTEM_MAINTENANCE_STARTED
+  // and _ENDED stay unused. Details carry the expiry, never the cookie value.
+  ADMIN_MAINTENANCE_BYPASS_ISSUED: 'ADMIN_MAINTENANCE_BYPASS_ISSUED',
 
   // ==========================================
   // BUSINESS OS ENTITLEMENTS (admin-only)
@@ -1594,6 +1599,11 @@ export const EVENT_METADATA: Record<string, EventMetadata> = {
     severity: 'info',
     complianceFlags: ['SOC2'],
     description: 'Admin viewed the environment configuration page',
+  },
+  [AUDIT_EVENTS.ADMIN_MAINTENANCE_BYPASS_ISSUED]: {
+    severity: 'info',
+    complianceFlags: ['SOC2'],
+    description: 'Admin took a maintenance-mode bypass cookie',
   },
 
   // Security events - all critical

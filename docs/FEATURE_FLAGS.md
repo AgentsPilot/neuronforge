@@ -1,7 +1,7 @@
 # Feature Flags
 
-> **Last Updated**: 2026-12-02
-> **Version**: 1.22.0
+> **Last Updated**: 2026-12-04
+> **Version**: 1.23.0
 
 This document describes the feature flag system used in NeuronForge for gradual rollouts, A/B testing, and feature toggling.
 
@@ -11,6 +11,7 @@ This document describes the feature flag system used in NeuronForge for gradual 
 
 | Date | Version | Author | Changes |
 |------|---------|--------|---------|
+| 2026-12-04 | 1.23.0 | Dev | Added the Global Config flag `maintenance` and listed `GLOBAL_CONFIG` and `MAINTENANCE_BYPASS_SECRET` (maintenance mode MM-1, [requirement](/docs/requirements/MAINTENANCE_MODE_REQUIREMENT.md) §4). **The switch is not an env var:** it is a boolean item in each environment's Vercel Global Config store, read in middleware with no redeploy; only the boolean `true` means on, and an unreadable store fails open. The two variables are secrets, not flags. Added to code, `.env.example` and the admin environment catalogue; DevOps creates the stores and sets the secrets after merge (workplan §8) |
 | 2026-12-02 | 1.22.0 | Dev | Removed `BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL` from Available Flags (Business OS issue reporting slice 1.3d, [workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3D_WORKPLAN.md)). The variable is gone from code and from the admin environment catalogue and is set nowhere. Problem reports now go to the `support_email` system setting (system settings, category `support`), read once per drain run through `resolveSupportEmail`; per SA ruling A′ the setting's own fallback is used when it is missing, empty or invalid, and the reports wait when it cannot be read. Still checked against `EMAIL_RECIPIENT_ALLOWLIST` before any claim, and still needs `RESEND_FROM_EMAIL`. The 1.21.0 row below is history |
 | 2026-11-30 | 1.21.0 | Dev | Listed `BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL` (Business OS issue reporting slice 1.3b, [workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md) §15.1). **An address, not a flag.** Server-only, **no code default**: unset, empty, not exactly one bare address, on the reserved `.invalid` domain, or refused by the recipient allow-list, and no support email is sent; each report waits in its outbox row and the run is reported (from slice 1.3c). Reader `supportEmailConfig()` in `lib/business-os/issue-reports/issueReportSupportConfig.ts`, which also requires `RESEND_FROM_EMAIL`. Added to code and the admin environment catalogue only; DevOps sets it per environment in 1.3c under `env-change-protocol` |
 | 2026-11-29 | 1.20.0 | Dev | Listed `IP_HASH_SALT` (PROD-1 P1). **An env secret, not a flag**, listed here because operators look here. Server-only. `hashIP()` no longer falls back to a constant: unset or blank, a page view is stored with no visitor hash and one error naming the variable is logged; the beacon still answers 200. Required on Production and Preview in the environment catalogue; each environment gets its own value, and developers set their own in `.env.local` |
@@ -477,6 +478,51 @@ before it is set on Production. No `NEXT_PUBLIC_` variant exists (pinned by
 # .env.local — on only while working on issue reporting
 BUSINESS_OS_ISSUE_REPORTING_ENABLED=false
 ```
+
+---
+
+### Global Config flag: maintenance mode — `maintenance`
+
+Maintenance mode MM-1 ([requirement](/docs/requirements/MAINTENANCE_MODE_REQUIREMENT.md), [workplan](/docs/workplans/MAINTENANCE_MODE_MM1_WORKPLAN.md)). **Not an env var: an item in this environment's Vercel Global Config store**, read by `middleware.ts` through `lib/maintenance/maintenanceGate.ts`. Flipping it needs **no redeploy**; a change reaches every region in about 10 seconds. Only Barak and Offir can flip it (Vercel access).
+
+| Item | Value |
+|---|---|
+| Where | One Global Config store **per environment** (staging and production never share one), connected to the web project for that environment only, which creates `GLOBAL_CONFIG` there |
+| Item | `maintenance` |
+| On | Only the JSON **boolean** `true`. The **string** `"true"`, `1`, a missing item or anything else is **off**, with no warning in the logs: after flipping, probe until you see 503 |
+| Unreadable | Fails **open**: a missing `GLOBAL_CONFIG`, a bad connection string, an unreachable store, or a read slower than 1,500 ms serves the request normally and logs an `error` (`maintenanceSwitch: 'unreadable'`, or `'not_configured'` once per server instance on a Vercel deployment with no store connected) |
+| Local development | Nothing to set: no `GLOBAL_CONFIG` reads as off |
+
+**When it is on:**
+
+| Request | Answer |
+|---|---|
+| An owner page (`/`, `/business-os`, `/v2`, `/admin`, `/onboarding*`, anything not listed below) | A static English and Hebrew page, **503**, `Retry-After: 1800`, `Cache-Control: no-store`. No database call, no redirect |
+| An `/api/*` call that carries an app session cookie | **503** `{ success: false, error }`, same headers |
+| Customer surfaces (`/site`, `/c/`, `/go/`, `/book`, `/invoice/`, `/proposal/`, `/consent/`, `/invite`, `/payments/success`, `/payments/cancelled`, `/account-deleted`), business subdomains, sign-in (`/auth/*`, `/reset-password`), static files | Served normally |
+| Any `/api/*` call **without** a session (crons, Stripe and other signed webhooks, anonymous customer calls), and `/api/auth/handoff`, `/api/auth/handoff/redeem`, `/api/admin/maintenance/bypass` | Served normally |
+| An admin holding a valid bypass cookie | Served normally (every route still runs its own auth) |
+
+**Admin bypass:** while signed in as an admin, open `/api/admin/maintenance/bypass` **before** switching on. It sets the `ap_maintenance_bypass` cookie (HttpOnly, 12 hours, this host only) and redirects to `/admin`. Each issue is recorded in the audit trail as `ADMIN_MAINTENANCE_BYPASS_ISSUED`. Flips themselves are recorded by Vercel's Activity Log, so note who flipped it and when in the window's notes.
+
+---
+
+### Env secret (not a flag): Global Config connection — `GLOBAL_CONFIG`
+
+Maintenance mode MM-1. **Not a flag: a secret (it carries a read token). Server-only.** Created by connecting the environment's Global Config store to the web project; never typed by hand. One reader: `lib/maintenance/maintenanceGate.ts` (`createClient(process.env.GLOBAL_CONFIG)`; `EDGE_CONFIG` is never read). Unset means the switch reads off and maintenance mode can never be turned on in that environment. The catalogue marks it required on Production and Preview.
+
+---
+
+### Env secret (not a flag): maintenance bypass key — `MAINTENANCE_BYPASS_SECRET`
+
+Maintenance mode MM-1. **Not a flag: a secret. Server-only.** Readers: `lib/maintenance/bypassCookie.ts`, used by the bypass route (signing) and the middleware gate (checking).
+
+| State | Effect |
+|---|---|
+| Unset, or under 32 characters | `/api/admin/maintenance/bypass` answers **503** "not configured", and no bypass cookie is accepted (fails closed) |
+| Set | The route issues signed 12-hour cookies; the gate accepts them |
+
+Give each environment its own newly generated random value (at least 32 characters) and never copy one between environments. Rotating it revokes every issued cookie. Never commit it.
 
 ---
 

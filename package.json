@@ -75,6 +75,7 @@
     "@types/nodemailer": "^7.0.2",
     "@types/uuid": "^10.0.0",
     "@upstash/qstash": "^2.8.4",
+    "@vercel/global-config": "1.5.1",
     "ajv": "^8.17.1",
     "canvas": "^3.2.0",
     "cheerio": "^1.1.2",
