@@ -106,6 +106,7 @@ class FakeQueue {
   clock = Date.parse('2026-11-30T12:00:00.000Z');
   claimCalls: Array<{ runnerId: string; batch: number; kinds: string[] }> = [];
   hasDueCalls = 0;
+  hasDueKinds: string[][] = [];
   writes: Write[] = [];
 
   add(row: Row) {
@@ -149,6 +150,7 @@ class FakeQueue {
 
   async hasDue(kinds: string[]) {
     this.hasDueCalls += 1;
+    this.hasDueKinds.push([...kinds]);
     const due = [...this.rows.values()].some((row) => row.status === 'pending' && kinds.includes(row.kind) && this.isDue(row));
     return { data: due, error: null };
   }
@@ -999,5 +1001,42 @@ describe('D-14 / D-15: sources', () => {
     // runQueueDrain.ts is not a route; its one caller is the Drain now route. Both routes export maxDuration = 60.
     expect(exportsMaxDuration60(read('app/api/cron/issue-reports/route.ts'))).toBe(true);
     expect(exportsMaxDuration60(read('app/api/admin/jobs-queues/drain/route.ts'))).toBe(true);
+  });
+});
+
+// Slice 1.4a (BUSINESS_OS_ISSUE_REPORTING_SLICE_1_4_WORKPLAN.md, SA code review CR-1):
+// the model now knows the `acknowledgement` kind and 20261141 writes one such row per
+// report, but this drain must not touch it until 1.4b adds its delivery branch. Fails if
+// DRAIN_KINDS is widened without that branch.
+describe('CR-1 (1.4a): an acknowledgement row is never claimed or sent by the 1.3 drain', () => {
+  it('a pending support_email row and a pending acknowledgement row: only the support email is claimed and sent; the acknowledgement stays pending, attempts 0, unwritten', async () => {
+    const support = newRow();
+    const acknowledgement = newRow({ kind: 'acknowledgement', report_id: support.report_id });
+    mockQueue.add(support);
+    mockQueue.add(acknowledgement);
+
+    const result = await drainIssueReportOutbox();
+
+    expect(mockQueue.claimCalls.length).toBeGreaterThan(0);
+    for (const call of mockQueue.claimCalls) expect(call.kinds).toEqual(['support_email']);
+    for (const kinds of mockQueue.hasDueKinds) expect(kinds).toEqual(['support_email']);
+    expect(result).toMatchObject({ claimed: 1, sent: 1 });
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(mockSend.mock.calls[0][0]).toMatchObject({ to: [SUPPORT], idempotencyKey: support.idempotency_key });
+    expect(mockQueue.get(support.id).status).toBe('sent');
+    expect(mockQueue.get(acknowledgement.id)).toMatchObject({ status: 'pending', attempts: 0, claimed_by: null, error_message: null, sent_at: null });
+    expect(mockQueue.writes.filter((write) => write.id === acknowledgement.id)).toEqual([]);
+  });
+
+  it('with the setting unreadable, the due check asks about support_email only, so a waiting acknowledgement never raises the alert', async () => {
+    mockQueue.add(newRow({ kind: 'acknowledgement' }));
+    mockGetByKey.mockResolvedValue({ data: null, error: Object.assign(new Error('read failed'), { code: 'XX000' }) });
+
+    const result = await drainIssueReportOutbox();
+
+    expect(mockQueue.hasDueKinds).toEqual([['support_email']]);
+    expect(mockQueue.claimCalls).toEqual([]);
+    expect(result).toMatchObject({ claimed: 0, notConfigured: 0 });
+    expect(mockSend).not.toHaveBeenCalled();
   });
 });

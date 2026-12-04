@@ -14,8 +14,11 @@
 // - `createWithSupportEmail` (slice 1.3b; workplan
 //   BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md §9.1, §5.1; CR-6) parses
 //   an explicit allow-list with Zod and calls `public.issue_report_submit`
-//   (migration 20261139), which stores the report AND its support-email
-//   outbox row in one transaction: both rows or neither (store first). The
+//   (migration 20261139, replaced in place by 20261141 in slice 1.4a, same
+//   signature), which stores the report AND its outbox rows (support email
+//   and acknowledgement) in one transaction: all rows or none (store first).
+//   The method keeps its name on purpose (1.4 workplan D-10, SA Q-S6): a
+//   rename is churn across the route, its tests and the 1.3 guards. The
 //   RPC payload is built field by field (RC-8 of 1.1); `p_user_id` comes from
 //   `input.userId`, which the caller takes from the session; an `id`,
 //   `status`, `reference`, `context`, `screenshot_path`, `problem_id` or
@@ -70,9 +73,10 @@ export const ISSUE_REPORT_REFERENCE_CONSTRAINT = 'issue_reports_reference_key';
 export const ISSUE_REPORT_CREATE_MAX_ATTEMPTS = 3;
 
 /**
- * The store-first function of migration 20261139 (slice 1.3 §5.1): stores the
- * report and its support-email outbox row in one transaction and returns the
- * stored report. EXECUTE is granted to `service_role` only.
+ * The store-first function of migration 20261139 (slice 1.3 §5.1), replaced in
+ * place by 20261141 (slice 1.4a, same signature): stores the report and its
+ * outbox rows (support email and acknowledgement) in one transaction and
+ * returns the stored report. EXECUTE is granted to `service_role` only.
  */
 export const ISSUE_REPORT_SUBMIT_FUNCTION = 'issue_report_submit';
 
