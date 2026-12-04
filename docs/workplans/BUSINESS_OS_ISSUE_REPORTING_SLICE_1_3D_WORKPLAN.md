@@ -34,7 +34,8 @@ Slice 1.3b gave problem reports their own destination variable, `BUSINESS_OS_ISS
 14. [SA Review Notes](#sa-review-notes)
 15. [QA Testing Report](#qa-testing-report)
 16. [Commit Info](#commit-info)
-17. [Change History](#change-history)
+17. [Environment Changes — Staging re-plan (after 1.3d)](#environment-changes--staging-re-plan-after-13d)
+18. [Change History](#change-history)
 
 ---
 
@@ -542,6 +543,225 @@ The harness is a Jest config that extends the repo's. Its `moduleNameMapper` poi
 
 ---
 
+## Environment Changes — Staging re-plan (after 1.3d)
+
+**Status:** plan written by DO on 2026-12-02, after 1.3d merged (#727, `3fdf09a`). **SA approved with changes SR-1 to SR-6 (applied 2026-12-02)**; see [SA Review — Staging re-plan (after 1.3d)](#sa-review--staging-re-plan-after-13d). R-1.1 to R-1.4 are cleared to run in order. R-1.6 runs only if Barak opts in. This section **replaces** the 1.3 workplan's Environment Changes steps 3 to 5 and §19 S-2 to S-7, which are superseded ([1.3 workplan, Environment Changes](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md#environment-changes)). Step 1 (snapshot) is redone below as R-0. Step 2 (the flag) is not repeated: it was executed on 2026-12-01 and stays. EC-0's rules carry over unchanged: where the Staging role is served, user-executes tier for every write, the wait rule, reading **both** run records, the test-report recipe and the evidence DO reads. Every environment is named by role. No address, domain, list entry, key or ID is written here, and none may be added when the steps run.
+
+### R-0. Before-state (Read, DO, 2026-12-02 about 15:40 UTC)
+
+| Fact | Read | How |
+|---|---|---|
+| Deployment serving the Staging role | The production target's newest deployment, built from `3fdf09a` (the merge of #727, slice 1.3d). It went READY at 14:11 UTC and is aliased to the Staging-role domain. The one before it is `4013b73` (#726) | Deployment record. This answers SA 1.3d code review note 3: the re-plan's before-state is taken on `3fdf09a` |
+| `BUSINESS_OS_ISSUE_REPORTING_ENABLED` | **Present**, production target only, no Git-branch scope. Last updated 2026-12-01 21:26 UTC | Env names, no values |
+| `EMAIL_RECIPIENT_ALLOWLIST` | **Present**, production target only, no Git-branch scope, sensitive type. Last updated **2026-12-02 13:39 UTC**, before the `3fdf09a` deployment was created, so that deployment carries it. Because the variable is present, **the recipient guard is on** for every email the Staging role sends. This settles the conflicting reports from 2026-12-01: whatever its state was then, the variable is present now | Env names, no values. Presence is proven because its entry came back whole. Absence on other targets is **not** proven: the listing cut 21 of 72 entries short |
+| `RESEND_FROM_EMAIL` | Present, production target | Env names |
+| `CRON_SECRET`, `NEXT_PUBLIC_APP_URL` | **Not read**: their entries are among the ones the listing cut short. Indirect evidence for `CRON_SECRET`: the cron runs below return 200 through the fail-closed check | — |
+| `BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL` | No longer read by any code (1.3d). Its presence or absence does not matter | — |
+| Settings table and `support_email` row, Staging-role database | Table present; **1 `support_email` row, non-empty** (count only; the value was never selected) | Read-only SQL |
+| `issue_reports` / `issue_report_outbox` | 0 / 0 rows | Read-only SQL |
+| `BOS_ISSUE_REPORT_EMAILED` / `_EMAIL_FAILED` audit rows | 0 | Read-only SQL, count by action |
+| Crons on the Staging role | **They run.** `issue-reports` is declared in `vercel.json` at `*/5 * * * *`, and Vercel runs crons on production-target deployments. The Staging role is the production target (EC-0), so the job runs there. 226 scheduled runs are recorded in total, 18 of them since `3fdf09a` went READY (source `vercel_cron`, all 200, last at 15:40 UTC). CR-18's "crons do not run on Staging" is the target state, not today's. So **Drain now and a `CRON_SECRET` call both drain, and so does the scheduled run every five minutes** | Repo and run records |
+| **The live configuration check** | Every one of the 18 runs since `3fdf09a` went READY records **`configured 1`, `notConfigured 0`**, with nothing claimed or sent. The 208 runs before it, on the old code with no variable, recorded `configured 0`. So in the deployed build, the address from the setting passes the shape check **and the recipient allow-list**, and the sender is set (1.3c RC-1). On that deployment, since READY, there are **0** resolver lines saying "Support email config … using the default" at warn or error. Over the same window the cron path wrote 36 lines, so the query was not looking at an empty window. Together with the non-empty row, this means the source is `config`, not a fallback | Run records (counts) and runtime log counts |
+
+**What this means.** Sending is live on Staging. The next stored report is sent within five minutes to the support inbox in the setting (K-2 decision (a)), through a guard that already lets it through. **Nobody needs to compare the allow-list with the address.** The drain's own check in the deployed build already answered that question, and it is read as a count. If a later run shows `configured 0` with `notConfigured 1` and the code `issue_report_support_address_not_allowlisted`, Barak checks in the dashboard. He opens the setting and the list side by side. He reports only "covered: yes / no", and the entry count the admin Environment page shows. He never reads out an address, a domain or an entry. The list variable is the sensitive type, so its value cannot be read back in the dashboard. Do not edit it in order to check it.
+
+### R-1. Steps
+
+Every step runs **after deploy** (1.3d is live) and **before any test of slice 1.3 is signed off**. No step changes configuration. The only writes are one test report (two more if S-5 runs) and admin Drain now presses, all by Barak. **Hold still during the window.** No one changes `support_email`, `RESEND_FROM_EMAIL`, `NEXT_PUBLIC_APP_URL` or `EMAIL_RECIPIENT_ALLOWLIST` from R-1.1 until the last test row is `sent` (1.3d K-3; 1.3 task 16b).
+
+#### Step R-1.1: Pre-send gate
+
+| Field | Value |
+|---|---|
+| What | Re-confirm the before-state just before the report. No change |
+| Where (by role) | Production target of the web app project (Staging role); the Staging-role database |
+| Tier | Read |
+| When | Immediately before R-1.2, on the same day |
+| Before-state | R-0 |
+| Exact action | DO: the deployment that serves the target is still `3fdf09a`, or a newer merge that contains it, READY and aliased. Outbox rows: 0. `issue_reports` rows: 0. Audit rows for `BOS_ISSUE_REPORT_EMAILED` and `BOS_ISSUE_REPORT_EMAIL_FAILED`: 0 (SA SR-1 (b)). The latest scheduled `issue-reports` run: `configured 1`, `notConfigured 0`. Main session or Barak: `GET /api/version` on the Staging-role domain (SA SR-1 (a)), and an unauthenticated `GET /api/cron/issue-reports` on the same domain (S-2) |
+| How to undo | Nothing to undo |
+| Probe | **Pass when all hold:** every DO fact holds; `/api/version` reports the role **`staging`** and commit `3fdf09a` or a newer merge that contains it; and the unauthenticated cron call answers **401**. `/api/version` checks the artifact the domain actually serves, not only the deployment record. It also checks, before any real email exists, the environment label that K-2 (a) relies on to mark test reports. **Stop and return to SA** if any of these happens: outbox rows, report rows or audit rows for the two events are above 0 (someone else submitted, or a report was already sent); the latest run shows `configured 0`, which means the allow-list or the sender changed since R-0; `/api/version` reports another role, or a commit without 1.3d; the deployment changed to one that does not contain 1.3d; or the cron call answers 200. A 401 or 403 from a deployment-protection page means "not probed" |
+| Evidence | *(to record: time, deployment commit, `/api/version` role and commit, outbox / report / audit counts, latest run counts, status of the unauthenticated call)* |
+| Executed by | DO (reads); main session or Barak (the HTTP call) |
+| Date | — |
+
+#### Step R-1.2: One test report, then drain
+
+| Field | Value |
+|---|---|
+| What | One test report through the 1.3c EC-0 console recipe, then Drain now |
+| Where (by role) | Staging role; signed in as the team's own test owner account, never a customer's |
+| Tier | Production or irreversible (user executes): it sends one real email to the real support inbox (K-2 (a)) |
+| When | After R-1.1 passed. Submit **just after** a scheduled run, about 30 seconds past a five-minute mark, so Drain now can act before the next one |
+| Before-state | R-1.1: 0 reports, 0 outbox rows, 0 audit rows for the two events, `configured 1` |
+| Exact action | Barak, in the browser console on the Staging-role domain: the EC-0 `fetch`, with the body `{ message: 'Staging test report for 1.3 re-plan R-1.2', page: '/v2/business-os/r12-probe', categoryHint: 'bug' }`. Expect `201`. Then, signed in as an admin: Jobs & queues, the problem report queue, **Drain now**. Note the dialog's counts. If the scheduled run claims the row first, that run's record counts instead (EC-0, D-4) |
+| How to undo | The email cannot be unsent. Before it is sent, cancelling the row on Jobs & queues (Cancel, which marks it `skipped`) stops it. Removing the flag (1.3c step 2 undo) stops **new** reports only, because the drain does not read the flag |
+| Probe | **Pass when all hold.** (1) The run that acted, whether the dialog or a scheduled run row, shows `configured 1`, `claimed 1`, `sent 1`, `notConfigured 0`, `failed 0`. (2) DO reads the outbox row as `sent`, `attempts 1`, provider reference present (count only), and `issue_reports` as 1 row. (3) DO reads **exactly 1** `BOS_ISSUE_REPORT_EMAILED` audit row and 0 `_EMAIL_FAILED`, created after the report time. (4) On that deployment, **1** "Issue report support email sent" line and **0** transport failure classes. (5) Jobs & queues lists the row as Sent. (6) Barak reports **exactly one** email in the support inbox. Its subject is the reference and `(bug)` only. Its environment row reads Staging, and its Reply-To is the test owner account. He reports yes / no for each, not the content. (7) **The body (1.3 workplan §14.3; SA SR-2 (a)).** Barak answers yes / no for each item, with no content: the reference row matches the subject; the account ID row is present; the account email row shows the test owner account; the page, area, environment (Staging), category hint, time and message rows are present; and the email contains **no link**. (8) **Store-first (SA SR-2 (b)).** DO reads that the one outbox row belongs to the one new report: a count of 1 from joining the outbox row's report id to `issue_reports` by id, with no values selected. **It fails** if anything stays `pending` (read the not-configured code on the alert line: `..._not_allowlisted` means the guard or the list changed after R-1.1; `..._unreadable` means the settings read failed; `issue_report_sender_unset` means the sender is missing). It also fails on any `failed` or `retried` outcome, or if no email or more than one arrives |
+| Evidence | *(to record: report time, status 201; which run acted and its counts; row status and attempts; audit count; log class counts; inbox yes / no ×4; body yes / no per row and "no link"; outbox-to-report join count)* |
+| Executed by | Barak (report, Drain now, inbox); DO (row, audit, logs, run row) |
+| Date | — |
+
+#### Step R-1.3: Duplicate drain sends nothing
+
+| Field | Value |
+|---|---|
+| What | Drain again after the send, and let a scheduled run pass. No change |
+| Where (by role) | Staging role |
+| Tier | Read (an admin Drain now on an empty queue sends nothing) |
+| When | After R-1.2 passed |
+| Before-state | The R-1.2 row: `sent`, `attempts 1`; 1 audit row |
+| Exact action | Barak: Drain now once more, then wait until at least one more scheduled run has passed (up to five minutes) |
+| How to undo | Nothing to undo |
+| Probe | **Pass:** the Drain now dialog and the next scheduled run row both show `claimed 0` and `sent 0`. The row is still `sent` with `attempts 1`. The audit count for `BOS_ISSUE_REPORT_EMAILED` is still **1**, and the "sent" log line count is still **1**. Ten minutes after R-1.2, Barak still sees **one** email in the support inbox, not two. **Fails** if any count moves |
+| Evidence | *(to record: both runs' counts, row state, audit count, inbox count)* |
+| Executed by | Barak (Drain now, inbox); DO (reads) |
+| Date | — |
+
+#### Step R-1.4: Logs for the window (S-7)
+
+| Field | Value |
+|---|---|
+| What | Check that no log line in the window carries the message, the page, the reporter's login email or the full support address. No change |
+| Where (by role) | The deployment that served R-1.2 and R-1.3 |
+| Tier | Read |
+| When | Right after R-1.3, well inside the plan's log retention window |
+| Exact action | DO: runtime log counts on that deployment for the window, searching for the test message marker `r12-probe` and the phrase `Staging test report for 1.3 re-plan`. These are non-personal strings chosen so that a search can find them. **Positive control (SA SR-5 (a)):** using the same deployment, window and kind of query, DO also counts the line known to be there, "Issue report support email sent" (expect 1). Barak, in the Vercel dashboard's log view for the same window and the issue-report paths: does any line show the full support address or the test account's login email, yes / no |
+| How to undo | Nothing to undo |
+| Probe | **Pass:** 0 lines for both markers **and 1** for the positive control; Barak answers "no" for both addresses. **Fails** if any marker line matches. The markers are in the request body only, never in a path, so any hit is a body field reaching a log. If the control also counts 0, the window cannot be seen (out of retention, or a result cut short): R-1.4 is **"not probed"**, not passed, because an empty result cannot prove absence |
+| Evidence | *(to record: the two marker counts and the control count; Barak's two answers)* |
+| Executed by | DO; Barak |
+| Date | — |
+
+#### Step R-1.5: The negative probe (S-6), decided as "not run live"
+
+The old probe ("address unset") has no state to run in any more. Its two possible replacements were weighed against what is safe on Staging without changing the shared setting:
+
+| Candidate | What it would take on Staging | Verdict |
+|---|---|---|
+| `issue_report_support_address_not_allowlisted` | Making the guard refuse the address that R-0 shows it allows. That means removing an entry from `EMAIL_RECIPIENT_ALLOWLIST` on the production target, redeploying, and then restoring it and redeploying again. The other way is pointing `support_email` at an address the list refuses | **Not safe.** The list is sensitive and cannot be read back, so a restore depends on re-typing it from memory, and a lost entry silently stops other Staging mail. While the entry is out, the guard also refuses every other email the Staging role sends to that inbox. Changing `support_email` is ruled out by K-2 (a) and K-3, and it also changes what the other eight uses show and send |
+| `issue_report_support_address_unreadable` | Making the settings read fail on the Staging-role database: a grant, policy or table change | **Not safe.** That database also serves the development role and other sessions. It breaks all nine uses of the setting, and the change is DDL, which the user would have to apply and then reverse |
+
+**So neither is run live.** S-6 is recorded as **"Jest only (D-5, C-2, C-4, M01 to M03); the instrument shown live"** (SA SR-4). This is the same basis SA ruled acceptable for Branch B in the 1.3c EC review:
+- **Jest:** 1.3d D-5 (a refused address and an unreadable setting, each with a due row: no claim, no send, `attempts 0`, `notConfigured 1`, the right code); C-2 and C-4; mutants M01 to M03 killed.
+- **The instrument, live:** the R-0 run records show the `configured` count changing on this database at the 1.3d release, from 0 on 208 runs to 1 on 18. The 0 came from the **old** code's `..._unset` path (the variable that no longer exists). So it proves the count the positive steps read can change. It does **not** prove that the new refusal paths (`..._not_allowlisted`, `..._unreadable`) work live. Those rest on Jest.
+- **If it happens live later:** any run that shows `configured 0` logs its `code` on the info line even with nothing due. That line is live refusal evidence, and R-1.1's stop condition already catches it.
+
+A third route was considered and is **not** planned: draining from a Preview deployment, where the guard is always on. It needs a Preview built from 1.3d or later on the same database, an admin sign-in on a preview URL, and a race against the Staging cron. DO cannot confirm any of these: the Preview database variables are among the entries the listing cut short. If SA or Barak want it, it comes back as its own plan.
+
+#### Step R-1.6: Two drains at once (S-5), optional
+
+**Optional, pending Barak's choice (SA SR-5 (b)).** SA recommends running it, because it is the only exercise of the real claim function under real concurrency. Jest D-1 is enough for sign-off. If Barak declines, S-5 is recorded as "Jest D-1 only" and this step is not run.
+
+| Field | Value |
+|---|---|
+| What | Two fresh test reports, then two drains started together: Drain now and a `CRON_SECRET` bearer call. No configuration change |
+| Where (by role) | Staging role; the same test owner account as R-1.2 |
+| Tier | Production or irreversible (user executes): it sends two more real emails to the real support inbox (K-2 (a)), and the bearer call needs a secret |
+| When | After R-1.3 and R-1.4 passed, and only if Barak has opted in |
+| Before-state | The queue is empty: 0 `pending` or `processing` outbox rows, and the R-1.2 row `sent`. Report budget: two more reports, three for the hour in all, under the limit of 5 |
+| Exact action | Barak: just after a scheduled run (about 30 seconds past a five-minute mark), submit two reports with the EC-0 recipe and distinct non-personal messages; expect `201` twice. Then, at the same moment: Drain now on Jobs & queues, and from his own machine a `GET /api/cron/issue-reports` with the `CRON_SECRET` bearer. The secret is never pasted into chat or into this file. He reports the bearer call's status and counts only. DO and the main session never hold the secret |
+| How to undo | **None.** These are two real emails |
+| Probe | **Pass:** across the run records (the Drain now dialog and the bearer call's run row), `sent` totals **2**, not 4. DO reads both new rows `sent` with `attempts 1`, and exactly 2 new `BOS_ISSUE_REPORT_EMAILED` audit rows. Barak sees exactly **two** new emails in the support inbox. **Fails** on any third or fourth email, on any row with `attempts` above 1, or on a `failed` / `idempotency_conflict` outcome. **Not probed:** if the scheduled run claimed both rows first, so that neither manual drain claimed one. In that case retry once, then rest on Jest D-1 and record it so |
+| Evidence | *(to record: report times; the counts from each run record; row status and attempts; audit count; inbox count)* |
+| Executed by | Barak (reports, Drain now, bearer call, inbox); DO (rows, audit, run rows) |
+| Date | — |
+
+### R-2. Sign-off (replaces §19 S-2 to S-7)
+
+| # | Check | Passes when |
+|---|---|---|
+| S-2 | The cron route on the Staging deployment | Unauthenticated: **401** (R-1.1). The bearer half (200 with counts) is optional, Barak only, while the queue is empty. Scheduled runs returning 200 (R-0) already show the route works with the real secret |
+| S-3 | The live configuration check | Every scheduled run since 1.3d went READY shows `configured 1`, `notConfigured 0` (R-0, re-read at R-1.1) |
+| S-4 | One report end to end | R-1.2 passes in full: one report, one email in the support inbox, subject the reference and hint only, environment row Staging, Reply-To the reporter, the §14.3 body rows and no link, and the outbox row tied to the report |
+| S-5 | Two concurrent drains send once | R-1.6, or "Jest D-1 only" if Barak declines |
+| S-6 | A refused or unreadable address sends nothing and spends no attempt | "Jest only (D-5, C-2, C-4, M01 to M03); the instrument shown live" (R-1.5). Not run live, and the reasons are recorded there |
+| S-7 | Logs | R-1.4, with its positive control at 1 |
+| S-8 | The flag is on for the Staging role only (slice 1.3 row; Q8; SA SR-3) | Barak confirms in the Vercel dashboard, by names and targets only: `BUSINESS_OS_ISSUE_REPORTING_ENABLED` has **no** entry on Preview or Development, and no separate Production deployment serves it. R-0 proves it present on the production target but cannot prove it absent elsewhere, because the listing was cut short |
+
+**Precondition:** S-8 passes.
+
+**M1-for-1.3 done when all five hold, read from the records above:**
+1. One test report is submitted on Staging (R-1.2, `201`, 1 `issue_reports` row).
+2. The support inbox receives it **exactly once** (R-1.2 (6), still one at R-1.3).
+3. Jobs & queues shows it **Sent** (R-1.2 (5); outbox row `sent`, `attempts 1`).
+4. The **`BOS_ISSUE_REPORT_EMAILED` audit event** is present, exactly one (R-1.2 (3)).
+5. **A duplicate drain sends nothing** (R-1.3).
+
+This covers 1.3's half of the requirement's "M1 done when": the support mailbox receives the report once. The acknowledgement in the user's language (1.4) and the sixth-report refusal from the form (1.5) are signed off in their own slices.
+
+**End state.** The flag and the allow-list stay as they are on the production target. The test row stays `sent`. Nothing is undone after the window.
+
+### R-3. Carried items
+
+- **K-2:** decided (a) by Barak on 2026-12-02. Test reports go to the support inbox in the setting, and the email's environment row marks them as Staging. No test mailbox is used and the setting is not changed.
+- **K-3 (changing the setting), and what the admin copy means.** The Drain now dialog says reports go to "the support email address in system settings". When no address is saved there, or the saved value fails the setting's own check, that is the **platform's default support inbox**, the same one the other eight uses fall back to. A saved value that the setting accepts but the problem-report check refuses (for example a reserved test domain) does **not** fall back: reports wait with `..._invalid` (SA SR-6 (a)). When the setting **cannot be read**, nothing is sent and the reports wait. On Staging today a saved address is in use (R-0), so the default is not involved. Change `support_email` only while this queue has no row between attempts. A row that ends `failed` with `idempotency_conflict` is recovered by restoring the previous value and Retrying, or by Retrying after the provider's key window. A Retry after the window sends a fresh copy, which is a **second email** if the first attempt was delivered (SA SR-6 (b)). If the dialog should spell out the default case, that is a copy change for Dev (QA 1.3d edge case 1), not an environment step.
+- **RC-2, what is confirmed (SA SR-6 (c)).** Crons run only on the production target. So today the **Staging-role database is the only database whose deployment runs this cron**, and R-0 confirms the settings table and a non-empty `support_email` row there. The production-role database is the open half. Its table presence was **not read**: DO's read-only query was refused by the session's permission check on 2026-12-02. The main session can read it as a boolean, by role. If the table is absent, creating it belongs to the production release plan, not to this window.
+- **RC-2, production timing:** the production-role database may not have the settings table or the `support_email` row yet. Whether they are created before the release that carries 1.3d reaches it, or the resolver's error line on every run is accepted until then, is Barak's call. It is not planned here.
+- **Report budget:** one report (R-1.2), or three with S-5, inside the limit of 5 per hour for one account.
+
+### R-4. Execution record (2026-12-04)
+
+Run on the Staging role in one sitting. Counts, yes / no answers and times only (SA SR-6 rule for Evidence).
+
+| Step | Result | Evidence |
+|---|---|---|
+| R-0 follow-up | ✅ | The 2026-12-02 13:39 UTC change to the recipient allow-list variable was made by Barak, deliberately; he confirmed the list is as intended for the current testing phase. Not changed during this run |
+| R-1.1 | ✅ Pass | About 14:0x UTC. `/api/version`: role `staging`, commit `e28b477`, a newer merge that contains 1.3d (`3fdf09a`), checked by ancestry. Unauthenticated cron call: **401**. Outbox 0, reports 0, audit rows for the two email events 0. Latest scheduled run (14:00 UTC): `configured 1`, `notConfigured 0` |
+| R-1.2 | ✅ Pass | Report submitted 14:08 UTC, status **201**. The scheduled run at 14:10 UTC acted before Drain now (allowed, EC-0 / D-4): `configured 1`, `claimed 1`, `sent 1`, `notConfigured 0`, `failed 0`. Outbox row `sent`, `attempts 1`, provider reference present. `issue_reports` 1; outbox-to-report join count 1. Audit: `BOS_ISSUE_REPORT_EMAILED` 1, `_EMAIL_FAILED` 0. Log: "Issue report support email sent" 1. Jobs & queues ("Problem report emails"): row Sent. Barak: exactly one email in the support inbox — yes; subject reference and `(bug)` only — yes; environment Staging — yes; Reply-To the test owner account — yes; §14.3 body rows present — yes; no link — yes |
+| R-1.3 | ✅ Pass | Scheduled runs at 14:15, 14:20, 14:25 and 14:30 UTC: `claimed 0`, `sent 0` each. Row still `sent`, `attempts 1`; `BOS_ISSUE_REPORT_EMAILED` still 1; still one email (Barak) |
+| R-1.4 | ✅ Pass | Production-target runtime logs from 14:00 UTC: the message marker 0 lines (14:05–14:15 window), the page marker 0 lines; positive control ("Issue report support email sent") **1**. Barak: no address seen in any log line |
+| R-1.5 | — | Not run live, as decided: "Jest only (D-5, C-2, C-4, M01 to M03); the instrument shown live" |
+| R-1.6 | — | Not run live; Barak did not opt in. S-5 recorded as "Jest D-1 only" |
+| S-8 | ✅ | Barak: `BUSINESS_OS_ISSUE_REPORTING_ENABLED` is set for Production only, not Preview or Development |
+
+**M1-for-1.3 done: ✅ (2026-12-04).** One report submitted, the support inbox received it exactly once, Jobs & queues shows it Sent, one `BOS_ISSUE_REPORT_EMAILED` audit event, and later drains sent nothing. Slice 1.3 (1.3a to 1.3d) is signed off on Staging.
+
+### SA Review — Staging re-plan (after 1.3d)
+
+**Reviewed by SA — 2026-12-02**, against `origin/main` `3fdf09a` (the deployed commit), the 1.3 workplan's §19, EC-0 and *SA Review — Environment Changes (1.3c)*, this workplan's RC-2, RC-6, RC-7, K-1 to K-3 and the A′ ruling, the requirement §8 slice 1.3 row and "M1 done when", and `env-change-protocol`.
+**Status:** ✅ Approved with changes (SR-1 to SR-6 below). The plan is sound: no configuration changes, every write is Barak's, and the K-2 (a) decision is stated by role. The changes tighten three probes and two sign-off rows. DO or the main session makes them in the text before R-1.1. No second SA review is needed unless a probe fails or a stop condition in R-1.1 fires.
+
+#### Claims checked in the code
+
+| Claim | Verdict |
+|---|---|
+| The recipient guard is on for the Staging role because the list variable is present on the production target | ✅ `isRecipientGuardOn()`: on everywhere off production, and on production only when the variable is present |
+| A not-ready configuration is visible with an empty queue | ✅ The drain sets `notConfigured 1` only when a row is due, but logs the `code` at info on every run when nothing waits, and sets `configured 1` only when ready. So R-0's `configured 1` on 18 runs, with 0 resolver warn or error lines, does mean "ready", and the R-1.1 stop on `configured 0` can fire |
+| The unauthenticated cron call answers 401 | ✅ The route refuses before the drain runs. Scheduled runs returning 200 show the secret is set, so a 401 is not the fail-closed "no secret" case |
+| The email's environment row reads Staging on the production target | ✅ The environment is the build's deployment role (the version-stamp classifier): a build of `main` is `staging` under either Vercel target. So R-1.2 (6) can fail, for example if the classifier sees the deployment as `production` |
+| Cancel on Jobs & queues stops a `pending` row | ✅ `pending`, `failed` and an unclaimed `processing` row can be cancelled. In practice Drain now sends within seconds, so R-1.2 has no real undo once Drain now is pressed; the plan says so ("cannot be unsent") |
+
+#### Rulings on the points asked
+
+| # | Point | Ruling |
+|---|---|---|
+| 1 | Owner, probe that can fail, expected result and undo for every step | ✅ for R-1.1 to R-1.4: each names who acts, a pass and a fail, and the undo (or why there is none). R-1.2 is correctly user-executes: one real email to the real inbox cannot be undone. **R-1.5 is a recorded decision, not a step**, which is right. **R-1.6 is not in the template**: if Barak opts in, it is written as a template block first (SR-5). **The R-1.1 gate is nearly sufficient.** It misses two things: proof of what the domain is serving, and the other before-state counts R-1.2 relies on (SR-1) |
+| 2 | S-6 not run live | **Accepted.** Both live refusals need a change to shared state on the production target or the shared database, for one reading the Jest suite already proves both ways (D-5, C-2, C-4, mutants M01 to M03 killed). The remove-and-restore of a sensitive list that cannot be read back is exactly what the 1.3c review ruled out. The Preview route is rightly not planned. One correction (SR-4): the "live boundary" shows that the `configured` count can change on this database. That was recorded by the **old** code's `..._unset` path, so it is evidence about the instrument, not about the new refusal paths. Record S-6 as "Jest only; the instrument shown live". This matches the 1.3c Branch B precedent |
+| 3 | S-5 (two concurrent drains) | **Optional, Barak's call; Jest D-1 is sufficient for sign-off.** The requirement asks for "two concurrent drains send once (tested)", and D-1 tests it against a fake that models `SKIP LOCKED`. The live run is the only exercise of the real claim function under real concurrency, so SA **recommends** it if Barak accepts two more test emails in the support inbox. Either outcome is recorded as R-1.6 says |
+| 4 | Does the sign-off cover "M1-for-1.3 done"? | **Nearly.** The five conditions match 1.3's half of "M1 done when" (the support mailbox receives the report once). The 1.4 acknowledgement and the 1.5 sixth-report refusal are rightly left to their own slices, and the console request stands in for the 1.5 form. Two acceptance criteria from the slice 1.3 row are not covered live. First, the email **contents** (§14.3 body rows): the old S-4 checked them and R-1.2 dropped them. Second, the **flag on Staging only**: R-0 reads the flag on the production target, but because the listing was cut short it cannot prove the flag is absent on Preview and Development. See SR-2 and SR-3. The store-first criterion also needs the outbox row tied to the report, not only counted (SR-2) |
+| 5 | K-3 wording and the RC-2 line | **K-3: matches RC-6, with two fixes (SR-6).** (a) "the saved one is not a single valid address" → default is not quite true. A saved value that the setting's own check accepts but the reader's shape check refuses, such as a reserved `.invalid` domain, makes reports **wait** (`..._invalid`). It does not fall back to the default (SA code review comment 2). (b) "Retrying after the provider's key window" sends a fresh copy, which is a **second email** if the first attempt was delivered; say so, as RC-6 did. **RC-2: acceptable as a carried item, but it must say what was confirmed (SR-6 (c)).** Crons run only on the production target, so today the only database whose deployment runs this cron is the Staging-role database, and R-0 confirms the table and row there. The production-role database is the open half, and that half is Barak's timing call. DO may read the table's presence there (read-only, a boolean) and record it by role. If the table is absent, creating it belongs to the production release plan, not to this window |
+| 6 | Public-repo hygiene | ✅ No address, domain, list entry, key, project ref, deployment ID or account ID in the added text. Environments are named by role, and the commit hashes are build identifiers (ruled at the 1.3d code review). Variable **names** are already in the repository. The "sensitive type, cannot be read back" remark describes a protection, not a weakness. Keep it that way when the Evidence rows are filled in: counts, yes / no answers and times only, never the reference number together with account details |
+
+#### Required changes (in the text, before R-1.1)
+
+1. **SR-1 — R-1.1 gate.** (a) Add: the main session (or Barak) calls `GET /api/version` on the Staging-role domain. Pass: it reports the role `staging` and `3fdf09a` or a newer merge that contains it. This checks the artifact the domain actually serves, not only the deployment record (`env-change-protocol` §3.4). It also checks, before a real email exists, the environment label that K-2 (a) relies on to mark test reports. (b) Add to DO's reads: `issue_reports` 0 rows, and 0 audit rows for the two events. R-1.2's "exactly 1" counts assume both, and the R-1.2 before-state already lists them. Either one above 0 is a stop. — Priority: Medium
+2. **SR-2 — R-1.2 probe.** (a) Add a yes / no for each, from Barak, with no content: the body rows of §14.3 are present (reference matching the subject, account ID, account email row showing the test account, page, area, environment Staging, category, time, message), and there is no link. (b) DO reads that the one outbox row belongs to the one new report (a join count of 1, by id, no values). This covers the store-first criterion. — Priority: Medium
+3. **SR-3 — R-2: add S-8 "The flag is on for the Staging role only"** (slice 1.3 row; Q8). Passes when Barak confirms in the dashboard, by names and targets only, that `BUSINESS_OS_ISSUE_REPORTING_ENABLED` has no entry on Preview or Development, and that no separate Production deployment serves it. Add it to the M1-for-1.3 list as a precondition. R-0 cannot prove absence because the listing was cut short. — Priority: Medium
+4. **SR-4 — R-1.5 and S-6 wording.** Record S-6 as "Jest only (D-5, C-2, C-4, M01 to M03); the instrument shown live". State that the live `configured` change from 0 to 1 came from the old code's `..._unset` path, so it proves the count can change, not that the new refusal paths work. Optionally add: if any later run shows `configured 0`, its `code` on the info line is the live refusal evidence, and R-1.1's stop condition already catches it. — Priority: Low
+5. **SR-5 — R-1.4 positive control, and R-1.6 template.** (a) R-1.4's two 0 counts can only fail if the same query can see the window. In the same query and window, also count a line known to be there, such as "Issue report support email sent" (expect 1) or the submit route's line. A 0 next to a 0 control is "not probed", not a pass, because a cut-short or empty log result cannot prove absence. Run R-1.4 promptly, inside the log retention window. (b) If Barak opts in to R-1.6, write it as a template block before it runs. It needs owner(s), before-state (queue empty, R-1.3 passed), the reports' timing, the bearer call by Barak only, the pass (two emails, not four, each row `attempts 1`), "not probed" on a scheduled-run claim, and the undo: none, two real emails. — Priority: Medium
+6. **SR-6 — R-3 wording.** (a) In K-3, replace "or the saved one is not a single valid address" with: "or the saved value fails the setting's own check. A saved value the setting accepts but the problem-report check refuses (for example a reserved test domain) makes reports wait with `..._invalid`". (b) After "Retrying after the provider's key window", add: "which sends a fresh copy, a second email if the first attempt was delivered". (c) In RC-2, state that the Staging-role database is today the only database whose deployment runs this cron and is confirmed (R-0). Record the production-role database's table presence by role if DO reads it. — Priority: Low
+
+#### For Barak to decide
+
+- **S-5 live (R-1.6):** run it, at the cost of two more test emails in the support inbox, or record "Jest D-1 only". SA recommends running it, but either is acceptable.
+- **RC-2 production timing** (unchanged): create the settings table and row on the production-role database before the release that carries 1.3d, or accept the resolver's error line on every run there until then.
+- **The 2026-12-02 13:39 UTC change to the list variable** (R-0) was made outside this plan. Confirm who made it, and record it under `env-change-protocol`: what changed, and the entry count before and after, in the untracked private docs if it was a standalone change. The live `configured 1` shows the result works. It does not record the change.
+- **Hold-still reach:** the settings row lives on a database that other roles and sessions also use. Tell anyone else with admin access not to edit the support email setting until the last test row is `sent`.
+
+**Cleared to run: Yes**, once SR-1 to SR-3 and SR-5 (a) are in the text. SR-4 and SR-6 are wording and may follow. R-1.1 to R-1.4 are cleared for Barak and DO to execute in order. R-1.6 is cleared only once it is written per SR-5 (b) and Barak opts in. Step 6 of the 1.3 plan (the production support address) stays uncleared.
+
+---
+
 ## Change History
 
 | Date | Change | Details |
@@ -552,3 +772,7 @@ The harness is a Jest config that extends the repo's. Its `moduleNameMapper` poi
 | 2026-12-02 | SA code review (1.3d) | ✅ Code Approved, no required changes. RC-1 to RC-9 verified in the code; SA re-ran the touched suites (35 suites, 954 tests, pass) and a two-point mutation (12 failures across the config, drain and `DangerZonePanel` suites, files restored). All five Dev deviations accepted. Three Low notes (a redundant `typeof`, the shape-check asymmetry with `parseSupportEmail`, the EC-1 vs step 2 build hash). CR-B1 for Barak: with the Staging-role flag already on, merging this slice starts sending stored reports to that database's `support_email` setting, so K-2 is decided at merge |
 | 2026-12-02 | QA report (1.3d) | **Pass.** 263 suites and 8,142 tests green (touched and neighbouring set). The run was repeated with an mtime guard after the first one overlapped SA's in-place mutation. 26 / 26 mutation probes killed on scratch copies. Every requested edge case passes. No bugs. Low notes: the dialog copy under missing or invalid; two mutants killed by source tests only; in-place mutation in a shared worktree |
 | 2026-12-02 | K-2 decided | Barak chose (a): Staging test reports go to the configured support inbox. PR #727 opened; a stale fixed date in the admin Finance route tests (a trial anchor past the 92-day cutoff) was fixed in the same PR. |
+| 2026-12-02 | Staging re-plan (DO) | New section "Environment Changes — Staging re-plan (after 1.3d)", which replaces the 1.3 workplan's steps 3 to 5 and §19 S-2 to S-7. Before-state taken on `3fdf09a`. The flag is present. The allow-list variable is present on the production target, so the guard is on. The settings row is present and non-empty. 0 reports and 0 outbox rows. Crons run there, and every run since 1.3d went READY records `configured 1`. Steps R-1.1 to R-1.6. The negative probe is not run live (neither refusal is safe without changing shared config) and rests on Jest plus the live boundary. The sign-off ends at "M1-for-1.3 done". Awaits SA review |
+| 2026-12-02 | SA review of the Staging re-plan | ✅ Approved with changes SR-1 to SR-6; cleared to run once SR-1 to SR-3 and SR-5 (a) are in the text. S-6 not run live is accepted as "Jest only; the instrument shown live". S-5 live is optional (Barak's call, SA recommends it), with Jest D-1 enough for sign-off. Required: `/api/version` and the report and audit zero counts in the R-1.1 gate; the §14.3 body rows and the outbox-to-report link in R-1.2; a new S-8 (flag on Staging only); a positive control in R-1.4; R-1.6 written as a template if run; corrected wording for K-3 and RC-2. For Barak: S-5 live, the RC-2 production timing, and recording the 13:39 UTC change to the list variable |
+| 2026-12-02 | SA changes applied to the Staging re-plan (DO) | SR-1: the R-1.1 gate adds `/api/version` (role `staging`, `3fdf09a` or newer) and requires 0 reports and 0 audit rows for the two events. SR-2: R-1.2 adds Barak's yes / no on the §14.3 body rows and "no link", and the outbox-to-report join count. SR-3: new S-8 (flag on Staging only), a precondition of M1-for-1.3. SR-4: S-6 recorded as "Jest only; the instrument shown live", with the 0 → 1 change attributed to the old `..._unset` path. SR-5: R-1.4 gains a positive control; R-1.6 is written as a template block, optional and pending Barak's choice. SR-6: K-3 wording (the `..._invalid` wait, and the second email after the key window) and the RC-2 confirmed half. The production-role table presence was not read (DO's query was refused by the session's permission check). Status line updated |
+| 2026-12-04 | Staging sign-off run | R-1.1 to R-1.4 passed on build `e28b477` (contains 1.3d); S-5 Jest D-1 only, S-6 Jest only, S-8 confirmed. One report sent exactly once. M1-for-1.3 done; slice 1.3 signed off on Staging. Execution record R-4 added. |
