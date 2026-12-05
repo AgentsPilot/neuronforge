@@ -363,15 +363,29 @@ curl -X POST http://localhost:3000/api/v6/generate-ir-semantic \
 
 ### POST /api/v6/compile-workflow
 
-**Purpose**: Compile workflow and execute (for testing).
+**Purpose**: Compile a Logical IR into a PILOT DSL workflow (deterministic, no LLM). It does not execute the workflow.
+
+**Authentication**: requires a signed-in session (401 without one). The user id given to the compiler is the session user's; there is no `userId` body field, and one sent anyway is ignored.
 
 #### Request
 
 ```typescript
 {
-  workflow: WorkflowStep[]
-  userId: string
-  dryRun?: boolean  // If true, don't actually execute
+  ir: ExtendedLogicalIR          // requires ir_version, goal, data_sources, delivery
+  agentId?: string
+  availablePlugins?: string[]    // defaults to every plugin the plugin manager knows
+}
+```
+
+#### Response
+
+```typescript
+{
+  success: boolean
+  workflow?: { workflow_steps: WorkflowStep[]; metadata: { ir_version: string; goal: string; compiled_at: string; compiler_version: string } }
+  errors?: string[]
+  warnings?: string[]
+  metadata?: { compilation_time_ms: number; rule_used: string; step_count: number; deterministic_step_percentage: number }
 }
 ```
 
