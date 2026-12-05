@@ -673,16 +673,22 @@ export function auditBeforeSchema(raw: string): string[] {
     problems.push(`event triggers: the guard expects ${names.join(',') || 'nothing'}, not exactly staging's six (SA R-6)`);
   }
 
-  // The extensions, pinned (SA R-8), and checked after they are created.
+  // The extensions (SA R-8, revised by the SA ruling of 2026-12-05): created at
+  // the platform default, then the exact reviewed default asserted.
   const creates = top.code.match(/^CREATE EXTENSION .*$/gm) ?? [];
   if (JSON.stringify(creates) !== JSON.stringify([
-    "CREATE EXTENSION vector WITH SCHEMA public VERSION '0.8.0';",
-    "CREATE EXTENSION btree_gist WITH SCHEMA public VERSION '1.7';",
+    'CREATE EXTENSION vector WITH SCHEMA public;',
+    'CREATE EXTENSION btree_gist WITH SCHEMA public;',
   ])) {
-    problems.push(`extensions: expected vector 0.8.0 then btree_gist 1.7 in public, found ${creates.join(' / ') || 'none'}`);
+    problems.push(`extensions: expected vector then btree_gist in public, no VERSION clause, found ${creates.join(' / ') || 'none'}`);
+  }
+  // On this platform the applying role is not a superuser, so supautils
+  // refuses a VERSION clause with a WARNING and installs the default.
+  if (/\bCREATE\s+EXTENSION\b[^;]*\bVERSION\b/i.test(deep.bare)) {
+    problems.push('extensions: a CREATE EXTENSION carries VERSION, which supautils refuses to the applying role (it warns and installs the default)');
   }
   const extCheck = doBlock(deep.code, 'extensions');
-  if (!/ext\.extname = 'vector' AND ext\.extversion = '0\.8\.0'/.test(extCheck)
+  if (!/ext\.extname = 'vector' AND ext\.extversion = '0\.8\.2'/.test(extCheck)
     || !/ext\.extname = 'btree_gist' AND ext\.extversion = '1\.7'/.test(extCheck)
     || !/<> 2 THEN\s+RAISE EXCEPTION/.test(extCheck)) {
     problems.push('extensions: the installed versions are not asserted');
@@ -1017,11 +1023,17 @@ describe('the fragment audits can fail', () => {
     ['an event trigger name dropped', (s) => s.replace("'pgrst_ddl_watch', 'pgrst_drop_watch']::text[] THEN", "'pgrst_ddl_watch']::text[] THEN"), /event triggers: the guard expects/],
     ['the automatic-RLS trigger allowed', (s) => s.replace("ARRAY[\n       'issue_graphql_placeholder'", "ARRAY[\n       'ensure_rls', 'issue_graphql_placeholder'"), /event triggers: the guard expects/],
     ['the event trigger names unsorted', (s) => s.replace('ORDER BY evt.evtname::text COLLATE "C"', 'ORDER BY evt.evtname::text'), /guard: does not refuse on event trigger names sorted/],
-    // SA R-8: the pins.
-    ['vector unpinned', (s) => s.replace("CREATE EXTENSION vector WITH SCHEMA public VERSION '0.8.0';", 'CREATE EXTENSION vector WITH SCHEMA public;'), /extensions: expected vector 0\.8\.0/],
-    ['btree_gist pinned to another version', (s) => s.replace("btree_gist WITH SCHEMA public VERSION '1.7';", "btree_gist WITH SCHEMA public VERSION '1.8';"), /extensions: expected/],
+    // SA R-8, revised by the SA ruling of 2026-12-05: no VERSION clause, the exact default asserted.
+    ['a VERSION clause put back on vector', (s) => s.replace('CREATE EXTENSION vector WITH SCHEMA public;', "CREATE EXTENSION vector WITH SCHEMA public VERSION '0.8.0';"), /extensions: a CREATE EXTENSION carries VERSION, which supautils refuses/],
+    ['a VERSION clause put on btree_gist', (s) => s.replace('CREATE EXTENSION btree_gist WITH SCHEMA public;', "CREATE EXTENSION btree_gist WITH SCHEMA public VERSION '1.7';"), /extensions: a CREATE EXTENSION carries VERSION, which supautils refuses/],
     ['an extension created IF NOT EXISTS', (s) => s.replace('CREATE EXTENSION vector WITH', 'CREATE EXTENSION IF NOT EXISTS vector WITH'), /silent no-op: IF NOT EXISTS/],
-    ['the version assertion removed', (s) => s.replace("AND ext.extversion = '0.8.0'", ''), /extensions: the installed versions are not asserted/],
+    ['the version assertion removed', (s) => s.replace("AND ext.extversion = '0.8.2'", ''), /extensions: the installed versions are not asserted/],
+    ['vector asserted at staging\'s 0.8.0', (s) => s.replace("ext.extversion = '0.8.2'", "ext.extversion = '0.8.0'"), /extensions: the installed versions are not asserted/],
+    ['vector asserted as a LIKE range', (s) => s.replace("ext.extversion = '0.8.2'", "ext.extversion LIKE '0.8.%'"), /extensions: the installed versions are not asserted/],
+    ['vector asserted as a >= range', (s) => s.replace("ext.extversion = '0.8.2'", "ext.extversion >= '0.8.0'"), /extensions: the installed versions are not asserted/],
+    ['btree_gist asserted at another version', (s) => s.replace("ext.extversion = '1.7'", "ext.extversion = '1.8'"), /extensions: the installed versions are not asserted/],
+    ['the extension count compared with <> 1', (s) => s.replace("'1.7'))) <> 2 THEN", "'1.7'))) <> 1 THEN"), /extensions: the installed versions are not asserted/],
+    ['the extension refusal downgraded to a notice', (s) => s.replace('<> 2 THEN\n    RAISE EXCEPTION', '<> 2 THEN\n    RAISE NOTICE'), /extensions: the installed versions are not asserted/],
     ['an ALTER EXTENSION UPDATE added', (s) => s.replace('-- 4a.', 'ALTER EXTENSION vector UPDATE;\n-- 4a.'), /ALTER EXTENSION/],
     // SA A-1: neutralise, then assert the end state.
     ['the neutraliser removed', (s) => s.replace(/DO \$neutralise\$[\s\S]*?\$neutralise\$;\n/, ''), /neutralise: no DO \$neutralise\$ block/],
@@ -1034,7 +1046,7 @@ describe('the fragment audits can fail', () => {
     ['the neutraliser limited to public', (s) => s.replace("AND nsp.nspname IN ('public', 'operator_private')\n  LOOP", "AND nsp.nspname IN ('public')\n  LOOP"), /neutralise: not in our schemas/],
     ['the per-schema half of the end state removed', (s) => s.replace("AND nsp.nspname IN ('public', 'operator_private')\n  ) THEN", 'AND false\n  ) THEN'), /end state: no refusal when postgres keeps a default ACL in our schemas/],
     // Order, qualification, the tripwire.
-    ['the extensions created before the guard', (s) => s.replace('DO $guard$\n', "CREATE EXTENSION vector WITH SCHEMA public VERSION '0.8.0';\nDO $guard$\n").replace(/(\$guard\$;\n[\s\S]*?)CREATE EXTENSION vector WITH SCHEMA public VERSION '0\.8\.0';\n/, '$1'), /order: (extensions runs before guard|a statement changes the project before the guard)/],
+    ['the extensions created before the guard', (s) => s.replace('DO $guard$\n', 'CREATE EXTENSION vector WITH SCHEMA public;\nDO $guard$\n').replace(/(\$guard\$;\n[\s\S]*?)CREATE EXTENSION vector WITH SCHEMA public;\n/, '$1'), /order: (extensions runs before guard|a statement changes the project before the guard)/],
     ['an unqualified table', (s) => s.replace('FROM storage.buckets AS bkt', 'FROM buckets AS bkt'), /unqualified name after FROM: buckets/],
     ['a function defined', (s) => s.replace('-- 3. Extensions', 'CREATE FUNCTION public.x() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$;\n-- 3. Extensions'), /defines a function/],
     ['the SECURITY DEFINER phrase in a comment', (s) => s.replace('-- 3. Extensions', '-- security definer\n-- 3. Extensions'), /SECURITY DEFINER guard/],
