@@ -64,8 +64,9 @@ const NEXT_STEP: Readonly<Record<BosQueueId, string>> = {
   daily_briefing_sends: 'No briefing goes to this business for that day. Other days are not affected.',
   lead_responses: 'This message is not queued again for the same lead.',
   insight_actions: 'The same action is not queued again in the same period.',
+  // Issue reporting slice 1.4b (workplan §12): an item is either the report to support or the customer's confirmation.
   issue_report_outbox:
-    'The problem report itself is kept, but its email is not queued again, so the support mailbox does not receive this report by email.',
+    'The problem report itself is kept, but this email is not queued again: for a report to support, the support mailbox does not receive this report by email; for a confirmation, the customer who sent the report is not sent one.',
 };
 
 /**
