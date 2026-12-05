@@ -643,7 +643,14 @@ branch-only failures (minus quarantine 11, integration 0)   0
 
 ## 17. Commit Info
 
-*(RM to populate.)* Planned: one commit, `fix(plugins): a Drive share that names people never becomes a public link (D-O1)`.
+| Field | Value |
+|---|---|
+| Branch | `fix/d-o1-drive-share-scope`, from `efd55987` |
+| Commit | `a36202a2` (`a36202a2da72053198f07cf3bd1b1513c5186cf7`), `fix(plugins): a Drive share that names people never becomes a public link (D-O1)` |
+| Files | The five in section 7 |
+| PR | #740, into `main`. Opened 2026-12-06. Not merged; auto-merge not enabled. The user sees the PR before merge |
+| Merge gate | Still owed before merge: a direct Vercel read that Production contains `8a6eba5e` (section 13) |
+| Merge commit | *(pending)* |
 
 ---
 
@@ -656,3 +663,4 @@ branch-only failures (minus quarantine 11, integration 0)   0
 | 2026-12-06 | SA changes folded in, then implemented | Dev, after the user approved writing the code. B-1: `permission_type` description rewritten to 114 characters, rule first; T-15 pins both descriptions at 120 or fewer and the enum exactly (N-5). B-2: negative check (f) is now the valid-type check as a plain-object truthiness lookup, which turns T-14 red. B-3: every mapper pattern listed in 4.2; the unknown-type sentence reworded so it no longer starts with "Unsupported"; T-6 and T-9 assert the sentence word for word in the result. N-1 to N-5 applied, T-16 included. Code: the definition edits (4.1) and a module-level `resolveShareType` in the Drive executor (4.2). Results: Drive 90 / 90; related suites 305 / 305, 444 / 444 and 139 / 139; six mutations red as recorded in 10.3, files restored byte-exact; tsc completed with 0 diagnostics in the touched files. Status: code complete, awaiting SA code review |
 | 2026-12-06 | SA code review | CODE APPROVED, no blocking item. SA re-ran the Drive suite (90 / 90), negative check (f) (T-14 only red) and (a) (the same 8 red as 10.3), restoring both files byte-exact (sha256), and a strict tsc narrowed to the touched files (0 diagnostics; semantic pass reached). B-1 (114 and 107 characters, rule first), B-2 and B-3 (both sentences match no mapper pattern in any case, including the base mapper and `httpStatusOf`) verified, and N-1 to N-5 too. The PROD-1b.3 check is byte-unchanged and reached by every person share. No new `any`, no address in logs or error text, line endings unchanged. Low CR-1 (4.1 table split by a paragraph), CR-2 (10.4 line-ending wording), CR-3 (no action). R-1, the deployed-commit merge gate and F-2 still go to the user via TL |
 | 2026-12-06 | QA | PASS WITH NOTES. Drive suite 90 / 90 (base 75 / 75); related suites 300 / 300. Happy path T-1 (and T-10); failure path T-2 (the refused address), T-6 and T-9. Edge cases checked: T-12, T-5 and T-8, S-5 and S-6, T-16 (its address logging predates this change, F-1). `npm run build` exit 0 with CI's placeholder env (a first run with no env stopped at page data, which is an environment issue); tsc 0 diagnostics in the touched files. Jest gate vs a `git archive efd55987` snapshot: base 28 failed, branch 31 failed, of which 11 are the quarantine run because of the Windows-worktree trap; **0 new failures**. The 8 base-only failures are snapshot artifacts (no `.git`, no `lib-address` folder). Merge gate: GitHub's deployment records show Production at `efd55987`, which contains `8a6eba5e`; a direct Vercel read is still owed |
+| 2026-12-06 | RM commit and PR | RM: fix commit `a36202a2` on `fix/d-o1-drive-share-scope`, pushed; PR #740 opened into `main`, not merged, no auto-merge. Section 17 filled in |
