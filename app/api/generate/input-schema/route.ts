@@ -4,6 +4,7 @@ import { OpenAIProvider } from '@/lib/ai/providers/openaiProvider'
 import { PromptLoader } from '@/app/api/types/PromptLoader'
 import { createLogger } from '@/lib/logger'
 import { AIAnalyticsService } from '@/lib/analytics/aiAnalytics'
+import { getUser } from '@/lib/auth'
 
 const logger = createLogger({ module: 'API', route: '/api/generate/input-schema' })
 const aiAgentPromptTemplate = 'generate-input-schema-chatgpt'
@@ -16,14 +17,25 @@ export async function POST(req: Request) {
   requestLogger.info('Input schema generation request received')
 
   try {
-    const { prompt, plugins = [], userId, sessionId, agentId } = await req.json()
+    // Identity comes from the session only; a `userId` in the body is ignored.
+    // The route is closed to anonymous callers because every call spends on an
+    // LLM (identity sweep row 16, SA Q1).
+    const user = await getUser()
+    if (!user) {
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
+    }
+
+    const { prompt, plugins = [], sessionId, agentId } = await req.json()
 
     if (!prompt || typeof prompt !== 'string') {
       requestLogger.warn('Missing or invalid prompt')
       return NextResponse.json({ error: 'Missing or invalid prompt' }, { status: 400 })
     }
 
-    requestLogger.debug({ prompt, plugins, userId }, 'Request parsed')
+    requestLogger.debug(
+      { userId: user.id, pluginCount: Array.isArray(plugins) ? plugins.length : 0 },
+      'Request parsed'
+    )
 
     // Build plugin context
     const pluginContext = plugins.length
@@ -54,7 +66,7 @@ export async function POST(req: Request) {
         response_format: { type: 'json_object' }
       },
       {
-        userId: userId || 'anonymous',
+        userId: user.id,
         sessionId: sessionId || '',
         feature: 'input_schema_generation',
         component: 'generate-input-schema',

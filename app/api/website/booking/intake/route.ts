@@ -1,13 +1,13 @@
 /**
  * GET/POST /api/website/booking/intake - Public intake form endpoint for booking flow
  * GET: Get intake template for a user (public, no auth required for clients)
- * POST: Submit intake responses for a booking
+ * POST: Retired in-flow intake submission. A well-formed body is refused (410)
+ *       before any database read; intake is answered from the emailed link.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
 import { resolvePublicOwner } from '@/lib/business-os/publicOwner';
 import { createLogger } from '@/lib/logger';
-import { intakeRepository } from '@/lib/repositories/IntakeRepository';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { z } from 'zod';
 import { getWebsitePageRepository } from '@/lib/repositories/WebsitePageRepository';
@@ -164,7 +164,7 @@ export async function GET(request: NextRequest) {
 
 /**
  * POST /api/website/booking/intake
- * Public endpoint - Submit intake responses for a booking
+ * Public endpoint - retired in-flow intake submission, refused with 410
  */
 export async function POST(request: NextRequest) {
   const correlationId = request.headers.get('x-correlation-id') || crypto.randomUUID();
@@ -181,42 +181,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { bookingId, subdomain, templateId, templateKey, responses } = validation.data;
-    let { userId } = validation.data;
-
-    // Resolve userId from subdomain if needed
-    if (subdomain && !userId) {
-      const { data: websitePage, error: pageError } = await getWebsitePageRepository(supabaseServer).findBySubdomainAny(subdomain);
-
-      if (pageError || !websitePage) {
-        return NextResponse.json(
-          { success: false, error: 'Website not found' },
-          { status: 404 }
-        );
-      }
-      userId = websitePage.user_id;
-    }
-
-    requestLogger.info({ bookingId, userId, subdomain, templateKey }, 'Submitting intake responses');
-
-    // 2. Verify booking exists and belongs to the user (using service role since this is public)
-    const { data: booking, error: bookingError } = await supabaseServer
-      .from('scheduling_bookings')
-      .select('id, user_id')
-      .eq('id', bookingId)
-      .eq('user_id', userId!)
-      .single();
-
-    if (bookingError || !booking) {
-      requestLogger.warn({ bookingId, userId }, 'Booking not found');
-      return NextResponse.json(
-        { success: false, error: 'Booking not found' },
-        { status: 404 }
-      );
-    }
+    const { bookingId, subdomain, templateId } = validation.data;
 
     /*
-     * 3. Nothing should be arriving here.
+     * 2. Nothing should be arriving here.
      *
      * The GET above no longer offers a form, so no current client can reach
      * this. It verified the template against `intake_form_templates`, a table
@@ -227,9 +195,14 @@ export async function POST(request: NextRequest) {
      * Refused rather than deleted: a stale page still holding the old flow gets
      * a clear answer instead of a 404 from a route that vanished. The intake
      * that reaches this client is the emailed one.
+     *
+     * The refusal comes BEFORE any database read, so every well-formed request
+     * gets the same answer. Keep it here: `__tests__/route.test.ts` asserts
+     * that no database call happens on this path (identity sweep row 19,
+     * SA Q4).
      */
     requestLogger.warn(
-      { bookingId, userId, templateId },
+      { bookingId, templateId, hasSubdomain: Boolean(subdomain) },
       'In-flow intake submission refused; intake is answered from the emailed link'
     );
 
