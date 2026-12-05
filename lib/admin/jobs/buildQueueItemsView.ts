@@ -110,9 +110,12 @@ export const QUEUE_ITEM_KIND_LABELS: Readonly<Record<BosQueueId, string | Readon
     followup_nudge: 'Follow-up nudge',
     booking_reminder: 'Booking reminder',
   },
-  // Issue reporting slice 1.3c: every kind of the 20261139 CHECK (one today; 1.4 adds the acknowledgement).
+  // Issue reporting slice 1.3c, widened by 1.4a: every kind of the outbox kind
+  // CHECK (20261141). A test pins this map to ISSUE_REPORT_OUTBOX_KINDS, so a new
+  // kind fails a test instead of showing "Other".
   issue_report_outbox: {
     support_email: 'Problem report to the support mailbox',
+    acknowledgement: 'Acknowledgement to the customer',
   },
 };
 

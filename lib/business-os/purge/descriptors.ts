@@ -1590,12 +1590,14 @@ const EXCLUDED: PurgeDescriptor[] = [
     + 'issue_report_outbox.report_id (ON DELETE CASCADE, issue reporting 1.3a). No trigger. Removed by step B of '
     + 'the test-account cleanup in both modes (the hard delete and the anonymise), after its outbox rows.'),
   // Issue reporting 1.3a (CR-19, migration 20261139): the delivery state of the support email of each report.
+  // Issue reporting 1.4a/1.4b (migration 20261141; QA 1.4a E-2): and of the customer's acknowledgement. Text only.
   never('issue_report_outbox', U,
-    exclude('operator data: the delivery state of the support email of each report',
+    exclude('operator data: the delivery state of the emails of each report (to support, and the acknowledgement to the customer)',
       'ids, a kind, a status, attempts and fixed codes, never the message or an email address'),
-    'One row per email owed for a report: the queue the issue report cron drains (issue reporting 1.3). '
+    'One row per email owed for a report, the support email and the customer acknowledgement: the queue the '
+    + 'issue report cron drains (issue reporting 1.3, 1.4). '
     + 'never for the same reason as its report: a business Reset or Purge must not drop an email still owed '
-    + 'to support. user_id -> auth.users and report_id -> issue_reports, both ON DELETE CASCADE; no inbound '
+    + 'to support or to the customer. user_id -> auth.users and report_id -> issue_reports, both ON DELETE CASCADE; no inbound '
     + 'foreign key, no trigger. Holds no customer text. Removed by step B of the test-account cleanup in both '
     + 'modes (the hard delete and the anonymise), before its report.'),
   never('bos_cron_run_recording', G, exclude(EXPORT_REASON.PLATFORM),

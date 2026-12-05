@@ -141,7 +141,8 @@ describe('O-1: claimDue', () => {
     ['a bad runner id', 'not-a-uuid', 10, ['support_email']],
     ['a zero batch', RUNNER, 0, ['support_email']],
     ['no kinds', RUNNER, 10, []],
-    ['an unknown kind', RUNNER, 10, ['acknowledgement']],
+    // `acknowledgement` was the unknown kind here until slice 1.4a made it a real one.
+    ['an unknown kind', RUNNER, 10, ['customer_notice']],
   ])('refuses %s with zero RPC calls', async (_label, runner, batch, kinds) => {
     const { c, calls } = client({ data: [], error: null });
     const result = await new IssueReportOutboxRepository(c).claimDue(runner as string, batch as number, kinds as never);

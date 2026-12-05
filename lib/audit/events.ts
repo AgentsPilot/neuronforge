@@ -457,6 +457,17 @@ export const AUDIT_EVENTS = {
   // reach the owner (RC-9); the code stays on the outbox row for admins.
   BOS_ISSUE_REPORT_EMAILED: 'BOS_ISSUE_REPORT_EMAILED',
   BOS_ISSUE_REPORT_EMAIL_FAILED: 'BOS_ISSUE_REPORT_EMAIL_FAILED',
+  // Issue reporting slice 1.4b (workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_4_WORKPLAN.md
+  // §11, D-8; requirement CR-8; SA Q-S3: new events, not EMAILED with a kind):
+  // written by the same drain, the same way, for the customer's "We got it"
+  // acknowledgement. ACKNOWLEDGED: the acknowledgement was sent to the
+  // account's own email. ACKNOWLEDGEMENT_FAILED: its outbox row became
+  // `failed` (dead letter or a final refusal). Details on both:
+  // { reference, outbox_id, kind, attempts } and nothing else, never a delivery
+  // code (RC-9). A skipped acknowledgement (no email, closed account, not on
+  // the allow-list) is not audited (SA Q-S5); the row keeps the reason.
+  BOS_ISSUE_REPORT_ACKNOWLEDGED: 'BOS_ISSUE_REPORT_ACKNOWLEDGED',
+  BOS_ISSUE_REPORT_ACKNOWLEDGEMENT_FAILED: 'BOS_ISSUE_REPORT_ACKNOWLEDGEMENT_FAILED',
 
   // ==========================================
   // BUSINESS OS QUEUES (admin-only, server-written)
@@ -1458,6 +1469,15 @@ export const EVENT_METADATA: Record<string, EventMetadata> = {
   [AUDIT_EVENTS.BOS_ISSUE_REPORT_EMAIL_FAILED]: {
     severity: 'warning',
     description: 'The support email of a Business OS problem report could not be sent and was closed as failed (ids and the reference only, no delivery code)',
+  },
+  // Issue reporting slice 1.4b (workplan §11): the same severities as the 1.3c pair.
+  [AUDIT_EVENTS.BOS_ISSUE_REPORT_ACKNOWLEDGED]: {
+    severity: 'info',
+    description: 'The customer who sent a Business OS problem report was emailed a confirmation that it was received (ids and the reference only)',
+  },
+  [AUDIT_EVENTS.BOS_ISSUE_REPORT_ACKNOWLEDGEMENT_FAILED]: {
+    severity: 'warning',
+    description: 'The confirmation email to the customer who sent a Business OS problem report could not be sent and was closed as failed (ids and the reference only, no delivery code)',
   },
   [AUDIT_EVENTS.BUSINESS_DATA_PURGE_BLOCKED]: {
     severity: 'warning',

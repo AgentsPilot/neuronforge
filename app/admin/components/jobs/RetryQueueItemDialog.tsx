@@ -62,11 +62,12 @@ const REASON_MAX = 500;
 
 /**
  * Who could receive a send twice: the briefing goes to the business owner, a
- * problem report email to our own support mailbox, the rest to a client.
+ * problem report email to our own support mailbox (or, for a confirmation,
+ * slice 1.4b, to the customer who sent the report), the rest to a client.
  */
 function recipientOf(queueId: BosQueueId): string {
   if (queueId === 'daily_briefing_sends') return 'the business owner';
-  if (queueId === 'issue_report_outbox') return 'the support mailbox';
+  if (queueId === 'issue_report_outbox') return 'the support mailbox (or, for a confirmation, the customer who sent the report)';
   return 'the client';
 }
 
@@ -98,7 +99,8 @@ function nextStep(queueId: BosQueueId, due: QueueItemView['due']): string {
       return 'It is sent on the next run (every 15 minutes), after the queue checks the daily limit and the invoice or booking again.';
     case 'issue_report_outbox':
       // Issue reporting slice 1.3c, SA Q5: both directions of the key window, and the conflict case.
-      return 'It is sent to the support mailbox on the next problem report emails run (every 5 minutes). Within about an hour of an earlier attempt that was actually delivered, the email provider recognises the same item and does not send a second copy; after that, a second copy may arrive in the support mailbox. An item that failed with an idempotency conflict meets the same conflict again while the provider still remembers the first attempt, so wait before trying it again.';
+      // Slice 1.4b (workplan §12): a confirmation goes to the customer instead; the copy names both.
+      return "It is sent on the next problem report emails run (every 5 minutes): a report to the support mailbox, a confirmation to the customer who sent the report. Within about an hour of an earlier attempt that was actually delivered, the email provider recognises the same item and does not send a second copy; after that, a second copy may arrive in the support mailbox, or in the customer's inbox for a confirmation. An item that failed with an idempotency conflict meets the same conflict again while the provider still remembers the first attempt, so wait before trying it again.";
     default:
       // Payment automations are never retried; the list never offers this dialog there.
       return 'Items on this queue are never re-sent from here.';

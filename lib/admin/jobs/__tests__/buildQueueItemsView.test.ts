@@ -23,6 +23,7 @@ import { queueItemEligibility } from '../queueItemEligibility';
 import { BOS_QUEUES, type BosQueueId } from '@/lib/cron/bosCronJobs';
 import { ADMIN_QUEUE_ITEM_STATES, ADMIN_QUEUE_SPECS } from '@/lib/repositories/AdminJobsQueuesRepository';
 import type { QueueItemState } from '@/lib/admin/jobs/jobsQueuesTypes';
+import { ISSUE_REPORT_OUTBOX_KINDS } from '@/lib/business-os/issue-reports/issueReportOutboxModel';
 
 const NOW = new Date('2026-10-04T12:00:00.000Z');
 const minutesAgo = (m: number) => new Date(NOW.getTime() - m * 60_000).toISOString();
@@ -91,8 +92,17 @@ describe('B-1: fixed kind labels (C7-13)', () => {
     ['insight_actions', 'chase_invoice', 'Invoice chase'],
     ['insight_actions', 'followup_nudge', 'Follow-up nudge'],
     ['insight_actions', 'booking_reminder', 'Booking reminder'],
+    // Issue reporting 1.3c, and the acknowledgement of slice 1.4a.
+    ['issue_report_outbox', 'support_email', 'Problem report to the support mailbox'],
+    ['issue_report_outbox', 'acknowledgement', 'Acknowledgement to the customer'],
   ] as const)('%s %s → %s', (queue, kind, label) => {
     expect(kindLabel(queue, kind)).toBe(label);
+  });
+
+  it('issue_report_outbox labels exactly the kinds of issueReportOutboxModel.ts (slice 1.4a)', () => {
+    const labels = QUEUE_ITEM_KIND_LABELS.issue_report_outbox;
+    expect(typeof labels).toBe('object');
+    expect(Object.keys(labels as Readonly<Record<string, string>>)).toEqual([...ISSUE_REPORT_OUTBOX_KINDS]);
   });
 
   it('a value with no label, or none, is "Other" (never the raw value)', () => {

@@ -49,6 +49,13 @@ scripts/precheck-issue-report-outbox.sql text eol=lf
 scripts/check-issue-report-outbox-migration.sql text eol=lf
 scripts/check-test-account-cleanup-issue-report-outbox-migration.sql text eol=lf
 
+# Issue reporting 1.4a: migration 20261141, its rollback, the pre-check and the checker
+# are pasted in the SQL editor or run read-only and must stay LF on every checkout; the text test pins LF.
+supabase/migrations/20261141_issue_report_acknowledgement.sql text eol=lf
+supabase/SQL[[:space:]]Scripts/20261141_issue_report_acknowledgement_rollback.sql text eol=lf
+scripts/precheck-issue-report-acknowledgement.sql text eol=lf
+scripts/check-issue-report-acknowledgement-migration.sql text eol=lf
+
 # PROD-2 schema parity (DV-1): the checker is pasted in the SQL editor, and the deliberate-difference
 # proof and its step file are run by psql. Their text test pins LF through these lines.
 scripts/check-schema-parity.sql text eol=lf
