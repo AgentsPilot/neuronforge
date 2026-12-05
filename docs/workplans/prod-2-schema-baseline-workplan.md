@@ -8,7 +8,7 @@
 **Baseline read:** `origin/main` at `cf379a2a`. Every repo fact below comes from `git show` / `git grep` on that commit, plus DevOps' read-only inventory of 2026-11-23 (private, untracked)
 **Date:** 2026-11-23
 **Due:** 2026-12-01 (launch target 2026-12-07)
-**Status:** In Progress. SA approved with conditions; DV-1 **code approved for QA** (SA re-review 2026-11-23, checker sha256 `bf1a7b31...71ec`, DO-1b passed on that exact file); DV-3 **merged** (#676, QA PASS; live gate U5r owed); DV-2, DV-4 and the seed half of DV-5 **code complete, awaiting SA code review** (2026-11-25, on branch `feature/prod-2-seed-and-proof-scripts`); DV-6 and DV-10 not started. **2026-12-05:** U5r refused, as designed, on the extension VERSION clause (the platform's supautils rule). The SA ruling of 2026-12-05 (X-1 to X-5, section 19) is implemented by Dev on branch `fix/prod-2-vector-version`: `before-schema.sql` sha256 `28cf7544...055e` (Dev's `186e87a6...5825` plus the main session's header line 25 comment), **SA approved with text conditions V-1 to V-4 (applied), QA PASS**. XC-1 passed. U5r must re-run in full with the seed on the new sha256
+**Status:** In Progress. SA approved with conditions; DV-1 **code approved for QA** (SA re-review 2026-11-23, checker sha256 `bf1a7b31...71ec`, DO-1b passed on that exact file); DV-3 **merged** (#676, QA PASS; live gate U5r owed); DV-2, DV-4 and the seed half of DV-5 **code complete, awaiting SA code review** (2026-11-25, on branch `feature/prod-2-seed-and-proof-scripts`); DV-6 and DV-10 not started. **2026-12-05:** U5r refused, as designed, on the extension VERSION clause (the platform's supautils rule). The SA ruling of 2026-12-05 (X-1 to X-5, section 19) is implemented by Dev on branch `fix/prod-2-vector-version`: `before-schema.sql` sha256 `28cf7544...055e` (Dev's `186e87a6...5825` plus the main session's header line 25 comment), **SA approved with text conditions V-1 to V-4 (applied), QA PASS**. XC-1 passed. U5r must re-run in full with the seed on the new sha256. **2026-12-05, later:** the U5r re-run refused at `seed-import.psql:204` on a JSON `null` the export had turned into SQL NULL. The SA ruling of 2026-12-05 on the seed JSON null (section 19) is implemented by Dev on branch `fix/prod-2-seed-json-null`: `seed-export.psql` sha256 `4259c631...2182`, **awaiting SA code review**. U4 and U5r re-run on it
 
 ## Overview
 
@@ -1380,7 +1380,7 @@ Plus five `.gitattributes` lines and T3, T8, T18 to T21 with 100 mutations in `s
 
 **Rulings on Dev's eight decisions**
 1. **The in-import comparison is the run of record: approved.** It is the only comparison that cannot race an admin edit on staging. The DO-5 `execute_sql` runs are information only.
-2. **jsonb round trip: approved, with one accepted limitation for the README (DV-6).** `jsonb_populate_record` turns a top-level JSON `null` in a jsonb column into SQL NULL. `to_jsonb` writes both as `null`, so the comparison cannot see the change. This affects only jsonb columns of the five rebuilt tables. The API returns `null` for both, so the app sees no difference, and a NOT NULL column fails closed at U5r. Every other loss shows up as a differing row and refuses.
+2. **Superseded by SA ruling 2026-12-05, the seed JSON null (section 19, "SA ruling 2026-12-05: seed export JSON null").** The "fails closed at U5r" case below happened: U5r refused on a NOT NULL `value` in `system_settings_config`. The export now uses the source row as the base, so a JSON null is no longer lost. The original text stays as the record: **jsonb round trip: approved, with one accepted limitation for the README (DV-6).** `jsonb_populate_record` turns a top-level JSON `null` in a jsonb column into SQL NULL. `to_jsonb` writes both as `null`, so the comparison cannot see the change. This affects only jsonb columns of the five rebuilt tables. The API returns `null` for both, so the app sees no difference, and a NOT NULL column fails closed at U5r. Every other loss shows up as a differing row and refuses.
 3. **A missing table is an SQL error: approved.** It fails closed, and F1 owns the empty-project proof.
 4. **No lines mode: approved.** It would print reference rows. Narrow a difference with the per-table rows, then with the private CSVs.
 5. **L7 outside the seed checker: approved.** DO's count-only probe for L7 goes in the U6 runbook.
@@ -1406,7 +1406,7 @@ Plus five `.gitattributes` lines and T3, T8, T18 to T21 with 100 mutations in `s
 **Live gates**
 - **The export's `$guard$` block alone: required before QA signs off, not before this approval.** Run it read-only. On staging, run it inside `begin isolation level repeatable read read only; ... rollback;`, and it must pass. On production it must refuse. It is the only check before U4 that the guard's PK, FK, jsonb and json predicates hold on the real catalog.
 - **DV-2's live gate is met** by the 2026-11-25 run: 25 rows, VERDICT PASS 22/0, 954 rows in total, S20 one row, S21 clear and exactly the two owned sequences. The second byte-identical run named in the gate is still owed, unless it was already done.
-- **Owed before U4:** D-4. **Owed in DV-6:** the README's list of the files U5 and U6 write into the private folder (`seed-check-import.csv`, `seed-proof-run.csv`), the ruling-2 limitation, and `-X` on U5 (DV-3 carry-forward).
+- **Owed before U4:** D-4. **Owed in DV-6:** the README's list of the files U5 and U6 write into the private folder (`seed-check-import.csv`, `seed-proof-run.csv`), the Q1 known limit (section 19, seed export JSON null; ruling 2 superseded), and `-X` on U5 (DV-3 carry-forward).
 
 ### Code Approved for QA: Yes, conditionally: after S-1 to S-3 and the export guard probe, on the checker, export and import sha256 values above and the proof's new sha256. The live gates stay U4, U5r and U6.
 
@@ -1632,6 +1632,88 @@ Each mutation is matched against its own complaint text, not just "some problem"
 - Separate messages for the vector regex, the btree_gist regex and the `<> 2` refusal, so a failure points at one cause.
 
 ### Code Approved for QA: Yes, on `before-schema.sql` sha256 `28cf7544ca5f35d8e33535ccb4fec91955748452f63c9c1149e190c99df5055e`, with the checker, proof, `after-schema.sql` and seed files unchanged. Conditions V-1 to V-4 (text). The live gate stays U5r: a full re-run with the seed on this sha256, judged by the X-2 rule with self-checks A and B passed.
+
+### SA ruling 2026-12-05: seed export JSON null
+
+**Status:** ✅ Approved (ruling). Recorded here by Dev from the TL brief. Its conditions are numbered V-1 to V-5; they are this ruling's own and are not the X-5 code review's V-1 to V-4 above.
+
+**What failed.** The U5r rehearsal ran on the empty production project, inside its transaction that always rolls back. `seed-import.psql` line 204 (`\copy public.system_settings_config`) failed on a NOT NULL violation for `value`, on one row.
+
+**Root cause.**
+- On staging, that row's jsonb `value` is the JSON literal `null`, which is not SQL NULL.
+- `seed-export.psql` built the rows of the five `jsonb_copied` tables as `jsonb_populate_record(NULL::public.<table>, to_jsonb(src) - ARRAY[...])`. With a NULL base, every column is rebuilt from JSON, and `jsonb_populate_record` sets a jsonb column whose JSON value is `null` to SQL NULL. The CSV field came out empty, the import read it as SQL NULL, and the NOT NULL constraint refused.
+- The same construct was on all five tables: `ai_model_pricing`, `ais_system_config`, `ais_scoring_weights`, `system_settings_config`, `exchange_rates`.
+- Decision 2 of the 2026-11-25 code review had accepted this as a limitation, on the basis that a NOT NULL column fails closed at U5r. It did. Decision 2 is superseded.
+
+**The fix.** The source row is the base: `jsonb_populate_record(src, '<override>'::jsonb)`. Columns that are not overridden keep src's values and never pass through JSON.
+
+**Conditions**
+- **V-1.** All five `jsonb_copied` copies use `jsonb_populate_record(src, '<override>'::jsonb)`.
+  - The override holds exactly that table's nulled columns, set to `null`.
+  - `system_settings_config` uses a CASE form, with `"value": []` added for the `admin_users` key only: `CASE WHEN src.key = 'admin_users' THEN '{...,"value": []}'::jsonb ELSE '{...}'::jsonb END`.
+  - `to_jsonb(src)` and the `- ARRAY[...]` subtraction are removed from the copy lines.
+  - `rec.*`, the ORDER BY and the COPY options stay unchanged.
+- **V-2.** `jsonb_populate_record` silently ignores a key that matches no column, so a misspelt key would null nothing. The test therefore builds each expected override from `SEED_TABLES[].nulled`, the same list the guard's `nulled_columns` is pinned to. It is never hard-coded.
+- **V-3.** Correct the header comment (step 4), which wrongly said the old form "keeps every other column as it is". Keep the json-column guard and its test.
+- **V-4.** Nothing else changes. These stay byte-identical to `origin/main`: `seed-import.psql`, `scripts/check-baseline-seed.sql`, the seed proof pair, `before-schema.sql`, `after-schema.sql` and the parity checker.
+- **V-5.** This workplan: decision 2 of the 2026-11-25 review marked superseded, this ruling, the Dev entry and a Change History row.
+
+**Tests, in `scripts/__tests__/schemaParityBaseline.test.ts`**
+- The expected copy text in `auditSeedExport` is rebuilt from V-1 and V-2.
+- A new rule: no `jsonb_populate_record(NULL::` and no `to_jsonb(` on any `\copy` line. Its message names the cause: a JSON null in a jsonb column turned into SQL NULL.
+- Mutations, each red for its own complaint: (a) `exchange_rates` put back to the NULL-base form; (b) `system_settings_config` put back to the old form; (c) one override key renamed; (d) the `admin_users` CASE removed; (e) the base `src` swapped for `NULL::public.ai_model_pricing`.
+- The two existing copy mutations are rewritten to the new text, so they still change the file.
+
+**Q1, a known limit (no checker change).** The seed checker hashes `to_jsonb(src)` on both sides, and `to_jsonb` writes SQL NULL and JSON null the same way, as `null`. So the checker and the import's comparison cannot tell them apart; the NOT NULL constraint is what caught this case. If staging was not edited in between, the SEED KEY is expected to stay unchanged after the re-export. That cross-checks the fix: the export's form changed, and the data it reads did not.
+
+### Dev: SA ruling 2026-12-05, seed export JSON null (Dev, 2026-12-05)
+
+**Status:** Code complete, awaiting SA code review. Branch `fix/prod-2-seed-json-null`, cut from `origin/main` `8997b974`. Nothing committed; no database touched.
+
+**`supabase/baseline/seed-export.psql`.** sha256 `4259c631757bdb62d733dcfcc4d24f2b3dcae59e8696eec77ef037a35fec2182` (was `fdb93ecd...da82`). 274 lines, 0 CR, 0 non-ASCII bytes, `eol=lf`, ends in LF.
+- V-1: the five copies read `jsonb_populate_record(src, '{"updated_by": null}'::jsonb)`, and for `ai_model_pricing` `'{"proposal_id": null, "proposal_line_id": null}'::jsonb`. `system_settings_config` reads `jsonb_populate_record(src, CASE WHEN src.key = 'admin_users' THEN '{"updated_by": null, "value": []}'::jsonb ELSE '{"updated_by": null}'::jsonb END)`. No `to_jsonb` and no subtraction on any `\copy` line. `rec.*`, the ORDER BY, the file names and the COPY options are unchanged; each copy stays on one line.
+- V-3: header step 4 now says the source row is the base, only the nulled columns and the `admin_users` value are set from JSON, and a NULL base would make a JSON null SQL NULL. The json-column guard and its comment are unchanged.
+
+**`scripts/__tests__/schemaParityBaseline.test.ts`.**
+- V-2: a new `exportOverride(cols, extra)` helper builds the override from `SEED_TABLES[].nulled`. `auditSeedExport` expects ` CROSS JOIN LATERAL jsonb_populate_record(src, <override>) AS rec`, with the CASE form for `system_settings_config`. `ADMIN_USERS_EMPTIED` and `subtraction` stay: the seed checker's audit (S06 and the S-line subtractions) still uses them, because the checker is unchanged.
+- The new rule fires per `\copy` line on `jsonb_populate_record(NULL::` or `to_jsonb(`, and names the table and the JSON-null to SQL-NULL cause. Proven against the `origin/main` export in a scratch test (deleted after the run): it names all five tables.
+- Mutations: the two existing copy mutations rewritten to the new text (`updated_by` copied as it is; the `admin_users` key exported as it is, now by retargeting the CASE key to `'none'`). New: (a) to (e) as ruled, plus (f) the `src` base kept but the row rebuilt from `to_jsonb(src) - ARRAY[...]`, so the `to_jsonb` half of the new rule has a break of its own (in (a) and (b) both halves fire at once). (a), (b), (e) and (f) match the new rule's message; (c) and (d) match the exact-text complaint for their table. Seed export mutations: 34 (was 28).
+
+Jest: the parity suite 265/265 (was 259). With the SECURITY DEFINER surface, Tailwind escape, migration number and live-price guards: 5 suites, 385/385 (was 379).
+
+**V-4.** Byte-identical to `origin/main`: `seed-import.psql` `0129ede5...663d`, `check-baseline-seed.sql` `f634056a...61a1`, `prove-seed-checker-can-fail.psql` `c166a79a...8051`, `prove-seed-checker-step.psql` `7c7bcc14...613d`, `before-schema.sql` `28cf7544...055e`, `after-schema.sql` `028a243e...27e8`, `check-schema-parity.sql` `83cb77ba...fa69`, and the parity proof pair. `git diff origin/main --stat` lists only the export, the test and this workplan.
+
+**For the live gate.** U4 must re-run the export on staging with this sha256 (the old CSVs carry the SQL NULL). Per Q1, the SEED KEY should match the earlier export's if staging was not edited. U5r then re-runs in full.
+
+### SA code review: seed export JSON null (SA, 2026-12-05)
+
+**Status:** ✅ Code Approved for QA, on `seed-export.psql` sha256 `4259c631...2182`. One text condition (C-1).
+
+- **V-1 to V-5 met.** All five copies read `jsonb_populate_record(src, '<override>'::jsonb)`. No `to_jsonb` or subtraction is left on any `\copy` line. Each `\copy` is still one line. The diff touches only the export, the test and this workplan, so V-4 holds. Parity suite 265/265, re-run by SA.
+- **admin_users CASE: correct.** That key gets `updated_by` null and `value` `[]`. Every other row gets `updated_by` null only. The main session's staging read confirms it: 0 SQL NULL and 1 JSON null in `value`, and 0 other columns changed on all five tables.
+- **psql tokenising: sound.** psql reads a `\copy (query)` with its quote-aware tokeniser, so a `'...'` literal is one token, spaces included, and parens inside it are not counted. `'...'::jsonb` is split into two tokens and joined again with a space, which is valid SQL. The old lines already used `'[]'::jsonb` and `ARRAY['value']`. This is the first quoted literal with a space inside it, and the live check ran the SELECT without `\copy`, so U4's export run is the first real proof.
+- **The new rule names the cause, and each mutation is red on its own complaint.** The harness also asserts that every mutation changes the file. No ref, name, seed value or personal path is in the diff.
+
+**Rulings on Dev's points**
+1. **Keep mutation (f).** Without it, the `to_jsonb(` half of the rule has no red of its own.
+2. **Numbering: leave it, with Dev's note.** Renaming would break citations already given. From here on, cite these conditions as "seed-null V-n".
+3. **C-1: amend line ~1409, do not delete it.** The NOT NULL failure is fixed, but the Q1 limit stays. The checker cannot tell SQL NULL from JSON null. Replace "the ruling-2 limitation" with "the Q1 known limit (section 19, seed export JSON null; ruling 2 superseded)".
+
+### QA: seed export JSON null (QA, 2026-12-05)
+
+**Status:** ✅ PASS, on `seed-export.psql` sha256 `4259c631...2182`. Worktree `fix/prod-2-seed-json-null` at `origin/main` `8997b974`, uncommitted. No database touched, nothing committed or stashed. Strategy A (Jest) plus a direct call of `auditSeedExport` through `tsx`, from a scratch script outside the repo. The live staging read is the main session's, recorded in the SA section above; QA did not run it again.
+
+| # | Check | Result | Notes |
+|---|---|---|---|
+| 1 | `schemaParityBaseline.test.ts` | ✅ Pass | 1 suite, 265/265 |
+| 2 | The same plus the SECURITY DEFINER surface, Tailwind escape, migration number and live-price guards | ✅ Pass | 5 suites, 385/385 |
+| 3 | Happy path: `auditSeedExport` on the new export | ✅ Pass | 0 problems |
+| 4 | Failure path: `auditSeedExport` on the `origin/main` export (scratch copy, deleted after) | ✅ Pass | 10 problems. 5 are the new rule, one each for `ai_model_pricing`, `ais_system_config`, `ais_scoring_weights`, `system_settings_config` and `exchange_rates`, and each names the JSON null to SQL NULL cause. The other 5 are the exact-text complaints for the same five tables |
+| 5 | `seed-export.psql` bytes (Node) | ✅ Pass | sha256 `4259c631757bdb62d733dcfcc4d24f2b3dcae59e8696eec77ef037a35fec2182`; ASCII only, 0 CR, ends in LF, 16,094 bytes |
+| 6 | Byte-identical to `origin/main` (`git hash-object --no-filters` on the working file vs the `origin/main` blob) | ✅ Pass | `seed-import.psql`, `check-baseline-seed.sql`, `before-schema.sql` (sha256 `28cf7544...055e`, recomputed), `after-schema.sql`, `check-schema-parity.sql`, and all four proof files (`prove-checker-can-fail.psql`, `prove-checker-step.psql`, `prove-seed-checker-can-fail.psql`, `prove-seed-checker-step.psql`) |
+| 7 | No project ref, project name, secret, personal path or seed value in the diff | ✅ Pass | `git diff origin/main --stat` lists only the export, the test and this workplan. A scan of the added lines for hosts, JWT or key prefixes, UUIDs, 20-letter refs, user paths and e-mail addresses found nothing; the added text names columns and keys only, never a value |
+
+**Issues found:** none. No bug, performance issue or edge case. SA's C-1 is a workplan text condition and does not block QA. As SA notes, U4's real `\copy` run on staging is the first proof of the new line through psql's tokeniser, and the live gate stays U4 then U5r.
 
 ---
 
@@ -2098,3 +2180,5 @@ _RM populates this section._
 | 2026-12-05 | Dev: SA ruling 2026-12-05, X-5 tasks 1, 2 and 4; XC-1 recorded | `before-schema.sql` section 3 only: no VERSION clause on either `CREATE EXTENSION`; `$extensions$` asserts vector exactly 0.8.2 and btree_gist exactly 1.7 in `public`, count `<> 2`, and the refusal names the versions found. New sha256 `186e87a6...5825` (was `d3731e3f...e0d3`). Test: the CREATE list and the vector regex updated, a new no-VERSION rule naming supautils, 4 mutations reworked and 6 added (before-schema 51); parity suite 259/259, 379/379 with the four guards. The checker, the proof, `after-schema.sql` and the seed files are byte-identical to `origin/main`. Workplan: the X-2 restated rule in U5r/U5 probe (1), section 7.1, F4 and section 9 rule 3; D8 and R6 superseded; section 13, DV-3 and T9 read "default, asserted 0.8.2 / 1.7"; the DV-10 condition per X-4; status line. XC-1 PASS (pgvector SQL identical from v0.8.0 to v0.8.2; upgrade scripts carry no DDL). Awaiting SA code review; U5r re-runs with the seed on the new sha256 |
 | 2026-12-05 | SA code review: X-5 tasks 1, 2 and 4 | Approved for QA with text conditions V-1 to V-4 on `before-schema.sql` `28cf7544...055e`, which replaces `186e87a6...5825`; the only difference is the header comment at line 25, which SA accepts. X-1 (a) to (d) met; the `found:` read is sound (read-only, no handler, no transaction control, `none` when empty). Every X-5 mutation is present and red for its own reason. Protected files are byte-identical; no ref or host in the diff. V-1 DO-5 and V-2 L3 still claim plain equality; V-3 the R-8 row needs a superseded marker; V-4 the stale sha256 in the status line, section 13 and DV-3 |
 | 2026-12-05 | Dev: V-1 to V-4 applied | Workplan text only; no file other than this one changed, `before-schema.sql` stays `28cf7544...055e`. V-1: the DO-5 task line points at section 7.1's restated rule until FU-V. V-2: L3 reads P01 to P15 and P17 to P26 equal, P16 = F16', PARITY KEY = K'. V-3: the R-8 row in the 2026-11-24 addendum is marked superseded in part (X-1, X-4); its text is unchanged. V-4: the status line, the section 13 row and the DV-3 sub-line name `28cf7544...055e`; Dev's line-25 flag is marked resolved. The DO runbook's U5r/U5 file lists are private and DO's (X-5 task 5) |
+| 2026-12-05 | SA ruling + Dev: seed export JSON null | U5r refused at `seed-import.psql:204` on a NOT NULL `system_settings_config.value`: staging holds a JSON `null` there, and the export's NULL-base `jsonb_populate_record(NULL::..., to_jsonb(src) - ...)` turned it into SQL NULL on all five `jsonb_copied` tables. Ruling V-1 to V-5: the source row is the base, `jsonb_populate_record(src, '<override>'::jsonb)`, the override built from the nulled columns (CASE adds `"value": []` for `admin_users`); decision 2 of the 2026-11-25 review superseded; Q1 recorded as a known limit (the checker cannot see SQL NULL vs JSON null; the SEED KEY should not move on re-export). Dev: `seed-export.psql` sha256 `4259c631...2182` (was `fdb93ecd...da82`), header step 4 corrected; test rebuilt from `SEED_TABLES[].nulled`, a new no-NULL-base / no-`to_jsonb` rule, 2 mutations rewritten and 6 added (seed export 34); parity suite 265/265, 385/385 with the four guards. Protected files byte-identical to `origin/main`. Awaiting SA code review; U4 and U5r re-run |
+| 2026-12-05 | SA code review: seed export JSON null | Approved for QA on `seed-export.psql` `4259c631...2182`. V-1 to V-5 met; admin_users CASE correct; psql `\copy` tokenising sound (U4 is the first live proof); every mutation red on its own complaint; no ref or seed value in the diff. Rulings: keep (f); leave the numbering, cite as "seed-null V-n"; C-1 amend the DV-6 owed item to the Q1 known limit, do not delete it |

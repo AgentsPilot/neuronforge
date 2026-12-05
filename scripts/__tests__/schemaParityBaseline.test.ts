@@ -1160,6 +1160,13 @@ const SEED_META = ['set', 'pset', 'o', 'ir', 'copy'];
 const SEED_SET_LINES = ['\\set ON_ERROR_STOP on', '\\set QUIET on', '\\set QUIET off'];
 const ADMIN_USERS_EMPTIED = "(CASE WHEN src.key = 'admin_users' THEN jsonb_set(to_jsonb(src), ARRAY['value'], '[]'::jsonb) ELSE to_jsonb(src) END)";
 const subtraction = (cols: readonly string[]) => `- ARRAY[${cols.map((c) => `'${c}'`).join(', ')}]::text[]`;
+/**
+ * The export's override for a jsonb-copied table (SA ruling 2026-12-05, V-1, V-2):
+ * exactly the nulled columns set to JSON null, plus any extra pairs. Built from
+ * SEED_TABLES[].nulled, never hard-coded: jsonb_populate_record silently ignores
+ * a key that matches no column, so a misspelt key would null nothing.
+ */
+const exportOverride = (cols: readonly string[], extra: readonly string[] = []) => `'{${[...cols.map((c) => `"${c}": null`), ...extra].join(', ')}}'::jsonb`;
 const quotedList = (s: string) => [...s.matchAll(/'([^']+)'/g)].map((m) => m[1]);
 const norm = (s: string) => s.replace(/\r\n?/g, '\n');
 /** Blank every psql meta-command line, so only SQL is left. Offsets never move. */
@@ -1401,6 +1408,16 @@ export function auditSeedExport(raw: string): string[] {
   const shape = /^\\copy \(SELECT (rec|src)\.\* FROM public\.(\w+) AS src(.*) ORDER BY src\.(\w+)::text COLLATE "C"\) TO 'seed-([\w]+)\.csv' WITH \(FORMAT csv, HEADER\)$/;
   const parsed = copyLines.map((l) => shape.exec(l));
   if (parsed.some((m) => !m)) problems.push('copy: a \\copy line is not a read of one seed table to its own file');
+  // SA ruling 2026-12-05: a NULL base, or a row rebuilt from to_jsonb(src),
+  // sends every column through JSON, and jsonb_populate_record turns a JSON
+  // null in a jsonb column into SQL NULL. U5r then failed NOT NULL on
+  // system_settings_config.value. The source row must be the base.
+  copyLines.forEach((l) => {
+    if (/jsonb_populate_record\(\s*NULL::/i.test(l) || /\bto_jsonb\(/i.test(l)) {
+      const table = /FROM public\.(\w+) AS src/.exec(l)?.[1] ?? '?';
+      problems.push(`copy: ${table} rebuilds its row from JSON (a NULL base or to_jsonb), which turns a JSON null in a jsonb column into SQL NULL; use the source row as the base`);
+    }
+  });
   const order = parsed.map((m) => m?.[2] ?? '?');
   if (JSON.stringify(order) !== JSON.stringify(SEED_NAMES)) problems.push(`copy: expected the 19 seed tables in load order, found ${order.join(',')}`);
   for (const [parent, child] of SEED_PARENTS) {
@@ -1416,8 +1433,12 @@ export function auditSeedExport(raw: string): string[] {
       if (m[1] !== 'src' || m[3] !== '') problems.push(`copy: ${t.name} is not copied as it is`);
       return;
     }
-    const source = t.name === 'system_settings_config' ? `${ADMIN_USERS_EMPTIED} ` : 'to_jsonb(src) ';
-    const lateral = ` CROSS JOIN LATERAL jsonb_populate_record(NULL::public.${t.name}, ${source}${subtraction(t.nulled)}) AS rec`;
+    // SA ruling 2026-12-05, V-1: the source row is the base, and the override
+    // holds exactly the nulled columns (V-2), plus the admin_users value (R-3).
+    const override = t.name === 'system_settings_config'
+      ? `CASE WHEN src.key = 'admin_users' THEN ${exportOverride(t.nulled, ['"value": []'])} ELSE ${exportOverride(t.nulled)} END`
+      : exportOverride(t.nulled);
+    const lateral = ` CROSS JOIN LATERAL jsonb_populate_record(src, ${override}) AS rec`;
     if (m[1] !== 'rec' || m[3] !== lateral) problems.push(`copy: ${t.name} does not null exactly ${t.nulled.join(', ')} at the source${t.name === 'system_settings_config' ? ' and empty the admin_users key' : ''}`);
   });
 
@@ -1748,8 +1769,15 @@ describe('the seed audits can fail', () => {
     ['the identity check removed', (s) => s.replace("AND (att.attgenerated <> '' OR att.attidentity <> '')", 'AND false'), /guard: does not refuse on a generated or identity column/],
     ['the json check removed', (s) => s.replace("'pg_catalog.json'::pg_catalog.regtype, ", ''), /guard: does not refuse on a json column/],
     ['the refusal downgraded', (s) => s.replace('IF pg_catalog.cardinality(refusals) > 0 THEN\n    RAISE EXCEPTION', 'IF pg_catalog.cardinality(refusals) > 0 THEN\n    RAISE NOTICE'), /guard: does not refuse on the refusal raises/],
-    ['updated_by copied as it is (a staging user id reaches the file)', (s) => s.replace("\\copy (SELECT rec.* FROM public.exchange_rates AS src CROSS JOIN LATERAL jsonb_populate_record(NULL::public.exchange_rates, to_jsonb(src) - ARRAY['updated_by']::text[]) AS rec ORDER BY", '\\copy (SELECT src.* FROM public.exchange_rates AS src ORDER BY'), /copy: exchange_rates does not null exactly updated_by/],
-    ['the admin_users key exported as it is', (s) => s.replace("jsonb_populate_record(NULL::public.system_settings_config, (CASE WHEN src.key = 'admin_users' THEN jsonb_set(to_jsonb(src), ARRAY['value'], '[]'::jsonb) ELSE to_jsonb(src) END) - ARRAY", 'jsonb_populate_record(NULL::public.system_settings_config, to_jsonb(src) - ARRAY'), /copy: system_settings_config does not null exactly updated_by at the source and empty the admin_users key/],
+    ['updated_by copied as it is (a staging user id reaches the file)', (s) => s.replace(`\\copy (SELECT rec.* FROM public.exchange_rates AS src CROSS JOIN LATERAL jsonb_populate_record(src, '{"updated_by": null}'::jsonb) AS rec ORDER BY`, '\\copy (SELECT src.* FROM public.exchange_rates AS src ORDER BY'), /copy: exchange_rates does not null exactly updated_by/],
+    ['the admin_users key exported as it is', (s) => s.replace("CASE WHEN src.key = 'admin_users' THEN '{", "CASE WHEN src.key = 'none' THEN '{"), /copy: system_settings_config does not null exactly updated_by at the source and empty the admin_users key/],
+    // SA ruling 2026-12-05: a JSON null in a jsonb column must not become SQL NULL.
+    ['(a) exchange_rates put back to the NULL-base form', (s) => s.replace(`FROM public.exchange_rates AS src CROSS JOIN LATERAL jsonb_populate_record(src, '{"updated_by": null}'::jsonb)`, "FROM public.exchange_rates AS src CROSS JOIN LATERAL jsonb_populate_record(NULL::public.exchange_rates, to_jsonb(src) - ARRAY['updated_by']::text[])"), /copy: exchange_rates rebuilds its row from JSON \(a NULL base or to_jsonb\), which turns a JSON null in a jsonb column into SQL NULL/],
+    ['(b) system_settings_config put back to the old form', (s) => s.replace(`jsonb_populate_record(src, CASE WHEN src.key = 'admin_users' THEN '{"updated_by": null, "value": []}'::jsonb ELSE '{"updated_by": null}'::jsonb END)`, "jsonb_populate_record(NULL::public.system_settings_config, (CASE WHEN src.key = 'admin_users' THEN jsonb_set(to_jsonb(src), ARRAY['value'], '[]'::jsonb) ELSE to_jsonb(src) END) - ARRAY['updated_by']::text[])"), /copy: system_settings_config rebuilds its row from JSON \(a NULL base or to_jsonb\), which turns a JSON null/],
+    ['(c) one override key renamed (jsonb_populate_record would ignore it and null nothing)', (s) => s.replace(`'{"proposal_id": null, "proposal_line_id": null}'::jsonb`, `'{"proposal_id": null, "proposal_line": null}'::jsonb`), /copy: ai_model_pricing does not null exactly proposal_id, proposal_line_id at the source/],
+    ['(d) the admin_users CASE removed', (s) => s.replace(`CASE WHEN src.key = 'admin_users' THEN '{"updated_by": null, "value": []}'::jsonb ELSE '{"updated_by": null}'::jsonb END`, `'{"updated_by": null}'::jsonb`), /copy: system_settings_config does not null exactly updated_by at the source and empty the admin_users key/],
+    ['(e) the base src swapped for a NULL base', (s) => s.replace(`jsonb_populate_record(src, '{"proposal_id"`, `jsonb_populate_record(NULL::public.ai_model_pricing, '{"proposal_id"`), /copy: ai_model_pricing rebuilds its row from JSON \(a NULL base or to_jsonb\)/],
+    ['(f) the src base kept but the row rebuilt from to_jsonb', (s) => s.replace(`FROM public.ais_system_config AS src CROSS JOIN LATERAL jsonb_populate_record(src, '{"updated_by": null}'::jsonb)`, "FROM public.ais_system_config AS src CROSS JOIN LATERAL jsonb_populate_record(src, to_jsonb(src) - ARRAY['updated_by']::text[])"), /copy: ais_system_config rebuilds its row from JSON \(a NULL base or to_jsonb\)/],
     ['a table dropped', (s) => s.replace(/^\\copy \(SELECT src\.\* FROM public\.storage_plans .*\n/m, ''), /copy: expected the 19 seed tables in load order/],
     ['a child copied before its parent', (s) => {
       const parent = /^\\copy \(SELECT src\.\* FROM public\.capabilities .*\n/m.exec(s)?.[0] ?? '';
