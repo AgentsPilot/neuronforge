@@ -140,6 +140,9 @@ describe('who uses the platform branding', () => {
     // Issue reporting slice 1.3b (workplan §14, E-5): the support email of a
     // problem report, a platform message to our own support mailbox.
     'lib/email/templates/issue-report-support.ts',
+    // Issue reporting slice 1.4b (workplan §7): the "We got it" acknowledgement, a
+    // platform message to the customer who sent the report, from the system sender.
+    'lib/email/templates/issue-report-acknowledgement.ts',
   ]);
 
   function walk(dir: string, out: string[]): void {

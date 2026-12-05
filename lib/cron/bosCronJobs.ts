@@ -912,6 +912,12 @@ export const BOS_CRON_JOBS: readonly BosCronJob[] = [
      * the job. `notConfigured` = 1 only when the configuration was not ready
      * AND a report was waiting, which does (RC-1): an empty queue with the
      * address still unset is a quiet, green run.
+     *
+     * Slice 1.4b (workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_4_WORKPLAN.md
+     * §12): the same job also sends the customer's "We got it" acknowledgement.
+     * One queue, one label; the description and the skipped and notConfigured
+     * labels name both. `configured` keeps its meaning (the support email's
+     * readiness, which is also every kind's). Kept equal to drainCounts.ts.
      */
     id: 'issue-reports',
     path: '/api/cron/issue-reports',
@@ -919,7 +925,7 @@ export const BOS_CRON_JOBS: readonly BosCronJob[] = [
     ...EVERY_5,
     ...MAX_60,
     label: 'Problem report emails',
-    description: 'Sends each stored problem report to the support mailbox',
+    description: 'Sends each stored problem report to the support mailbox, and a confirmation to the customer who sent it',
     scheduleWords: 'Every 5 minutes',
     // QA4b-B1: the deploy day. RM: set to the real merge day if it is later.
     addedOn: '2026-12-01',
@@ -931,10 +937,10 @@ export const BOS_CRON_JOBS: readonly BosCronJob[] = [
       { key: 'retried', path: ['retried'], label: 'to be tried again' },
       { key: 'failed', path: ['failed'], label: 'failed (refused, not retried)' },
       { key: 'deadLettered', path: ['deadLettered'], label: 'dead-lettered (out of attempts)' },
-      { key: 'skipped', path: ['skipped'], label: 'skipped (report or account gone)' },
+      { key: 'skipped', path: ['skipped'], label: 'skipped (report or account gone, no customer email, or not on the allow-list)' },
       { key: 'leaseLost', path: ['leaseLost'], label: 'taken over by another run' },
       { key: 'configured', path: ['configured'], label: 'support address ready (1 = yes)' },
-      { key: 'notConfigured', path: ['notConfigured'], label: 'reports waiting for a support address (1 = yes)' },
+      { key: 'notConfigured', path: ['notConfigured'], label: 'items waiting for the support setting, the allow-list or the sender (1 = yes)' },
     ],
     partlyDoneWhen: [
       { kind: 'atLeast', key: 'failed', value: 1 },

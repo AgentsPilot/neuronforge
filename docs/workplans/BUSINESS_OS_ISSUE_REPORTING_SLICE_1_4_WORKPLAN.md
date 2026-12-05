@@ -8,7 +8,7 @@
 **Previous slices:** [1.3 workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md) (1.3a #718, 1.3b #721, 1.3c #723), [1.3d workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3D_WORKPLAN.md) (#727; SA ruling A′; Staging sign-off 2026-12-04)
 **Branch:** 1.4a: `feature/bos-issue-reporting-1-4a` (cut by RM from `origin/main` `0f585b30`, renamed from `feature/bos-issue-reporting-1-4` after Barak's split decision). 1.4b: cut after 1.4a merges
 **Date:** 2026-12-04
-**Status:** 1.4a Code Complete (2026-12-04), awaiting SA code review; nothing applied, nothing committed. SA approved the workplan with changes RC-1 to RC-12, all folded in (see the RC table under [SA Review Notes](#sa-review-notes)). Barak decided Q-B1 (split) and Q-B2 (Spanish gets English). The apply (task 10) waits for DO's Environment changes section and SA's review of it (RC-10)
+**Status:** 1.4b Code Complete (2026-12-04) on `feature/bos-issue-reporting-1-4b`, awaiting SA code review; see [Dev implementation notes (1.4b)](#dev-implementation-notes-14b). Earlier: 1.4a Code Complete (2026-12-04), awaiting SA code review; nothing applied, nothing committed. SA approved the workplan with changes RC-1 to RC-12, all folded in (see the RC table under [SA Review Notes](#sa-review-notes)). Barak decided Q-B1 (split) and Q-B2 (Spanish gets English). The apply (task 10) waits for DO's Environment changes section and SA's review of it (RC-10)
 
 ## Overview
 
@@ -564,7 +564,7 @@ The order is EB-1 → EB-2 → EB-3 → EB-4 → EB-5 → (EB-6 if eligible) →
 | When | After EB-5, **only** if Barak confirms such an account already exists, he can sign in to it and read its inbox. **Never** create an account or edit list entries to make this possible (RC-5e) |
 | Exact action | As EB-2, with marker `r14-na-probe` |
 | How to undo | As EB-2 |
-| Probe | **Pass:** support row `sent`; acknowledgement row `skipped`, `recipient_not_allowlisted`, `attempts 0`; `ACKNOWLEDGED` delta +0 from EB-5 and `EMAILED` +1 (SE-5); one `warn` line naming the skip (RC-9); nothing in that account's inbox (Barak). **Fails** if an acknowledgement is sent or the row ends `failed` |
+| Probe | **Pass:** support row `sent`; acknowledgement row `skipped`, `recipient_not_allowlisted`, `attempts 1`; `ACKNOWLEDGED` delta +0 from EB-5 and `EMAILED` +1 (SE-5); one `warn` line naming the skip (RC-9); nothing in that account's inbox (Barak). **Fails** if an acknowledgement is sent or the row ends `failed`. *SA correction (1.4b code review, 2026-12-04): `attempts 1`, not `attempts 0`. The claim function adds one to `attempts` when it claims the row (`20261139`, `attempts = outbox.attempts + 1`), and the skip is decided after the claim. `attempts 0` would mean the row was never claimed, which is itself a failure of this step* |
 | Evidence | *(to record, or: **"not probed live; A-4 in Jest"** if no eligible account exists)* |
 | Executed by | Barak; DO |
 | Date | — |
@@ -577,9 +577,9 @@ The order is EB-1 → EB-2 → EB-3 → EB-4 → EB-5 → (EB-6 if eligible) →
 | Where (by role) | The deployment that served EB-2 to EB-6 |
 | Tier | Read |
 | When | Right after the last test step, inside log retention |
-| Exact action | DO: runtime log counts on that deployment for the window: the markers `r14-he-probe`, `r14-en-probe`, `r14-na-probe` (expect 0 each; they are in the request body only). **Positive control** in the same query shape and window: the acknowledgement-sent line (its message text taken from the merged 1.4b drain), expect **2**; and acknowledgement lines carrying `language`, `languageResolved` and `languageSource` (expect 2, one `he`, one `en`). **Subject marker (SE-7):** DO also counts a fixed word of the approved **English subject** (public template text, taken from the merged template), expect 0. **If EB-6 ran,** its `warn` skip line is a second control, expect 1. **Barak's searches (SE-7):** in the dashboard log search, for the same deployment and window, Barak himself types the support address, then each test account's login address, one search each, and answers "hits: yes / no" per search. No value is recorded or said |
+| Exact action | DO: runtime log counts on that deployment for the window: the markers `r14-he-probe`, `r14-en-probe`, `r14-na-probe` (expect 0 each; they are in the request body only). **Positive control** in the same query shape and window: the acknowledgement-sent line (its message text taken from the merged 1.4b drain), expect **2**; and acknowledgement lines carrying `language`, `languageResolved` and `languageSource` (expect 2, one `he`, one `en`). **Subject marker (SE-7, corrected by SA in the 1.4b code review):** DO also counts the fixed phrase of the approved **English subject**, `We got your report` (public template text), expect **exactly 1**, and that one hit is on the email transport's `Attempting to send email` line of EB-5's send. *Why not 0: the transport logs the first 50 characters of every subject on that line (`lib/notifications/emailTransport.ts`, accepted in §7 because the subject holds only the fixed words and the reference). The drain itself never logs the subject. So a hit on any other line, or a count other than 1 (EB-5 passes on `attempts 1`, and EB-2's subject is Hebrew), fails this step.* **If EB-6 ran,** its `warn` skip line is a second control, expect 1. **Barak's searches (SE-7):** in the dashboard log search, for the same deployment and window, Barak himself types the support address, then each test account's login address, one search each, and answers "hits: yes / no" per search. No value is recorded or said |
 | How to undo | Nothing to undo |
-| Probe | **Pass:** 0 for every marker and for the subject word, the control at 2 (and the `warn` control at 1 if EB-6 ran), both language values seen, Barak "hits: no" for every search. **Fails** on any address search hit. **Fails** on any marker hit. **A control of 0 means "not probed"**, not a pass |
+| Probe | **Pass:** 0 for every marker, the subject phrase at exactly 1 and only on the transport's attempt line (SA correction above), the control at 2 (and the `warn` control at 1 if EB-6 ran), both language values seen, Barak "hits: no" for every search. **Fails** on any address search hit. **Fails** on any marker hit. **A control of 0 means "not probed"**, not a pass |
 | Evidence | *(to record: marker counts, subject-word count, control count(s), language counts, Barak's "hits: yes / no" per search)* |
 | Executed by | DO; Barak |
 | Date | — |
@@ -673,7 +673,7 @@ The order is EB-1 → EB-2 → EB-3 → EB-4 → EB-5 → (EB-6 if eligible) →
      - the support address;
      - each test account's login address.
    - He answers "hits: yes / no" per search, and no value is recorded.
-   - DO adds one more marker count, expected 0: a fixed word of the **English subject**. The fixed subject words are public template text, not a secret.
+   - DO adds one more marker count, expected 0: a fixed word of the **English subject**. The fixed subject words are public template text, not a secret. *Corrected in the SA code review (1.4b): expected **exactly 1**, on the transport's `Attempting to send email` line only, because the transport logs the first 50 characters of every subject. See EB-7.*
    - The positive control stays at 2 acknowledgement-sent lines. If EB-6 ran, the `warn` skip line is a second control, expected 1.
 
 #### Other checks
@@ -861,16 +861,38 @@ The form and header button, owner labels for audit events, the export switch (al
 - [ ] 10. E-1: the one apply to the shared development / Staging-role database, before 1.4a merges (RC-1). Waits for DO's §13.1 Environment changes section, SA's review of it, and Barak (DO / main session runs the checks; Barak pastes). Hold Staging test reports from here until 1.4b is live
 
 **1.4b — the send**
-- [ ] 11. Template module and its tests, both languages (§7, §15.2); branding importer allow-list
-- [ ] 12. `acknowledgementConfig` and its tests (§6.2, §15.3), with SA's §8 ruling
-- [ ] 13. Drain: per-kind readiness, `DRAIN_KINDS` gains the kind, dispatch, `deliverAcknowledgement`, helpers per kind, header (§6)
-- [ ] 14. Drain tests A-1 to A-11
-- [ ] 15. Audit events registered and tagged (§11)
-- [ ] 16. Jobs and queues labels and dialog copy (§12)
-- [ ] 17. `DangerZonePanel` U-10; `SUPPORT_EMAIL_CONFIG_REQUIREMENT.md` U-10
-- [ ] 18. Full listed test run and the filtered typecheck; SA code review, QA, Barak's diff
+- ✅ 11. Template module and its tests, both languages (§7, §15.2); branding importer allow-list
+- ✅ 12. `acknowledgementConfig` and its tests (§6.2, §15.3), with SA's §8 ruling
+- ✅ 13. Drain: per-kind readiness, `DRAIN_KINDS` gains the kind, dispatch, `deliverAcknowledgement`, helpers per kind, header (§6)
+- ✅ 14. Drain tests A-1 to A-13 (with RC-7, RC-8, RC-11; the 1.4a CR-1 test flipped on purpose)
+- ✅ 15. Audit events registered and tagged (§11)
+- ✅ 16. Jobs and queues labels and dialog copy (§12)
+- ✅ 17. `DangerZonePanel` U-10; `SUPPORT_EMAIL_CONFIG_REQUIREMENT.md` U-10; QA 1.4a E-2 purge descriptor wording
+- [ ] 18. Full listed test run and the filtered typecheck; SA code review, QA, Barak's diff. **Tests and typecheck done (2026-12-04):** 466 suites, 16,738 tests green (the §15.5 list plus `app/admin/__tests__`, `app/api/admin/jobs-queues`, `lib/business-os/purge`, `lib/business-os/data-export`, `lib/repositories/__tests__`, `scripts/__tests__`, `lib/business-os/billing`). Full `tsc --noEmit` (8 GB heap) ran to completion: no heap failure, the semantic pass ran, 1,834 older errors (the 1.4a baseline), **none in a touched file**. Awaiting SA code review
 - [ ] 19. After merge and deploy: Staging sign-off per §13.2 (gate, S-1 to S-6 on counts, hold still), recorded by role. No apply (RC-1) and no allow-list step (RC-10)
 - [ ] 20. BA: requirement status per stage and the 1.5 row RC-9 events (targeted edit)
+
+### Dev implementation notes (1.4b)
+
+**Branch:** `feature/bos-issue-reporting-1-4b`, cut from the 1.4a head `369999c3`. Nothing committed, no SQL file touched, nothing applied (RC-1).
+
+| Item | What was built | Note |
+|---|---|---|
+| Template (§7) | `lib/email/templates/issue-report-acknowledgement.ts`: `ISSUE_REPORT_ACKNOWLEDGEMENT_COPY` (the approved text), `renderIssueReportAcknowledgementEmail`, `issueReportAcknowledgementLanguageFor` (`he` → Hebrew, anything else → English, Q-B2) | Isolation in Hebrew only: `<bdi>` (no `dir`, the `exportRequestedEmail.ts` precedent) in HTML, U+2068 / U+2069 from `String.fromCharCode` in the text part and the subject. No preheader, no link (the address is text, as in the support email). The reference sits on its own bold line |
+| Drift guard (T-3) | The test reads the template document's `text` blocks (carriage returns stripped) and compares subject, body and sign-off for both languages | Passes, so the constant is the approved text word for word |
+| Config (§6.2) | `lib/business-os/issue-reports/issueReportAcknowledgementConfig.ts`, function `acknowledgementConfig(resolved)` (the §6.1 name) | Reuses the support config's codes, `isSingleBareAddress` and `ISSUE_REPORT_SENDER_NAME`; no allow-list check on the support address (D-7) |
+| Drain (§6) | `DRAIN_KINDS = ['support_email', 'acknowledgement']`; one setting read, two pure readiness checks; per not-ready kind its own `hasDue([kind])` and its own alert or info line with `kind` (RC-8); claim of the ready kinds only; `configured` = the support email's readiness | The dispatcher keeps the name `deliver` (the 1.3d D-14 source pin finds it) and is a `switch (row.kind)` with a `never` check (RC-11); branches `deliverSupportEmail` (the 1.3 body, unchanged) and `deliverAcknowledgement`; the post-send closing is shared in `closeSend`. The log messages of the support email are byte-for-byte the 1.3 ones; its alert and info lines now also carry `kind` |
+| Acknowledgement order | Report (RC-7, first) → identity → `none` / `closed` skips → per-row allow-list (warn on refusal, RC-9) → profile language → preference only if the profile gives no usable value (RC-6) → render → send | Lines after the language reads carry `language`, `languageResolved`, `languageSource` |
+| Audit (§11) | `BOS_ISSUE_REPORT_ACKNOWLEDGED` (info), `BOS_ISSUE_REPORT_ACKNOWLEDGEMENT_FAILED` (warning), tagged `bos`; count pins 242 → 244, bos 76 → 78 | Same four details, no code. Skips not audited (Q-S5) |
+| Admin copy (§12) | Cron registry and `drainCounts.ts` labels (kept equal); Drain now `does` / `doesNot`; Retry recipient and next step; Cancel next step | The existing Drain now `doesNot` line was reworded too: the allow-list now holds back only the reports to support |
+| U-10 | `DangerZonePanel.test.ts` lists the acknowledgement config (`resolved: ResolvedSupportEmail`) and template (`supportEmail: string`); the drain line is "U-9 and U-10, its wiring". `SUPPORT_EMAIL_CONFIG_REQUIREMENT.md` gains the U-10 row and a change-history row | |
+| E-2 (QA 1.4a) | `lib/business-os/purge/descriptors.ts`: the `issue_report_outbox` reason and note now name the acknowledgement. Text only; still `never` | Older copies of the same wording were left alone, outside E-2's scope: `lib/business-os/businessOwnedTables.ts`, `scripts/generate-test-account-cleanup-sql.ts` (it feeds the generated cleanup SQL, which is pinned to a committed migration) and `classification-baseline.json` |
+
+**Tests changed on purpose.** The 1.4a CR-1 test is flipped (both kinds claimed, each to its own recipient). In D-5 and D-5b, an allow-list refusal of the support address now still claims the acknowledgement kind (an empty batch there), the "nothing due" case has one info line and one due check per waiting kind, and EC-1 (a) has two alerts (one per kind). The rest of the 1.3 drain tests pass unchanged (A-11).
+
+**A-9 crossed fixtures, as read here.** Account A has only an acknowledgement row and account B only a support row; the test asserts that A's acknowledgement goes to A's address and is never B's support `replyTo`. (Within one account the two are the same address by design: the support email's Reply-To and the acknowledgement's recipient are both that account's login.)
+
+**For SA / DO: EB-6's probe expects `attempts 0` on the skipped row.** The claim bumps `attempts` before the drain decides, so a row skipped `recipient_not_allowlisted` reads `attempts 1` (the Jest fake models this). EB-6's pass condition needs that correction before the sign-off.
 
 ---
 
@@ -1097,6 +1119,96 @@ The form and header button, owner labels for audit events, the export switch (al
 
 **CR-1 applied (Dev, 2026-12-04):** `issueReportOutboxDrain.test.ts`, describe "CR-1 (1.4a): an acknowledgement row is never claimed or sent by the 1.3 drain" (2 tests; the fake queue now records `hasDue` kinds). Drain suite 67/67 green. Proven able to fail: with a mutated scratch copy outside the worktree (`DRAIN_KINDS` widened to include `acknowledgement`, swapped in by a scratch Jest `moduleNameMapper`), both tests went red, each receiving `acknowledgement` in the kinds; the copy was deleted, and the real drain is unchanged.
 
+### SA Code Review (1.4b)
+
+**Code Review by SA — 2026-12-04** (worktree `feature/bos-issue-reporting-1-4b`, uncommitted, on `369999c3`)
+**Status:** ✅ **Approved with changes** (CR-B1 to CR-B3). One Medium change to a test and two Low text changes. No production logic change is required. QA confirms them; SA does not need another pass.
+
+#### Checked against the plan and the RCs
+
+| Item | Result |
+|---|---|
+| §6.1 run order, D-7, `configured` | ✅ One `resolveSupportEmail` per run, then two pure checks from that one result. Each not-ready kind gets its own `hasDue([kind])` and its own alert or info line carrying `kind`. Only ready kinds are claimed. `configured` = support readiness. When nothing is ready, the run returns before the claim |
+| Q-S1 Option W | ✅ `acknowledgementConfig` returns `..._unreadable` on `read_error` before the shape and sender checks. A-5 shows that neither kind is claimed and attempts stay unspent |
+| RC-6 language | ✅ The profile is read first. The preference is read only when `normalizeLanguage(profile)` is null, which is exactly the condition under which `resolveUserLanguage` would look at it, so the reads and the resolver cannot disagree. A failed read that decides the answer is a retryable `read_failed`. `es` → English, logged with `languageResolved: es` |
+| RC-7 order and binding | ✅ The report is read first with both ids, then the identity by `row.user_id`, then the `none` / `closed` skips, then the per-row allow-list, and only then the language reads. The mismatch case and the order are pinned (A-9) |
+| RC-8 | ✅ Table test over 5 sources × 5 address shapes × 3 sender states × 7 allow-list states. It checks that support ready ⇒ acknowledgement ready, with the same address and From. It is not vacuous: both counters are asserted to be above 0, and the only gap allowed is `..._not_allowlisted`. A-12 forces the acknowledgement-only branch |
+| RC-9 | ✅ `recipient_not_allowlisted` is logged at `warn`. The other skips are logged at `info`. Skips are not audited (Q-S5) |
+| RC-11 | ✅ `switch (row.kind)` with `const unhandled: never`. A-13 pins the source and checks at runtime that an unknown kind throws and is left `processing` |
+| RC-12 header | ✅ The header covers the payload inputs under the key (K-1), why a failed read retries rather than falling back (D-6), and Option W. See O-1 for one paragraph that is now out of place |
+| D-5 / transport | ✅ The transport's guard checks `p.to` only (`emailTransport.ts`, `checkOutboundRecipients(p.to)`). So the support address as Reply-To is never refused, and the per-row pre-check uses the same pure function the transport uses. The transport's `blocked` stays a backstop and maps to `failed` (A-8) |
+| Send options | ✅ `transactional`, `to` = the account address alone, `replyTo` = the support address, the row's own key (read, never rebuilt), 4 s timeout, `redactRecipientInLogs: true`, no `ownerUserId`. A-1 asserts the exact key set |
+| Payload stability under the key | ✅ The render is pure. T-6 moves the clock and `Math.random` and still gets byte-equal output. The language comes from stored columns through a fixed mapping. The address comes from the one read per run. The K-1 inputs are documented. A changed input can only cause a refusal, never a second email |
+| Template | ✅ T-3 compares the constant with the document's `text` blocks (CR stripped) and has a negative control. Hebrew isolation is in the HTML, the text part and the subject. Both values are escaped once. The subject is built from the pattern-checked reference only. No backslash, no default address, no `ownerUserId`. The file is on the branding importer list |
+| Audit | ✅ Two events in `events.ts` with valid severities (`info` / `warning`), tagged `bos`. The pins moved 242 → 244 and bos 76 → 78. Details are `{ reference, outbox_id, kind, attempts }`, with no code (A-8 asserts no `blocked`, no `idempotency`, no `@`). One bounded flush, never awaited per row |
+| Tenant isolation (tenant-isolation-guard) | ✅ The claim is cross-account by design. Everything after it is keyed on the claimed row's `report_id` / `user_id`. The recipient comes only from the identity of `row.user_id`. Both language readers are `user_id`-scoped repository calls. No direct Supabase call in the drain (rule 1) |
+| Logging | ✅ Pino only, with no `console.*` in any touched file. The drain never logs an address, the subject or the body. The A-10 sentinels add the second login, the support address and the subject and body words in both languages. Not covered by Jest: the transport's own subject line (see the EB-7 correction below) |
+| Skills | `bos-llm-call-standards`: not engaged (no AI call). `business-os-entitlements`: not engaged (no import from that module). `durable-queue-drain` §8.1: ✅ same claim, compare-and-set, reaper, dead letter and key |
+
+#### 1.3 tests changed: real reasons, not weakened
+
+- **CR-1 flip:** intended (1.4a review). Its replacement asserts both kinds in one claim, two sends, and each send's `to` / `replyTo`.
+- **D-5 `NOT_READY`, the new fifth column:** correct. Only the allow-list refusal leaves the acknowledgement ready (D-7), so only that row expects an `['acknowledgement']` claim. Every row still asserts no support claim, no send, attempts unspent, `notConfigured 1`, exactly one alert with `kind: 'support_email'`, and no audit. The one loosened line ("flush not called") is conditional, because a run that claims the ready kind ends with the empty flush by contract. `auditEntries()` stays `[]` on every row.
+- **D-5 "nothing due":** strengthened. It now pins the kinds of each due check and one info line per waiting kind.
+- **EC-1 (a):** two alerts, one per kind, each named. This is the correct Option W consequence.
+- **D-5b:** the fallback is a usable Reply-To, so only the acknowledgement kind is claimed. The support row stays pending and unspent.
+- **A-11:** the other 1.3 drain tests run unchanged.
+
+**Tests run by SA:** 110 suites, 2,606 tests, all passing (`lib/business-os/issue-reports`, `lib/email`, `lib/audit`, `lib/admin/jobs`, `lib/cron`, `app/admin/components/jobs`, `components/business-os/purge`, `lib/business-os/purge`, the issue-report migration text tests). The typecheck is Dev's report (full `tsc`, no error in a touched file); SA did not re-run it.
+
+#### Code Review Comments
+
+1. **CR-B1 — `lib/business-os/issue-reports/__tests__/issueReportOutboxDrain.test.ts`, A-9 "RC-7 crossed fixtures".** Priority: **Medium** (required before QA).
+   - **The test cannot fail for the regression it exists for.** `ackOfA` is created before `supportOfB`. The fake claims in `created_at` order, which follows `newRow`'s counter, not the order rows are added. So A's acknowledgement is always delivered **before** B's support row. A leak of the support row's identity into a later acknowledgement in the same run is therefore never exercised.
+   - **Proven on a scratch copy** (outside the worktree, swapped in by a scratch Jest `moduleNameMapper`). The mutated drain stores the support row's login email in a run-scoped variable, and `deliverAcknowledgement` sends to it when it is set. Result: the real suite stays **100/100 green**, crossed test included.
+   - A scratch version of the test, built as below, goes **red** against that mutation and **green** against the real drain. The copies were deleted; no worktree file was touched.
+   - **Change (test only):**
+     1. Build two accounts with both kinds, created in this order: B support, A acknowledgement, A support, B acknowledgement. Then each acknowledgement follows a support row of the other account in one direction and of its own account in the other.
+     2. Assert the processing order (the `idempotencyKey` order of the sends), so the test cannot silently become order-vacuous again.
+     3. Assert, for each acknowledgement, that `to` is exactly its own account's address and does not contain the `replyTo` of the other account's support row.
+   - Keep the existing first A-9 test: it covers an acknowledgement following an acknowledgement.
+2. **CR-B2 — `lib/business-os/businessOwnedTables.ts`, the `issue_report_outbox` reason.** Priority: Low (text only).
+   - It still says "the delivery state of the support email of each report … an email still owed to support". That is the same stale sentence QA's E-2 fixed in `descriptors.ts`, and it is live source text that people read when they classify tables.
+   - Change it to match the new descriptor wording (the emails of each report: to support, and the acknowledgement to the customer; an email still owed to support or to the customer). No test pins the old string.
+3. **CR-B3 — `lib/cron/bosCronJobs.ts` and `lib/admin/jobs/drainCounts.ts`, the `notConfigured` label.** Priority: Low (text, both files kept equal).
+   - "reports waiting for the support setting or the sender" leaves out the allow-list. Yet the allow-list case is the one most likely on Staging, and it does set `notConfigured 1` (support address refused, A-5).
+   - Suggested: "items waiting for the support setting, the allow-list or the sender (1 = yes)". The old label ("waiting for a support address") covered it loosely.
+   - Update whatever test pins the two labels as equal.
+
+#### Optimisation suggestions (not blocking)
+
+- **O-1 — drain header.** The paragraph "The recipient is in that payload too, and since slice 1.3d it comes from the admin-editable `support_email` setting…" now sits after the three acknowledgement paragraphs. There, "the recipient" reads as the customer. Move it back directly under "THE PAYLOAD UNDER ONE KEY MUST NOT CHANGE BETWEEN ATTEMPTS", where it belongs to the support email. Optionally retitle "THE SEND" as "THE SUPPORT EMAIL'S SEND".
+
+#### Rulings on Dev's questions
+
+| # | Question | Ruling |
+|---|---|---|
+| 1 | EB-6 expects `attempts 0` on the skipped row | **Dev is right.** `claim_due_issue_report_outbox` sets `attempts = outbox.attempts + 1` when it claims a row, and the skip is decided after the claim, so the row reads `attempts 1`. **EB-6 corrected in §13.1 with an SA note.** `attempts 0` would mean the row was never claimed, which fails the step. **SA also corrects its own SE-7 in EB-7.** The email transport logs the first 50 characters of every subject on its `Attempting to send email` line, so the English subject phrase cannot count 0. It now expects exactly 1 hit, on that line only (EB-5's send). Jest could not show this because the transport is mocked. Both edits change expected values only: no step's tier, order or action changes, so the environment approval stands |
+| 2 | A-9 crossed fixtures as read (A acknowledgement only, B support only) | **Not sufficient as built**, because of creation order (CR-B1, proven). The reading is right in intent. Within one account the two addresses are equal by design, so the cross-account assertion is the meaningful one. It needs both directions and a pinned processing order |
+| 3 | `<bdi>` without `dir` | **Confirmed, keep it.** `<bdi>` defaults to `dir="auto"`, so each value takes the direction of its first strong character. The reference is ASCII by pattern, so it always renders left to right, and an ASCII address does too. This follows the `exportRequestedEmail.ts` precedent and B-5 as approved. `dir="ltr"` would add nothing in a client that honours `<bdi>`, and it would not help a client that strips it. Where `<bdi>` is unsupported, the RTL paragraph's bidi algorithm still keeps a run of Latin characters together. EB-2 (5) and RC-5c are the live check |
+| 4 | Stale "support email only" wording elsewhere | **`businessOwnedTables.ts`: change it in 1.4b** (CR-B2, one string). **`scripts/generate-test-account-cleanup-sql.ts`: do not change it.** Its text is emitted into SQL that is pinned to the committed migration 20261140. An edit would break that pin or need a new migration for a comment-level gain, and the function is kind-agnostic (it deletes by `user_id`). **`classification-baseline.json`: do not change it.** The entry is a dated record of the 1.3a classification ("2026-11-29 issue reporting 1.3a: new table…"), not a live description. The classification is unchanged (`never`) |
+| 5 | Reworded Drain now `doesNot` line | **Approved.** The new text is accurate. An unreadable setting or a missing sender holds everything back. The allow-list now holds back only the reports to support (D-7). Acknowledgements refused per row are closed as skipped, which the second line says. The Retry and Cancel copy is also accurate for both kinds |
+
+#### Public-repo hygiene
+
+✅ No address, domain, allow-list entry, project ref or ID in the diff or in this section. The test fixtures use `example.test` / `customer.example`. The pre-existing default-address mention in `SUPPORT_EMAIL_CONFIG_REQUIREMENT.md` is not part of this diff.
+
+#### Code Approved for QA: Yes, conditional on CR-B1 (test only; QA re-runs SA's mutation, which must turn the strengthened test red), CR-B2 and CR-B3 (text)
+
+#### Dev response (1.4b, 2026-12-04)
+
+| Item | Status | Where, and how it was checked |
+|---|---|---|
+| CR-B1 | ✅ | A-9 "RC-7 crossed fixtures" rebuilt: four rows **created** in the order B support, A acknowledgement, A support, B acknowledgement (and added in reverse, so only creation order decides). The send order is pinned by `idempotencyKey`. For each acknowledgement, `to` is exactly its own account's address and does not contain the other account's support `replyTo`; both acknowledgements have `replyTo` = the support address. The first A-9 test is kept. **Red against the mutation, green against the real drain:** on a scratch copy outside the worktree, the drain was mutated to remember the last support row's login email and send the acknowledgement there. It was swapped in by a scratch Jest `moduleNameMapper` for `../issueReportOutboxDrain`. Result: 2 failed, 98 passed. The rebuilt crossed test went red, and so did the first A-9 test, because the mutated module variable carries over from earlier tests. The real drain: 100/100. The scratch copy and config were deleted; no worktree file was mutated |
+| CR-B2 | ✅ | `lib/business-os/businessOwnedTables.ts`: the `issue_report_outbox` reason now names both emails and "an email still owed to support or to the customer". The generator script and `classification-baseline.json` are untouched (SA ruling 4) |
+| CR-B3 | ✅ | `notConfigured` label → "items waiting for the support setting, the allow-list or the sender (1 = yes)" in `lib/cron/bosCronJobs.ts` and `lib/admin/jobs/drainCounts.ts`. The two are equal, and no test pins the literal |
+| O-1 | ✅ | Drain header: the "The recipient is in that payload too…" paragraph moved back under "THE PAYLOAD UNDER ONE KEY…", and "THE SEND" is retitled "THE SUPPORT EMAIL'S SEND" |
+
+**Re-run:**
+- 158 suites, 4,414 tests, all green: `lib/business-os/issue-reports`, `lib/business-os/purge`, `lib/business-os/data-export`, `lib/cron`, `lib/admin/jobs`, `app/admin/__tests__/jobsQueues*`, `app/api/cron`, `app/api/admin/jobs-queues`, `components/business-os/purge`, `lib/email`, `lib/audit`.
+- 301 tests green in the three other `businessOwnedTables` suites: `businessOwnedTables.test.ts`, `accountDeletionPolicy.test.ts` and `testAccountCleanupSql.test.ts`.
+- Typecheck: full `tsc --noEmit` (8 GB heap) ran to completion with no heap failure. 1,834 older errors, unchanged; **none in a touched file**.
+
 ---
 
 ## QA Testing Report
@@ -1160,6 +1272,88 @@ tsc --noEmit (8 GB): exit 2, 1834 errors, 0 in touched files, no heap failure
 - [x] All acceptance criteria for 1.4a pass. **Verdict: Pass with notes** (E-1, E-2 Low; no bug). Ready for Barak's diff review, then the EA steps per §13.1 (the apply is not cleared by QA)
 - [ ] Issues found — Dev must address before commit
 
+### QA Testing Report (1.4b)
+
+**QA — 2026-12-05** (worktree `feature/bos-issue-reporting-1-4b`, uncommitted, on `369999c3`; Dev's CR-B1 to CR-B3 and O-1 responses in place)
+**Test mode:** full
+**Strategy used:** A (Jest: drain, template, config, admin copy, audit, cron, purge, export, repositories, routes, scripts) plus scratch mutation testing (C) and a scratch render of both languages. No database touched (1.4b has no migration).
+**Focus:** pipeline (drain), schema (template, config), security (recipient, tenant isolation, logs), admin Jobs & queues
+**Skipped:** browser check (no new UI flow; the dialog copy was read in code); live sends (EB steps belong to §13.1)
+**Input source:** prompt keywords (TL brief)
+
+**Nothing changed under the run:** md5 hashes of all 20 changed or new files were recorded before the run and matched after it. Mutants and renders ran on copies in the session scratch directory through scratch Jest configs (`moduleNameMapper` to the copy); the copies were deleted afterwards. No `git stash`; `node_modules` not touched.
+
+#### Test Coverage
+
+| Acceptance criterion / claim | Tested? | Result | Notes |
+|---|---|---|---|
+| Touched and neighbouring suites green | ✅ | Pass | **468 suites, 16,765 tests, 0 failed** (390 s): `lib/business-os/issue-reports`, `lib/email`, `lib/audit`, `lib/cron`, `lib/admin/jobs`, `app/admin/__tests__`, `app/admin/components/jobs`, `app/api/admin/jobs-queues`, `lib/business-os/purge`, `lib/business-os/data-export`, `businessOwnedTables.test.ts`, `accountDeletionPolicy.test.ts`, `lib/repositories/__tests__`, `app/api/business-os/issue-reports`, `app/api/cron`, `components/business-os/purge`, `scripts/__tests__` (incl. `testAccountCleanupSql`), `supabase/migrations/__tests__`, `lib/business-os/billing` |
+| `DRAIN_KINDS` includes `acknowledgement` | ✅ | Pass | `['support_email', 'acknowledgement']`; dropping it (W8) kills 1.4b tests |
+| Recipient = the claimed row's own login email (D-4, RC-7, CR-B1) | ✅ | Pass | Mutants killed: identity read keyed on `report_id` (R1); first identity of the run reused for a later acknowledgement (R2, the CR-B1 class, killed by both A-9 tests); `to` / `replyTo` swapped (R3); identity read before the report read (R4); report read not bound to the user (R5); `replyTo` dropped (R6); `ownerUserId` added (R7); `redactRecipientInLogs: false` (R8) |
+| Language (D-6, RC-6, Q-B2) | ✅ | Pass | Killed: `es` → Hebrew (L1); always English (L2); resolver ignored (L3); preference outranks profile (L4); preference always read (L5); profile read error falls back silently (L6); preference read error falls back silently (L7); profile read error closed as skipped (L8); language read keyed on `report_id` (L9); `languageResolved` dropped from logs (L10) |
+| Option W and per-kind readiness (§6.1, §8, D-7, RC-8) | ✅ | Pass | Killed: `read_error` claimed (W1); allow-list applied to the support address (W2); sender check removed (W3); shape check removed (W4); `hasDue` over all kinds (W5); `configured` from the acknowledgement (W6); not-ready kind claimed (W7); alert line without `kind` (W9) |
+| Skips (D-2, D-3, D-5, RC-9, Q-S5) | ✅ | Partial | Killed: per-row allow-list removed (S1); wrong reason (S2); logged at `info` (S3); allow-list after the language reads (S4); `no_account_email` / `account_closed` swapped or mis-named (S5, S6); closed account sent to (S7); audit on a `no_account_email`, allow-list or `account_closed` skip (S8, S9, S10). **Survived: S11, S12** (QA-1 below) |
+| Send once under the key; payload stable | ✅ | Partial | Killed: key varies per attempt (K2); key dropped (K3); clock in visible HTML (K4b) and in the subject (K4c); random in the text part (K5); wrong audit events for the kind (K7, K8). Equivalent, not findings: K1 (key rebuilt as `'issue-report:' + id`, the same format production writes, so no test can tell); K4 (a clock inside an HTML comment, which `wrapInBrandedTemplate` strips). **Survived: K6** (QA-2) |
+| Logs carry no address, subject or body (§10) | ✅ | Pass | Killed: customer address (G1), support address (G2), subject (G3), address on the allow-list skip (G4), body text (G5) |
+| Exhaustive dispatch (RC-11) | ✅ | Pass | Killed: `default` returns silently (D1); acknowledgement routed to the support branch (D2). D3 (the not-ready guard returns instead of throwing) survives but is unreachable: only ready kinds are claimed (QA-4). Compile-time half: the typecheck |
+| Support email path unchanged; 1.3 tests still meaningful | ✅ | Pass | Killed: support email sent to the customer (P1); support audit as `ACKNOWLEDGED` (P2). P3 (a support log message reworded) survives: no test pins those messages, nor did any 1.3 test. Read in code: the support messages rebuilt from `KIND_WORDS` equal the 1.3 strings byte for byte (QA-5) |
+| Template text equals the approved doc (T-3) | ✅ | Pass | Killed: English greeting (T1), Hebrew sign-off (T2), subject en dash → hyphen (T3). Read the doc side by side as well: subject, body and sign-off match in both languages; no preheader (as §7) |
+| Rendering: RTL, isolation, escaping, text part, subject | ✅ | Pass | Scratch render, both languages: `<html lang="he" dir="rtl">` / `lang="en" dir="ltr"`; Hebrew reference and support address in `<bdi>` in HTML and between U+2068 / U+2069 in the text part (3 isolate pairs: subject, reference line, address); English has none; an address `a<b>&"c'@…` is escaped once (`&lt;b&gt;&amp;&quot;c&#39;`); plain-text part present with the sign-off; subject = fixed words + reference only; a lower-case or suffixed reference throws. Killed: no `<bdi>` (T4), no isolates (T5), values unescaped (T6) or double-escaped (T7), address in the subject (T9), reference not pattern-checked (T10), text part = HTML (T11), wrapper branding fixed to `en` (T13), isolates in English too (T14), raw address in the Hebrew text (T15), sign-off dropped from the text part (T16). T8 (fixed words not escaped) is equivalent today: the approved copy has no `<`, `&` or quote. **T12 / T12b survived** (QA-3) |
+| Admin copy (§12) | ✅ | Pass | Read: Drain now `does` / `doesNot`, Retry recipient and next step, Cancel next step name both kinds and are accurate (allow-list holds back only the support kind; refused confirmations are skipped). Cron and `drainCounts.ts` labels equal (also pinned by `drainCounts.test.ts` "use the cron page labels for the same keys"); CR-B3 wording in both |
+| Audit (§11) | ✅ | Pass | Two events, `info` / `warning`, tagged `bos`; pins 244 / 78 green |
+| Typecheck, touched files | ✅ | Pass | Full `tsc --noEmit`, 8 GB heap, ran to completion: no heap or FATAL line, **1,834 older errors (the 1.4a baseline), none in a touched file** (filtered by path over all 16 changed and new `.ts` / `.tsx` files) |
+| No `console.*`; no backslash; public-repo hygiene | ✅ | Pass | No `console.` in a changed source file (the one hit is a banned-word list in a test). **No backslash at all** in added lines of `lib/`, `app/`, `components/`, `docs/` or in the new files. Addresses in added text are all `example.test`, `.invalid`, `team.example`, `c.example`: no real address, domain, project ref or UUID |
+| Line endings | ✅ | Pass | `drainCounts.ts` and `bosCronJobs.ts` are now pure LF on disk (0 CR, not mixed); git normalises them (`core.autocrlf=true`), and `git diff --numstat` shows only the intended lines (3/2 and 9/3) |
+| Entitlements | — | N/A | No import from `lib/business-os/entitlements/` |
+
+**Mutation total:** 79 mutants. **69 killed**, 3 equivalent (K1, K4, T8), 1 unreachable (D3), **6 real survivors** (S11, S12, K6, T12, T12b, P3), all in tests. No production logic defect found.
+
+#### Issues Found
+
+##### Bugs (must fix before commit)
+
+None in the code.
+
+##### Test gaps (Dev should fix before commit; test only)
+
+1. **QA-1: the acknowledgement's report-read and identity-read errors are untested.** Medium. In `deliverAcknowledgement` both errors are correctly a retryable `read_failed`. But mutants that close them as `skipped` (S11: report read error → `report_missing`; S12: identity read error → `account_missing`) leave all 100 drain tests green. The existing read-error tests (around lines 486 and 708 of `issueReportOutboxDrain.test.ts`) only use support rows. A regression would quietly drop a customer's acknowledgement on a passing database blip. **Fix:** add two acknowledgement-row cases that assert `retried 1`, `pending`, `read_failed`, no send, no audit, and, for the report error, no identity read.
+
+##### Edge Cases (nice to fix)
+
+2. **QA-2: nothing compares an acknowledgement's payload across attempts.** Low. A drain mutant that changes the text part only on a retry (K6) survives. A-7 checks the retry reuses the key, not that the payload is the same. T-6 covers the template, so the remaining risk is drain-side wiring. **Fix:** in the reaped-row retry test, assert that the second `sendEmail` call equals the first.
+3. **QA-3: the Hebrew body's own `dir` and alignment are not pinned.** Low. The inner `<div dir="rtl" style="text-align: right;">` can become `ltr` (T12) or `left` (T12b) with T-2 still green, because T-2 finds `dir="rtl"` on the wrapper's `<html>`. Clients that honour the inner `dir` would then lay the Hebrew paragraphs out left to right. **Fix:** assert the content `div`'s `dir` and `text-align` for each language.
+4. **QA-4: the dispatch's not-ready guard is unreachable in tests (D3).** Low, informational. Only ready kinds are claimed, so `throw` → `return` cannot be observed. No change needed.
+5. **QA-5: the support email's log messages are not pinned (P3).** Low, older than this slice: no 1.3 test pins them either. QA read them in code, and they equal the 1.3 strings byte for byte. Worth one pin if DevOps log searches (§13.1) key on them.
+
+#### Test Outputs / Logs
+
+```text
+Main run:  Test Suites: 468 passed, 468 total | Tests: 16765 passed, 16765 total | 389.53 s
+Mutation control (unmodified copies, drain + template + config tests): 148 passed, 148 total
+Mutants: 79 run; 69 killed; equivalent K1, K4, T8; unreachable D3; survived S11, S12, K6, T12, T12b, P3
+tsc --noEmit (8 GB): 1834 errors, 0 in touched files, no heap failure
+Worktree: md5 of all 20 changed/new files identical before and after
+```
+
+#### Final Status
+
+- [x] All 1.4b acceptance criteria pass. **Verdict: Pass with notes.** No code bug. QA-1 (Medium, test only) should be added before commit; QA-2 to QA-5 are Low. CR-B1 was confirmed independently: the R2 leak mutant is killed by both A-9 tests. Ready for Barak's diff review once QA-1 is in (no QA re-run needed beyond the drain suite)
+- [ ] Issues found — Dev must address before commit
+
+#### Dev response (QA 1.4b, 2026-12-05)
+
+Tests only. No production file changed: the drain's diff is the same as at SA approval.
+
+| Item | Status | Fixed by Dev |
+|---|---|---|
+| QA-1 | ✅ | `issueReportOutboxDrain.test.ts`, describe "QA-1: read errors on an acknowledgement row are retryable".<br>(a) Report read error: `retried 1`, the row stays `pending` with `read_failed` and no skip reason, no identity read, no language read, no send, no audit.<br>(b) Identity read error: the same, with the identity read made with the row's own `user_id`, and no language read.<br>**Red/green:** two scratch copies of the drain, outside the worktree, swapped in by scratch Jest `moduleNameMapper` configs. S11 changes `deliverAcknowledgement`'s report-read error to `closeSkipped(..., 'report_missing', ...)`; S12 changes its identity-read error to `account_missing`. Each turned exactly its own new test red (1 failed, 102 passed). The real drain is green (103/103). The scratch files were deleted |
+| QA-2 | ✅ | A-7 "a reaped acknowledgement row is retried only with its own key": the second `sendEmail` call's `to`, `from`, `replyTo`, `subject`, `html`, `text` and `idempotencyKey` equal the first call's |
+| QA-3 | ✅ | Template T-2: the content `div` is `<div dir="rtl" style="text-align: right;">`, and the left-to-right `div` is absent. T-1: English has `<div dir="ltr" style="text-align: left;">`, and the right-to-left `div` is absent |
+| QA-4 | — | Informational; no change (the not-ready guard is unreachable by design) |
+| QA-5 | ✅ | `issueReportOutboxDrain.test.ts`, "QA-5: the support email log messages are pinned". The exact 1.3 strings for sent, refused, will be retried, dead-lettered, skipped, not configured (due) and not configured (nothing waits), plus the acknowledgement's "nothing waits" line |
+
+**Re-run:** the drain suite (103 tests) and the template suite (28 tests) pass, 131/131.
+
 ---
 
 ## Commit Info
@@ -1183,3 +1377,6 @@ tsc --noEmit (8 GB): exit 2, 1834 errors, 0 in touched files, no heap failure
 | 2026-12-04 | CR-1 applied (Dev) | Two drain tests pin that the 1.4a drain claims and due-checks `support_email` only and leaves an acknowledgement row pending, at 0 attempts, with no write; one send, to the support address. Shown red against a scratch mutation (`DRAIN_KINDS` widened), copy discarded. Test-only; no production code changed |
 | 2026-12-04 | SA environment changes applied (DO) | SE-1 to SE-7 folded into §13.1 with targeted edits. SE-1: paste from the Raw view of the PR head commit (checks green, CR-1 in), SQL files frozen after EA-4 (new migration number instead), EA-1 re-run if a SQL file changed. SE-2: a lock timeout applied nothing, paste once more, hold stays. SE-3: a failed rollback paste stops, keeps the hold, escalates. SE-4: EA-7 gap rows, Cancel recommended; an accepted row enters EB-1's baseline. SE-5: EB counts are deltas from EB-1's recorded baseline, summed across acting runs. SE-6: the hold runs from EA-4 to EB-8 on every surface, the 1.4b Preview included. SE-7: Barak's own log searches per address, an English subject-word marker at 0, the positive control kept. Status: SA approved with changes |
 | 2026-12-04 | QA Testing Report (1.4a) | Pass with notes. 380 suites / 11,945 tests green. CR-1 shown red against a widened `DRAIN_KINDS` (scratch copy). Hashes recomputed independently, with a CRLF control. 17/17 scratch SQL mutations killed: checker rows 1–3, pre-check, pre-guard, post-conditions, rollback refusal/lock/count, paste rules, LF pin. A third model kind fails the Jobs & queues label pin. Filtered `tsc`: 0 errors in touched files. No bug. E-1 (a gap row turns the queue status to "behind" / "stopped draining", not only "waiting") and E-2 (stale purge descriptor wording) Low. No worktree file changed by the run |
+| 2026-12-04 | 1.4b code complete (Dev) | Tasks 11 to 17 done, task 18's tests and typecheck done. Template with the approved text and a drift test against the template document; `acknowledgementConfig` (Option W, no allow-list on the Reply-To) with the RC-8 implication table; drain with per-kind readiness, an exhaustive dispatch (RC-11), the acknowledgement branch (RC-6 language reads, RC-7 order, RC-9 warn); two new audit events; Jobs & queues labels and dialog copy; U-10; QA 1.4a E-2 wording. 466 suites / 16,738 tests green; full `tsc` no error in a touched file. One item for SA / DO: EB-6 expects `attempts 0` on a skipped row, but the claim makes it 1. Nothing committed, no SQL touched |
+| 2026-12-04 | SA code review (1.4b) | Approved with changes. CR-B1 (Medium, test only): the A-9 crossed-fixtures test is order-vacuous, because the acknowledgement row is created, and so claimed, before the other account's support row. SA proved it on a scratch mutation (the support row's identity leaked into a later acknowledgement; suite still 100/100 green). Rebuild it with both kinds for both accounts, interleaved, with the processing order pinned. CR-B2 (Low): `businessOwnedTables.ts` wording, as E-2. CR-B3 (Low): the `notConfigured` label leaves out the allow-list. O-1: move one header paragraph back. Rulings: EB-6 `attempts 1` (corrected in §13.1); SA's own SE-7 corrected in EB-7, because the transport logs the subject, so the English subject phrase now expects exactly 1 hit on its attempt line; `<bdi>` without `dir` kept; the generator and the classification baseline are left unchanged; the Drain now wording is approved. 110 suites / 2,606 tests run by SA, all passing |
+| 2026-12-05 | QA Testing Report (1.4b) | Pass with notes. 468 suites / 16,765 tests green. 79 scratch mutants: 69 killed, 3 equivalent, 1 unreachable, 6 test-only survivors. The CR-B1 leak class is killed by both A-9 tests. QA-1 (Medium, test only): the acknowledgement's report-read and identity-read errors are untested (S11, S12 survive). QA-2 to QA-5 Low: payload equality across attempts, the Hebrew content `div`'s `dir` / alignment, the unreachable not-ready guard, unpinned support log messages (older than this slice). Both languages rendered (RTL, `bdi`, isolates, escaping, text part, subject). Full `tsc`: 0 errors in touched files. No backslash, no `console.*`, no real address. LF rewrite confined to the intended lines. Worktree unchanged by the run |

@@ -17,6 +17,13 @@
  * through the REAL resolver, so its log lines land in `logged` and are inside
  * D-12's scan. The settings repository is mocked at its seam (the precedent of
  * planCancelEmailDeps.supportEmail.test.ts), so no read reaches a network.
+ *
+ * Slice 1.4b (workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_4_WORKPLAN.md §15.4
+ * A-1 to A-13; SA RC-6, RC-7, RC-8, RC-9, RC-11): the acknowledgement kind.
+ * The two language readers are mocked at their repository seams; the
+ * acknowledgement config, the per-row allow-list check and the template are
+ * the real ones. The acknowledgement config can be overridden per test only to
+ * force the one branch the real configs cannot reach (RC-8).
  */
 
 import * as fs from 'fs';
@@ -59,6 +66,27 @@ jest.mock('@/lib/repositories/AuthAccountRepository', () => ({
   authAccountRepository: { findUserIdentity: (...args: unknown[]) => mockFindIdentity(...args) },
 }));
 
+const mockFindLanguage = jest.fn();
+jest.mock('@/lib/repositories/BusinessProfileRepository', () => ({
+  businessProfileRepository: { findLanguage: (...args: unknown[]) => mockFindLanguage(...args) },
+}));
+
+const mockFindPreferredLanguage = jest.fn();
+jest.mock('@/lib/repositories/UserPreferencesRepository', () => ({
+  userPreferencesRepository: { findPreferredLanguage: (...args: unknown[]) => mockFindPreferredLanguage(...args) },
+}));
+
+// RC-8: null runs the real acknowledgement config; a function replaces its answer for one test.
+let mockAcknowledgementConfigOverride: null | ((resolved: unknown) => unknown) = null;
+jest.mock('@/lib/business-os/issue-reports/issueReportAcknowledgementConfig', () => {
+  const actual = jest.requireActual('@/lib/business-os/issue-reports/issueReportAcknowledgementConfig');
+  return {
+    ...actual,
+    acknowledgementConfig: (resolved: unknown) =>
+      mockAcknowledgementConfigOverride ? mockAcknowledgementConfigOverride(resolved) : actual.acknowledgementConfig(resolved),
+  };
+});
+
 // eslint-disable-next-line prefer-const -- assigned in beforeEach, read lazily by the mock
 let mockQueue: FakeQueue;
 jest.mock('@/lib/repositories/IssueReportOutboxRepository', () => ({
@@ -92,6 +120,7 @@ import {
   isIssueReportOutboxErrorCode,
 } from '../issueReportOutboxModel';
 import { ISSUE_REPORT_SUPPORT_COPY } from '@/lib/email/templates/issue-report-support';
+import { renderIssueReportAcknowledgementEmail } from '@/lib/email/templates/issue-report-acknowledgement';
 // Test files are outside the DangerZonePanel pin, so the default may be imported (never retyped).
 import { DEFAULT_SUPPORT_EMAIL } from '@/lib/business-os/supportContact';
 import type { IssueReportOutboxRow } from '@/lib/repositories/types';
@@ -289,6 +318,9 @@ beforeEach(() => {
   mockLogAndFlush.mockResolvedValue(undefined);
   mockFindReport.mockImplementation(async (reportId: string, userId: string) => ({ data: reportFor(reportId, userId), error: null }));
   mockFindIdentity.mockImplementation(async (id: string) => ({ data: { id, email: LOGIN_EMAIL, createdAt: null }, error: null }));
+  mockFindLanguage.mockResolvedValue({ data: 'en', error: null });
+  mockFindPreferredLanguage.mockResolvedValue({ data: null, error: null });
+  mockAcknowledgementConfigOverride = null;
 });
 
 // D-12: no line of any test holds the message, the page, the login email, the support address
@@ -296,9 +328,23 @@ beforeEach(() => {
 // 1.3d RC-4: every captured line is scanned, the resolver's included, and the setting's
 // fallback address is a sentinel too.
 const SUBJECT = 'Problem report R-7K3M9Q2T (bug)';
+// 1.4b A-10: the second account's address and the acknowledgement's subject and body words too.
+const SECOND_LOGIN = 'customer-two@example.test';
+const ACK_WORDS = ['We got your report', 'Thank you for your report', 'קיבלנו את הדיווח', 'תודה על הדיווח'];
 afterEach(() => {
   const text = JSON.stringify(logged);
-  for (const sentinel of [MESSAGE_SENTINEL, 'PAGE-SENTINEL', LOGIN_EMAIL, SUPPORT, 'support-desk', DEFAULT_SUPPORT_EMAIL, SUBJECT, 'Problem report R-']) {
+  for (const sentinel of [
+    MESSAGE_SENTINEL,
+    'PAGE-SENTINEL',
+    LOGIN_EMAIL,
+    SECOND_LOGIN,
+    SUPPORT,
+    'support-desk',
+    DEFAULT_SUPPORT_EMAIL,
+    SUBJECT,
+    'Problem report R-',
+    ...ACK_WORDS,
+  ]) {
     expect(text).not.toContain(sentinel);
   }
 });
@@ -448,32 +494,38 @@ describe('D-4: the dead letter at MAX_ATTEMPTS (with QA 1.3a EC-2)', () => {
 describe('D-5: the destination not ready (CR-2 as amended, SA 1.3d A′; RC-1, RC-2)', () => {
   // A read error holding no address (RC-4): a database where the settings table is missing.
   const READ_ERROR = { code: '42P01', message: 'relation does not exist' };
-  const NOT_READY: Array<[string, () => void, string, boolean]> = [
-    ['a read error the repository returns', () => mockGetByKey.mockResolvedValue({ data: null, error: READ_ERROR }), 'issue_report_support_address_unreadable', true],
-    ['a read that throws', () => mockGetByKey.mockRejectedValue(new Error('connection reset')), 'issue_report_support_address_unreadable', true],
+  // 1.4b: the last column says whether the acknowledgement waits too. Only the allow-list
+  // refusal leaves it ready (D-7: for the acknowledgement the address is a Reply-To), so only
+  // there is the acknowledgement kind still claimed, and only an empty batch is returned here.
+  const NOT_READY: Array<[string, () => void, string, boolean, boolean]> = [
+    ['a read error the repository returns', () => mockGetByKey.mockResolvedValue({ data: null, error: READ_ERROR }), 'issue_report_support_address_unreadable', true, true],
+    ['a read that throws', () => mockGetByKey.mockRejectedValue(new Error('connection reset')), 'issue_report_support_address_unreadable', true, true],
     // F-7: the setting's own check admits the reserved domain, the reader's second line refuses it.
-    ['a configured address on the reserved .invalid domain', () => mockGetByKey.mockResolvedValue(settingRow('support-desk@reports.invalid')), 'issue_report_support_address_invalid', false],
-    ['an address the allow-list refuses', () => (env.EMAIL_RECIPIENT_ALLOWLIST = 'someone-else@team.example'), 'issue_report_support_address_not_allowlisted', false],
-    ['an unset sender', () => delete env.RESEND_FROM_EMAIL, 'issue_report_sender_unset', false],
+    ['a configured address on the reserved .invalid domain', () => mockGetByKey.mockResolvedValue(settingRow('support-desk@reports.invalid')), 'issue_report_support_address_invalid', false, true],
+    ['an address the allow-list refuses', () => (env.EMAIL_RECIPIENT_ALLOWLIST = 'someone-else@team.example'), 'issue_report_support_address_not_allowlisted', false, false],
+    ['an unset sender', () => delete env.RESEND_FROM_EMAIL, 'issue_report_sender_unset', false, true],
   ];
+  const supportClaims = () => mockQueue.claimCalls.filter((call) => call.kinds.includes('support_email'));
 
   const drainAlerts = () => logged.filter((entry) => (entry[1] as Record<string, unknown> | undefined)?.alert === true);
   const resolverErrors = () =>
     logged.filter((entry) => entry[0] === 'error' && (entry[1] as Record<string, unknown> | undefined)?.reason === 'read_error');
 
-  it.each(NOT_READY)('%s with a due row: no claim, no send, attempts untouched, one alert line, amber', async (_label, breakIt, code, isReadError) => {
+  it.each(NOT_READY)('%s with a due row: no claim, no send, attempts untouched, one alert line, amber', async (_label, breakIt, code, isReadError, acknowledgementWaits) => {
     breakIt();
     const row = newRow();
     mockQueue.add(row);
     const result = await drainIssueReportOutbox();
-    expect(mockQueue.claimCalls).toEqual([]);
+    // 1.4b: the support email is never claimed; the acknowledgement only when it is ready.
+    expect(supportClaims()).toEqual([]);
+    expect(mockQueue.claimCalls.map((call) => call.kinds)).toEqual(acknowledgementWaits ? [] : [['acknowledgement']]);
     expect(mockSend).not.toHaveBeenCalled();
     expect(mockQueue.get(row.id)).toMatchObject({ status: 'pending', attempts: 0 });
     expect(result).toMatchObject({ configured: 0, notConfigured: 1, claimed: 0 });
     const alerts = drainAlerts();
     expect(alerts).toHaveLength(1);
     expect(alerts[0][0]).toBe('error');
-    expect(alerts[0][1]).toMatchObject({ code, alert: true, dueCheck: 'due' });
+    expect(alerts[0][1]).toMatchObject({ kind: 'support_email', code, alert: true, dueCheck: 'due' });
     // RC-4: on a read error the resolver's own error line is there too, tied to the run.
     const runnerId = (alerts[0][1] as Record<string, unknown>).runnerId;
     expect(typeof runnerId).toBe('string');
@@ -485,10 +537,12 @@ describe('D-5: the destination not ready (CR-2 as amended, SA 1.3d A′; RC-1, R
       expect(resolverErrors()).toEqual([]);
       expect(logged.filter((entry) => entry[0] === 'error')).toHaveLength(1);
     }
-    expect(mockLogAndFlush).not.toHaveBeenCalled();
+    // 1.4b: a run that still claims the ready acknowledgement kind ends with the (empty) flush.
+    if (acknowledgementWaits) expect(mockLogAndFlush).not.toHaveBeenCalled();
+    expect(auditEntries()).toEqual([]);
   });
 
-  it.each(NOT_READY)('%s with nothing due: one info line, green, no alert (RC-1)', async (_label, breakIt, code, isReadError) => {
+  it.each(NOT_READY)('%s with nothing due: one info line per waiting kind, green, no alert (RC-1)', async (_label, breakIt, code, isReadError, acknowledgementWaits) => {
     breakIt();
     // Waiting, but not due yet.
     mockQueue.add(newRow({ next_attempt_at: new Date(mockQueue.clock + 60_000).toISOString() }));
@@ -496,9 +550,13 @@ describe('D-5: the destination not ready (CR-2 as amended, SA 1.3d A′; RC-1, R
     expect(result).toMatchObject({ configured: 0, notConfigured: 0 });
     expect(drainAlerts()).toEqual([]);
     const info = logged.filter((entry) => entry[0] === 'info');
-    expect(info).toHaveLength(1);
+    // 1.4b RC-8: one due check and one line per kind that is not ready, each naming its kind.
+    const waitingKinds = acknowledgementWaits ? ['support_email', 'acknowledgement'] : ['support_email'];
+    expect(info).toHaveLength(waitingKinds.length);
+    expect(info.map((entry) => (entry[1] as Record<string, unknown>).kind)).toEqual(waitingKinds);
     expect(info[0][1]).toMatchObject({ code });
-    expect(mockQueue.hasDueCalls).toBe(1);
+    expect(mockQueue.hasDueCalls).toBe(waitingKinds.length);
+    expect(mockQueue.hasDueKinds).toEqual(waitingKinds.map((kind) => [kind]));
     // RC-2 / RC-4: the setting is read on every run, so an unreadable setting logs the resolver's
     // error line even with nothing due. A′ adds the amber run when a row is due; it does not remove this line.
     if (isReadError) {
@@ -521,9 +579,13 @@ describe('D-5: the destination not ready (CR-2 as amended, SA 1.3d A′; RC-1, R
     expect(result).toMatchObject({ configured: 0, notConfigured: 1, claimed: 0 });
     expect(mockQueue.claimCalls).toEqual([]);
     expect(mockSend).not.toHaveBeenCalled();
+    // 1.4b (Option W): both kinds wait on an unreadable setting, so each failed due check alerts.
     const alerts = drainAlerts();
-    expect(alerts).toHaveLength(1);
-    expect(alerts[0][1]).toMatchObject({ code: 'issue_report_support_address_unreadable', alert: true, dueCheck: 'failed' });
+    expect(alerts).toHaveLength(2);
+    expect(alerts.map((entry) => entry[1])).toEqual([
+      expect.objectContaining({ kind: 'support_email', code: 'issue_report_support_address_unreadable', alert: true, dueCheck: 'failed' }),
+      expect.objectContaining({ kind: 'acknowledgement', code: 'issue_report_support_address_unreadable', alert: true, dueCheck: 'failed' }),
+    ]);
   });
 
   it('a ready configuration reports configured 1, even with an empty queue (the read is before the due check)', async () => {
@@ -565,7 +627,8 @@ describe('D-5b: the setting missing, empty or invalid sends to its fallback (SA 
     mockQueue.add(row);
     const result = await drainIssueReportOutbox();
     expect(result).toMatchObject({ configured: 0, notConfigured: 1, claimed: 0 });
-    expect(mockQueue.claimCalls).toEqual([]);
+    // 1.4b D-7: the fallback is still a usable Reply-To, so only the acknowledgement kind is claimed.
+    expect(mockQueue.claimCalls.map((call) => call.kinds)).toEqual([['acknowledgement']]);
     expect(mockSend).not.toHaveBeenCalled();
     expect(mockQueue.get(row.id)).toMatchObject({ status: 'pending', attempts: 0 });
     const alerts = logged.filter((entry) => (entry[1] as Record<string, unknown> | undefined)?.alert === true);
@@ -1004,39 +1067,620 @@ describe('D-14 / D-15: sources', () => {
   });
 });
 
-// Slice 1.4a (BUSINESS_OS_ISSUE_REPORTING_SLICE_1_4_WORKPLAN.md, SA code review CR-1):
-// the model now knows the `acknowledgement` kind and 20261141 writes one such row per
-// report, but this drain must not touch it until 1.4b adds its delivery branch. Fails if
-// DRAIN_KINDS is widened without that branch.
-describe('CR-1 (1.4a): an acknowledgement row is never claimed or sent by the 1.3 drain', () => {
-  it('a pending support_email row and a pending acknowledgement row: only the support email is claimed and sent; the acknowledgement stays pending, attempts 0, unwritten', async () => {
+// ── Slice 1.4b: the acknowledgement (workplan §15.4 A-1 to A-13) ──────────
+
+const REFERENCE = 'R-7K3M9Q2T';
+
+/** An acknowledgement row; the support row of the same report, when asked. */
+const ackRow = (overrides: Partial<Row> = {}) => newRow({ kind: 'acknowledgement', ...overrides });
+
+/** Put the customer on the allow-list too (the beforeEach list holds the support address only). */
+const allowCustomers = (...addresses: string[]) => {
+  env.EMAIL_RECIPIENT_ALLOWLIST = [SUPPORT, ...(addresses.length ? addresses : [LOGIN_EMAIL])].join(',');
+};
+
+const sendParams = (i = 0) => mockSend.mock.calls[i][0] as Record<string, unknown>;
+const linesWith = (message: string) => logged.filter((entry) => entry[2] === message);
+const ACK_SENT_LINE = 'Issue report acknowledgement sent';
+const ACK_SKIPPED_LINE = 'Issue report acknowledgement skipped';
+
+// Slice 1.4a CR-1 is changed here on purpose (SA code review 1.4a): the 1.4b drain claims
+// the acknowledgement kind, and an acknowledgement row goes to the customer, never to support.
+describe('CR-1 flipped by 1.4b: both kinds are claimed, and each goes to its own recipient', () => {
+  it('a support row and an acknowledgement row of one report: one claim of both kinds, two sends, support to support, acknowledgement to the account', async () => {
+    allowCustomers();
     const support = newRow();
-    const acknowledgement = newRow({ kind: 'acknowledgement', report_id: support.report_id });
+    const acknowledgement = ackRow({ report_id: support.report_id });
     mockQueue.add(support);
     mockQueue.add(acknowledgement);
 
     const result = await drainIssueReportOutbox();
 
-    expect(mockQueue.claimCalls.length).toBeGreaterThan(0);
-    for (const call of mockQueue.claimCalls) expect(call.kinds).toEqual(['support_email']);
-    for (const kinds of mockQueue.hasDueKinds) expect(kinds).toEqual(['support_email']);
-    expect(result).toMatchObject({ claimed: 1, sent: 1 });
-    expect(mockSend).toHaveBeenCalledTimes(1);
-    expect(mockSend.mock.calls[0][0]).toMatchObject({ to: [SUPPORT], idempotencyKey: support.idempotency_key });
+    expect(mockQueue.claimCalls.map((call) => call.kinds)).toEqual([['support_email', 'acknowledgement']]);
+    expect(mockQueue.hasDueCalls).toBe(0);
+    expect(result).toMatchObject({ claimed: 2, sent: 2, configured: 1, notConfigured: 0 });
+    const byKey = new Map(mockSend.mock.calls.map((call) => [(call[0] as { idempotencyKey: string }).idempotencyKey, call[0] as Record<string, unknown>]));
+    expect(byKey.get(support.idempotency_key)).toMatchObject({ to: [SUPPORT], replyTo: LOGIN_EMAIL });
+    expect(byKey.get(acknowledgement.idempotency_key)).toMatchObject({ to: [LOGIN_EMAIL], replyTo: SUPPORT });
     expect(mockQueue.get(support.id).status).toBe('sent');
-    expect(mockQueue.get(acknowledgement.id)).toMatchObject({ status: 'pending', attempts: 0, claimed_by: null, error_message: null, sent_at: null });
-    expect(mockQueue.writes.filter((write) => write.id === acknowledgement.id)).toEqual([]);
+    expect(mockQueue.get(acknowledgement.id).status).toBe('sent');
   });
+});
 
-  it('with the setting unreadable, the due check asks about support_email only, so a waiting acknowledgement never raises the alert', async () => {
-    mockQueue.add(newRow({ kind: 'acknowledgement' }));
-    mockGetByKey.mockResolvedValue({ data: null, error: Object.assign(new Error('read failed'), { code: 'XX000' }) });
+describe('A-1: the acknowledgement, English and Hebrew', () => {
+  it.each([
+    ['en', 'en'],
+    ['he', 'he'],
+  ] as const)('profile language %s: one send to the account, replyTo the support address, the row key, redacted, no ownerUserId; ACKNOWLEDGED with the four details', async (stored, rendered) => {
+    allowCustomers();
+    mockFindLanguage.mockResolvedValue({ data: stored, error: null });
+    const row = ackRow();
+    mockQueue.add(row);
 
     const result = await drainIssueReportOutbox();
 
-    expect(mockQueue.hasDueKinds).toEqual([['support_email']]);
-    expect(mockQueue.claimCalls).toEqual([]);
-    expect(result).toMatchObject({ claimed: 0, notConfigured: 0 });
+    expect(result).toMatchObject({ claimed: 1, sent: 1, failed: 0, retried: 0, skipped: 0 });
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    const params = sendParams();
+    expect(Object.keys(params).sort()).toEqual(
+      ['from', 'html', 'idempotencyKey', 'kind', 'redactRecipientInLogs', 'replyTo', 'subject', 'text', 'timeoutMs', 'to'].sort()
+    );
+    const expected = renderIssueReportAcknowledgementEmail({ reference: REFERENCE, supportEmail: SUPPORT, language: rendered });
+    expect(params).toEqual({
+      kind: 'transactional',
+      to: [LOGIN_EMAIL],
+      from: `AgentPilot <${SENDER}>`,
+      replyTo: SUPPORT,
+      subject: expected.subject,
+      html: expected.html,
+      text: expected.text,
+      idempotencyKey: row.idempotency_key,
+      timeoutMs: ISSUE_REPORT_DRAIN_SEND_TIMEOUT_MS,
+      redactRecipientInLogs: true,
+    });
+    expect(mockQueue.get(row.id)).toMatchObject({ status: 'sent', external_ref: 'msg_1' });
+    expect(auditEntries()).toEqual([
+      {
+        action: 'BOS_ISSUE_REPORT_ACKNOWLEDGED',
+        entityType: 'issue_report',
+        entityId: row.report_id,
+        userId: OWNER,
+        resourceName: REFERENCE,
+        details: { reference: REFERENCE, outbox_id: row.id, kind: 'acknowledgement', attempts: 1 },
+        severity: 'info',
+      },
+    ]);
+    // A-10: the sent line carries the kind and the three language fields.
+    const sentLines = linesWith(ACK_SENT_LINE);
+    expect(sentLines).toHaveLength(1);
+    expect(sentLines[0][0]).toBe('info');
+    expect(sentLines[0][1]).toMatchObject({
+      kind: 'acknowledgement',
+      outboxId: row.id,
+      reportId: row.report_id,
+      userId: OWNER,
+      reference: REFERENCE,
+      outcome: 'sent',
+      language: rendered,
+      languageResolved: stored,
+      languageSource: 'business_profiles',
+    });
+  });
+});
+
+describe('A-2: the language (RC-6, D-6, Q-B2)', () => {
+  beforeEach(() => allowCustomers());
+
+  const runOne = async () => {
+    const row = ackRow();
+    mockQueue.add(row);
+    const result = await drainIssueReportOutbox();
+    return { row, result };
+  };
+  const sentLine = () => linesWith(ACK_SENT_LINE)[0]?.[1] as Record<string, unknown> | undefined;
+  const htmlLang = () => {
+    const html = sendParams().html as string;
+    return { he: html.includes('lang="he"'), rtl: html.includes('dir="rtl"') };
+  };
+
+  it('profile he beats a preference of en, and the preference is never read', async () => {
+    mockFindPreferredLanguage.mockResolvedValue({ data: 'en', error: null });
+    mockFindLanguage.mockResolvedValue({ data: 'he', error: null });
+    await runOne();
+    expect(mockFindLanguage).toHaveBeenCalledWith(OWNER);
+    expect(mockFindPreferredLanguage).not.toHaveBeenCalled();
+    expect(htmlLang()).toEqual({ he: true, rtl: true });
+    expect(sentLine()).toMatchObject({ language: 'he', languageResolved: 'he', languageSource: 'business_profiles' });
+  });
+
+  it.each([null, '', 'fr'])('profile %p (no usable value): the preference decides, he', async (profile) => {
+    mockFindLanguage.mockResolvedValue({ data: profile, error: null });
+    mockFindPreferredLanguage.mockResolvedValue({ data: 'he', error: null });
+    await runOne();
+    expect(mockFindPreferredLanguage).toHaveBeenCalledWith(OWNER);
+    expect(sentLine()).toMatchObject({ language: 'he', languageResolved: 'he', languageSource: 'user_preferences' });
+  });
+
+  it('es is written in English, logged languageResolved es (Q-B2)', async () => {
+    mockFindLanguage.mockResolvedValue({ data: 'es', error: null });
+    await runOne();
+    expect(htmlLang()).toEqual({ he: false, rtl: false });
+    expect(sendParams().subject).toBe(`We got your report – ${REFERENCE}`);
+    expect(sentLine()).toMatchObject({ language: 'en', languageResolved: 'es', languageSource: 'business_profiles' });
+  });
+
+  it('nothing stored in either column: English, source default', async () => {
+    mockFindLanguage.mockResolvedValue({ data: null, error: null });
+    mockFindPreferredLanguage.mockResolvedValue({ data: null, error: null });
+    await runOne();
+    expect(sentLine()).toMatchObject({ language: 'en', languageResolved: 'en', languageSource: 'default' });
+  });
+
+  it('a profile read error: retryable read_failed, no send, the preference not read (never a silent English fallback)', async () => {
+    mockFindLanguage.mockResolvedValue({ data: null, error: new Error('db down') });
+    const { row, result } = await runOne();
+    expect(result).toMatchObject({ retried: 1, sent: 0 });
     expect(mockSend).not.toHaveBeenCalled();
+    expect(mockFindPreferredLanguage).not.toHaveBeenCalled();
+    expect(mockQueue.get(row.id)).toMatchObject({ status: 'pending', error_message: 'read_failed' });
+    expect(auditEntries()).toEqual([]);
+  });
+
+  it('a preference read error when the preference decides: retryable read_failed, no send', async () => {
+    mockFindLanguage.mockResolvedValue({ data: null, error: null });
+    mockFindPreferredLanguage.mockResolvedValue({ data: null, error: new Error('db down') });
+    const { row, result } = await runOne();
+    expect(result).toMatchObject({ retried: 1, sent: 0 });
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockQueue.get(row.id)).toMatchObject({ status: 'pending', error_message: 'read_failed' });
+  });
+
+  it('a preference that would error has no effect when the profile decides', async () => {
+    mockFindLanguage.mockResolvedValue({ data: 'en', error: null });
+    mockFindPreferredLanguage.mockResolvedValue({ data: null, error: new Error('db down') });
+    const { row, result } = await runOne();
+    expect(result).toMatchObject({ sent: 1, retried: 0 });
+    expect(mockQueue.get(row.id).status).toBe('sent');
+  });
+
+  it('a language read error on the last attempt dead-letters with ACKNOWLEDGEMENT_FAILED', async () => {
+    mockFindLanguage.mockResolvedValue({ data: null, error: new Error('db down') });
+    const row = ackRow({ attempts: ISSUE_REPORT_DRAIN_MAX_ATTEMPTS - 1 });
+    mockQueue.add(row);
+    const result = await drainIssueReportOutbox();
+    expect(result.deadLettered).toBe(1);
+    expect(auditEntries().map((entry) => entry.action)).toEqual(['BOS_ISSUE_REPORT_ACKNOWLEDGEMENT_FAILED']);
+  });
+});
+
+describe('A-3: no usable account email: skipped, no send, no audit, no language read (D-2, D-3)', () => {
+  it.each([
+    ['email null (a phone-only account)', null, 'no_account_email'],
+    ['email blank', '   ', 'no_account_email'],
+    ['a closed account placeholder on .invalid', 'deleted-r1@deleted.invalid', 'account_closed'],
+  ] as const)('%s → skipped %s', async (_label, email, reason) => {
+    allowCustomers();
+    mockFindIdentity.mockImplementation(async (id: string) => ({ data: { id, email, createdAt: null }, error: null }));
+    const row = ackRow();
+    mockQueue.add(row);
+    const result = await drainIssueReportOutbox();
+    expect(result).toMatchObject({ claimed: 1, skipped: 1, sent: 0 });
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockFindLanguage).not.toHaveBeenCalled();
+    expect(mockFindPreferredLanguage).not.toHaveBeenCalled();
+    expect(mockQueue.get(row.id)).toMatchObject({ status: 'skipped', skip_reason: reason });
+    expect(auditEntries()).toEqual([]);
+    const lines = linesWith(ACK_SKIPPED_LINE);
+    expect(lines).toHaveLength(1);
+    expect(lines[0][0]).toBe('info');
+    expect(lines[0][1]).toMatchObject({ kind: 'acknowledgement', outcome: 'skipped', errorCode: reason });
+    expect(JSON.stringify(logged)).not.toContain('deleted.invalid');
+  });
+});
+
+// QA-1 (QA 1.4b): a read error on an acknowledgement row is retried, never closed as skipped,
+// so a passing database blip cannot quietly drop the customer's acknowledgement.
+describe('QA-1: read errors on an acknowledgement row are retryable (read_failed)', () => {
+  beforeEach(() => allowCustomers());
+
+  it('a report read error: retried 1, pending with read_failed, no identity read, no send, no audit', async () => {
+    mockFindReport.mockResolvedValue({ data: null, error: new Error('db down') });
+    const row = ackRow();
+    mockQueue.add(row);
+    const result = await drainIssueReportOutbox();
+    expect(result).toMatchObject({ claimed: 1, retried: 1, skipped: 0, sent: 0, failed: 0 });
+    expect(mockQueue.get(row.id)).toMatchObject({ status: 'pending', error_message: 'read_failed', skip_reason: null });
+    expect(mockFindIdentity).not.toHaveBeenCalled();
+    expect(mockFindLanguage).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(auditEntries()).toEqual([]);
+  });
+
+  it('an identity read error: retried 1, pending with read_failed, no language read, no send, no audit', async () => {
+    mockFindIdentity.mockResolvedValue({ data: null, error: new Error('auth down') });
+    const row = ackRow();
+    mockQueue.add(row);
+    const result = await drainIssueReportOutbox();
+    expect(result).toMatchObject({ claimed: 1, retried: 1, skipped: 0, sent: 0, failed: 0 });
+    expect(mockQueue.get(row.id)).toMatchObject({ status: 'pending', error_message: 'read_failed', skip_reason: null });
+    expect(mockFindIdentity).toHaveBeenCalledWith(OWNER);
+    expect(mockFindLanguage).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(auditEntries()).toEqual([]);
+  });
+});
+
+// QA-5 (QA 1.4b): the support email's log messages are the 1.3 strings, which the §13.1 DevOps
+// log searches key on. Each outcome is driven once and its message pinned exactly.
+describe('QA-5: the support email log messages are pinned', () => {
+  const messages = () => logged.map((entry) => entry[2]);
+  const runSupport = async (setUp: () => void, overrides: Partial<Row> = {}) => {
+    logged.length = 0;
+    setUp();
+    mockQueue = new FakeQueue();
+    mockQueue.add(newRow(overrides));
+    await drainIssueReportOutbox();
+    return messages();
+  };
+
+  it('sent, refused, retried, dead-lettered, skipped, not configured', async () => {
+    expect(await runSupport(() => undefined)).toContain('Issue report support email sent');
+    expect(await runSupport(() => mockSend.mockResolvedValueOnce({ sent: false, provider: 'none', blocked: 'invalid_recipient' }))).toContain(
+      'Issue report support email refused; closed as failed'
+    );
+    expect(await runSupport(() => mockSend.mockResolvedValueOnce({ sent: false, provider: 'resend', providerStatus: 503 }))).toContain(
+      'Issue report support email will be retried'
+    );
+    expect(
+      await runSupport(() => mockSend.mockResolvedValueOnce({ sent: false, provider: 'resend', providerStatus: 503 }), {
+        attempts: ISSUE_REPORT_DRAIN_MAX_ATTEMPTS - 1,
+      })
+    ).toContain('Issue report support email dead-lettered');
+    expect(await runSupport(() => mockFindReport.mockResolvedValueOnce({ data: null, error: null }))).toContain('Issue report support email skipped');
+    expect(await runSupport(() => delete env.RESEND_FROM_EMAIL)).toContain(
+      'Issue report support email is not configured; due reports wait in the outbox'
+    );
+    // The sender stays unset; nothing of either kind is due now.
+    mockQueue = new FakeQueue();
+    logged.length = 0;
+    await drainIssueReportOutbox();
+    expect(messages()).toContain('Issue report support email is not configured; nothing waits');
+    expect(messages()).toContain('Issue report acknowledgement is not configured; nothing waits');
+  });
+});
+
+describe('A-4: the allow-list refuses the customer (D-5, RC-9)', () => {
+  it('skipped recipient_not_allowlisted, no send, no language read, no audit, logged at warn', async () => {
+    // beforeEach: the list holds the support address only, so the customer is refused.
+    const row = ackRow();
+    mockQueue.add(row);
+    const result = await drainIssueReportOutbox();
+    expect(result).toMatchObject({ configured: 1, claimed: 1, skipped: 1, sent: 0, failed: 0 });
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockFindLanguage).not.toHaveBeenCalled();
+    expect(mockFindPreferredLanguage).not.toHaveBeenCalled();
+    expect(mockQueue.get(row.id)).toMatchObject({ status: 'skipped', skip_reason: 'recipient_not_allowlisted' });
+    expect(auditEntries()).toEqual([]);
+    const lines = linesWith(ACK_SKIPPED_LINE);
+    expect(lines).toHaveLength(1);
+    expect(lines[0][0]).toBe('warn');
+    expect(lines[0][1]).toMatchObject({ kind: 'acknowledgement', errorCode: 'recipient_not_allowlisted' });
+  });
+
+  it('on the production target with no allow-list variable the guard is off, so the acknowledgement is sent', async () => {
+    env.VERCEL_ENV = 'production';
+    delete env.EMAIL_RECIPIENT_ALLOWLIST;
+    const row = ackRow();
+    mockQueue.add(row);
+    const result = await drainIssueReportOutbox();
+    expect(result).toMatchObject({ sent: 1 });
+    expect(sendParams()).toMatchObject({ to: [LOGIN_EMAIL] });
+  });
+});
+
+describe('A-5: readiness per kind (D-7, Option W)', () => {
+  const alerts = () => logged.filter((entry) => (entry[1] as Record<string, unknown> | undefined)?.alert === true);
+
+  it('the support address refused by the allow-list: acknowledgements are claimed and sent, support rows wait unspent, amber', async () => {
+    env.EMAIL_RECIPIENT_ALLOWLIST = LOGIN_EMAIL;
+    const support = newRow();
+    const acknowledgement = ackRow({ report_id: support.report_id });
+    mockQueue.add(support);
+    mockQueue.add(acknowledgement);
+
+    const result = await drainIssueReportOutbox();
+
+    expect(result).toMatchObject({ configured: 0, notConfigured: 1, claimed: 1, sent: 1 });
+    expect(mockQueue.hasDueKinds).toEqual([['support_email']]);
+    expect(mockQueue.claimCalls.map((call) => call.kinds)).toEqual([['acknowledgement']]);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(sendParams()).toMatchObject({ to: [LOGIN_EMAIL], replyTo: SUPPORT, idempotencyKey: acknowledgement.idempotency_key });
+    expect(mockQueue.get(support.id)).toMatchObject({ status: 'pending', attempts: 0 });
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0][1]).toMatchObject({ kind: 'support_email', code: 'issue_report_support_address_not_allowlisted', dueCheck: 'due' });
+  });
+
+  it('an unreadable setting (Option W): neither kind is claimed, one alert per due kind, attempts unspent', async () => {
+    mockGetByKey.mockResolvedValue({ data: null, error: { code: '42P01', message: 'relation does not exist' } });
+    allowCustomers();
+    const support = newRow();
+    const acknowledgement = ackRow({ report_id: support.report_id });
+    mockQueue.add(support);
+    mockQueue.add(acknowledgement);
+
+    const result = await drainIssueReportOutbox();
+
+    expect(result).toMatchObject({ configured: 0, notConfigured: 1, claimed: 0 });
+    expect(mockQueue.claimCalls).toEqual([]);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockQueue.hasDueKinds).toEqual([['support_email'], ['acknowledgement']]);
+    expect(alerts().map((entry) => entry[1])).toEqual([
+      expect.objectContaining({ kind: 'support_email', code: 'issue_report_support_address_unreadable', dueCheck: 'due' }),
+      expect.objectContaining({ kind: 'acknowledgement', code: 'issue_report_support_address_unreadable', dueCheck: 'due' }),
+    ]);
+    expect(mockQueue.get(support.id)).toMatchObject({ status: 'pending', attempts: 0 });
+    expect(mockQueue.get(acknowledgement.id)).toMatchObject({ status: 'pending', attempts: 0 });
+  });
+
+  it('an unreadable setting with only an acknowledgement due: its own alert, the support kind quiet', async () => {
+    mockGetByKey.mockResolvedValue({ data: null, error: { code: '42P01', message: 'relation does not exist' } });
+    mockQueue.add(ackRow());
+    const result = await drainIssueReportOutbox();
+    expect(result).toMatchObject({ notConfigured: 1, claimed: 0 });
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0][1]).toMatchObject({ kind: 'acknowledgement', code: 'issue_report_support_address_unreadable' });
+    expect(logged.filter((entry) => entry[0] === 'info').map((entry) => (entry[1] as Record<string, unknown>).kind)).toEqual(['support_email']);
+  });
+
+  it('an unset sender: nothing is claimed', async () => {
+    delete env.RESEND_FROM_EMAIL;
+    allowCustomers();
+    mockQueue.add(newRow());
+    mockQueue.add(ackRow());
+    const result = await drainIssueReportOutbox();
+    expect(result).toMatchObject({ configured: 0, notConfigured: 1, claimed: 0 });
+    expect(mockQueue.claimCalls).toEqual([]);
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+});
+
+describe('A-6: one read of the setting per run for a mixed batch (1.3d D-16 kept)', () => {
+  it('two support rows and two acknowledgements: getByKey once, four sends', async () => {
+    allowCustomers();
+    for (const row of [newRow(), ackRow(), newRow(), ackRow()]) mockQueue.add(row);
+    const result = await drainIssueReportOutbox();
+    expect(result.sent).toBe(4);
+    expect(mockGetByKey.mock.calls).toEqual([['support_email']]);
+  });
+});
+
+describe('A-7: send once', () => {
+  it('two concurrent drains over a mixed batch send each row once, each with its own key', async () => {
+    allowCustomers();
+    const rows = [newRow(), ackRow(), newRow(), ackRow()];
+    rows.forEach((row) => mockQueue.add(row));
+    mockSend.mockImplementation(async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      return sentOk();
+    });
+    const [a, b] = await Promise.all([drainIssueReportOutbox(), drainIssueReportOutbox()]);
+    expect(mockSend).toHaveBeenCalledTimes(4);
+    const keys = mockSend.mock.calls.map((call) => (call[0] as { idempotencyKey: string }).idempotencyKey).sort();
+    expect(keys).toEqual(rows.map((row) => row.idempotency_key).sort());
+    expect(a.sent + b.sent).toBe(4);
+    for (const row of rows) expect(mockQueue.get(row.id).status).toBe('sent');
+  });
+
+  it('a reaped acknowledgement row is retried only with its own key', async () => {
+    allowCustomers();
+    const row = ackRow();
+    mockQueue.add(row);
+    mockSend.mockImplementationOnce(() => new Promise(() => undefined));
+    void drainIssueReportOutbox();
+    for (let i = 0; i < 40 && mockSend.mock.calls.length === 0; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(mockSend).toHaveBeenCalledTimes(1);
+
+    mockQueue.clock += (ISSUE_REPORT_DRAIN_LEASE_SECONDS + 1) * 1000;
+    expect((await drainIssueReportOutbox()).reaped).toBe(1);
+    mockQueue.clock += 61 * 1000;
+    mockSend.mockResolvedValue(sentOk('msg_2'));
+    expect((await drainIssueReportOutbox()).sent).toBe(1);
+    const [first, second] = mockSend.mock.calls.map((call) => (call[0] as { idempotencyKey: string }).idempotencyKey);
+    expect(first).toBe(row.idempotency_key);
+    expect(second).toBe(row.idempotency_key);
+    // QA-2 (1.4b): the payload under the key is the same on the retry, field by field.
+    const payloadOf = (i: number) => {
+      const { to, from, replyTo, subject, html, text, idempotencyKey } = mockSend.mock.calls[i][0] as Record<string, unknown>;
+      return { to, from, replyTo, subject, html, text, idempotencyKey };
+    };
+    expect(payloadOf(1)).toEqual(payloadOf(0));
+    expect(payloadOf(0)).toMatchObject({ to: [LOGIN_EMAIL], replyTo: SUPPORT, idempotencyKey: row.idempotency_key });
+  });
+
+  it('a retryable failure on the last attempt dead-letters, with ACKNOWLEDGEMENT_FAILED', async () => {
+    allowCustomers();
+    const row = ackRow({ attempts: ISSUE_REPORT_DRAIN_MAX_ATTEMPTS - 1 });
+    mockQueue.add(row);
+    mockSend.mockResolvedValue({ sent: false, provider: 'resend', providerStatus: 503 });
+    const result = await drainIssueReportOutbox();
+    expect(result).toMatchObject({ deadLettered: 1, retried: 0 });
+    expect(mockQueue.get(row.id)).toMatchObject({ status: 'failed', error_message: ISSUE_REPORT_OUTBOX_DEAD_LETTER_MARKER });
+    expect(auditEntries().map((entry) => entry.action)).toEqual(['BOS_ISSUE_REPORT_ACKNOWLEDGEMENT_FAILED']);
+  });
+});
+
+describe('A-8: a final refusal closes the row failed, ACKNOWLEDGEMENT_FAILED with no code (RC-9)', () => {
+  it.each([
+    ['a transport block (the backstop)', { blocked: 'recipient_not_allowlisted' }, 'blocked: recipient_not_allowlisted'],
+    ['an idempotency conflict', { providerStatus: 422, providerErrorCode: 'invalid_idempotent_request' }, 'idempotency_conflict'],
+  ])('%s', async (_label, extra, code) => {
+    allowCustomers();
+    const row = ackRow();
+    mockQueue.add(row);
+    mockSend.mockResolvedValue({ sent: false, provider: 'resend', ...extra });
+    const result = await drainIssueReportOutbox();
+    expect(result).toMatchObject({ failed: 1, retried: 0, sent: 0 });
+    expect(mockQueue.get(row.id)).toMatchObject({ status: 'failed', error_message: code });
+    const entries = auditEntries();
+    expect(entries).toEqual([
+      {
+        action: 'BOS_ISSUE_REPORT_ACKNOWLEDGEMENT_FAILED',
+        entityType: 'issue_report',
+        entityId: row.report_id,
+        userId: OWNER,
+        resourceName: REFERENCE,
+        details: { reference: REFERENCE, outbox_id: row.id, kind: 'acknowledgement', attempts: 1 },
+        severity: 'warning',
+      },
+    ]);
+    const text = JSON.stringify(entries);
+    expect(text).not.toContain('blocked');
+    expect(text).not.toContain('idempotency');
+    expect(text).not.toContain('@');
+  });
+});
+
+describe('A-9: tenant isolation (CO-5, RC-7)', () => {
+  const identities: Record<string, string> = { [OWNER]: LOGIN_EMAIL, [OTHER_OWNER]: SECOND_LOGIN };
+  beforeEach(() => {
+    allowCustomers(LOGIN_EMAIL, SECOND_LOGIN);
+    mockFindIdentity.mockImplementation(async (id: string) => ({ data: { id, email: identities[id] ?? null, createdAt: null }, error: null }));
+  });
+
+  it("rows of two accounts: each acknowledgement goes to its own account's address, and every read gets the claimed row's own ids", async () => {
+    mockFindLanguage.mockImplementation(async (id: string) => ({ data: id === OWNER ? 'he' : 'en', error: null }));
+    const mine = ackRow({ user_id: OWNER });
+    const theirs = ackRow({ user_id: OTHER_OWNER });
+    mockQueue.add(mine);
+    mockQueue.add(theirs);
+    await drainIssueReportOutbox();
+
+    const byKey = new Map(mockSend.mock.calls.map((call) => [(call[0] as { idempotencyKey: string }).idempotencyKey, call[0] as Record<string, unknown>]));
+    expect(byKey.get(mine.idempotency_key)).toMatchObject({ to: [LOGIN_EMAIL] });
+    expect((byKey.get(mine.idempotency_key)?.html as string).includes('lang="he"')).toBe(true);
+    expect(byKey.get(theirs.idempotency_key)).toMatchObject({ to: [SECOND_LOGIN] });
+    expect((byKey.get(theirs.idempotency_key)?.html as string).includes('lang="en"')).toBe(true);
+    expect(mockFindReport.mock.calls).toEqual([
+      [mine.report_id, OWNER],
+      [theirs.report_id, OTHER_OWNER],
+    ]);
+    expect(mockFindIdentity.mock.calls).toEqual([[OWNER], [OTHER_OWNER]]);
+    expect(mockFindLanguage.mock.calls).toEqual([[OWNER], [OTHER_OWNER]]);
+  });
+
+  it("RC-7: a row whose user_id is not its report's owner is skipped report_missing, with no identity read and no send", async () => {
+    // The report belongs to OWNER; the row claims OTHER_OWNER. findByIdForUser filters both ids, so it finds nothing.
+    const reportOwner: Record<string, string> = {};
+    const row = ackRow({ user_id: OTHER_OWNER });
+    reportOwner[row.report_id] = OWNER;
+    mockFindReport.mockImplementation(async (reportId: string, userId: string) => ({
+      data: reportOwner[reportId] === userId ? reportFor(reportId, userId) : null,
+      error: null,
+    }));
+    mockQueue.add(row);
+    const result = await drainIssueReportOutbox();
+    expect(result).toMatchObject({ skipped: 1, sent: 0 });
+    expect(mockFindReport).toHaveBeenCalledWith(row.report_id, OTHER_OWNER);
+    expect(mockFindIdentity).not.toHaveBeenCalled();
+    expect(mockFindLanguage).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockQueue.get(row.id)).toMatchObject({ status: 'skipped', skip_reason: 'report_missing' });
+  });
+
+  it('RC-7: the identity read is reached only after the report read, and only with the row user_id', async () => {
+    const order: string[] = [];
+    mockFindReport.mockImplementation(async (reportId: string, userId: string) => {
+      order.push(`report:${userId}`);
+      return { data: reportFor(reportId, userId), error: null };
+    });
+    mockFindIdentity.mockImplementation(async (id: string) => {
+      order.push(`identity:${id}`);
+      return { data: { id, email: identities[id] ?? null, createdAt: null }, error: null };
+    });
+    mockFindLanguage.mockImplementation(async (id: string) => {
+      order.push(`language:${id}`);
+      return { data: 'en', error: null };
+    });
+    mockQueue.add(ackRow({ user_id: OTHER_OWNER }));
+    await drainIssueReportOutbox();
+    expect(order).toEqual([`report:${OTHER_OWNER}`, `identity:${OTHER_OWNER}`, `language:${OTHER_OWNER}`]);
+  });
+
+  // SA CR-B1 (1.4b code review): the rows are CREATED (not only added) in this order, because the
+  // fake claims by created_at. Each acknowledgement then follows a support row: A's follows B's,
+  // B's follows A's, so a value carried from a support row into the next acknowledgement is caught
+  // in both directions. The send order is pinned so the test cannot become order-vacuous again.
+  it("RC-7 crossed fixtures: each acknowledgement goes to its own account, never to the other account's support replyTo", async () => {
+    const supportOfB = newRow({ user_id: OTHER_OWNER });
+    const ackOfA = ackRow({ user_id: OWNER });
+    const supportOfA = newRow({ user_id: OWNER });
+    const ackOfB = ackRow({ user_id: OTHER_OWNER });
+    // Added in reverse, to show that only creation order decides the processing order.
+    for (const row of [ackOfB, supportOfA, ackOfA, supportOfB]) mockQueue.add(row);
+
+    const result = await drainIssueReportOutbox();
+
+    expect(result).toMatchObject({ claimed: 4, sent: 4 });
+    const params = mockSend.mock.calls.map((call) => call[0] as { idempotencyKey: string; to: string[]; replyTo?: string });
+    expect(params.map((p) => p.idempotencyKey)).toEqual([
+      supportOfB.idempotency_key,
+      ackOfA.idempotency_key,
+      supportOfA.idempotency_key,
+      ackOfB.idempotency_key,
+    ]);
+    const [sB, aA, sA, aB] = params;
+    expect(sB).toMatchObject({ to: [SUPPORT], replyTo: SECOND_LOGIN });
+    expect(sA).toMatchObject({ to: [SUPPORT], replyTo: LOGIN_EMAIL });
+    expect(aA.to).toEqual([LOGIN_EMAIL]);
+    expect(aA.to).not.toContain(sB.replyTo);
+    expect(aB.to).toEqual([SECOND_LOGIN]);
+    expect(aB.to).not.toContain(sA.replyTo);
+    expect(aA.replyTo).toBe(SUPPORT);
+    expect(aB.replyTo).toBe(SUPPORT);
+  });
+});
+
+describe('A-12 (RC-8): the acknowledgement-only not-ready branch', () => {
+  it('support ready, acknowledgement forced not ready with one due: the support email is sent, the acknowledgement waits with its own alert', async () => {
+    mockAcknowledgementConfigOverride = () => ({ ok: false, code: 'issue_report_sender_unset' });
+    const support = newRow();
+    const acknowledgement = ackRow({ report_id: support.report_id });
+    mockQueue.add(support);
+    mockQueue.add(acknowledgement);
+
+    const result = await drainIssueReportOutbox();
+
+    expect(result).toMatchObject({ configured: 1, notConfigured: 1, claimed: 1, sent: 1 });
+    expect(mockQueue.hasDueKinds).toEqual([['acknowledgement']]);
+    expect(mockQueue.claimCalls.map((call) => call.kinds)).toEqual([['support_email']]);
+    expect(sendParams()).toMatchObject({ to: [SUPPORT] });
+    expect(mockQueue.get(acknowledgement.id)).toMatchObject({ status: 'pending', attempts: 0 });
+    const alertLines = logged.filter((entry) => (entry[1] as Record<string, unknown> | undefined)?.alert === true);
+    expect(alertLines).toHaveLength(1);
+    expect(alertLines[0][1]).toMatchObject({ kind: 'acknowledgement', code: 'issue_report_sender_unset', dueCheck: 'due' });
+    expect(alertLines[0][2]).toBe('Issue report acknowledgement is not configured; due acknowledgements wait in the outbox');
+  });
+});
+
+describe('A-13 (RC-11): the dispatch is exhaustive', () => {
+  const source = fs.readFileSync(path.join(process.cwd(), 'lib/business-os/issue-reports/issueReportOutboxDrain.ts'), 'utf8');
+
+  it('the drain dispatches with a switch on row.kind and a never check; DRAIN_KINDS lists both kinds', () => {
+    expect(source).toContain('switch (row.kind) {');
+    expect(source).toContain('const unhandled: never = row.kind;');
+    expect(source).toContain("const DRAIN_KINDS: readonly IssueReportOutboxKind[] = ['support_email', 'acknowledgement'];");
+  });
+
+  it('a row of a kind with no branch throws inside the row and is left processing for the reaper', async () => {
+    const row = newRow({ kind: 'customer_notice' as unknown as Row['kind'] });
+    mockQueue.add(row);
+    // The fake claims only the kinds passed, so widen this one claim to include the unknown kind.
+    const realClaim = mockQueue.claimDue.bind(mockQueue);
+    mockQueue.claimDue = (runnerId: string, batch: number, kinds: string[]) => realClaim(runnerId, batch, [...kinds, 'customer_notice']);
+    const result = await drainIssueReportOutbox();
+    expect(result).toMatchObject({ claimed: 1, sent: 0 });
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockQueue.get(row.id).status).toBe('processing');
+    expect(logged.some((entry) => entry[2] === 'Issue report outbox row threw; leaving it to the reaper')).toBe(true);
   });
 });

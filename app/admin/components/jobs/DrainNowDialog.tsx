@@ -87,10 +87,14 @@ const QUEUE_COPY: Readonly<Record<BosQueueId, QueueCopy>> = {
   },
   // Issue reporting slice 1.3c: each problem report goes to the support mailbox only.
   // Slice 1.3d (SA RC-9): the address is the support email in system settings.
+  // Slice 1.4b (workplan §12): the same queue also sends each customer one confirmation.
   issue_report_outbox: {
-    does: ['Each problem report is emailed to the support email address in system settings, and to nobody else.'],
+    does: [
+      'Each problem report is emailed to the support email address in system settings, and each customer who reported gets one confirmation at their own account email, in their language. Nobody else is emailed.',
+    ],
     doesNot: [
-      'It sends nothing while that setting cannot be read, the address is refused by the recipient allow-list, or the sender is not set up: the reports stay queued and the run shows as partly done.',
+      'It sends nothing while that setting cannot be read or the sender is not set up, and no report to support while that address is refused by the recipient allow-list: those items stay queued and the run shows as partly done.',
+      'It sends no confirmation to an account with no email address or a closed account, or, off production, to an address not on the recipient allow-list: that confirmation is closed as skipped.',
     ],
   },
 };

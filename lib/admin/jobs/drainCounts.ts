@@ -68,6 +68,7 @@ export const DRAIN_COUNT_KEYS: Readonly<Record<BosQueueId, readonly DrainCountKe
     { key: 'failed', label: 'failed' },
   ],
   // Issue reporting slice 1.3c: the §12 counts of the `issue-reports` job, with its labels.
+  // Slice 1.4b (§12): the skipped and notConfigured labels name the acknowledgement too.
   issue_report_outbox: [
     { key: 'reaped', label: 'recovered from a dead run' },
     { key: 'claimed', label: 'picked up' },
@@ -75,10 +76,10 @@ export const DRAIN_COUNT_KEYS: Readonly<Record<BosQueueId, readonly DrainCountKe
     { key: 'retried', label: 'to be tried again' },
     { key: 'failed', label: 'failed (refused, not retried)' },
     { key: 'deadLettered', label: 'dead-lettered (out of attempts)' },
-    { key: 'skipped', label: 'skipped (report or account gone)' },
+    { key: 'skipped', label: 'skipped (report or account gone, no customer email, or not on the allow-list)' },
     { key: 'leaseLost', label: 'taken over by another run' },
     { key: 'configured', label: 'support address ready (1 = yes)' },
-    { key: 'notConfigured', label: 'reports waiting for a support address (1 = yes)' },
+    { key: 'notConfigured', label: 'items waiting for the support setting, the allow-list or the sender (1 = yes)' },
   ],
 };
 
