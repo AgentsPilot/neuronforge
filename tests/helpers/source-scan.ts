@@ -181,10 +181,45 @@ export function blankStringLiterals(code: string): string {
      * `findBodyBrace` to the wrong closing brace and make a route read as
      * ungated.
      *
-     * `//` and `/*` are left alone: comments are not this function's business,
-     * and treating one as a regex would be the bug in the other direction.
+     * ⚠️ A COMMENT IS COPIED WHOLE AND NEVER READ, which is what this function
+     * always did and what the first version of this regex branch broke.
+     *
+     * Skipping only the two delimiter characters was not enough. In
+     * `// app/api/test/analyze-prompt/route.ts` the FIRST slash is excluded
+     * (its neighbour is a slash), emitted, and sets `lastCode` to `/` — and the
+     * SECOND slash then looks exactly like a regex opener, because `/` is not
+     * an identifier. The scanner "closed" that regex at the next slash in the
+     * path and blanked what lay between.
+     *
+     * Comment prose is full of parentheses, and blanking some of them leaves
+     * the rest UNBALANCED: 94 structural characters vanished from one route
+     * file that way, `matchParen` then lost the handler's argument list, and
+     * the G-9 route-gate guard reported two test routes as unparseable. It
+     * fails closed, so the gate went red rather than quiet — but a guard that
+     * cannot read a file cannot check it either.
+     *
+     * `lastCode` is preserved ACROSS the comment, because a comment is not
+     * code: in `x = /* note *<slash> /re/` the regex is still the first thing
+     * after the `=`.
      */
-    if (c === '/' && next !== '/' && next !== '*' && regexMayStartHere(lastCode)) {
+    if (c === '/' && (next === '/' || next === '*')) {
+      const savedLastCode = lastCode;
+      if (next === '/') {
+        while (i < code.length && code[i] !== '\n') {
+          out.push(code[i]);
+          i += 1;
+        }
+      } else {
+        const close = code.indexOf('*/', i + 2);
+        const stop = close === -1 ? code.length : close + 2;
+        for (let j = i; j < stop; j += 1) out.push(code[j]);
+        i = stop;
+      }
+      lastCode = savedLastCode;
+      continue;
+    }
+
+    if (c === '/' && regexMayStartHere(lastCode)) {
       const end = regexEndsAt(code, i);
       if (end !== -1) {
         out.push('/');

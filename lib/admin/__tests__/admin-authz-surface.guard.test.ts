@@ -1129,6 +1129,63 @@ describe('repo-wide guard: the admin authorization surface', () => {
 
       expect(out).toBe(src);
     });
+
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * A COMMENT IS COPIED WHOLE, AND THIS IS THE CASE THAT PROVES IT.
+     *
+     * The regex branch first skipped only the two delimiter characters, which
+     * is not enough: in `// app/api/thing/route.ts` the first slash is excluded
+     * because its neighbour is a slash, and emitting it sets `lastCode` to `/`
+     * — so the SECOND slash reads as a regex opener and the scanner blanks
+     * everything up to the next slash in the path.
+     *
+     * Comment prose is full of parentheses. Blanking some leaves the rest
+     * unbalanced, and 94 structural characters disappeared from one route file
+     * that way: `matchParen` lost the handler's argument list and the G-9
+     * route-gate guard declared two real routes unparseable. A guard that
+     * cannot read a file cannot check it.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    it('a path in a line comment is not read as a regex (the G-9 regression)', () => {
+      const src = '// app/api/thing/route.ts\nexport async function POST(req) { return 1; }';
+      const out = blankStringLiterals(src);
+
+      expect(out).toBe(src);
+    });
+
+    it('keeps parentheses inside comment prose, so paren matching stays balanced', () => {
+      const src = '// template (:682), selector (:3116), loader\nconst f = (a) => a;';
+      const out = blankStringLiterals(src);
+
+      /* Every paren survives: the count is what `matchParen` walks. */
+      expect((out.match(/\(/g) ?? []).length).toBe((src.match(/\(/g) ?? []).length);
+      expect((out.match(/\)/g) ?? []).length).toBe((src.match(/\)/g) ?? []).length);
+      expect(out).toBe(src);
+    });
+
+    it('a block comment is copied whole and does not consume the code after it', () => {
+      const src = 'const a = 1; /* note (x) and /slash/ */ const b = (2);';
+      const out = blankStringLiterals(src);
+
+      expect(out).toBe(src);
+    });
+
+    it('a comment does not disturb the regex decision that follows it', () => {
+      /*
+       * A comment is not code, so `lastCode` must survive it: the `=` is still
+       * the last real character, and what follows is a regex whose quote must
+       * not open a string.
+       */
+      const src = 'const re = /* why */ /"/g; const s = "keep";';
+      const out = blankStringLiterals(src);
+
+      expect(out.length).toBe(src.length);
+      expect(out).toContain('/* why */');
+      /* The string after the regex is still blanked, which only happens if the
+         regex was recognised and its quote never opened a literal. */
+      expect(out).toContain('"    "');
+    });
   });
 
   // ─────────────────────────────────────────────────────────────────────────

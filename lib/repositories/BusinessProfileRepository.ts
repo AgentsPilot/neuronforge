@@ -344,11 +344,21 @@ export interface BusinessProfile {
   // chat-v2 system prompt for every business on the platform. A fallback that
   // is taken 100% of the time is not a fallback, it is the behaviour.
   //
-  // Verified 2026-12-04: nothing reads either field. `ContextBuilder` now goes
-  // through `resolveBusinessTimezone` over `user_preferences.timezone`, which
-  // is the authority, and `BookingEmailService.getBusinessTimezone` already
-  // did. Removing them means the next person to want a business timezone gets
-  // a compile error pointing at the right source instead of a silent UTC.
+  // `ContextBuilder` now goes through `resolveBusinessTimezone` over
+  // `user_preferences.timezone`, which is the authority, and
+  // `BookingEmailService.getBusinessTimezone` already did. Removing them means
+  // the next person to want a business timezone gets a compile error pointing
+  // at the right source instead of a silent UTC.
+  //
+  // ⚠️ This note said "Verified 2026-12-04: nothing reads either field", and
+  // that was wrong. TWO more readers surfaced the moment the declaration went,
+  // both silently running on UTC for every business on the platform:
+  // `saved-plans/[id]/run/route.ts` ran every saved plan on it, and
+  // `scripts/bizql-e2e.ts` printed it. Neither was found by the sweep that
+  // produced that sentence; both were found by the compiler, which is the
+  // argument for the removal rather than against it. The claim is left here,
+  // corrected, because "nothing reads it" is the assertion this kind of
+  // cleanup always rests on and it is the one worth distrusting.
   //
   // The other half of the hazard stands and is why they were never in
   // Insert/Update: naming an absent column in a NAMED select makes PostgREST
