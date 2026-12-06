@@ -105,3 +105,17 @@ scripts/tmp-*.ts
 # already tracked under .temp (cli-latest, a CLI version string) stays tracked.
 /supabase/.temp/
 /supabase/.branches/
+
+# One-off destructive SQL written against the LIVE database during debugging.
+#
+# These delete and rewrite real rows in a real account. They are kept on disk
+# because the work they belong to is not finished, and they are ignored because
+# nothing about them should ever reach a branch: a reviewer cannot tell a
+# one-account repair from a migration, and `supabase/migrations/` is where
+# anything meant to run belongs.
+#
+# They were untracked by luck until 2026-12-05, which is to say one `git add -A`
+# away from a commit, in a tree that regularly holds two hundred changed files.
+/CLEANUP-*.sql
+/CLEAR-*.sql
+/DELETE-*.sql

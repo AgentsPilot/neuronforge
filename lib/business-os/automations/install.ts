@@ -43,7 +43,12 @@ import {
   SCHEDULE_RANGE,
   STOP_RANGE,
 } from '@/lib/business-os/schedule/ranges';
+import type { AgentOutcome, FailureCategory } from '@/lib/business-os/automations/types';
 import { scheduleIntervalOf, stopAfterOf } from '@/lib/business-os/schedule/stored';
+
+/* Re-exported: both shapes moved to `types.ts` so a client component can hold
+   them. See the note there. Existing importers of this module are unchanged. */
+export type { AgentOutcome, FailureCategory };
 import { supabaseServer } from '@/lib/supabaseServer';
 
 import {
@@ -220,7 +225,7 @@ export interface InstalledAutomation {
    * quietly not arriving.
    * ───────────────────────────────────────────────────────────────────────────
    */
-  stopped: StoppedAgent | null;
+  stopped: OwnerFacingFailure | null;
 
   /**
    * What the last settled run did — see `lastOutcomes`. Null only when the
@@ -344,10 +349,37 @@ export interface StoppedAgent {
    * dictionary: written once per language, never assembled from whatever a
    * plugin author typed.
    */
-  category: FailureCategory;
+  /**
+   * OPTIONAL BECAUSE NOTHING WRITES IT, which is a fact and not an oversight.
+   *
+   * `deadLetteredRuns` reads the failure the runner recorded, and the runner
+   * records a code, a message, a title and a next action — never a category.
+   * It is derived on READ, in `ownerFacingFailure`, deliberately: that way
+   * every failure already in the table gets its sentence, not only those
+   * failing from now on. See the long note there.
+   *
+   * Declared REQUIRED here before this, and the compiler said so at the one
+   * place that builds the row — an error `next.config.js` ignores, so it
+   * shipped. The requirement belongs on `OwnerFacingFailure` below, where it is
+   * true, rather than on the stored shape where it never was.
+   */
+  category?: FailureCategory;
   /** When the last attempt was made. */
   lastTriedAt: string;
 }
+
+/**
+ * A failure that has been through `ownerFacingFailure`: category resolved, and
+ * the words chosen from the owner's dictionary rather than from whatever a
+ * plugin author typed in English.
+ *
+ * This is what a surface may render. The distinction matters because the UI
+ * branches on `category === 'reconnect'` to decide whether to offer a Reconnect
+ * button at all, and an undefined category took that branch by accident once
+ * already — inviting an owner to re-authorise a connection that was never the
+ * problem.
+ */
+export type OwnerFacingFailure = StoppedAgent & { category: FailureCategory };
 
 
 /**
@@ -388,7 +420,7 @@ export interface StoppedAgent {
  * owner is shown.
  * ─────────────────────────────────────────────────────────────────────────────
  */
-export type FailureCategory = 'reconnect' | 'busy' | 'data' | 'unknown';
+
 
 export function failureCategoryOf(
   code: string | undefined,
@@ -455,7 +487,7 @@ export function failureCategoryOf(
 function ownerFacingFailure(
   stopped: StoppedAgent | undefined,
   say: (key: string) => string
-): StoppedAgent | null {
+): OwnerFacingFailure | null {
   if (!stopped) return null;
 
   /*
@@ -1432,40 +1464,6 @@ async function resolveName(userId: string, key: string): Promise<string> {
  * wrongly reports a working agent as stopped sends an owner to fix something
  * that is not broken.
  */
-/**
- * What an agent actually DID on its last settled run.
- *
- * ─────────────────────────────────────────────────────────────────────────────
- * The list could say when an agent ran and whether it was stopped, and nothing
- * about what the run was FOR. "Checked yesterday" is not news an owner can use;
- * "found 4 overdue invoices and wrote to 1 client" is.
- *
- * The pilot already records it. `workflow_executions.execution_results.items[]`
- * carries one entry per step with its `action` and `itemCount`, so the counts
- * exist for every run ever made — nothing new has to be captured and no
- * backfill is needed.
- *
- * TWO NUMBERS, NOT A TRANSCRIPT. A plan is a find followed by something done
- * per item, so the honest summary is what it found and what it acted on. Steps
- * are not listed one by one: an owner is being told whether the agent earned
- * its morning, not debugged.
- *
- * `friendlyMessage` on those items is deliberately NOT used. It is written for
- * a developer, in English only, and carries bugs an owner should never meet —
- * a live account has "Found 4 invoicess" stored on it. The noun is resolved
- * from the action in the owner's own language instead.
- * ─────────────────────────────────────────────────────────────────────────────
- */
-export interface AgentOutcome {
-  /** `never` is its own state: an agent that has not run is not a success. */
-  state: 'ok' | 'failed' | 'never';
-  at: string | null;
-  /** What the finding step saw, and which action did the finding. */
-  found: number | null;
-  foundAction: string | null;
-  /** How many of those it then acted on. Null when the plan never scatters. */
-  actedOn: number | null;
-}
 
 /**
  * A step that looks for things, as opposed to one that does something.
@@ -1484,31 +1482,106 @@ function isFindingStep(action: string): boolean {
   return /^(find|search|list|get|fetch|read|scan|query)_/.test(action);
 }
 
+/**
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHAT "THE LAST RUN" MEANS, FOR BOTH LEDGERS, IN ONE PLACE.
+ *
+ * Two functions below answer "how did this agent last get on" from two
+ * different tables -- `lastOutcomes` from `workflow_executions`,
+ * `deadLetteredRuns` from `agent_executions` -- and they each decided for
+ * themselves which statuses count as settled. They disagreed with the data.
+ *
+ * Measured live 2026-12-04:
+ *
+ *   workflow_executions   completed 3455 · failed 835 · running 60 · paused 15
+ *   agent_executions      completed 4375 · failed 703 · SUCCESS 145
+ *
+ * `success` is a terminal success written by the legacy
+ * `lib/execution/agentExecutionEngine.ts`, and it is not a historical
+ * curiosity that can be ignored: 101 of those rows are `execution_type =
+ * 'scheduled'`, across 8 agents, between 2026-05-16 and 2026-06-15. A
+ * completed-only filter treats each one as still in flight, skips it, and
+ * judges the agent by an OLDER row -- so an agent whose last scheduled run
+ * SUCCEEDED can be reported as dead-lettered off a failure that preceded it.
+ * The newest settled run is the only one that answers the question.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function settledState(status: unknown): 'ok' | 'failed' | null {
+  const value = String(status ?? '');
+  if (value === 'completed' || value === 'success') return 'ok';
+  if (value === 'failed') return 'failed';
+  /*
+   * `pending`, `processing`, `running`, `paused` -- and `markFailed(retry)`
+   * puts a row BACK to `pending` for its backoff. A run that has not finished
+   * says nothing about whether the agent works, so it is skipped rather than
+   * counted as good news. See the long note in `deadLetteredRuns`.
+   */
+  return null;
+}
+
+/**
+ * Rows read per agent, newest first, looking for the newest settled run.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY PER AGENT AND NOT ONE CAPPED SCAN.
+ *
+ * Both reads used to be a single `.in('agent_id', ids).limit(200)`, newest
+ * first across every agent at once -- so an agent that last ran a while ago
+ * fell off the end and reported NOTHING, which the card draws as a clean line.
+ *
+ * Measured live 2026-12-04: `agent_executions` holds runs for 59 agents and
+ * the newest 200 rows cover 16 of them. `workflow_executions` holds runs for
+ * 594 agents and its newest 200 cover 16. So the great majority of agents were
+ * silently unreportable, and the failing ones among them looked healthy --
+ * exactly the outcome this module's own comments call the worst available.
+ *
+ * Twenty is per AGENT, which makes it a real bound rather than a budget shared
+ * between them: it has to be deep enough to scan past a retry window's
+ * in-flight rows, and `agentIds` is one owner's installed set, so this is a
+ * handful of indexed reads in parallel.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+const RUNS_SCANNED_PER_AGENT = 20;
+
+/**
+ * How many rounds of ONE agent a window-spanning read scans.
+ *
+ * Larger than `RUNS_SCANNED_PER_AGENT`, which only needs to reach back past a
+ * retry burst to the newest settled round. A weekly window legitimately holds
+ * one round per day per agent, and more for an hourly one.
+ */
+const WEEK_RUNS_PER_AGENT = 200;
+
 export async function lastOutcomes(agentIds: string[]): Promise<Map<string, AgentOutcome>> {
   const out = new Map<string, AgentOutcome>();
   if (agentIds.length === 0) return out;
 
-  const { data, error } = await supabaseServer
-    .from('workflow_executions')
-    .select('agent_id, status, created_at, execution_results')
-    .in('agent_id', agentIds)
-    .order('created_at', { ascending: false })
-    .limit(200);
+  /* One bounded read per agent, in parallel — see `RUNS_SCANNED_PER_AGENT`. */
+  const reads = await Promise.all(
+    agentIds.map(async agentId => {
+      const { data, error } = await supabaseServer
+        .from('workflow_executions')
+        .select('agent_id, status, created_at, execution_results')
+        .eq('agent_id', agentId)
+        .order('created_at', { ascending: false })
+        .limit(RUNS_SCANNED_PER_AGENT);
 
-  if (error) {
-    /* The list is still worth rendering without it. */
-    logger.error({ err: error }, 'Could not read what the last runs did');
-    return out;
-  }
+      if (error) {
+        /* The list is still worth rendering without this agent's line. */
+        logger.error({ err: error, agentId }, 'Could not read what the last runs did');
+        return [];
+      }
 
-  for (const run of data ?? []) {
+      return data ?? [];
+    })
+  );
+
+  for (const run of reads.flat()) {
     const id = run.agent_id as string;
     if (out.has(id)) continue;
 
-    const status = String(run.status ?? '');
-    /* Same rule as `deadLetteredRuns`: a run still in flight says nothing
-       about whether the agent works, so it is skipped rather than counted. */
-    if (status !== 'completed' && status !== 'failed') continue;
+    const state = settledState(run.status);
+    if (state === null) continue;
 
     const items = ((run.execution_results as { items?: unknown[] } | null)?.items ?? []) as Array<{
       action?: string;
@@ -1550,7 +1623,7 @@ export async function lastOutcomes(agentIds: string[]): Promise<Map<string, Agen
     }
 
     out.set(id, {
-      state: status === 'completed' ? 'ok' : 'failed',
+      state,
       at: (run.created_at as string) ?? null,
       found,
       foundAction,
@@ -1558,6 +1631,151 @@ export async function lastOutcomes(agentIds: string[]): Promise<Map<string, Agen
     });
   }
 
+  /*
+   * An agent whose whole scan was in-flight rows is left ABSENT rather than
+   * given a state, and logged. It has run, so `never` would be a lie, and
+   * guessing `ok` is the mistake this module keeps finding in its own history.
+   */
+  for (const agentId of agentIds) {
+    if (!out.has(agentId)) {
+      logger.debug({ agentId }, 'No settled run within the scan; reporting no outcome');
+    }
+  }
+
+  return out;
+}
+
+/**
+ * How many items these agents acted on in rounds that settled since `since`.
+ *
+ * The same reading `lastOutcomes` makes of one run (the `scatter_gather`
+ * step's `itemCount`), summed over a window. Only for agents whose work leaves
+ * no other record: an agent that SENDS is already counted where the send is
+ * recorded, and counting it here as well would count it twice.
+ */
+export async function actedOnSince(agentIds: string[], userId: string, since: Date): Promise<number> {
+  if (agentIds.length === 0) return 0;
+
+  /*
+   * ONE BOUNDED READ PER AGENT, like `lastOutcomes` and `deadLetteredRuns`.
+   *
+   * This was a single query over the whole fleet with `.limit(500)`. A SUM
+   * needs completeness: the cap applies across all agents at once, so a busy
+   * estate silently loses the oldest rounds and the figure reads low with
+   * nothing saying so. That is the D9 defect — two ledgers disagreeing because
+   * one capped the fleet — and `theNewestSettledRunIsTheAnswer` went red on it.
+   *
+   * `WEEK_RUNS_PER_AGENT` is larger than `RUNS_SCANNED_PER_AGENT` because this
+   * spans a window rather than looking for the newest settled round, and a
+   * daily agent can legitimately have run every day in it.
+   */
+  const reads = await Promise.all(
+    agentIds.map(async agentId => {
+      const { data, error } = await supabaseServer
+        .from('workflow_executions')
+        .select('status, execution_results')
+        .eq('user_id', userId)
+        .eq('agent_id', agentId)
+        .gte('created_at', since.toISOString())
+        .order('created_at', { ascending: false })
+        .limit(WEEK_RUNS_PER_AGENT);
+
+      if (error) {
+        logger.error({ err: error, userId, agentId }, 'Could not read what an agent did this week');
+        return [];
+      }
+      return data ?? [];
+    })
+  );
+
+  let total = 0;
+  for (const run of reads.flat()) {
+    if (settledState(run.status) !== 'ok') continue;
+    const items = ((run.execution_results as { items?: unknown[] } | null)?.items ?? []) as Array<{
+      action?: string;
+      itemCount?: number;
+    }>;
+    const scatter = items.find(item => item.action === 'scatter_gather' && typeof item.itemCount === 'number');
+    total += scatter?.itemCount ?? 0;
+  }
+  return total;
+}
+
+/**
+ * The settled rounds these agents did since `since`, newest first, each with
+ * what it found and acted on: the same reading `lastOutcomes` makes of one run.
+ * For the team's work log and a duty's "recent rounds".
+ */
+export async function recentRuns(
+  agentIds: string[],
+  userId: string,
+  since: Date,
+  limit = 60
+): Promise<{ agentId: string; at: string; state: 'ok' | 'failed'; found: number | null; actedOn: number | null }[]> {
+  if (agentIds.length === 0) return [];
+
+  /*
+   * Per agent, then merged and cut — not one fleet-wide `.limit`.
+   *
+   * A chronological feed capped across the fleet drops the quiet agents
+   * entirely: a single chatty agent fills the window and the others look
+   * idle, which is the reading this feed exists to prevent. Each agent gets
+   * its own bounded read, and the cut happens after the merge.
+   */
+  const perAgent = await Promise.all(
+    agentIds.map(async agentId => {
+      const { data, error } = await supabaseServer
+        .from('workflow_executions')
+        .select('agent_id, status, created_at, execution_results')
+        .eq('user_id', userId)
+        .eq('agent_id', agentId)
+        .gte('created_at', since.toISOString())
+        .order('created_at', { ascending: false })
+        .limit(limit);
+
+      if (error) {
+        logger.error({ err: error, userId, agentId }, 'Could not read an agent\'s recent rounds');
+        return [];
+      }
+      return data ?? [];
+    })
+  );
+
+  const data = perAgent
+    .flat()
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+    .slice(0, limit);
+  /*
+   * No combined error branch: each per-agent read logs and degrades to an
+   * empty list on its own, so one unreadable agent costs that agent's rounds
+   * and not the whole feed. A `const error = null` here would have been dead
+   * code pretending to handle something.
+   */
+  if (data.length === 0) {
+    return [];
+  }
+
+  const out: { agentId: string; at: string; state: 'ok' | 'failed'; found: number | null; actedOn: number | null }[] = [];
+  for (const run of data ?? []) {
+    const state = settledState(run.status);
+    if (state !== 'ok' && state !== 'failed') continue;
+
+    const items = ((run.execution_results as { items?: unknown[] } | null)?.items ?? []) as Array<{
+      action?: string;
+      itemCount?: number;
+    }>;
+    let found: number | null = null;
+    let actedOn: number | null = null;
+    for (const item of items) {
+      const action = String(item.action ?? '');
+      const n = typeof item.itemCount === 'number' ? item.itemCount : null;
+      if (n === null) continue;
+      if (action === 'scatter_gather') actedOn = n;
+      else if (isFindingStep(action) && found === null) found = n;
+    }
+
+    out.push({ agentId: run.agent_id as string, at: run.created_at as string, state, found, actedOn });
+  }
   return out;
 }
 
@@ -1567,22 +1785,29 @@ export async function deadLetteredRuns(
   const out = new Map<string, StoppedAgent>();
   if (agentIds.length === 0) return out;
 
-  const { data, error } = await supabaseServer
-    .from('agent_executions')
-    .select('agent_id, status, result, created_at')
-    .in('agent_id', agentIds)
-    .eq('execution_type', 'scheduled')
-    .order('created_at', { ascending: false })
-    .limit(200);
+  /* One bounded read per agent, in parallel — see `RUNS_SCANNED_PER_AGENT`. */
+  const reads = await Promise.all(
+    agentIds.map(async agentId => {
+      const { data, error } = await supabaseServer
+        .from('agent_executions')
+        .select('agent_id, status, result, created_at')
+        .eq('agent_id', agentId)
+        .eq('execution_type', 'scheduled')
+        .order('created_at', { ascending: false })
+        .limit(RUNS_SCANNED_PER_AGENT);
 
-  if (error) {
-    logger.error({ err: error }, 'Could not read scheduled run outcomes');
-    return out;
-  }
+      if (error) {
+        logger.error({ err: error, agentId }, 'Could not read scheduled run outcomes');
+        return [];
+      }
+
+      return data ?? [];
+    })
+  );
 
   const seen = new Set<string>();
 
-  for (const run of data ?? []) {
+  for (const run of reads.flat()) {
     const id = run.agent_id as string;
     /*
      * ───────────────────────────────────────────────────────────────────────
@@ -1604,12 +1829,15 @@ export async function deadLetteredRuns(
      * failure, `failed` reports it.
      * ───────────────────────────────────────────────────────────────────────
      */
-    if (run.status !== 'failed' && run.status !== 'completed') continue;
+    const state = settledState(run.status);
+    if (state === null) continue;
 
     if (seen.has(id)) continue;
     seen.add(id);
 
-    if (run.status !== 'failed') continue;
+    /* The newest settled run SUCCEEDED, so the agent is not stopped. `success`
+       counts here, and that is the 101-row half of this fix. */
+    if (state !== 'failed') continue;
 
     /*
      * The issue the runner wrote. Absent on a run that failed before this

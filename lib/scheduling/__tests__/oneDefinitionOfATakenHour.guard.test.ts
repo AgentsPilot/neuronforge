@@ -1,6 +1,11 @@
 import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 
+import {
+  MEETING_HOLDS_SLOT_FILTER,
+  MEETING_STATUSES_HOLDING_SLOT,
+} from '@/lib/business-os/bookingStatus';
+
 /**
  * The database and the application agree about which hours are taken.
  *
@@ -68,7 +73,19 @@ describe('one definition of a taken hour', () => {
      */
     const predicate = constraintSql.slice(constraintSql.indexOf('ADD CONSTRAINT'));
     expect(predicate).toContain("'no_show'");
-    expect(statusRules).toContain('meeting_status.eq.no_show');
+    /*
+     * Asserted on the VALUE, not on the source text.
+     *
+     * The filter is now BUILT from `MEETING_STATUSES_HOLDING_SLOT` rather than
+     * written out, so that one list is the single source for both this
+     * PostgREST string and the BizQL predicate in
+     * `bookingStatusPredicates.ts`. A source match on the literal would have
+     * failed on that change while the string it produces stayed byte-identical
+     * — and the string is what PostgREST actually receives, which makes this
+     * the stronger assertion of the two.
+     */
+    expect(MEETING_HOLDS_SLOT_FILTER).toContain('meeting_status.eq.no_show');
+    expect([...MEETING_STATUSES_HOLDING_SLOT]).toContain('no_show');
     expect(statusRules).toMatch(/meetingStatus === 'held' \|\| meetingStatus === 'no_show'/);
 
     /* And the two that genuinely free an hour still do. */
@@ -83,9 +100,17 @@ describe('one definition of a taken hour', () => {
      */
     const predicate = constraintSql.slice(constraintSql.indexOf('ADD CONSTRAINT'));
     expect(predicate).not.toMatch(/meeting_status\s+NOT\s+IN/i);
-    expect(statusRules).toContain(
-      "'meeting_status.is.null,meeting_status.eq.held,meeting_status.eq.no_show';"
+    /*
+     * The exact string, as the value rather than as source. Byte-for-byte what
+     * it has always been — the derivation was checked against this literal when
+     * it was introduced, and this is what keeps it so.
+     */
+    expect(MEETING_HOLDS_SLOT_FILTER).toBe(
+      'meeting_status.is.null,meeting_status.eq.held,meeting_status.eq.no_show'
     );
+    /* And the null branch is a branch, not a value in the list: `NULL NOT IN
+       (…)` is NULL rather than true, which would drop every unmarked meeting. */
+    expect([...MEETING_STATUSES_HOLDING_SLOT]).toEqual(['held', 'no_show']);
   });
 
   it('and both still agree on which job statuses hold an hour', () => {

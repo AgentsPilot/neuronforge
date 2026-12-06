@@ -69,6 +69,17 @@ jest.mock('@/lib/business-os/automations/install', () => ({
   availableAutomations: (...args: unknown[]) => availableAutomations(...args),
 }));
 
+/* The weekly count reads four tables; its own sums are not this route's
+   concern, only that a failure there never takes the list down. */
+const tasksDoneThisWeek = jest.fn();
+const paidAfterReminderThisWeek = jest.fn();
+const teamLog = jest.fn();
+jest.mock('@/lib/business-os/automations/teamWeek', () => ({
+  tasksDoneThisWeek: (...args: unknown[]) => tasksDoneThisWeek(...args),
+  paidAfterReminderThisWeek: (...args: unknown[]) => paidAfterReminderThisWeek(...args),
+  teamLog: (...args: unknown[]) => teamLog(...args),
+}));
+
 import { DELETE, GET, PATCH, POST } from '../route';
 
 const AGENT_ID = '11111111-2222-3333-4444-555555555555';
@@ -105,6 +116,9 @@ beforeEach(() => {
      question from everything else this route does. */
   automationApplies.mockResolvedValue(true);
   markAutomated.mockResolvedValue({ data: {}, error: null });
+  tasksDoneThisWeek.mockResolvedValue(0);
+  paidAfterReminderThisWeek.mockResolvedValue([]);
+  teamLog.mockResolvedValue([]);
 });
 
 describe('listing what is installed', () => {
@@ -118,6 +132,39 @@ describe('listing what is installed', () => {
     expect(response.status).toBe(200);
     expect((await response.json()).data).toHaveLength(1);
     expect(installedAutomations).toHaveBeenCalledWith('user-1');
+  });
+
+  it('carries what the team did this week', async () => {
+    tasksDoneThisWeek.mockResolvedValue(12);
+    paidAfterReminderThisWeek.mockResolvedValue([
+      { currency: 'ILS', amount: 2340, invoices: 3 },
+      { currency: 'USD', amount: 120, invoices: 1 },
+    ]);
+
+    const body = await (await GET(new NextRequest('http://localhost/x'))).json();
+
+    /* One figure per currency, never summed. */
+    expect(body.week).toEqual({
+      tasks: 12,
+      paidAfterReminder: [
+        { currency: 'ILS', amount: 2340, invoices: 3 },
+        { currency: 'USD', amount: 120, invoices: 1 },
+      ],
+    });
+  });
+
+  it('still lists the agents when the weekly count fails, with the count unknown', async () => {
+    installedAutomations.mockResolvedValue([
+      { agentId: AGENT_ID, automationId: 'chase_overdue_invoices', status: 'active' },
+    ]);
+    tasksDoneThisWeek.mockRejectedValue(new Error('read failed'));
+
+    const response = await GET(new NextRequest('http://localhost/x'));
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.data).toHaveLength(1);
+    expect(body.week).toBeNull();
   });
 
   it('refuses a signed-out caller', async () => {

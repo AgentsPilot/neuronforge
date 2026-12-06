@@ -454,6 +454,31 @@ export const AUDIT_EVENTS = {
   BOS_ISSUE_REPORT_EMAIL_FAILED: 'BOS_ISSUE_REPORT_EMAIL_FAILED',
 
   // ==========================================
+  // BUSINESS OS AUTOMATION AGENTS (owner-initiated)
+  // ==========================================
+  // Written by app/api/business-os/automation-agents/route.ts when an owner
+  // changes their automation estate. All seven were string LITERALS at the call
+  // site and absent from this registry, so anything reading the registry to
+  // find out what an owner can do to their agents found nothing — which is the
+  // one job a registry has.
+  //
+  // Entity type 'agent', id = the `agents` row. Details carry the automation id,
+  // the cadence or interval where one was chosen, and the refusal reason where
+  // the request was declined. Never a client name, an email, or a plugin token.
+  //
+  // INSTALLED is written only on a REAL install: re-pressing the button on an
+  // already-installed automation is idempotent and audits nothing, because an
+  // entry saying an owner installed something they already had is a false
+  // record of a decision.
+  BOS_AUTOMATION_AGENT_INSTALLED: 'AUTOMATION_AGENT_INSTALLED',
+  BOS_AUTOMATION_AGENT_PAUSED: 'AUTOMATION_AGENT_PAUSED',
+  BOS_AUTOMATION_AGENT_RESUMED: 'AUTOMATION_AGENT_RESUMED',
+  BOS_AUTOMATION_AGENT_RESCHEDULED: 'AUTOMATION_AGENT_RESCHEDULED',
+  BOS_AUTOMATION_AGENT_RECONFIGURED: 'AUTOMATION_AGENT_RECONFIGURED',
+  BOS_AUTOMATION_AGENT_RUN_REQUESTED: 'AUTOMATION_AGENT_RUN_REQUESTED',
+  BOS_AUTOMATION_AGENT_REMOVED: 'AUTOMATION_AGENT_REMOVED',
+
+  // ==========================================
   // BUSINESS OS QUEUES (admin-only, server-written)
   // ==========================================
   // ADMIN_BOS_CLEANUP slice 7d: an admin pressed "Drain now" on one Business OS

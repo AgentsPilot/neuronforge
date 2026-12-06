@@ -35,7 +35,9 @@ const read = (relative: string) => fs.readFileSync(path.join(ROOT, relative), 'u
 
 const INSTALL = read('lib/business-os/automations/install.ts');
 const ROUTE = read('app/api/business-os/automation-agents/route.ts');
-const CARD = read('components/business-os/insight/RunningAgentsCard.tsx');
+/* The team card offers agents; its duty drawer changes one that exists. */
+const CARD = read('components/business-os/insight/YourStaffCard.tsx');
+const DRAWER = read('components/business-os/insight/YourStaffDialogs.tsx');
 const DIALOG = read('components/business-os/insight/AgentInputsDialog.tsx');
 const DASHBOARD = read('components/business-os/insight/LiveDashboard.tsx');
 
@@ -89,7 +91,20 @@ describe('changing what an agent was told', () => {
      * keeps in it. The keys are what an audit of this action is for.
      */
     const handler = ROUTE.slice(ROUTE.indexOf("if (validated.action === 'configure')"));
-    expect(handler).toMatch(/action: 'AUTOMATION_AGENT_RECONFIGURED'/);
+    /*
+     * The REGISTERED constant, not the bare literal this used to pin.
+     *
+     * All seven automation audit actions were string literals at the call site
+     * and absent from `AUDIT_EVENTS` entirely, so nothing reading the registry
+     * could find out what an owner is able to do to their agents — the one job
+     * a registry has. They are registered now and the route uses the constants,
+     * which also means a typo here is a compile error rather than an audit
+     * entry nobody can look up.
+     *
+     * The intent of this test is unchanged: this action must be audited, by
+     * the questions answered and never the answers.
+     */
+    expect(handler).toMatch(/action: AUDIT_EVENTS\.BOS_AUTOMATION_AGENT_RECONFIGURED/);
     expect(handler).toMatch(/details: \{ fields: Object\.keys\(validated\.values \?\? \{\}\)\.sort\(\) \}/);
     /*
      * The values themselves must not reach the entry.
@@ -125,7 +140,7 @@ describe('the row that offers it', () => {
     /* `inputs` is declared `AgentInput[]` and arrives undefined, which threw
        from the render and took the whole card down, so every read of it is
        guarded. A missing list and an empty one mean the same thing here. */
-    expect(CARD).toMatch(/\{\(agent\.inputs\?\.length \?\? 0\) > 0 && onReconfigure && \(/);
+    expect(DRAWER).toMatch(/\{\(agent\.inputs\?\.length \?\? 0\) > 0 && \(/);
   });
 
   it('sends the mail channel to its own editor instead', () => {
@@ -136,17 +151,17 @@ describe('the row that offers it', () => {
      * is mounted by the page — so the row raises the action the dashboard
      * already handles rather than trying to open it here.
      */
-    expect(CARD).toMatch(/agent\.family === 'mailbox' && onEditChannel/);
-    expect(CARD).toMatch(/onAction\('connect_inbox_channel'\)/);
-    expect(DASHBOARD).toMatch(/<RunningAgentsCard onAction=\{onAction\} \/>/);
+    expect(DRAWER).toMatch(/agent\.family === 'mailbox' && onAction/);
+    expect(DRAWER).toMatch(/onAction\('connect_inbox_channel'\)/);
+    expect(DASHBOARD.replace(/\s+/g, ' ')).toMatch(/<YourStaffCard [^>]*onAction=\{onAction\}/);
   });
 
   it('saves through PATCH, because the agent already exists', () => {
-    const fn = CARD.slice(CARD.indexOf('const reconfigure = useCallback'));
-    expect(fn).toMatch(/method: 'PATCH'/);
-    expect(fn).toMatch(/action: 'configure'/);
-    /* And the list is re-read, so the row and the dialog cannot drift. */
-    expect(fn).toMatch(/await load\(\)/);
+    expect(DRAWER).toMatch(/call\('configure', 'PATCH', \{ agentId: agent\.agentId, action: 'configure', values \}\)/);
+    /* And a success makes the team card re-read, so the drawer and the
+       card cannot drift. */
+    const call = DRAWER.slice(DRAWER.indexOf('const call = async'), DRAWER.indexOf('const call = async') + 600);
+    expect(call).toMatch(/if \(response\.ok\) announce\(\)/);
   });
 });
 
@@ -180,7 +195,7 @@ describe('the dialog, reopened', () => {
      * anything on an agent that exists. Sharing one element would make every
      * branch ask which kind of press it was looking at.
      */
-    expect(CARD).toMatch(/open=\{!!reconfiguring\}/);
+    expect(DRAWER).toMatch(/open=\{configuring\}/);
     expect(CARD).toMatch(/open=\{!!asking\}/);
   });
 
@@ -189,8 +204,8 @@ describe('the dialog, reopened', () => {
       const file = read(`lib/business-os/translations/${lang}.ts`);
       for (const key of [
         'automation.inputs_intro_edit',
-        'automation.change_inputs',
-        'automation.change_watch',
+        'staff.dlg.change_inputs',
+        'staff.drw.mailbox',
       ]) {
         expect(file).toContain(`'${key}'`);
       }

@@ -38,7 +38,16 @@ export interface Agent {
   config: Record<string, unknown>;
   schedule_cron?: string | null;
   timezone?: string | null;
-  next_run_at?: string | null;
+  /*
+   * The scheduler's next due time.
+   *
+   * This said `next_run_at`, and that column has never existed: the table has
+   * `next_run`. Nothing failed loudly — PostgREST returns the row, the field
+   * is simply absent, so every reader got `undefined` and the agent page's
+   * "Next run" line never rendered at all. `automations/install.ts` worked
+   * around it with an inline cast rather than fixing the name.
+   */
+  next_run?: string | null;
   deactivation_reason?: string | null;
   created_at: string;
   updated_at: string;

@@ -416,7 +416,8 @@ export interface Detector {
    * Evaluate the detector for a user
    * Returns detection results if thresholds are breached
    */
-  evaluate(userId: string): Promise<DetectionResult | null>;
+  /** See `BaseDetector.evaluate`: `state` is optional and additive. */
+  evaluate(userId: string, state?: unknown): Promise<DetectionResult | null>;
 
   /**
    * Whether the evaluation just made was SILENCED by cooldown rather than quiet.

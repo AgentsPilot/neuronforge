@@ -88,11 +88,35 @@ WHAT THIS BUSINESS HAS (last ${profile.windowDays} days for behaviour)
 
 Row counts: ${JSON.stringify(profile.counts)}
 
+Rows created per week, oldest week first (10 weeks, last entry is the current partial week):
+${(profile.weekly ?? []).map(w => `  ${w.table}: ${JSON.stringify(w.perWeek)}`).join('\n')}
+A table missing from that list could not be read. It is NOT a table with no activity, and you
+may not reason about it. Where two of these series change shape in the SAME week, that is worth
+asking about; where one does, a detector already reports it.
+
 Metric history, oldest value first:
 ${profile.metrics.map(m => `  ${m.key} (${m.periodType}): ${JSON.stringify(m.values)}`).join('\n')}
 
 What the owner did by hand (action, times, on how many separate days):
 ${profile.behaviour.slice(0, 20).map(b => `  ${b.action}: ${b.count} on ${b.days} days`).join('\n')}
+
+Already running on this owner's behalf (CONTEXT ONLY — these are NOT in the
+catalog below and you cannot query them; do not propose a question about an
+agent, and do not ask about work one of these already covers):
+${
+  /* Defensive: a prompt that throws loses the whole weekly run for one absent
+     section, and this one is context rather than a requirement. */
+  !profile.automation || profile.automation.length === 0
+    ? '  nothing is running'
+    : profile.automation
+        .map(
+          a =>
+            `  ${a.id}${a.covers ? ` — handles ${a.covers}` : ''}${
+              a.coveringToDay !== null ? ` up to day ${a.coveringToDay}` : ''
+            }`
+        )
+        .join('\n')
+}
 
 THE DATA YOU MAY QUERY
 

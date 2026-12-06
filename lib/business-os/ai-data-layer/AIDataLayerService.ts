@@ -111,9 +111,23 @@ export class AIDataLayerService {
       ? 'The user prefers Hebrew. ALWAYS respond in Hebrew (עברית). Use natural, conversational Hebrew.'
       : 'Respond in the same language as the user. If unclear, use English.';
 
-    // Format services list for context
+    /*
+     * The duration is named only where the service HAS one.
+     *
+     * `duration_minutes` is nullable on a real service, and this string goes
+     * into a prompt: interpolating a null renders "nullmin", and the `|| 0`
+     * that used to satisfy the type rendered "0min" — a zero-minute
+     * appointment the model would then reason from. Omitting the clause says
+     * the true thing, which is that nobody set a length.
+     */
     const servicesContext = entities.services.length > 0
-      ? `Available services: ${entities.services.map(s => `"${s.name}" (${profile.currency || 'ILS'} ${s.price}, ${s.duration_minutes}min)`).join(', ')}`
+      ? `Available services: ${entities.services
+          .map(s => {
+            const money = `${profile.currency || 'ILS'} ${s.price}`;
+            const length = s.duration_minutes === null ? '' : `, ${s.duration_minutes}min`;
+            return `"${s.name}" (${money}${length})`;
+          })
+          .join(', ')}`
       : 'No services configured yet.';
 
     // Format contacts summary
@@ -130,8 +144,8 @@ You can query and modify data using the execute_action tool.
 ## User Profile
 - Business: ${profile.businessName || 'Not set'}
 - Industry: ${profile.vertical || 'Not set'}
-- Currency: ${profile.currency || 'ILS'}
-- Timezone: ${profile.timezone || 'UTC'}
+- Currency: ${profile.currency || 'not set — do not assume one'}
+- Timezone: ${profile.timezone || 'not set — do not assume one'}
 
 ## Current Statistics
 - Total contacts: ${stats.totalContacts}

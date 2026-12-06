@@ -34,6 +34,8 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
+import { MEETING_STATUS_HELD } from '@/lib/business-os/bookingStatus';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 import { createLogger } from '@/lib/logger';
 
@@ -132,15 +134,23 @@ export class CashWorkUnbilledDetector extends BaseDetector {
     const graceCutoff = new Date(now - GRACE_DAYS * 86_400_000).toISOString();
     const lookbackFrom = new Date(now - LOOKBACK_DAYS * 86_400_000).toISOString();
 
-    const { data, error } = await this.supabase
-      .from('scheduling_bookings')
-      .select(`
-        id, start_time, status, payment_status, payment_amount, payment_currency,
-        invoice_id, payment_plan_id, contact_id, service_id,
-        service:scheduling_services(service_name, price, currency),
-        contact:crm_contacts(first_name, last_name, email)
-      `)
-      .eq('user_id', userId)
+    const rows = await detectorRows<BookingRow>(userId, {
+      entity: 'bookings',
+      select: [
+        'id', 'start_time', 'status', 'payment_status', 'payment_amount', 'payment_currency',
+        'invoice_id', 'payment_plan_id', 'contact_id', 'service_id',
+      ],
+      /*
+       * The two embedded rows, nested exactly as the hand-written
+       * `service:scheduling_services(...)` embed delivered them — and now with
+       * the owner filter on the embedded side too, which that embed had on
+       * neither.
+       */
+      include: [
+        { relation: 'service', select: ['service_name', 'price', 'currency'] },
+        { relation: 'contact', select: ['first_name', 'last_name', 'email'] },
+      ],
+      where: [
       /*
        * Work DONE and not yet billed, so the question is whether the meeting
        * happened — `meeting_status`, not `status`.
@@ -151,14 +161,13 @@ export class CashWorkUnbilledDetector extends BaseDetector {
        * being chased — the one thing it exists to do. The backfill gave every
        * historical `completed` row a `held`, so this covers both.
        */
-      .eq('meeting_status', 'held')
-      .gte('start_time', lookbackFrom)
-      .lt('start_time', graceCutoff)
-      .order('start_time', { ascending: false });
+        { field: 'meeting_status', op: 'eq', value: MEETING_STATUS_HELD },
+        { field: 'start_time', op: 'gte', value: lookbackFrom },
+        { field: 'start_time', op: 'lt', value: graceCutoff },
+      ],
+      orderBy: [{ field: 'start_time', dir: 'desc' }],
+    });
 
-    if (error) throw error;
-
-    const rows = (data ?? []) as unknown as BookingRow[];
     if (rows.length === 0) {
       this.logDetection(userId, null);
       return null;
@@ -256,32 +265,29 @@ export class CashWorkUnbilledDetector extends BaseDetector {
   private async bookingsWithTransactions(userId: string, bookingIds: string[]): Promise<Set<string>> {
     if (bookingIds.length === 0) return new Set();
 
-    const { data, error } = await this.supabase
-      .from('payment_transactions')
-      .select('booking_id')
-      .eq('user_id', userId)
-      .in('booking_id', bookingIds);
-
     /*
      * A failure here is reported, not swallowed.
      *
      * Treating an unreadable transaction list as "no transactions" would bill
      * the owner's clients twice over in the advice it gives. Returning every id
-     * instead means the detector goes quiet, which is the safe direction.
+     * instead means the detector goes quiet, which is the safe direction — so
+     * the catch returns the whole input set rather than an empty one.
      */
-    if (error) {
+    try {
+      const rows = await detectorRows<{ booking_id: string | null }>(userId, {
+        entity: 'transactions',
+        where: [{ field: 'booking_id', op: 'in', value: bookingIds }],
+        select: ['booking_id'],
+      });
+
+      return new Set(rows.map(row => row.booking_id).filter((id): id is string => !!id));
+    } catch (err) {
       logger.warn(
-        { err: error, userId },
+        { err, userId },
         'Could not read transactions; suppressing unbilled-work detection rather than risk double-chasing'
       );
       return new Set(bookingIds);
     }
-
-    return new Set(
-      (data ?? [])
-        .map(row => (row as { booking_id: string | null }).booking_id)
-        .filter((id): id is string => !!id)
-    );
   }
 }
 

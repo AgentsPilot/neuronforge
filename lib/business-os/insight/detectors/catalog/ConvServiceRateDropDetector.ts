@@ -21,6 +21,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import { createLogger } from '@/lib/logger';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
@@ -94,29 +95,41 @@ export class ConvServiceRateDropDetector extends BaseDetector {
     const currentStart = settled - PERIOD_DAYS * 86_400_000;
     const previousStart = currentStart - PERIOD_DAYS * 86_400_000;
 
-    const [bookingsResult, paymentsResult] = await Promise.all([
-      this.supabase
-        .from('scheduling_bookings')
-        .select('contact_id, service_id, created_at, service:scheduling_services(service_name, price)')
-        .eq('user_id', userId)
-        .neq('status', 'cancelled')
-        .gte('created_at', new Date(previousStart).toISOString())
-        .lt('created_at', new Date(settled).toISOString())
-        .limit(2000),
+    /*
+     * 1,000 rather than the 2,000 both reads asked for, to stay under the
+     * platform's standing cap on a single read (`rangeCap.source.guard`,
+     * FF1-R1) — which until now could not see a BizQL `limit:` at all. Two
+     * windows of a quarter each on one small business sit far below it; if an
+     * account ever reaches it, the comparison is between two capped halves and
+     * that is a finding about this detector rather than about the business.
+     */
+    const READ_CEILING = 1000;
+
+    const [bookings, payments] = await Promise.all([
+      detectorRows<BookingRow>(userId, {
+        entity: 'bookings',
+        where: [
+          { field: 'status', op: 'neq', value: 'cancelled' },
+          { field: 'created_at', op: 'gte', value: new Date(previousStart).toISOString() },
+          { field: 'created_at', op: 'lt', value: new Date(settled).toISOString() },
+        ],
+        select: ['contact_id', 'service_id', 'created_at'],
+        include: [{ relation: 'service', select: ['service_name', 'price'] }],
+        limit: READ_CEILING,
+      }),
 
       // Money arriving is the proof of conversion. Invoices rather than
       // bookings: a client who paid without a second booking still converted.
-      this.supabase
-        .from('payment_invoices')
-        .select('contact_id, paid_at')
-        .eq('user_id', userId)
-        .not('paid_at', 'is', null)
-        .gte('paid_at', new Date(previousStart).toISOString())
-        .limit(2000),
+      detectorRows<{ contact_id: string | null; paid_at: string | null }>(userId, {
+        entity: 'invoices',
+        where: [
+          { field: 'paid_at', op: 'is_not_null' },
+          { field: 'paid_at', op: 'gte', value: new Date(previousStart).toISOString() },
+        ],
+        select: ['contact_id', 'paid_at'],
+        limit: READ_CEILING,
+      }),
     ]);
-
-    if (bookingsResult.error) throw bookingsResult.error;
-    if (paymentsResult.error) throw paymentsResult.error;
 
     /*
      * When each contact first paid. A payment BEFORE the entry booking is not a
@@ -124,14 +137,14 @@ export class ConvServiceRateDropDetector extends BaseDetector {
      * rather than a bare "has paid" flag.
      */
     const firstPaid = new Map<string, number>();
-    for (const row of paymentsResult.data ?? []) {
+    for (const row of payments) {
       const contactId = row.contact_id ? String(row.contact_id) : '';
       const at = Date.parse(String(row.paid_at ?? ''));
       if (!contactId || Number.isNaN(at)) continue;
       if (!firstPaid.has(contactId) || at < firstPaid.get(contactId)!) firstPaid.set(contactId, at);
     }
 
-    const rows = (bookingsResult.data ?? []) as unknown as BookingRow[];
+    const rows = bookings;
 
     // Cheapest service wins the "entry" title; ties go to whichever is free.
     const byService = new Map<string, { name: string; price: number; rows: BookingRow[] }>();

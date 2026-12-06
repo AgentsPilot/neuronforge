@@ -184,6 +184,28 @@ export interface GetBusinessEventsOptions {
   offset?: number;
 }
 
+/**
+ * Event value summed per currency, because `business_events.value_usd` holds
+ * the row's NATIVE amount and carries its currency only in `metadata`.
+ *
+ * There is no total across currencies here and there must never be one: the
+ * platform holds no exchange rate it is permitted to apply (CLAUDE.md §
+ * Currency & Timezone). A caller wanting one figure takes it only when
+ * `byCurrency` has exactly one key.
+ */
+export interface EventValueByCurrency {
+  /** Readable three-letter code -> sum of `value_usd` for that currency. */
+  byCurrency: Record<string, number>;
+  /**
+   * Rows excluded from every sum because their currency could not be read, or
+   * their value was not a finite number. Counted, never folded into a code and
+   * never treated as zero — the key is genuinely absent on some live rows.
+   */
+  unreadableRows: number;
+  /** Rows considered in total, readable or not. */
+  rows: number;
+}
+
 export interface BusinessEventServiceResult<T> {
   data: T | null;
   error: Error | null;

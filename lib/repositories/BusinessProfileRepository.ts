@@ -330,20 +330,30 @@ export interface BusinessProfile {
    */
   currency?: string | null;
 
-  // --- Not backed by a physical column ---
-  // No migration defines `timezone` or `contact_email` on business_profiles.
-  // The authoritative timezone is `user_preferences.timezone`; reading it here
-  // returns undefined and silently means UTC, and — worse — PostgREST rejects
-  // the WHOLE select for one unknown column, which is how a business with a
-  // full diary once showed no times at all.
+  // --- `timezone` and `contact_email` are GONE from this type, deliberately ---
   //
-  // Existing consumers read them defensively with a fallback (ContextBuilder,
-  // SafeExecutionLayer, BookingEmailService). Typed here as optional, read-only
-  // extras to preserve that behavior; deliberately absent from Insert/Update so
-  // nobody writes a non-existent column (cf. the documented `tools` PGRST204
-  // bug in the onboarding build route).
-  timezone?: string | null;
-  contact_email?: string | null;
+  // Neither is backed by a physical column: no migration defines either on
+  // `business_profiles`, and the live schema confirms it. They used to be
+  // declared here as optional read-only extras, to let three consumers read
+  // them "defensively with a fallback" — and that declaration is exactly what
+  // made the defect typecheck.
+  //
+  // It was not defensive. `findByUserId` uses `select('*')`, so PostgREST never
+  // rejected the query; the field was simply `undefined` on every call, and
+  // `ContextBuilder` + `AIDataLayerService` printed `Timezone: UTC` into every
+  // chat-v2 system prompt for every business on the platform. A fallback that
+  // is taken 100% of the time is not a fallback, it is the behaviour.
+  //
+  // Verified 2026-12-04: nothing reads either field. `ContextBuilder` now goes
+  // through `resolveBusinessTimezone` over `user_preferences.timezone`, which
+  // is the authority, and `BookingEmailService.getBusinessTimezone` already
+  // did. Removing them means the next person to want a business timezone gets
+  // a compile error pointing at the right source instead of a silent UTC.
+  //
+  // The other half of the hazard stands and is why they were never in
+  // Insert/Update: naming an absent column in a NAMED select makes PostgREST
+  // reject the whole query, which is how a business with a full diary once
+  // showed no times at all.
 }
 
 /**

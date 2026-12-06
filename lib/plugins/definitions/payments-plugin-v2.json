@@ -266,8 +266,8 @@
       "output_guidance": { "success_description": "Refund record created (no money moved — external refund is a separate step)", "common_errors": { "not_found": "No transaction with that id for this account.", "invalid_request": "Refund could not be recorded." } }
     },
     "get_revenue": {
-      "description": "Total succeeded-transaction revenue for the account, optionally within a date range.",
-      "usage_context": "When the user wants their revenue total. Only succeeded transactions count (payments recorded via record_manual_payment or the external processor); mark_invoice_paid alone does not contribute.",
+      "description": "Revenue for the account per currency, optionally within a date range. Returns by_currency (gross, refunds, net per currency) plus total, which is set only when every payment is in one currency and is null otherwise.",
+      "usage_context": "When the user wants their revenue. Only succeeded and refunded transactions count (payments recorded via record_manual_payment or the external processor); mark_invoice_paid alone does not contribute. If total is null, the business bills in more than one currency: report each line from by_currency and never add them together, because no exchange rate may be applied.",
       "idempotent": true,
       "domain": "payments",
       "capability": "aggregate",
@@ -281,7 +281,7 @@
           "end_date": { "type": "string", "description": "Only transactions on/before this ISO date." }
         }
       },
-      "output_guidance": { "success_description": "Revenue computed", "common_errors": { "invalid_request": "Could not compute revenue." } }
+      "output_guidance": { "success_description": "Revenue computed, per currency", "common_errors": { "invalid_request": "Could not compute revenue." } }
     },
     "create_plan": {
       "description": "Create a payment plan template (total split into installments).",

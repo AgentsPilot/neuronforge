@@ -39,7 +39,7 @@
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
-import { isPeopleCount, mentionsPeople } from './countNouns';
+import { verifyClaim } from '../verify/verifyClaim';
 
 /** One issue the narrator was shown, and the only figures it may be quoted with. */
 export interface PriorityFact {
@@ -75,34 +75,21 @@ export interface VerifyResult {
   dropped: Array<{ title: string; reason: string }>;
 }
 
-/**
- * Every number in a sentence, as integers.
+/*
+ * `figuresIn`, `matchesAnyFigure` and the claim rules themselves MOVED to
+ * `../verify/verifyClaim`, unchanged.
  *
- * Thousands separators are stripped first, so "₪11,600" is one figure and not
- * two. A decimal is floored to its whole part, because the figures it is
- * compared against are rounded on the way into the prompt and a rate of 48.4
- * must still match "48%".
+ * Not because this file was wrong — it was the thing that worked — but because
+ * the rule it encodes is not about priorities. "A sentence carrying a figure
+ * must cite a finding whose own figures include it, and must not pin a
+ * non-people count onto people" applies to every owner-facing line a model
+ * writes, and the advisor's condition and prescription lines need it too. The
+ * plan's instruction was to generalise this verifier rather than write a second
+ * one, and a second one is exactly what the alternative was.
+ *
+ * What stays here is what IS about priorities: ranking, the category fallback,
+ * and promoting the insights' own recommendations when nothing survives.
  */
-function figuresIn(text: string): number[] {
-  const normalised = text.replace(/(\d)[,\s\u00A0\u202F](?=\d{3})/g, '$1');
-
-  return (normalised.match(/\d+(?:\.\d+)?/g) ?? []).map(n => Math.floor(Number(n)));
-}
-
-/** Tolerant comparison: the prompt rounds, the model rounds again. */
-function matchesAnyFigure(value: number, allowed: number[]): boolean {
-  return allowed.some(a => {
-    const whole = Math.floor(a);
-    if (whole === value) return true;
-
-    /*
-     * Money is the one quantity a model legitimately re-renders: ₪11,600 said
-     * as "11.6 thousand", or rounded to 12,000 in a short line. Within 2% of a
-     * four-figure sum is the same claim; a different figure entirely is not.
-     */
-    return whole >= 1000 && Math.abs(whole - value) <= whole * 0.02;
-  });
-}
 
 /**
  * Keep the priorities that the facts support.
@@ -124,63 +111,26 @@ export function verifyPriorities(input: {
 
   for (const candidate of input.priorities) {
     const title = (candidate.title ?? '').trim();
-
-    if (!title) {
-      dropped.push({ title: '(empty)', reason: 'no title' });
-      continue;
-    }
-
-    const numbers = figuresIn(title);
     const fact = candidate.insight_id ? byId.get(candidate.insight_id) : undefined;
 
     /*
-     * A figure with no source. This is the exact shape of the live fault: the
-     * model wrote "29" and cited nothing, so there was nothing to check it
-     * against and no way for the reader to click through to what it meant.
+     * The arithmetic rules, from the one place that holds them. An empty title
+     * is one of its verdicts too, so the branch that used to stand here is
+     * gone rather than duplicated — `verifyClaim` reports `no title`.
      */
-    if (numbers.length > 0 && !fact) {
-      dropped.push({
-        title,
-        reason: candidate.insight_id
-          ? `cites an unknown issue (${candidate.insight_id})`
-          : 'carries a number but names no issue it came from',
-      });
+    const verdict = verifyClaim({
+      text: title,
+      citedId: candidate.insight_id,
+      source: fact
+        ? { id: fact.insightId, figures: fact.figures, entityType: fact.entityType }
+        : undefined,
+      allowedFigures: input.allowedRates,
+      language: input.language,
+    });
+
+    if (!verdict.ok) {
+      dropped.push({ title: title || '(empty)', reason: verdict.reason });
       continue;
-    }
-
-    if (fact) {
-      const unsupported = numbers.filter(
-        n => !matchesAnyFigure(n, [...fact.figures, ...input.allowedRates])
-      );
-
-      if (unsupported.length > 0) {
-        dropped.push({
-          title,
-          reason: `figure ${unsupported.join(', ')} is not one of this issue's own numbers`,
-        });
-        continue;
-      }
-
-      /*
-       * The subject check. A count of hours, invoices or pages must not be
-       * handed to people — that single substitution is what turned 29 empty
-       * hours into 29 clients.
-       *
-       * Only applied when the line actually carries a figure: "ask clients how
-       * they heard about you", filed under an insight about enquiry sources, is
-       * a fine sentence about people with no count to misplace.
-       */
-      if (
-        numbers.length > 0 &&
-        !isPeopleCount(fact.entityType) &&
-        mentionsPeople(title, input.language)
-      ) {
-        dropped.push({
-          title,
-          reason: `attaches a count of ${fact.entityType ?? 'something else'} to people`,
-        });
-        continue;
-      }
     }
 
     kept.push({

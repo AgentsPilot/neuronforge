@@ -6,18 +6,43 @@
  * hash ignores is invisible: the card keeps showing the version written this
  * morning, with no error anywhere to say why.
  *
- * That has now happened three times on this file — `outlook`, then the business
- * type, then the day's takings. The last one was the worst of them: an invoice
- * settled at 14:49 produced a "$500 came in today" line that no one ever saw,
- * because the fingerprint had not moved. These tests exist so the fourth time
- * fails here instead.
+ * That happened FOUR times on this file — `outlook`, the business type, the
+ * day's takings, and then ten fields at once. The takings one was the clearest:
+ * an invoice settled at 14:49 produced a "$500 came in today" line that no one
+ * ever saw, because the fingerprint had not moved.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE FOURTH TIME, AND WHY THE HASH NO LONGER LISTS FIELDS
+ *
+ * `hashFacts` enumerated fields of `BriefingFacts` by hand. Ten the narrator
+ * reads were missing — `noShows`, `syncFailures`, `instalmentsDue`,
+ * `retrying`, `unanswered`, `repliesWaiting`, `quotesAccepted`,
+ * `quotesDeclined`, `refunded` and `connections.broken`, the last of which
+ * LEADS the briefing ahead of the day itself, because a dead lead channel is
+ * the product not working. Every one of them was verified to reach the prose
+ * and to have left the fingerprint still.
+ *
+ * A list that has to be remembered on every change is not a rule, so the hash
+ * now covers `buildStatements(facts, language)` — the narration input itself,
+ * which `buildPrompt` joins under "TODAY:" and which is the only thing the
+ * model is told about the business.
+ *
+ * ⚠️ THAT CHANGES WHAT THIS FILE CAN ASSERT. "Mutate any field and the hash
+ * must move" was right for a field list and is wrong now: a field mutated in a
+ * state where the prose cannot reflect it SHOULD leave the key still, and
+ * busting the cache then would pay for a model call that could not say
+ * anything new. `money.currency` with nothing owed and nothing received is the
+ * clean example. So the backstop asserts the invariant that actually matters:
+ * whenever the statements change, the hash changes.
+ * ─────────────────────────────────────────────────────────────────────────────
  *
  * Each case changes exactly ONE fact and asserts the hash follows. Anyone
  * adding a fact to the narrator should add a case; if they forget, the
- * catch-all at the bottom is the backstop.
+ * backstop at the bottom is what catches it.
  */
 
 import { hashFacts } from '../BriefingStore';
+import { buildStatements } from '../BriefingNarrator';
 import type { BriefingFacts } from '../BriefingFactsService';
 
 const BASE: BriefingFacts = {
@@ -35,6 +60,9 @@ const BASE: BriefingFacts = {
     awaitingIntake: [],
     awaitingPayment: [],
     cancelled: [],
+    /* The branches the old hash never looked at. Empty, so each case adds one. */
+    noShows: [],
+    syncFailures: 0,
     first: { name: 'John Dou', timeLocal: '14:30' },
   },
   money: {
@@ -44,12 +72,22 @@ const BASE: BriefingFacts = {
     mixedCurrency: false,
     receivedToday: 0,
     receivedCount: 0,
+    receivedMixedCurrency: false,
+    instalmentsDue: [],
+    retrying: 0,
   },
   outlook: {
     newLeads: { count: 0, people: [] },
     quotesWaiting: { count: 0, people: [] },
     quotesOut: { count: 0, people: [] },
+    unanswered: { count: 0, people: [] },
+    repliesWaiting: { count: 0, people: [] },
+    refunded: { count: 0, people: [] },
+    quotesAccepted: { count: 0, people: [] },
+    quotesDeclined: { count: 0, people: [] },
+    stagesToBill: { count: 0, people: [] },
   },
+  connections: { broken: [] },
   isQuiet: false,
 } as unknown as BriefingFacts;
 
@@ -61,6 +99,13 @@ function withMoney(overrides: Partial<BriefingFacts['money']>): BriefingFacts {
 function withAppointments(overrides: Partial<BriefingFacts['appointments']>): BriefingFacts {
   return { ...BASE, appointments: { ...BASE.appointments, ...overrides } };
 }
+
+function withOutlook(overrides: Partial<BriefingFacts['outlook']>): BriefingFacts {
+  return { ...BASE, outlook: { ...BASE.outlook, ...overrides } };
+}
+
+/** What the narrator would say about `BASE`, for comparing a mutation against. */
+const STATEMENTS = buildStatements(BASE, 'en').join('|');
 
 const hash = (facts: BriefingFacts) => hashFacts(facts, 'en', {});
 
@@ -125,23 +170,69 @@ describe('hashFacts', () => {
     );
   });
 
-  it('covers every field of the facts the narrator reads', () => {
+  it('moves for every fact the old hand-written list had missed', () => {
     /*
-     * The backstop for a fact added without a case above.
-     *
-     * It walks every field of every branch, changes it, and requires the
-     * fingerprint to notice. A named test above is always the better failure —
-     * it says what broke — but this is what catches the field nobody wrote a
-     * test for, which is how all three of the bugs in the header got in.
+     * The fourth failure, pinned case by case. Each of these was verified to
+     * reach the prose AND to leave the old fingerprint untouched, so each one
+     * was a line a reader could never see.
      */
-    const unhashed: string[] = [];
+    const cases: Array<[string, BriefingFacts]> = [
+      ['noShows', withAppointments({ noShows: [{ name: 'Ann', timeLocal: '10:00' }] })],
+      ['syncFailures', withAppointments({ syncFailures: 2 })],
+      [
+        'instalmentsDue',
+        withMoney({
+          instalmentsDue: [{ name: 'Bo', amount: 200, currency: 'USD', dueDate: '2026-09-10' }],
+        }),
+      ],
+      ['retrying', withMoney({ retrying: 3 })],
+      ['unanswered', withOutlook({ unanswered: { count: 2, people: [{ name: 'Cy' }] } })],
+      ['repliesWaiting', withOutlook({ repliesWaiting: { count: 1, people: [{ name: 'Di' }] } })],
+      [
+        'quotesAccepted',
+        withOutlook({
+          quotesAccepted: { count: 1, people: [{ name: 'Ed' }], value: 8500, currency: 'ILS' },
+        }),
+      ],
+      ['quotesDeclined', withOutlook({ quotesDeclined: { count: 1, people: [{ name: 'Fi' }] } })],
+      [
+        'refunded',
+        withOutlook({ refunded: { count: 1, people: [{ name: 'Gu' }], value: 50, currency: 'USD' } }),
+      ],
+      ['connections.broken', { ...BASE, connections: { broken: [{ key: 'gmail', name: 'Gmail' }] } }],
+    ];
+
+    for (const [name, facts] of cases) {
+      /* Both halves, so a case cannot pass by the prose quietly not changing. */
+      expect({ name, prose: buildStatements(facts, 'en').join('|') !== STATEMENTS }).toEqual({
+        name,
+        prose: true,
+      });
+      expect({ name, moved: hash(facts) !== hash(BASE) }).toEqual({ name, moved: true });
+    }
+  });
+
+  it('moves whenever the narration input moves, over every field', () => {
+    /*
+     * The backstop, rewritten for the hash it now guards.
+     *
+     * The old version required EVERY mutated field to move the key, which was
+     * right for a hand-written list and is wrong for one derived from the
+     * narration input: a field mutated in a state where the prose cannot
+     * reflect it should leave the key still, and busting the cache then would
+     * pay for a model call that could say nothing new. `money.currency` with
+     * nothing owed and nothing received is exactly that.
+     *
+     * So this asserts the implication that actually matters, which is also
+     * the one the three header bugs violated: if the statements changed, the
+     * fingerprint changed.
+     */
+    const stuck: string[] = [];
 
     for (const branch of BRANCHES) {
       const source = BASE[branch] as Record<string, unknown>;
 
       for (const key of Object.keys(source)) {
-        if (DERIVED.has(`${branch}.${key}`)) continue;
-
         const flipped = flip(source[key]);
         if (flipped === undefined) continue; // nothing meaningful to change
 
@@ -150,11 +241,24 @@ describe('hashFacts', () => {
           [branch]: { ...source, [key]: flipped },
         } as BriefingFacts;
 
-        if (hash(mutated) === hash(BASE)) unhashed.push(`${branch}.${key}`);
+        const proseMoved = buildStatements(mutated, 'en').join('|') !== STATEMENTS;
+        if (proseMoved && hash(mutated) === hash(BASE)) stuck.push(`${branch}.${key}`);
       }
     }
 
-    expect(unhashed).toEqual([]);
+    expect(stuck).toEqual([]);
+  });
+
+  it('does not re-narrate for a change the briefing cannot mention', () => {
+    /*
+     * The other direction, and the reason the old backstop had to go. A
+     * narration costs a model call; paying for one when nothing it could say
+     * has changed is waste, not safety.
+     */
+    const inert = withMoney({ currency: 'EUR' });
+
+    expect(buildStatements(inert, 'en').join('|')).toBe(STATEMENTS);
+    expect(hash(inert)).toBe(hash(BASE));
   });
 
   it('excuses only fields that cannot move on their own', () => {
@@ -175,15 +279,17 @@ describe('hashFacts', () => {
 const BRANCHES: Array<keyof BriefingFacts> = ['appointments', 'money', 'outlook'];
 
 /**
- * Fields the hash may leave out, each because it is computed from something
- * the hash already covers and so cannot change while that stays still.
+ * Fields computed from something else in the facts, so they cannot move on
+ * their own.
  *
- * Nothing goes in here to make a test pass. `money.currency` looked like it
- * belonged and did not: with nothing owed it is taken from the day's takings,
- * so it can change while every amount stays identical. It is hashed.
+ * No longer a hash EXEMPTION list — the hash covers the narration input, which
+ * needs no exemptions. Kept because the test below still checks these names
+ * are real: a rename that left a stale entry here used to turn a deliberate
+ * exemption into a silent hole, and the names are worth pinning for the next
+ * reader even now that nothing depends on them for correctness.
  */
 const DERIVED = new Set([
-  // A sum of `money.owed`, which is hashed entry by entry.
+  // A sum of `money.owed`, which the statements render entry by entry.
   'money.totalOwed',
   // True exactly when `money.owed` holds more than one currency — same source.
   'money.mixedCurrency',

@@ -91,9 +91,15 @@ describe('AUDIT_EVENT_AUDIENCE is exhaustive over the catalogue', () => {
   // +2 shared (CONTACT_MESSAGE_UPDATED, _DELETED): contact inbox standard, SA C-2 (2026-11-27).
   // +1 Business OS (BOS_ISSUE_REPORT_SUBMITTED): issue reporting slice 1.2b, SA Q1 (2026-11-29).
   // +2 Business OS (BOS_ISSUE_REPORT_EMAILED, _EMAIL_FAILED): issue reporting slice 1.3c, the outbox drain, SA RC-9 (2026-11-30).
-  it('pins the split: 76 Business OS, 82 shared, 84 AgentsPilot', () => {
-    expect(registered).toHaveLength(242);
-    expect(eventsTagged('bos')).toHaveLength(76);
+  // +7 Business OS (BOS_AUTOMATION_AGENT_INSTALLED, _PAUSED, _RESUMED, _RESCHEDULED,
+  //    _RECONFIGURED, _RUN_REQUESTED, _REMOVED): the automation estate an owner
+  //    controls from their dashboard. All seven already existed as string
+  //    literals in app/api/business-os/automation-agents/route.ts and were
+  //    absent from this catalogue, so the registry could not answer the one
+  //    question it exists for (2026-12-04).
+  it('pins the split: 83 Business OS, 82 shared, 84 AgentsPilot', () => {
+    expect(registered).toHaveLength(249);
+    expect(eventsTagged('bos')).toHaveLength(83);
     expect(eventsTagged('shared')).toHaveLength(82);
     expect(eventsTagged('agentspilot')).toHaveLength(84);
   });

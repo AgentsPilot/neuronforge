@@ -19,10 +19,27 @@
  */
 
 import { OpsUtilizationLowDetector } from '../OpsUtilizationLowDetector';
+import * as detectorQuery from '../../detectorQuery';
 
 jest.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
+
+/*
+ * The gate reads through the catalog now, so the seam is the detector read
+ * helper. The stub applies the `order_by created_at asc` and the `limit` the
+ * gate declares, which matters to these cases: "twenty bookings in three days"
+ * relies on the OLDEST of the capped set being the first booking ever, and the
+ * chainable mock this replaces honoured neither clause.
+ */
+jest.mock('../../detectorQuery');
+
+const stub = detectorQuery as unknown as typeof import('../../__mocks__/detectorQuery');
+
+beforeEach(() => {
+  jest.restoreAllMocks();
+  stub.__reset();
+});
 
 const DAY = 86_400_000;
 
@@ -33,22 +50,21 @@ function bookings(n: number, daysAgo: number) {
   }));
 }
 
-function mockSupabase(rows: { created_at: string }[] | null, error: Error | null = null) {
-  return {
-    from() {
-      const chain: Record<string, unknown> = {
-        then: (resolve: (v: { data: unknown; error: Error | null }) => unknown) =>
-          resolve({ data: rows, error }),
-      };
-      for (const m of ['select', 'eq', 'order', 'limit', 'gte', 'in']) chain[m] = () => chain;
-      return chain;
-    },
-  };
-}
-
 /** The gate is private; whether it lets `evaluate` past is the behaviour. */
 function gate(rows: { created_at: string }[] | null, error: Error | null = null): Promise<boolean> {
-  const detector = new OpsUtilizationLowDetector(mockSupabase(rows, error) as never);
+  if (error) {
+    /*
+     * A read that FAILS, not one that returns nothing. The two are different
+     * answers -- "we could not look" against "there is nothing there" -- and
+     * this case is the first. `detectorRows` throws where the old chain
+     * returned `{ error }`.
+     */
+    jest.spyOn(stub, 'detectorRows').mockRejectedValue(error);
+  } else {
+    stub.__setRows('bookings', rows ?? []);
+  }
+
+  const detector = new OpsUtilizationLowDetector({} as never);
   return (detector as unknown as {
     calendarHasHistory: (userId: string) => Promise<boolean>;
   }).calendarHasHistory('user-1');

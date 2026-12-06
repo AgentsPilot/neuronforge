@@ -626,6 +626,23 @@ afterAll(() => {
 });
 
 describe('T2-S: the request each Step 2 call site puts on the wire (AC-2)', () => {
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE PROMPT IS HASHED WITH ITS LENGTH, so a change to the words lands here
+   * and nowhere else. Read the length before reaching for `-u`.
+   *
+   * `insights/correlated_insight` updated 2026-12-04, 1,994 → 2,143 characters:
+   * three rules added after an owner read their own card. It wrote "צנרת" for a
+   * sales pipeline, which is the literal translation and means PLUMBING; it
+   * wrote that the OWNER had identified the problem; and it repeated counts it
+   * could not attribute. The prompt now names the Hebrew word, forbids crediting
+   * the owner with the detection, and restricts figures to those it was given.
+   *
+   * A fourth block appears only when an agent already covers the work, so it is
+   * absent from this snapshot and that is correct: this driver passes no
+   * coverage, which is also the default.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
   it.each(SITES)('%s', async (_name, drive) => {
     await drive();
 

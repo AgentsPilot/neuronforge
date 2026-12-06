@@ -30,6 +30,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
 import { judgeMovement } from './judgeMovement';
+import { findGaps } from '@/lib/business-os/gaps/findGaps';
+import { agentCoverage, NO_COVERAGE, type AgentCoverage } from '@/lib/business-os/gaps/coverage';
+import { attributableToOwner, gapMeasureFor, gapSize } from './gapAsMeasure';
+import { comparableAcross } from './definitionChanges';
 import { MeasurementRepository, type DueInsight } from './MeasurementRepository';
 
 const logger = createLogger({ module: 'InsightMeasurementService' });
@@ -72,6 +76,33 @@ export async function measureDueInsights(
 
   const summary: SweepSummary = { horizons: [], failed: 0 };
 
+  /*
+   * COVERAGE READ ONCE PER OWNER, FOR THE WHOLE SWEEP.
+   *
+   * `findDue` is global across users and the sweep walks it one insight at a
+   * time, so asking inside `measureOne` would cost two queries per insight and
+   * would let two insights of the same owner disagree about what her agents are
+   * doing. Same reasoning as `findGaps`, which reads it once per pass so every
+   * gap agrees about coverage exactly as they already agree about `now`.
+   *
+   * Fails open: an unreadable coverage map is empty, which attributes
+   * everything to the owner and leaves the loop measuring exactly as it did
+   * before this check existed.
+   */
+  const coverageByOwner = new Map<string, AgentCoverage>();
+  const coverageFor = async (userId: string): Promise<AgentCoverage> => {
+    const held = coverageByOwner.get(userId);
+    if (held) return held;
+    let read: AgentCoverage = NO_COVERAGE;
+    try {
+      read = await agentCoverage(userId);
+    } catch (err) {
+      logger.warn({ err }, 'Could not read agent coverage for the sweep; attributing to the owner');
+    }
+    coverageByOwner.set(userId, read);
+    return read;
+  };
+
   for (const horizonDays of horizons) {
     const due = await repo.findDue(horizonDays, options.limit);
 
@@ -88,7 +119,12 @@ export async function measureDueInsights(
 
     for (const insight of due) {
       try {
-        const outcome = await measureOne(repo, insight, horizonDays);
+        const outcome = await measureOne(
+          repo,
+          insight,
+          horizonDays,
+          await coverageFor(insight.userId)
+        );
 
         if (outcome === 'already') {
           tally.already += 1;
@@ -121,7 +157,8 @@ export async function measureDueInsights(
 async function measureOne(
   repo: MeasurementRepository,
   insight: DueInsight,
-  horizonDays: number
+  horizonDays: number,
+  coverage: AgentCoverage
 ): Promise<'improved' | 'worsened' | 'unchanged' | 'unmeasurable' | 'already'> {
   /*
    * One series for both readings. Resolved once, here, rather than
@@ -134,19 +171,112 @@ async function measureOne(
   let before: number | null = null;
   let after: number | null = null;
 
-  if (periodType) {
+  const actedAt = new Date(insight.actionAt);
+  const readAt = new Date();
+
+  /*
+   * A metric whose definition changed between the two readings cannot be
+   * compared. `cashflow.ar_overdue_usd` is the one such key: see
+   * `definitionChanges.ts` for the 57% improvement nobody earned. The pair is
+   * skipped, not guessed at, and the gap fallback below gets its chance.
+   */
+  if (periodType && comparableAcross(insight.metricKey, actedAt, readAt)) {
     before = await repo.readMetricAt(
       insight.userId,
       insight.metricKey,
       periodType,
-      new Date(insight.actionAt)
+      actedAt
     );
     after = await repo.readMetricAt(
       insight.userId,
       insight.metricKey,
       periodType,
-      new Date()
+      readAt
     );
+  }
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * NO SERIES? ASK THE GAP INSTEAD.
+   *
+   * `derived_metrics` carries a series for 2 of the 11 metric keys live
+   * insights name, because most detector metrics are STATES read from module
+   * tables and a state has nothing to re-read. So this loop has been reporting
+   * `unmeasurable` for almost everything — honestly, and uselessly.
+   *
+   * `findGaps` always has a current answer for exactly those states. The
+   * "before" is the figure stored when the card fired, which is the only one
+   * that exists.
+   *
+   * ONLY FOR DECLARED DETECTORS, AND THE BASELINE MUST BE A COUNT.
+   * The pairing holds where the stored figure counts the gap's own rows:
+   * `cash_revenue_at_risk` stores 8,247 of MONEY against a gap that counts 3,
+   * which would be the population error this module exists to avoid.
+   *
+   * ⚠️ `current_value` was the wrong field to take it from. `gapAsMeasure`'s
+   * allow-list records `cash_ar_overdue` as storing "16 invoices" there; every
+   * live row holds money instead (222.04, 110.00, 4871.70) and 16 was its
+   * `affected_count`. So a ₪4,871.70 baseline was compared against a gap count
+   * of 16 — exactly the error the list was written to prevent, inside the one
+   * entry it was written around. `affectedCount` is always a count, so it is
+   * what the fallback reads.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  if (before === null && after === null) {
+    const viaGap = gapMeasureFor(insight.detectorId);
+
+    /*
+     * THE BASELINE IS THE READING TAKEN WHEN THE OWNER ACTED, where there is
+     * one — `insight.gapAtAction`, stamped by `updateStatus`.
+     *
+     * `affected_count` is the figure from the night the card fired, and the gap
+     * between firing and acting is days. Overdue sets grow while they sit, so
+     * the older figure is not just stale: it is biased against the action
+     * having worked, which would teach this loop the wrong lesson from its own
+     * data. It stays as the fallback for insights acted on before the reading
+     * existed, which is all of them today.
+     *
+     * The gap id must match. A reading of `invoice_unpaid` compared against a
+     * count of `booking_unbilled` is two populations, and this module's header
+     * is about exactly that error.
+     */
+    const baseline =
+      insight.gapAtAction && insight.gapAtAction.gapId === viaGap?.gapId
+        ? insight.gapAtAction.size
+        : insight.affectedCount;
+
+    /*
+     * The gap fallback is only honest while SHE is the only one working it.
+     * An agent on the same queue makes a drop unattributable, so the insight
+     * stays `unmeasurable` rather than crediting her with the chaser's work.
+     * See `attributableToOwner`.
+     */
+    const attributable = viaGap && attributableToOwner(coverage, viaGap.gapId);
+
+    if (viaGap && !attributable) {
+      logger.debug(
+        { insightId: insight.id, detectorId: insight.detectorId, gapId: viaGap.gapId },
+        'An agent works this gap; leaving it unmeasurable rather than attributing the change'
+      );
+    }
+
+    if (attributable && baseline !== null) {
+      try {
+        const gaps = await findGaps(insight.userId, { now: new Date() });
+        const current = gapSize(gaps, viaGap.gapId);
+
+        if (current !== null) {
+          before = baseline;
+          after = current;
+        }
+      } catch (error) {
+        /* An unreadable gap keeps `unmeasurable`, which is already the answer. */
+        logger.warn(
+          { err: error, insightId: insight.id, detectorId: insight.detectorId },
+          'Could not read gaps for the outcome fallback; leaving it unmeasurable'
+        );
+      }
+    }
   }
 
   const movement = judgeMovement({ before, after, direction: insight.direction });

@@ -10,6 +10,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { appointmentDetailsBetween, occupiesItsHour } from '@/lib/scheduling/appointmentFacts';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import { createLogger } from '@/lib/logger';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 import { MEETING_HOLDS_SLOT_FILTER } from '@/lib/business-os/bookingStatus';
@@ -226,22 +227,33 @@ export class OpsPeakUnutilizedDetector extends BaseDetector {
     const listPrice = new Map<string, number>();
 
     if (serviceIds.length > 0) {
-      const { data: services, error: servicesError } = await this.supabase
-        .from('scheduling_services')
-        .select('id, price')
-        .eq('user_id', userId)
-        .in('id', serviceIds);
+      /*
+       * Through BizQL, which matters more here than it looks: `.in('id', ids)`
+       * with no owner filter was scoped only by WHERE THE IDS CAME FROM -- an
+       * earlier scoped read -- so the boundary held by convention. The compiler
+       * now forces `user_id` from the context regardless.
+       *
+       * Still a warn-and-continue, deliberately. A price this read could not
+       * establish falls back to what each job actually charged, which is a
+       * worse estimate but a real one; a throw here would lose the whole
+       * finding over a missing list price.
+       */
+      try {
+        const services = await detectorRows<{ id: string; price: unknown }>(userId, {
+          entity: 'services',
+          where: [{ field: 'id', op: 'in', value: serviceIds }],
+          select: ['id', 'price'],
+        });
 
-      if (servicesError) {
+        for (const row of services) {
+          const price = parseFloat(String(row.price ?? '0'));
+          if (Number.isFinite(price) && price > 0) listPrice.set(row.id, price);
+        }
+      } catch (err) {
         logger.warn(
-          { err: servicesError, userId },
+          { err, userId },
           'Could not read service prices; falling back to what each job charged'
         );
-      }
-
-      for (const row of (services ?? []) as Array<{ id: string; price: unknown }>) {
-        const price = parseFloat(String(row.price ?? '0'));
-        if (Number.isFinite(price) && price > 0) listPrice.set(row.id, price);
       }
     }
 
@@ -290,8 +302,25 @@ export class OpsPeakUnutilizedDetector extends BaseDetector {
       thresholdValue: this.definition.threshold,
       percentChange: -utilizationDrop,
       direction: 'below',
+      /*
+       * NO `affectedEntityIds`. This detector's subject is the business.
+       *
+       * `insights.affected_entity_ids` is `uuid[]` in the live database, and
+       * this passed a `day-hour` string such as `3-14`, which is not a UUID and never could be. PostgREST
+       * rejects the WHOLE insert with 22P02, the repository destructures the
+       * error away, and the detector reported success while saving nothing.
+       *
+       * Verified 2026-12-03: this detector has written ZERO rows, ever, since
+       * the catalogue began on 2026-09-14. It was built, registered, and
+       * silently dead.
+       *
+       * `affectedEntityType` STAYS. It is not an id and it is load-bearing
+       * copy: `countNouns` maps it to "appointment slots", which is what makes the card say
+       * what the count is of. And every detail is already carried in
+       * `processParameters` below, so nothing is lost by not pretending these
+       * are entity rows.
+       */
       affectedEntityType: 'time_slot',
-      affectedEntityIds: underutilized.map((s) => `${s.dayOfWeek}-${s.hour}`),
       affectedCount: underutilized.length,
       estimatedImpactUsd: missedRevenue === undefined ? undefined : Math.round(missedRevenue),
       impactDirection: 'loss',

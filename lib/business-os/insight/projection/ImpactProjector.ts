@@ -84,6 +84,17 @@ export interface ImpactProjection {
 
   /** Explanation of confidence */
   basis: string;
+  /**
+   * The translatable form of `basis`.
+   *
+   * INV-4: no owner-facing string reaches an owner in the wrong language, by
+   * any path. `basis` is assembled on the server as English prose and was
+   * rendered raw at `InsightDetailModal.tsx`, so a Hebrew owner read one
+   * Latin-script sentence under an otherwise translated card. Every other
+   * owner-facing line in this file already carries a `ProjectionLine`
+   * alongside its string; this field was simply the one that never got one.
+   */
+  basisLine?: ProjectionLine;
 }
 
 // ===========================
@@ -124,6 +135,138 @@ function formatMoney(amount: number | null | undefined, currency: string): strin
   return symbol ? `${symbol}${value.toLocaleString()}` : `${value.toLocaleString()} ${currency?.toUpperCase() || ''}`.trim();
 }
 
+/**
+ * A money column read back from Postgres, as a number or as nothing.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * `numeric` ARRIVES AS A STRING, AND THAT BROKE A LIVE GUARD.
+ *
+ * `Insight.estimated_impact_usd` is typed `number`. The rows reaching this file
+ * come from `repository.findActive` through `app/api/business-os/insights`, so
+ * the value is whatever supabase-js returns for `numeric`, which is a STRING:
+ * `"4871.70"`, `"0.00"`. The declared type simply does not describe it.
+ *
+ * `projectSalesStalled` therefore asked `typeof insight.estimated_impact_usd
+ * === 'number'` and got `false` every time, even when the detector had priced
+ * the deals properly, and the card silently dropped the money line it was
+ * written to show. Nothing failed; the sentence was just shorter than intended.
+ *
+ * Returns `null` for absent, unparseable AND zero-or-negative. Zero is the
+ * INV-1 case: `correlated_pipeline_stall` stores `"0.00"` meaning "no money
+ * quantified", and rendering that as `₪0` under a `critical` severity is the
+ * exact defect INV-1 was written for — a card reading "high business impact"
+ * above a body reading "₪0", both invented in opposite directions from one
+ * missing number. No figure is honest; a zero is not.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function toAmount(value: number | string | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  const parsed = typeof value === 'number' ? value : parseFloat(String(value).trim());
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return parsed;
+}
+
+/**
+ * English for each period, used only as the `text` fallback.
+ *
+ * The PERIOD IS PART OF THE KEY, not a parameter. `t(key, params)` substitutes
+ * params verbatim and does not translate them, so passing
+ * `period: 'insight.period.monthly'` would print that key inside the sentence.
+ * Twelve explicit keys also let each language order the phrase its own way:
+ * Hebrew wants "כל חודש" after the amount where English wants "each month"
+ * before it.
+ */
+const PERIOD_WORDS: Record<string, string> = {
+  daily: 'each day',
+  weekly: 'each week',
+  monthly: 'each month',
+};
+
+/**
+ * What the owner's business actually stands to lose, gain or keep.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * DERIVED, NOT ENUMERATED.
+ *
+ * Reported as "all cards show the same text": every card that was not one of
+ * the five `project()` had a case for fell through to `projectGeneric`, which
+ * said "the problem continues" and "this pattern will continue without
+ * intervention" and named no risk at all. On the reporting account that is
+ * roughly 12 of 14 cards carrying identical copy.
+ *
+ * The fix is NOT a sixth, seventh and fiftieth case. CLAUDE.md's platform
+ * principle is explicit that hardcoded per-subject rules do not scale and
+ * break when the subject changes, and a switch with 49 arms is that rule
+ * written 49 times. Every detector already declares the quantities needed:
+ * `estimated_impact_usd`, `impact_direction`, `impact_period`,
+ * `affected_count`, `affected_entity_type`. This reads them.
+ *
+ * ORDER MATTERS, AND SO DOES REFUSING. Money first, because that is the risk
+ * the owner is actually carrying. The count second, because "9 contacts go no
+ * further" is a real consequence where no money was priced. Nothing third:
+ * where a detector declared neither, the generic line stays, because inventing
+ * a risk is worse than describing one vaguely.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export function riskOfInaction(
+  insight: Insight,
+  currency: string
+): ProjectionLine | null {
+  const amount = toAmount(insight.estimated_impact_usd as number | string | null);
+
+  if (amount !== null) {
+    const direction = insight.impact_direction ?? 'loss';
+    const money = formatMoney(amount, currency);
+    const period = insight.impact_period;
+    const periodWord = period ? PERIOD_WORDS[period] : undefined;
+
+    /*
+     * `impact_direction` is nullable and `cash_cancelled_unrefunded` stores it
+     * null while carrying ₪1,850, so the default above is load-bearing rather
+     * than defensive. Loss is the conservative reading: it describes money the
+     * business already counted on, which is the direction an owner would
+     * rather see overstated than missed.
+     */
+    const base =
+      direction === 'opportunity'
+        ? 'insight.risk.opportunity'
+        : direction === 'savings'
+          ? 'insight.risk.savings'
+          : 'insight.risk.loss';
+
+    const verb =
+      direction === 'opportunity'
+        ? 'stays unearned'
+        : direction === 'savings'
+          ? 'stays unsaved'
+          : 'stays at risk';
+
+    return periodWord && period
+      ? {
+          text: `${money} ${verb} ${periodWord}`,
+          key: `${base}_${period}`,
+          params: { amount: money },
+        }
+      : { text: `${money} ${verb}`, key: base, params: { amount: money } };
+  }
+
+  const count = Number(insight.affected_count) || 0;
+  if (count > 0) {
+    /*
+     * Keyed on the entity type the detector declared, with a generic arm.
+     * A type this has no copy for falls to `insight.risk.count_other` rather
+     * than printing the raw column value, which is how `open_hour` would
+     * otherwise have reached a card.
+     */
+    const known = new Set(['invoice', 'contact', 'booking', 'payment', 'open_hour', 'proposal']);
+    const type = insight.affected_entity_type ?? '';
+    const key = known.has(type) ? `insight.risk.count_${type}` : 'insight.risk.count_other';
+    return { text: `${count} affected and unresolved`, key, params: { count } };
+  }
+
+  return null;
+}
+
 export class ImpactProjector {
   private supabase: SupabaseClient;
 
@@ -157,7 +300,7 @@ export class ImpactProjector {
         return this.projectOpsUtilizationLow(insight, currency);
 
       default:
-        return this.projectGeneric(insight);
+        return this.projectGeneric(insight, currency);
     }
   }
 
@@ -324,10 +467,26 @@ export class ImpactProjector {
       confidence: usingDefaultRate ? 'medium' : 'high',
       basis: usingDefaultRate
         ? `Based on ${invoiceCount} eligible invoices and an assumed ` +
-          `${Math.round(rates.collectionRate * 100)}% collection rate — not enough of your own ` +
+          `${Math.round(rates.collectionRate * 100)}% collection rate: not enough of your own ` +
           `history yet to measure it`
         : `Based on ${invoiceCount} eligible invoices and your own ` +
           `${Math.round(rates.collectionRate * 100)}% collection rate`,
+      basisLine: usingDefaultRate
+        ? {
+            text:
+              `Based on ${invoiceCount} eligible invoices and an assumed ` +
+              `${Math.round(rates.collectionRate * 100)}% collection rate: not enough of ` +
+              `your own history yet to measure it`,
+            key: 'insight.basis.collection_rate_assumed',
+            params: { count: invoiceCount, percent: Math.round(rates.collectionRate * 100) },
+          }
+        : {
+            text:
+              `Based on ${invoiceCount} eligible invoices and your own ` +
+              `${Math.round(rates.collectionRate * 100)}% collection rate`,
+            key: 'insight.basis.collection_rate_measured',
+            params: { count: invoiceCount, percent: Math.round(rates.collectionRate * 100) },
+          },
     };
   }
 
@@ -338,6 +497,8 @@ export class ImpactProjector {
     const noShowRate = insight.current_value || 0;
     const estimatedLoss = insight.estimated_impact_usd || 0;
     const expectedReduction = estimatedLoss * rates.noShowReduction;
+
+    const usingDefaultReduction = rates.noShowReduction === DEFAULT_RATES.noShowReduction;
 
     return {
       doNothing: {
@@ -361,19 +522,45 @@ export class ImpactProjector {
           text: `I send reminders 24h before each booking`,
           key: 'insight.ret_no_show_spike.handle_it',
         },
-        details: `Typically reduces no-shows by ${Math.round(rates.noShowReduction * 100)}%`,
-        detailsLine: {
-          text: `Typically reduces no-shows by ${Math.round(rates.noShowReduction * 100)}%`,
-          key: 'insight.ret_no_show_spike.handle_it_detail',
-          params: { percent: Math.round(rates.noShowReduction * 100) },
-        },
+        /* Same rule as `projectSalesStalled` above: the reduction is
+           `DEFAULT_RATES.noShowReduction` until `kernel_executions` has enough
+           rows to measure one, and that table is empty platform-wide. No
+           percentage is quoted where none was observed. */
+        ...(usingDefaultReduction
+          ? {}
+          : {
+              details: `Typically reduces no-shows by ${Math.round(rates.noShowReduction * 100)}%`,
+              detailsLine: {
+                text: `Typically reduces no-shows by ${Math.round(rates.noShowReduction * 100)}%`,
+                key: 'insight.ret_no_show_spike.handle_it_detail',
+                params: { percent: Math.round(rates.noShowReduction * 100) },
+              },
+            }),
         projectedOutcome: {
           cashRecovered: expectedReduction,
           remindersSet: insight.affected_count || 0,
         },
       },
-      confidence: 'medium',
-      basis: `Based on ${Math.round(rates.noShowReduction * 100)}% typical no-show reduction with reminders`,
+      confidence: usingDefaultReduction ? 'medium' : 'high',
+      basis: usingDefaultReduction
+        ? `Based on ${insight.affected_count ?? 0} recent no-shows. No reduction rate is ` +
+          `quoted: there is not enough of your own history yet to measure one`
+        : `Based on your own ${Math.round(rates.noShowReduction * 100)}% no-show reduction with reminders`,
+      basisLine: usingDefaultReduction
+        ? {
+            text:
+              `Based on ${insight.affected_count ?? 0} recent no-shows. No reduction rate is ` +
+              `quoted: there is not enough of your own history yet to measure one`,
+            key: 'insight.basis.noshow_rate_assumed',
+            params: { count: insight.affected_count ?? 0 },
+          }
+        : {
+            text:
+              `Based on your own ${Math.round(rates.noShowReduction * 100)}% no-show ` +
+              `reduction with reminders`,
+            key: 'insight.basis.noshow_rate_measured',
+            params: { percent: Math.round(rates.noShowReduction * 100) },
+          },
     };
   }
 
@@ -395,12 +582,16 @@ export class ImpactProjector {
      * leaves it unset when it cannot. Where it is unset the sentence stops at
      * the count and the time, which are both real.
      */
-    const potentialValue =
-      typeof insight.estimated_impact_usd === 'number' && insight.estimated_impact_usd > 0
-        ? insight.estimated_impact_usd
-        : null;
+    /*
+     * `toAmount`, not a `typeof` check. The column arrives from Postgres as a
+     * STRING, so the old guard was false even when the detector had priced the
+     * deals and this line silently vanished. See `toAmount`.
+     */
+    const potentialValue = toAmount(insight.estimated_impact_usd as number | string | null);
     const expectedResponses = Math.round(stalledCount * rates.responseRate);
     const manualTimeMinutes = stalledCount * 10;
+
+    const usingDefaultRate = rates.responseRate === DEFAULT_RATES.responseRate;
 
     return {
       doNothing: {
@@ -435,19 +626,64 @@ export class ImpactProjector {
           key: 'insight.sales_stalled.handle_it',
           params: { count: stalledCount },
         },
-        details: `Typically gets ${Math.round(rates.responseRate * 100)}% response rate`,
-        detailsLine: {
-          text: `Typically gets ${Math.round(rates.responseRate * 100)}% response rate`,
-          key: 'insight.sales_stalled.handle_it_detail',
-          params: { percent: Math.round(rates.responseRate * 100) },
-        },
+        /*
+         * ───────────────────────────────────────────────────────────────────
+         * NO RATE UNLESS WE MEASURED ONE.
+         *
+         * This said "Typically gets 25% response rate" — rendered to a live
+         * Hebrew dashboard as "בדרך כלל מביא ל-25% שיעור תגובה" — and the 25
+         * is `DEFAULT_RATES.responseRate`, a constant. The rates are computed
+         * from `kernel_executions` and only when it holds at least 5 rows; that
+         * table holds ZERO rows across the whole platform, so no owner has ever
+         * been shown anything but the constant, and the sentence said
+         * "typically" as though it had been observed.
+         *
+         * `projectCashArOverdue` already had this right, and its comment is the
+         * rule: "A projection is fine; describing an assumption as measured
+         * history is not." It was applied to one projection of three.
+         *
+         * Omitted rather than hedged, because this field is optional for
+         * exactly this and the type says so: "A projection with one true line
+         * beats one with a true line and an invented second." The summary above
+         * it — "I follow up with all N today" — is true on its own.
+         * ───────────────────────────────────────────────────────────────────
+         */
+        ...(usingDefaultRate
+          ? {}
+          : {
+              details: `Typically gets ${Math.round(rates.responseRate * 100)}% response rate`,
+              detailsLine: {
+                text: `Typically gets ${Math.round(rates.responseRate * 100)}% response rate`,
+                key: 'insight.sales_stalled.handle_it_detail',
+                params: { percent: Math.round(rates.responseRate * 100) },
+              },
+            }),
         projectedOutcome: {
           leadsContacted: stalledCount,
           timeSaved: manualTimeMinutes,
         },
       },
-      confidence: rates.responseRate === DEFAULT_RATES.responseRate ? 'medium' : 'high',
-      basis: `Based on ${stalledCount} stalled enquiries and ${Math.round(rates.responseRate * 100)}% historical response rate`,
+      confidence: usingDefaultRate ? 'medium' : 'high',
+      basis: usingDefaultRate
+        ? `Based on ${stalledCount} stalled enquiries. No response rate is quoted: ` +
+          `there is not enough of your own history yet to measure one`
+        : `Based on ${stalledCount} stalled enquiries and your own ` +
+          `${Math.round(rates.responseRate * 100)}% response rate`,
+      basisLine: usingDefaultRate
+        ? {
+            text:
+              `Based on ${stalledCount} stalled enquiries. No response rate is quoted: ` +
+              `there is not enough of your own history yet to measure one`,
+            key: 'insight.basis.response_rate_assumed',
+            params: { count: stalledCount },
+          }
+        : {
+            text:
+              `Based on ${stalledCount} stalled enquiries and your own ` +
+              `${Math.round(rates.responseRate * 100)}% response rate`,
+            key: 'insight.basis.response_rate_measured',
+            params: { count: stalledCount, percent: Math.round(rates.responseRate * 100) },
+          },
     };
   }
 
@@ -487,7 +723,11 @@ export class ImpactProjector {
         },
       },
       confidence: 'low',
-      basis: 'Advisory insight — no direct action available',
+      basis: 'Advisory insight: no direct action available',
+      basisLine: {
+        text: 'Advisory insight: no direct action available',
+        key: 'insight.basis.advisory_no_action',
+      },
     };
   }
 
@@ -547,8 +787,8 @@ export class ImpactProjector {
         projectedLoss: potentialRevenue ?? undefined,
       },
       letMeHandleIt: {
-        summary: `Consider promoting available slots`,
-        summaryLine: { text: `Consider promoting available slots`, key: 'insight.ops_utilization_low.handle_it' },
+        summary: `Offer the free slots this week to past clients`,
+        summaryLine: { text: `Offer the free slots this week to past clients`, key: 'insight.ops_utilization_low.handle_it' },
         details: `Run a special offer or reach out to past clients to fill your calendar`,
         detailsLine: {
           text: `Run a special offer or reach out to past clients to fill your calendar`,
@@ -557,18 +797,29 @@ export class ImpactProjector {
         projectedOutcome: {},
       },
       confidence: 'low',
-      basis: 'Advisory insight — consider promotional activities',
+      basis: 'Based on the hours still unbooked in your calendar this week',
+      basisLine: {
+        text: 'Based on the hours still unbooked in your calendar this week',
+        key: 'insight.basis.advisory_promotional',
+      },
     };
   }
 
   /**
    * Generic projection for unknown detectors
    */
-  private projectGeneric(insight: Insight): ImpactProjection {
+  private projectGeneric(insight: Insight, currency: string): ImpactProjection {
+    /*
+     * The real risk where the row declares one, the old generic line where it
+     * does not. See `riskOfInaction`: this is what stops every card that has
+     * no bespoke projection from reading "the problem continues".
+     */
+    const risk = riskOfInaction(insight, currency);
+
     return {
       doNothing: {
-        summary: 'Issue persists',
-        summaryLine: { text: 'Issue persists', key: 'insight.generic.do_nothing' },
+        summary: risk?.text ?? 'Issue persists',
+        summaryLine: risk ?? { text: 'Issue persists', key: 'insight.generic.do_nothing' },
         // Deliberately NOT the insight's description: it is already displayed
         // in full directly above this panel, and repeating it verbatim as the
         // consequence of inaction said nothing the reader had not just read.
@@ -590,7 +841,11 @@ export class ImpactProjector {
         projectedOutcome: {},
       },
       confidence: 'low',
-      basis: 'Generic projection — specific impact unknown',
+      basis: 'Generic projection: specific impact unknown',
+      basisLine: {
+        text: 'Generic projection: specific impact unknown',
+        key: 'insight.basis.generic',
+      },
     };
   }
 }

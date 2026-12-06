@@ -138,13 +138,33 @@ describe('the pair that means "not cancelled" also excludes a missed meeting', (
   for (const site of PAIR_SITES) {
     it(site, () => {
       const src = code(read(site));
-      const pairs = src.match(/\.in\(\s*['"]status['"]\s*,\s*\[\s*['"]confirmed['"][^\]]*\]\s*\)/g) ?? [];
+
+      /*
+       * Two spellings of the pair, because these reads went through BizQL.
+       *
+       * A PostgREST chain says `.in('status', ['confirmed', 'completed'])`; a
+       * catalog query says `{ field: 'status', op: 'in', value: ['confirmed',
+       * 'completed'] }`. The rule being guarded is about neither: it is that
+       * the pair never travels alone. Pinning one spelling would have failed
+       * this guard on a migration that changed nothing it cares about.
+       */
+      const pairs = [
+        ...(src.match(/\.in\(\s*['"]status['"]\s*,\s*\[\s*['"]confirmed['"][^\]]*\]\s*\)/g) ?? []),
+        ...(src.match(
+          /field:\s*['"]status['"]\s*,\s*op:\s*['"]in['"]\s*,\s*value:\s*\[\s*['"]confirmed['"][^\]]*\]/g
+        ) ?? []),
+      ];
       expect(pairs.length).toBeGreaterThan(0);
 
       /* Every one of them followed by the meeting filter. Counting rather than
          merely checking presence: a file with two such queries and one filter
-         is the bug half-fixed, which is how it would come back. */
-      const filters = src.match(/\.or\(\s*MEETING_HOLDS_SLOT_FILTER\s*\)/g) ?? [];
+         is the bug half-fixed, which is how it would come back. Both carriers
+         of the rule count -- the PostgREST string and the BizQL predicate are
+         built from the same list in `bookingStatus.ts`. */
+      const filters = [
+        ...(src.match(/\.or\(\s*MEETING_HOLDS_SLOT_FILTER\s*\)/g) ?? []),
+        ...(src.match(/MEETING_HOLDS_SLOT_PREDICATE/g) ?? []),
+      ];
       expect(filters.length).toBeGreaterThanOrEqual(pairs.length);
     });
   }
@@ -213,8 +233,16 @@ describe('the pair that means "not cancelled" also excludes a missed meeting', (
 describe('the nine sites ask the meeting instead', () => {
   for (const site of SITES) {
     it(site, () => {
+      /*
+       * Either carrier. A PostgREST chain asks
+       * `.eq('meeting_status', 'held')`; a read through the catalog asks
+       * `{ field: 'meeting_status', op: 'eq', value: MEETING_STATUS_HELD }`,
+       * where that constant lives next to `isMeetingHeld` in
+       * `bookingStatus.ts` and is the one definition of the value. What must
+       * hold is that the question is put to `meeting_status` at all.
+       */
       expect(code(read(site))).toMatch(
-        /\.eq\(\s*['"]meeting_status['"]\s*,\s*['"]held['"]\s*\)/
+        /\.eq\(\s*['"]meeting_status['"]\s*,\s*['"]held['"]\s*\)|field:\s*['"]meeting_status['"]\s*,\s*op:\s*['"]eq['"]\s*,\s*value:\s*(?:MEETING_STATUS_HELD|['"]held['"])/
       );
     });
   }

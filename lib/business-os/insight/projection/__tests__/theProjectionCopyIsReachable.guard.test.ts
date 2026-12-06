@@ -121,3 +121,71 @@ describe('every insight singular variant is actually emitted', () => {
     }
   });
 });
+
+describe('every basis the projector sets is translatable', () => {
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE DEFECT THIS PINS
+   *
+   * `basis` is the one owner-facing field on `ImpactProjection` that shipped
+   * without a `ProjectionLine` sibling. `InsightDetailModal` rendered it raw,
+   * so a Hebrew owner read one English sentence under a translated card, and
+   * no test could see it: the string was correct, the key simply did not
+   * exist. INV-4 calls this out as prohibited — server-side assembly of owner
+   * prose with no localised terminus.
+   *
+   * Counting is the whole guard. A seventh projection added later with a
+   * `basis:` and no `basisLine:` is the same bug again, and it would otherwise
+   * reach an owner before anyone noticed.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  it('pairs every basis assignment with a basisLine', () => {
+    /*
+     * `basis:` but not the type declaration `basis: string;`.
+     *
+     * Filtering rather than a lookahead on purpose: `/basis:\s*(?!string;)/`
+     * backtracks `\s*` to zero width, the lookahead then reads " string;"
+     * instead of "string;", and the declaration counts as a seventh
+     * assignment. The guard failed on its own regex before it failed on code.
+     */
+    const assignments = [...PROJECTOR.matchAll(/^\s+basis:(.*)$/gm)].filter(
+      m => m[1].trim() !== 'string;'
+    ).length;
+    const lines = [...PROJECTOR.matchAll(/^\s+basisLine[?]?:/gm)].filter(
+      m => !m[0].includes('?')
+    ).length;
+
+    expect(assignments).toBeGreaterThan(0);
+    expect(lines).toBe(assignments);
+  });
+
+  it('renders the basis through the translating helper, never raw', () => {
+    /*
+     * The modal is the surface that had the bug. Asserting on source because
+     * the failure is a SHAPE: a raw `{projection.basis}` in JSX reads
+     * perfectly in review and is only wrong in another language.
+     */
+    const modal = readFileSync(
+      join(ROOT, 'components', 'business-os', 'insight', 'InsightDetailModal.tsx'),
+      'utf8'
+    );
+
+    expect(modal).toContain('renderProjectionLine(projection.basisLine, projection.basis)');
+    expect(modal).not.toMatch(/\{\s*projection\.basis\s*\}/);
+  });
+
+  it('leaves no projection summary or detail rendered raw in the modal', () => {
+    /*
+     * The same file declared `summaryLine` and `detailsLine` on its own type
+     * and then rendered the English strings beside them, in four places.
+     */
+    const modal = readFileSync(
+      join(ROOT, 'components', 'business-os', 'insight', 'InsightDetailModal.tsx'),
+      'utf8'
+    );
+
+    expect(modal).not.toMatch(
+      /\{\s*projection\.(doNothing|letMeHandleIt)\.(summary|details)\s*\}/
+    );
+  });
+});

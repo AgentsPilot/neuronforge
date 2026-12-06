@@ -12,6 +12,7 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
 import { PaymentInvoiceRepository } from '@/lib/repositories/PaymentRepository';
+import { overdueSelector, totalOverdue } from '@/lib/payments/overdueReceivables';
 import { BusinessEventService } from '../events/BusinessEventService';
 import { BusinessEventCategory, BusinessEventType } from '../events/types';
 import {
@@ -269,13 +270,31 @@ export class MetricsComputeService {
   /**
    * Sum value_usd for events
    */
+  /**
+   * A summed metric, refused rather than mixed.
+   *
+   * ⚠️ REFUSES TO SUM ACROSS CURRENCIES, like `cashflow.ar_overdue_usd` below.
+   *
+   * `getTotalValue` now returns a sum per currency, because
+   * `business_events.value_usd` holds each row's NATIVE amount with the currency
+   * only in `metadata`. This used to take one cross-currency number from it and
+   * store it as `cashflow.revenue_mtd` under a `usd` unit: 264 live rows across
+   * 9 businesses, shekels and dollars added together, with nothing on the row
+   * saying so. Every baseline and detector reading that key inherited it.
+   *
+   * An unreadable read is also no longer `value: 0`. A fabricated zero is
+   * indistinguishable from "nothing came in", and a baseline built on it is
+   * wrong for a month — the same correction already applied everywhere else in
+   * this module. Null is reported as `unmeasurable` by the measurement sweep,
+   * which is the honest outcome.
+   */
   private async computeSumMetric(
     userId: string,
     eventTypes: BusinessEventType[],
     fromDate: string,
     toDate: string,
     unit: MetricUnit
-  ): Promise<ComputedMetricResult> {
+  ): Promise<ComputedMetricResult | null> {
     const result = await this.eventService.getTotalValue(userId, {
       eventTypes,
       fromDate,
@@ -283,7 +302,34 @@ export class MetricsComputeService {
     });
 
     if (result.error || result.data === null) {
-      return { value: 0, unit, sampleSize: 0 };
+      return null;
+    }
+
+    const { byCurrency, unreadableRows, rows } = result.data;
+    const currencies = Object.keys(byCurrency);
+
+    if (currencies.length > 1) {
+      logger.debug(
+        { userId, eventTypes, currencies, rows },
+        'Event value spans more than one currency; refusing to sum'
+      );
+      return null;
+    }
+
+    /*
+     * Value arrived that cannot be labelled.
+     *
+     * Not hypothetical: the currency key is absent on 17 of 53
+     * `refund.completed` rows and on all 7 `service.updated` rows, every one of
+     * which carries a value. Reporting the readable part as the total would
+     * under-report silently, and reporting zero would be worse.
+     */
+    if (currencies.length === 0 && rows > 0) {
+      logger.debug(
+        { userId, eventTypes, rows, unreadableRows },
+        'Event value present but no currency could be read; refusing to sum'
+      );
+      return null;
     }
 
     // Get sample size (count of events with values)
@@ -299,7 +345,19 @@ export class MetricsComputeService {
       }
     }
 
-    return { value: result.data, unit, sampleSize };
+    /*
+     * No rows at all is a measurement: nothing came in. Zero is right here, and
+     * is the one case where it is not a fabrication.
+     */
+    const value = currencies.length === 1 ? byCurrency[currencies[0]] : 0;
+
+    return {
+      value,
+      unit,
+      sampleSize,
+      /* Which currency the figure is in, since `unit` says only "usd". */
+      ...(currencies.length === 1 ? { breakdown: { ...byCurrency } } : {}),
+    };
   }
 
   /**
@@ -467,17 +525,35 @@ export class MetricsComputeService {
     unit: MetricUnit
   ): Promise<ComputedMetricResult | null> {
     if (metricKey === 'cashflow.ar_overdue_usd') {
-      // Overdue AR total via the repository. Reuses getOverdueInvoices with an
-      // overdue-only status filter. A far-future `asOfDate` neutralizes the method's
-      // default `.lt('due_date', now)` so the metric sums ALL `status='overdue'` rows
-      // (strict parity with the prior bare `status='overdue'` select — SA §9.2 advisory),
-      // not just those past a 'now' due-date threshold. Sums the real `amount` column
-      // in-service (fixes the phantom `total_amount` read).
+      /*
+       * ─────────────────────────────────────────────────────────────────────
+       * ONE DEFINITION, SHARED WITH THE CARD THE OWNER READS.
+       *
+       * This selected `status = 'overdue'` with a far-future `asOfDate`, so it
+       * counted every flagged invoice whatever its due date — while
+       * `CashArOverdueDetector`, writing the SAME metric key, selected
+       * pending|sent|overdue more than 7 days past due. On a live account that
+       * was 4 invoices and 514.04 here against 2 and 222.04 on the card, and
+       * this series is what the outcome loop re-reads to decide whether her
+       * action helped. She was shown one number and judged against another.
+       *
+       * The parity argument the old selector rested on (SA §9.2) was parity
+       * with the bare `status='overdue'` select it replaced — parity with its
+       * own history, not with the figure anyone is shown. The date beats the
+       * flag: `status` is maintained by `markOverdueInvoices`, so an invoice
+       * still marked `sent` sixty days past due is genuinely overdue and
+       * invisible to a flag read.
+       *
+       * Readings before `OVERDUE_DEFINITION_CHANGED_AT` describe the old
+       * population. `outcome/definitionChanges.ts` refuses to compare across
+       * that date rather than report a verdict from the change itself.
+       * ─────────────────────────────────────────────────────────────────────
+       */
       const invoiceRepo = new PaymentInvoiceRepository(this.supabase);
-      const { data, error } = await invoiceRepo.getOverdueInvoices(userId, {
-        statuses: ['overdue'],
-        asOfDate: '9999-12-31T23:59:59.999Z',
-      });
+      const { data, error } = await invoiceRepo.getOverdueInvoices(
+        userId,
+        overdueSelector(new Date())
+      );
 
       if (error || !data) {
         /*
@@ -489,36 +565,41 @@ export class MetricsComputeService {
         return null;
       }
 
+      const owed = totalOverdue(data);
+
       /*
        * ⚠️ REFUSES TO SUM ACROSS CURRENCIES, like `cashflow.ar_total`.
        *
-       * This metric's NAME says USD and it has always summed whatever `amount`
-       * happened to hold, so an Israeli business invoicing one client in
-       * dollars got ₪ and $ added together and stored under a dollar label.
-       * There is no FX rate anywhere in the platform (CLAUDE.md § Currency &
-       * Timezone), so the only honest answers are a per-currency series or
-       * none. Null is reported as `unmeasurable` by the measurement sweep.
+       * This metric's NAME says USD and it summed whatever `amount` happened
+       * to hold, so an Israeli business invoicing one client in dollars got ₪
+       * and $ added together and stored under a dollar label. There is no FX
+       * rate anywhere in the platform (CLAUDE.md § Currency & Timezone), so
+       * the only honest answers are a per-currency series or none. Null is
+       * reported as `unmeasurable` by the measurement sweep.
        *
        * The `_usd` suffix is kept because the key is a stored identifier that
        * detectors and `derived_metrics` rows already reference; renaming it is
        * a migration, not a cleanup.
        */
-      const currencies = new Set(
-        data
-          .map(inv => ((inv as { currency?: string | null }).currency ?? '').trim().toUpperCase())
-          .filter(Boolean)
-      );
-
-      if (currencies.size > 1) {
+      if (owed.total === null && owed.counted.length > 0) {
         logger.debug(
-          { userId, metricKey, currencies: [...currencies], invoices: data.length },
+          {
+            userId,
+            metricKey,
+            currencies: owed.byCurrency.map(c => c.currency),
+            invoices: owed.counted.length,
+          },
           'Overdue AR spans more than one currency; refusing to sum'
         );
         return null;
       }
 
-      const total = data.reduce((sum, inv) => sum + (Number(inv.amount) || 0), 0);
-      return { value: total, unit, sampleSize: data.length };
+      /*
+       * A read that succeeded and found nothing owed IS zero. That is a
+       * measurement, not an absence — and it is what success looks like, so it
+       * must be storable.
+       */
+      return { value: owed.total ?? 0, unit, sampleSize: owed.counted.length };
     }
 
     /*

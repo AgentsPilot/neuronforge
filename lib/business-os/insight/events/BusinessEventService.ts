@@ -23,6 +23,7 @@ import {
   EmitBusinessEventParams,
   GetBusinessEventsOptions,
   BusinessEventServiceResult,
+  EventValueByCurrency,
   getCategoryForEventType,
 } from './types';
 
@@ -452,7 +453,31 @@ export class BusinessEventService {
   }
 
   /**
-   * Get total value for events in a time range (useful for cash flow metrics)
+   * Event value in a time range, kept apart by currency.
+   *
+   * ─────────────────────────────────────────────────────────────────────────────
+   * ⚠️ `value_usd` IS NOT IN USD.
+   *
+   * The column name is a lie the triggers tell. All four of them write the row's
+   * NATIVE amount into it — `tg_invoice_events` writes `NEW.amount`,
+   * `tg_proposal_events` writes `NEW.total`, `tg_service_events` writes
+   * `NEW.price`, `tg_transaction_events` writes the amount or the refund — and
+   * the currency survives only in `metadata->>'currency'`.
+   *
+   * There is no sibling currency column, so this used to be one `reduce` over
+   * `value_usd` and the result was shekels added to dollars. Live, under a `usd`
+   * name: `invoice.created` totalled 65,705.38 and `payment.completed` 50,693.12
+   * across both currencies at once. Its one caller stores the figure as
+   * `cashflow.revenue_mtd`, which every baseline and detector then reads.
+   *
+   * So it returns a sum PER CURRENCY and lets the caller decide. No conversion:
+   * the platform holds no rate it is allowed to use (CLAUDE.md § Currency).
+   *
+   * UNREADABLE IS COUNTED, NEVER FOLDED IN. The currency key is missing on real
+   * rows — 17 of 53 `refund.completed`, and all 7 `service.updated`, each of
+   * which still carries a value. Those are reported in `unreadableRows` and left
+   * out of every sum, so a caller can refuse rather than quietly under-report.
+   * ─────────────────────────────────────────────────────────────────────────────
    */
   async getTotalValue(
     userId: string,
@@ -462,13 +487,13 @@ export class BusinessEventService {
       fromDate?: string;
       toDate?: string;
     } = {}
-  ): Promise<BusinessEventServiceResult<number>> {
+  ): Promise<BusinessEventServiceResult<EventValueByCurrency>> {
     try {
       const { category, eventTypes, fromDate, toDate } = options;
 
       let query = this.supabase
         .from('business_events')
-        .select('value_usd')
+        .select('value_usd, metadata')
         .eq('user_id', userId)
         .not('value_usd', 'is', null);
 
@@ -492,10 +517,47 @@ export class BusinessEventService {
 
       if (error) throw error;
 
-      // Sum all values
-      const total = (data || []).reduce((sum, row) => sum + (row.value_usd || 0), 0);
+      const byCurrency: Record<string, number> = {};
+      let unreadableRows = 0;
 
-      return { data: total, error: null };
+      for (const row of data || []) {
+        /*
+         * Null and undefined are rejected BEFORE `Number`, because
+         * `Number(null)` is 0 and 0 is finite — so the obvious guard would have
+         * turned an absent amount into a real zero and added it to a currency.
+         * That is the exact `|| 0` shape this whole change exists to remove.
+         * The query already filters nulls; this is the line that does not
+         * depend on it still doing so.
+         */
+        const raw_value = (row as { value_usd?: number | null }).value_usd;
+        if (raw_value === null || raw_value === undefined) {
+          unreadableRows++;
+          continue;
+        }
+
+        const value = Number(raw_value);
+        if (!Number.isFinite(value)) {
+          unreadableRows++;
+          continue;
+        }
+
+        const metadata = (row as { metadata?: Record<string, unknown> | null }).metadata;
+        const raw = metadata && typeof metadata === 'object' ? metadata.currency : undefined;
+        const code = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+
+        /* Exactly three letters A-Z, or it is not a currency. Never assumed USD. */
+        if (!/^[A-Z]{3}$/.test(code)) {
+          unreadableRows++;
+          continue;
+        }
+
+        byCurrency[code] = (byCurrency[code] ?? 0) + value;
+      }
+
+      return {
+        data: { byCurrency, unreadableRows, rows: (data || []).length },
+        error: null,
+      };
     } catch (error) {
       logger.error({ err: error, userId, options }, 'Failed to get total value');
       return { data: null, error: error as Error };

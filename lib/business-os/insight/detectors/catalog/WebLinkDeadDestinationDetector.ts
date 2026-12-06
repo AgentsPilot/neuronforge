@@ -46,6 +46,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
 interface LinkRow {
@@ -190,15 +191,11 @@ export class WebLinkDeadDestinationDetector extends BaseDetector {
       return null;
     }
 
-    const { data, error } = await this.supabase
-      .from('smart_links')
-      .select('id, code, name, destination_url, destination_type, click_count')
-      .eq('user_id', userId)
-      .eq('is_active', true);
-
-    if (error) throw error;
-
-    const links = (data ?? []) as unknown as LinkRow[];
+    const links = await detectorRows<LinkRow>(userId, {
+      entity: 'links',
+      where: [{ field: 'is_active', op: 'eq', value: true }],
+      select: ['id', 'code', 'name', 'destination_url', 'destination_type', 'click_count'],
+    });
 
     const broken = links
       .map(link => ({ link, reason: deadReason(link.destination_url) }))

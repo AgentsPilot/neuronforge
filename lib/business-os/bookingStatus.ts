@@ -47,6 +47,7 @@
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
+
 export const BOOKING_STATUSES = [
   /** Booked, and either paid for or free. The ordinary case. */
   'confirmed',
@@ -130,6 +131,17 @@ export const MEETING_STATUSES = [
 /** `null` is a real value and means "nobody has said yet" — see the note above. */
 export type MeetingStatus = (typeof MEETING_STATUSES)[number] | null;
 
+/**
+ * The one value that means the meeting took place.
+ *
+ * Named because several readers need it and `status = 'completed'` used to be
+ * the way they asked -- which no longer answers, since `complete()` writes here
+ * and leaves `status` alone. A detector importing this cannot drift from
+ * `isMeetingHeld` below, and the catalog deliberately declares no semantic term
+ * for it: `happened -> held` is a synonym for a value the enum already carries.
+ */
+export const MEETING_STATUS_HELD = 'held' as const;
+
 /** Whether a value off the wire is a meeting outcome this system recognises. */
 export function isMeetingStatus(value: unknown): value is MeetingStatus {
   return value === null || (typeof value === 'string' && (MEETING_STATUSES as readonly string[]).includes(value));
@@ -148,7 +160,7 @@ export interface BookingFacts {
 
 /** The meeting took place. */
 export function meetingHeld(booking: BookingFacts): boolean {
-  return booking.meeting_status === 'held';
+  return booking.meeting_status === MEETING_STATUS_HELD;
 }
 
 /** Its time passed and nobody came. */
@@ -292,8 +304,23 @@ export const SLOT_HOLDING_STATUSES = ['confirmed', 'pending', 'completed'] as co
  * and nobody is charged.
  * ─────────────────────────────────────────────────────────────────────────────
  */
-export const MEETING_HOLDS_SLOT_FILTER =
-  'meeting_status.is.null,meeting_status.eq.held,meeting_status.eq.no_show';
+export const MEETING_STATUSES_HOLDING_SLOT = ['held', 'no_show'] as const;
+
+export const MEETING_HOLDS_SLOT_FILTER = [
+  'meeting_status.is.null',
+  ...MEETING_STATUSES_HOLDING_SLOT.map(status => `meeting_status.eq.${status}`),
+].join(',');
+
+/*
+ * The BizQL spelling of this same rule is `MEETING_HOLDS_SLOT_PREDICATE`, in
+ * `bookingStatusPredicates.ts` -- a SIBLING file, and not here, because this
+ * module imports nothing and must keep doing so.
+ *
+ * `outcomeRecorded`'s guard pins that, and its reason is a real outage: a
+ * public page that pulled in a module reaching for a service-role key that was
+ * not there took down every public page in this app once. The sibling imports
+ * the list below, so the rule still has one source.
+ */
 
 /**
  * Whether a booking in this state still occupies its time.

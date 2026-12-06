@@ -9,6 +9,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
 interface ContentIssue {
@@ -19,6 +20,22 @@ interface ContentIssue {
   issue: string;
   importance: 'critical' | 'high' | 'medium';
 }
+
+/**
+ * What to call this page on a card.
+ *
+ * `title || slug` was passed straight through, and both are nullable: a page
+ * with neither would have put a literal `null` in front of an owner. The
+ * fallback is the page's own TYPE — "homepage", "landing" — which is a fact
+ * about the page rather than an invented name, and the field is owner-facing so
+ * an empty one reads as a bug.
+ */
+function pageLabel(page: { title: string | null; slug: string | null; page_type: string }): string {
+  return page.title?.trim() || page.slug?.trim() || page.page_type;
+}
+
+/** The catalog's own cap on `sections`. A truncated read under-reports here. */
+const SECTION_CEILING = 100;
 
 export class WebIncompleteContentDetector extends BaseDetector {
   definition: DetectorDefinition = {
@@ -86,32 +103,74 @@ export class WebIncompleteContentDetector extends BaseDetector {
       return null;
     }
 
-    // Get all live pages
-    const { data: pages, error: pagesError } = await this.supabase
-      .from('website_pages')
-      .select('id, page_type, slug, title')
-      .eq('user_id', userId)
-      .eq('status', 'live');
+    /*
+     * Live pages, asked as `published = true`.
+     *
+     * This read `.eq('status', 'live')`. `website_pages` stores that fact
+     * TWICE — `status` text and `published` boolean — and they agree on every
+     * live row (7 draft/false, 7 live/true, measured 2026-12-04). The catalog
+     * declares `published` and deliberately not `status`, so a reader has one
+     * way to ask rather than two that can drift. `web_missing_cta` made the
+     * same swap.
+     */
+    const pages = await detectorRows<{
+      id: string;
+      page_type: string;
+      slug: string | null;
+      title: string | null;
+    }>(userId, {
+      entity: 'pages',
+      where: [{ field: 'published', op: 'eq', value: true }],
+      select: ['id', 'page_type', 'slug', 'title'],
+    });
 
-    if (pagesError) {
-      throw pagesError;
-    }
-
-    if (!pages || pages.length === 0) {
+    if (pages.length === 0) {
       this.logDetection(userId, null);
       return null;
+    }
+
+    /*
+     * ONE read for every page's blocks, where this ran a query per page.
+     *
+     * The loop was an N+1 — a site with twelve live pages made twelve round
+     * trips — and it was also the read with no owner filter on it at all:
+     * `.eq('page_id', page.id)` was scoped only by where that id came from.
+     * `sections` is declared `userScope: { kind: 'relation', relation: 'page' }`,
+     * so the compiler reaches the owner through the page the block belongs to.
+     *
+     * `sections` caps at 100 by catalog, and a truncated read here UNDER-reports
+     * — a block that did not come back is a block whose content is not checked,
+     * so a page looks complete rather than incomplete. That is the safe
+     * direction for this card, unlike `web_missing_cta`, where absence is the
+     * finding and truncation had to refuse.
+     */
+    const allBlocks = await detectorRows<{
+      page_id: string;
+      block_type: string;
+      content: Record<string, unknown> | null;
+      enabled: boolean | null;
+    }>(userId, {
+      entity: 'sections',
+      where: [
+        { field: 'page_id', op: 'in', value: pages.map(page => page.id) },
+        { field: 'enabled', op: 'eq', value: true },
+      ],
+      select: ['page_id', 'block_type', 'content', 'enabled'],
+      limit: SECTION_CEILING,
+    });
+
+    const blocksByPage = new Map<string, typeof allBlocks>();
+    for (const block of allBlocks) {
+      const list = blocksByPage.get(block.page_id) ?? [];
+      list.push(block);
+      blocksByPage.set(block.page_id, list);
     }
 
     const issues: ContentIssue[] = [];
 
     // Check each page's blocks for content issues
     for (const page of pages) {
-      const { data: blocks } = await this.supabase
-        .from('website_blocks')
-        .select('block_type, content, enabled')
-        .eq('page_id', page.id)
-        .eq('enabled', true);
-
+      const blocks = blocksByPage.get(page.id);
       if (!blocks) continue;
 
       for (const block of blocks) {
@@ -122,7 +181,7 @@ export class WebIncompleteContentDetector extends BaseDetector {
           if (!content?.headline || (content.headline as string).trim() === '') {
             issues.push({
               pageId: page.id,
-              pageTitle: page.title || page.slug,
+              pageTitle: pageLabel(page),
               pageType: page.page_type,
               section: 'Hero',
               issue: 'Missing headline',
@@ -137,7 +196,7 @@ export class WebIncompleteContentDetector extends BaseDetector {
           if (!items || items.length === 0) {
             issues.push({
               pageId: page.id,
-              pageTitle: page.title || page.slug,
+              pageTitle: pageLabel(page),
               pageType: page.page_type,
               section: 'Services',
               issue: 'No services listed',
@@ -152,7 +211,7 @@ export class WebIncompleteContentDetector extends BaseDetector {
           if (!items || items.length === 0) {
             issues.push({
               pageId: page.id,
-              pageTitle: page.title || page.slug,
+              pageTitle: pageLabel(page),
               pageType: page.page_type,
               section: 'Testimonials',
               issue: 'No testimonials added',
@@ -161,7 +220,7 @@ export class WebIncompleteContentDetector extends BaseDetector {
           } else if (items.length === 1) {
             issues.push({
               pageId: page.id,
-              pageTitle: page.title || page.slug,
+              pageTitle: pageLabel(page),
               pageType: page.page_type,
               section: 'Testimonials',
               issue: 'Only 1 testimonial (add more for credibility)',
@@ -176,7 +235,7 @@ export class WebIncompleteContentDetector extends BaseDetector {
           if (!items || items.length === 0) {
             issues.push({
               pageId: page.id,
-              pageTitle: page.title || page.slug,
+              pageTitle: pageLabel(page),
               pageType: page.page_type,
               section: 'Pricing',
               issue: 'No pricing plans defined',
@@ -190,7 +249,7 @@ export class WebIncompleteContentDetector extends BaseDetector {
           if (!content?.text || (content.text as string).trim().length < 50) {
             issues.push({
               pageId: page.id,
-              pageTitle: page.title || page.slug,
+              pageTitle: pageLabel(page),
               pageType: page.page_type,
               section: 'About',
               issue: 'About section is too short or empty',
@@ -214,7 +273,7 @@ export class WebIncompleteContentDetector extends BaseDetector {
           if (!content?.title || !buttonText) {
             issues.push({
               pageId: page.id,
-              pageTitle: page.title || page.slug,
+              pageTitle: pageLabel(page),
               pageType: page.page_type,
               section: 'CTA',
               issue: 'CTA missing title or button text',

@@ -969,6 +969,41 @@ async function handleConnectPaymentIntentSucceeded(
     ...describeChargeAccount(connectAccountId)
   });
 
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * A DUPLICATE PAYMENT INTENT IS SUCCESS, NOT FAILURE.
+   *
+   * `payment_transactions.stripe_payment_intent_id` is uniquely indexed, which
+   * is exactly how this handler is made idempotent. Every error was thrown
+   * alike, so a 23505 — "the row you are inserting is already there" — was
+   * recorded as a failed webhook event, Stripe retried, and the retry hit the
+   * same wall. Permanently.
+   *
+   * Measured 2026-12-03: `processed_webhook_events` held 5 rows at
+   * `status = 'failed'`, and 4 were this. They had sat there since September
+   * and October reading like lost payments. All five were `livemode: false`,
+   * so no real money was involved — but a genuine failure would have been
+   * indistinguishable from them, which is the actual cost.
+   *
+   * Everything else still throws, deliberately, and the reasoning upstream
+   * stands: the caller turns a throw into a non-2xx so Stripe retries, and
+   * swallowing errors is what once produced paid-looking invoices with no
+   * payment behind them. A 23505 is the one case that carries its own proof
+   * that the payment IS recorded, so retrying cannot help and failing is a
+   * lie about the state of the money.
+   *
+   * The invoice handler already converges this way through `alreadyRecorded`;
+   * this is the same rule at the standalone-charge site.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  if (error?.code === '23505') {
+    log.info(
+      { paymentIntentId: intent.id, userId: ownerId, constraint: error.message },
+      'Payment already recorded by an earlier delivery of this event; nothing to do'
+    );
+    return;
+  }
+
   if (error) {
     log.error({ err: error, paymentIntentId: intent.id }, 'Failed to record payment');
     throw new Error(`Failed to record payment ${intent.id}: ${error.message}`);

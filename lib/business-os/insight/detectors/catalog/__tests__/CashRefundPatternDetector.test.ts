@@ -26,30 +26,20 @@ jest.mock('@/lib/logger', () => ({
 }));
 
 import { CashRefundPatternDetector } from '../CashRefundPatternDetector';
+import * as detectorQuery from '../../detectorQuery';
 
-/** The smallest Supabase stand-in this detector exercises. */
-function client(transactions: Record<string, unknown>[], contacts: Record<string, unknown>[] = []) {
-  const table = (rows: Record<string, unknown>[]) => {
-    const chain: Record<string, unknown> = {};
-    for (const method of ['select', 'eq', 'in', 'gte', 'lt', 'order', 'not', 'limit']) {
-      chain[method] = () => chain;
-    }
-    chain.then = (resolve: (r: unknown) => unknown) => resolve({ data: rows, error: null });
-    return chain;
-  };
+jest.mock('../../detectorQuery');
 
-  return {
-    from: (name: string) => {
-      if (name === 'payment_transactions') return table(transactions);
-      if (name === 'crm_contacts') return table(contacts);
-      // `isOnCooldown` and `logDetection` read the insights table.
-      return table([]);
-    },
-  } as never;
-}
+const stub = detectorQuery as unknown as typeof import('../../__mocks__/detectorQuery');
+
+beforeEach(stub.__reset);
 
 const detectorFor = (transactions: Record<string, unknown>[]) => {
-  const detector = new CashRefundPatternDetector(client(transactions));
+  stub.__setRows('transactions', transactions);
+  /* Named clients are not what any of these cases is about. */
+  stub.__setRows('contacts', []);
+
+  const detector = new CashRefundPatternDetector({} as never);
   jest.spyOn(detector as never as { isOnCooldown: () => Promise<boolean> }, 'isOnCooldown')
     .mockResolvedValue(false);
   return detector;

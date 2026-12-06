@@ -204,7 +204,12 @@ export interface UserContext {
     todayBookings: number;
     pendingTasks: number;
     pendingInvoices: number;
-    thisWeekRevenue: number;
+    /**
+     * Null when it cannot be stated: no payments, or payments in more than one
+     * currency, which this platform may not add together. Never 0 for unknown —
+     * a zero here would read as "earned nothing this week".
+     */
+    thisWeekRevenue: number | null;
   };
   recentActivity: {
     lastContact?: { id: string; name: string; createdAt: string };
@@ -212,7 +217,15 @@ export interface UserContext {
     lastTask?: { id: string; title: string; status: string };
   };
   entities: {
-    services: Array<{ id: string; name: string; price: number; duration_minutes: number }>;
+    /**
+     * `duration_minutes` is NULLABLE because a real service often has none.
+     *
+     * It was declared `number` while `scheduling_services.duration_minutes`
+     * is nullable, so the only way to satisfy the type was a `|| 0` that
+     * asserts a zero-minute appointment. The figure goes into a prompt, and
+     * "0min" is a false fact about a service rather than a missing one.
+     */
+    services: Array<{ id: string; name: string; price: number; duration_minutes: number | null }>;
     contacts: Array<{ id: string; name: string; email?: string }>;
   };
 }

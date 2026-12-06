@@ -496,6 +496,24 @@ describe('T3-S: the request each Step 3 call site puts on the wire (AC-2)', () =
    * frequency_penalty 0.3 and the 1,500-token cap.
    */
   it('chat/planner', async () => {
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * THE SYSTEM PROMPT IS HASHED WITH ITS LENGTH, so a catalog change lands
+     * HERE and nowhere else — which is the point, and worth knowing before you
+     * reach for `-u`.
+     *
+     * Updated 2026-12-04, from 35,497 characters to 36,341: 31 catalog fields
+     * were declared for the detector/BizQL migration, and the compressed
+     * catalog is part of this prompt. +844 characters, about 2.4%, on every
+     * planner turn.
+     *
+     * A diff here is only ever one of two things. Either somebody widened what
+     * the planner can be asked about — in which case the figure above moves and
+     * the chat golden set must be re-run with `--no-cache`, because the catalog
+     * version keys the plan cache — or a prompt was edited by accident. The
+     * length makes those distinguishable at a glance.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
     const outcome = await drivePlanner();
 
     expect(outcome.ok).toBe(true);

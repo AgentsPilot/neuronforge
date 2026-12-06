@@ -9,8 +9,23 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
+import { createLogger } from '@/lib/logger';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 import { getStageKeysByType, CLIENT_STAGE_TYPES, TERMINAL_STAGE_TYPES } from '@/lib/crm/StageTypeUtils';
+
+const logger = createLogger({ module: 'ConvPipelineStuckDetector' });
+
+/** The columns this detector ages a contact by. */
+interface StuckContactRow {
+  id: string;
+  first_name: string | null;
+  last_name: string | null;
+  email: string | null;
+  stage: string | null;
+  updated_at: string | null;
+  stage_entered_at: string | null;
+}
 
 export class ConvPipelineStuckDetector extends BaseDetector {
   definition: DetectorDefinition = {
@@ -85,48 +100,74 @@ export class ConvPipelineStuckDetector extends BaseDetector {
      * applied this detector must go on working exactly as it did.
      * ─────────────────────────────────────────────────────────────────────────
      */
-    let query = this.supabase
-      .from('crm_contacts')
-      .select('id, first_name, last_name, email, stage, updated_at, stage_entered_at')
-      .eq('user_id', userId);
-
-    // Exclude converted/terminal stages if we found any
-    if (excludeStageKeys.length > 0) {
-      // Build NOT IN filter for stage keys
-      const excludeList = excludeStageKeys.map(k => `"${k}"`).join(',');
-      query = query.not('stage', 'in', `(${excludeList})`);
-    }
-
-    const { data: allContacts, error: contactsError } = await query;
-
-    if (contactsError) {
-      throw contactsError;
-    }
+    /*
+     * The stage exclusion as a PREDICATE, not a hand-built PostgREST string.
+     *
+     * It used to assemble `("a","b")` and pass it to `.not('stage','in',…)`,
+     * which is a filter expression written by string concatenation — so a stage
+     * key containing a quote or a comma would have changed the shape of the
+     * query rather than being matched. Owner-configured stage keys are not
+     * hostile, but they are not ours either.
+     */
+    const allContacts = await detectorRows<StuckContactRow>(userId, {
+      entity: 'contacts',
+      where:
+        excludeStageKeys.length > 0
+          ? [{ field: 'stage', op: 'not_in', value: excludeStageKeys }]
+          : [],
+      select: ['id', 'first_name', 'last_name', 'email', 'stage', 'updated_at', 'stage_entered_at'],
+    });
 
     /** When this contact entered the stage it is in, as well as we can know. */
-    const enteredStageAt = (c: { stage_entered_at?: string | null; updated_at: string }) =>
-      Date.parse(c.stage_entered_at || c.updated_at);
+    const enteredStageAt = (c: StuckContactRow): number | null => {
+      const stamp = c.stage_entered_at ?? c.updated_at;
+      if (!stamp) return null;
+      const parsed = Date.parse(stamp);
+      return Number.isNaN(parsed) ? null : parsed;
+    };
 
-    const contacts = (allContacts ?? []).filter(
-      c => enteredStageAt(c as never) < stuckDate.getTime()
-    );
+    /*
+     * A contact with NEITHER date is not counted as stuck.
+     *
+     * `Date.parse(undefined)` is NaN and every comparison against NaN is false,
+     * so such a row was already excluded — by accident rather than by rule. Now
+     * it is excluded because an unknown age cannot be aged.
+     */
+    const contacts = allContacts.filter(c => {
+      const entered = enteredStageAt(c);
+      return entered !== null && entered < stuckDate.getTime();
+    });
 
-    if (!contacts || contacts.length === 0) {
+    if (contacts.length === 0) {
       this.logDetection(userId, null);
       return null;
     }
 
     // Check for any recent activity that might indicate movement
     const contactIds = contacts.map((c) => c.id);
-    const { data: recentActivities } = await this.supabase
-      .from('crm_activities')
-      .select('contact_id, activity_date')
-      .eq('user_id', userId)
-      .in('contact_id', contactIds)
-      .gte('activity_date', stuckDate.toISOString());
+    let recentActivities: Array<{ contact_id: string | null }> = [];
+    try {
+      recentActivities = await detectorRows<{ contact_id: string | null }>(userId, {
+        entity: 'activities',
+        where: [
+          { field: 'contact_id', op: 'in', value: contactIds },
+          { field: 'activity_date', op: 'gte', value: stuckDate.toISOString() },
+        ],
+        select: ['contact_id', 'activity_date'],
+      });
+    } catch (err) {
+      /*
+       * The error was discarded before this, which left the exclusion EMPTY —
+       * and an empty exclusion here over-reports: every contact with recent
+       * activity would be listed as stuck. Throwing is the safe direction, so
+       * this logs and rethrows rather than carrying on with nothing.
+       */
+      logger.warn({ err, userId }, 'Could not read recent activity; refusing to report stuck contacts');
+      throw err;
+    }
 
     // Contacts with recent activity might be progressing
-    const activeContactIds = new Set(recentActivities?.map((a) => a.contact_id) || []);
+    const activeContactIds = new Set(recentActivities.map(a => a.contact_id));
 
     // Filter to truly stuck contacts (no activity AND no stage change)
     const stuckContacts = contacts.filter((c) => !activeContactIds.has(c.id));
@@ -139,7 +180,7 @@ export class ConvPipelineStuckDetector extends BaseDetector {
     // Calculate average days stuck
     const now = new Date();
     const daysStuckList = stuckContacts.map(
-      c => Math.floor((now.getTime() - enteredStageAt(c as never)) / (1000 * 60 * 60 * 24))
+      c => Math.floor((now.getTime() - (enteredStageAt(c) ?? now.getTime())) / (1000 * 60 * 60 * 24))
     );
     const avgDaysStuck = Math.round(daysStuckList.reduce((a, b) => a + b, 0) / daysStuckList.length);
 
@@ -159,7 +200,11 @@ export class ConvPipelineStuckDetector extends BaseDetector {
 
     // Group by stage for analysis
     const stageBreakdown = stuckContacts.reduce((acc, c) => {
-      acc[c.stage] = (acc[c.stage] || 0) + 1;
+      /* A contact with no stage is counted, under a key that says so rather
+         than under the string "null" — which is what indexing by a null
+         produced before the row shape was typed honestly. */
+      const key = c.stage ?? 'unassigned';
+      acc[key] = (acc[key] || 0) + 1;
       return acc;
     }, {} as Record<string, number>);
 
@@ -199,7 +244,7 @@ export class ConvPipelineStuckDetector extends BaseDetector {
           id: c.id,
           name: `${c.first_name || ''} ${c.last_name || ''}`.trim() || c.email,
           stage: c.stage,
-          days_stuck: Math.floor((now.getTime() - enteredStageAt(c as never)) / (1000 * 60 * 60 * 24)),
+          days_stuck: Math.floor((now.getTime() - (enteredStageAt(c) ?? now.getTime())) / (1000 * 60 * 60 * 24)),
         })),
       },
     });

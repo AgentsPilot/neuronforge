@@ -14,10 +14,21 @@
  *
  * ONE LIST, BECAUSE THEY ARE ONE PROBLEM
  *
- * They arrive from `findGaps`, which is also what the briefing reads — so the
- * card and the morning summary cannot disagree about what is outstanding. Every
- * row carries the action for its own kind, and the services behind all five
- * already existed: this card is wiring, not a new capability.
+ * They arrive from `findGaps`, which is also what the briefing reads. Every row
+ * carries the action for its own kind, and the services behind all five already
+ * existed: this card is wiring, not a new capability.
+ *
+ * ⚠️ ONE REGISTRY IS NOT ONE ANSWER. This comment used to claim the card and
+ * the morning summary "cannot disagree about what is outstanding". They can,
+ * and did. The card asks for `hideWhatAgentsHandle: true`; the briefing calls
+ * `findGaps` without it (`BriefingFactsService.ts`) and imports neither
+ * coverage module. So an item an agent is handling is hidden here and narrated
+ * there, and the owner is told to do by hand what a robot is already doing —
+ * the same shape as the weekly verdict defect fixed on 2026-12-04.
+ *
+ * Reading one registry guarantees the COUNTS match. It guarantees nothing
+ * about which rows each surface chooses to show, and that is where the two
+ * surfaces diverge.
  *
  * NOTHING APPEARS HERE THAT THE OWNER CANNOT DO
  *
@@ -1747,7 +1758,12 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
     target?: CardTarget
   ) => {
     if (target === 'invoice' && item.entityId) {
-      router.push(`/business-os/orders?invoice=${encodeURIComponent(item.entityId)}`);
+      /* The Money page, which the Money tab opens, not the old orders page:
+         it opens this invoice's order in its drawer. */
+      router.push(
+        `/business-os/money?invoice=${encodeURIComponent(item.entityId)}` +
+          `&contact=${encodeURIComponent(item.contactId)}`
+      );
       return;
     }
     if (target === 'thread' && item.threadId) {

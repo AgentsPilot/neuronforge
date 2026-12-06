@@ -203,6 +203,22 @@ export const AUDIT_EVENT_AUDIENCE = {
   [AUDIT_EVENTS.BOS_ISSUE_REPORT_SUBMITTED]: 'bos',
   [AUDIT_EVENTS.BOS_ISSUE_REPORT_EMAILED]: 'bos',
   [AUDIT_EVENTS.BOS_ISSUE_REPORT_EMAIL_FAILED]: 'bos',
+
+  /*
+   * An owner changing their own automation estate. 'bos', not 'agentspilot':
+   * the `AGENT_*` events above belong to the parked agent platform, while these
+   * are the Business OS automation catalogue an owner installs from their own
+   * dashboard. All seven were string literals at the call site and absent from
+   * the catalogue entirely, so nothing reading the registry could find out what
+   * an owner is able to do to their agents.
+   */
+  [AUDIT_EVENTS.BOS_AUTOMATION_AGENT_INSTALLED]: 'bos',
+  [AUDIT_EVENTS.BOS_AUTOMATION_AGENT_PAUSED]: 'bos',
+  [AUDIT_EVENTS.BOS_AUTOMATION_AGENT_RESUMED]: 'bos',
+  [AUDIT_EVENTS.BOS_AUTOMATION_AGENT_RESCHEDULED]: 'bos',
+  [AUDIT_EVENTS.BOS_AUTOMATION_AGENT_RECONFIGURED]: 'bos',
+  [AUDIT_EVENTS.BOS_AUTOMATION_AGENT_RUN_REQUESTED]: 'bos',
+  [AUDIT_EVENTS.BOS_AUTOMATION_AGENT_REMOVED]: 'bos',
   [AUDIT_EVENTS.BOS_QUEUE_DRAIN_STARTED]: 'bos',
   [AUDIT_EVENTS.BOS_QUEUE_ITEM_CANCELLED]: 'bos',
   [AUDIT_EVENTS.BOS_QUEUE_ITEM_RETRIED]: 'bos',

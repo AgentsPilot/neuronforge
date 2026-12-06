@@ -17,19 +17,24 @@
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
+import type { OperationalAutomationId } from '@/lib/business-os/gaps/automations';
+
 /**
- * The automations that exist (`lib/business-os/gaps/automations.ts`).
+ * The automations that exist. IMPORTED, not restated.
  *
- * Adding one here is half the job: `AUTOMATABLE` below has to map the audit
- * action it performs, or coverage keeps reporting that work as uncovered.
+ * This was a hand-written copy of the same six strings, and the comment above
+ * it already named `gaps/automations.ts` as the source — which is the tell.
+ * Two unions over one closed set drift the moment a seventh automation is
+ * added: the registry would carry it, this file would not, and coverage would
+ * quietly report that work as uncovered for ever.
+ *
+ * Type-only, so the module stays as pure as its header promises.
+ *
+ * Adding one is still half the job — `AUTOMATABLE` below has to map the audit
+ * action it performs — but now the compiler says so instead of nobody saying
+ * anything.
  */
-export type AutomationId =
-  | 'reply_to_enquiries'
-  | 'chase_invoices'
-  | 'chase_intake'
-  | 'remind_about_meeting'
-  | 'auto_complete_meetings'
-  | 'chase_quotes';
+export type AutomationId = OperationalAutomationId;
 
 export interface ActionTally {
   action: string;

@@ -9,7 +9,18 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorCount, detectorRows } from '../detectorQuery';
+import { createLogger } from '@/lib/logger';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
+
+const logger = createLogger({ module: 'WebMissingCtaDetector' });
+
+/**
+ * The catalog's own cap on `sections` (100). Named here so the refusal below
+ * reads as a deliberate boundary rather than a magic number -- and so it moves
+ * with the catalog if that limit ever does.
+ */
+const CTA_BLOCK_CEILING = 100;
 
 export class WebMissingCtaDetector extends BaseDetector {
   definition: DetectorDefinition = {
@@ -80,18 +91,28 @@ export class WebMissingCtaDetector extends BaseDetector {
       return null;
     }
 
-    // Get all live pages
-    const { data: pages, error: pagesError } = await this.supabase
-      .from('website_pages')
-      .select('id, page_type, slug, title')
-      .eq('user_id', userId)
-      .eq('status', 'live');
+    /*
+     * Live pages, asked as `published = true`.
+     *
+     * This read `.eq('status', 'live')`. `website_pages` carries BOTH columns
+     * for one fact -- `status` text and `published` boolean -- and on every
+     * live row they agree (verified 2026-12-04: 7 draft/false, 7 live/true,
+     * nothing else). The catalog publishes `published`, so that is the one name
+     * this asks by; declaring the second would put two spellings of one fact in
+     * front of the planner, which is the drift this migration exists to end.
+     */
+    const pages = await detectorRows<{
+      id: string;
+      page_type: string;
+      slug: string;
+      title: string;
+    }>(userId, {
+      entity: 'pages',
+      where: [{ field: 'published', op: 'eq', value: true }],
+      select: ['id', 'page_type', 'slug', 'title'],
+    });
 
-    if (pagesError) {
-      throw pagesError;
-    }
-
-    if (!pages || pages.length === 0) {
+    if (pages.length === 0) {
       this.logDetection(userId, null);
       return null;
     }
@@ -99,24 +120,46 @@ export class WebMissingCtaDetector extends BaseDetector {
     // CTA-type blocks that count as conversion opportunities
     const ctaBlockTypes = ['booking_widget', 'cta', 'contact_form', 'payment_button'];
 
-    // Check each page for CTA blocks
-    const pagesWithoutCta: Array<{ id: string; page_type: string; slug: string; title: string }> = [];
+    /*
+     * ONE read for every page, where this ran a query per page.
+     *
+     * The loop was an N+1 -- a site with twelve live pages made twelve round
+     * trips to answer one question -- and it was also the read with no owner
+     * filter on it at all: `.eq('page_id', page.id)` was scoped only by where
+     * that id came from. `sections` is declared `userScope: { kind: 'relation',
+     * relation: 'page' }`, so the compiler scopes it through the page the block
+     * belongs to, whether or not the caller passes ids it happens to own.
+     */
+    const ctaBlocks = await detectorRows<{ page_id: string }>(userId, {
+      entity: 'sections',
+      where: [
+        { field: 'page_id', op: 'in', value: pages.map(page => page.id) },
+        { field: 'enabled', op: 'eq', value: true },
+        { field: 'block_type', op: 'in', value: ctaBlockTypes },
+      ],
+      select: ['page_id'],
+      limit: CTA_BLOCK_CEILING,
+    });
 
-    for (const page of pages) {
-      const { data: blocks } = await this.supabase
-        .from('website_blocks')
-        .select('block_type, enabled')
-        .eq('page_id', page.id)
-        .eq('enabled', true)
-        .in('block_type', ctaBlockTypes);
-
-      // Check if any CTA-type block exists and is enabled
-      const hasCta = blocks && blocks.length > 0;
-
-      if (!hasCta) {
-        pagesWithoutCta.push(page);
-      }
+    /*
+     * A truncated read cannot answer this question, and the wrong way round.
+     *
+     * The finding is about pages where a CTA is ABSENT, so a block that did not
+     * come back reads as a page without one -- the ceiling would invent the
+     * card rather than suppress it. `sections` caps at 100 by catalog, so
+     * refuse instead: an unreadable site is not a site with no buttons.
+     */
+    if (ctaBlocks.length >= CTA_BLOCK_CEILING) {
+      logger.warn(
+        { userId, blocks: ctaBlocks.length },
+        'Too many CTA blocks to tell which pages lack one; not reporting'
+      );
+      this.logDetection(userId, null);
+      return null;
     }
+
+    const pagesWithCta = new Set(ctaBlocks.map(block => block.page_id));
+    const pagesWithoutCta = pages.filter(page => !pagesWithCta.has(page.id));
 
     if (pagesWithoutCta.length === 0) {
       this.logDetection(userId, null);
@@ -137,13 +180,30 @@ export class WebMissingCtaDetector extends BaseDetector {
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
-    const { data: pageViews } = await this.supabase
-      .from('website_page_views')
-      .select('page_id')
-      .in('page_id', pageIds)
-      .gte('viewed_at', thirtyDaysAgo.toISOString());
+    /*
+     * Also scoped only by proxy before this -- no `user_id` at all, just the id
+     * list. `page_views` is a `user_id` column scope, so the compiler adds it.
+     */
+    const views = await detectorCount(userId, {
+      entity: 'page_views',
+      where: [
+        { field: 'page_id', op: 'in', value: pageIds },
+        { field: 'viewed_at', op: 'gte', value: thirtyDaysAgo.toISOString() },
+      ],
+    });
 
-    const totalViews = pageViews?.length || 0;
+    /*
+     * COUNTED, not collected. This read rows and reported `rows.length`, which
+     * is the page size the moment a site passes it -- and `page_views` caps at
+     * 1,000 by catalog, which a month of real traffic clears easily. The figure
+     * reaches the card as `total_views_30d`, so a ceiling would have been shown
+     * to the owner as their traffic.
+     *
+     * Null rather than a lower bound when even the aggregate was capped: the
+     * card still stands without a view count, and "at least 5,000" presented as
+     * a total is the honesty rule this module keeps everywhere else.
+     */
+    const totalViews = views.approximate ? null : views.value;
 
     // Estimate lost conversions: views × expected conversion rate × avg deal value
     /*

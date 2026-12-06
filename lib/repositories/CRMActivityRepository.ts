@@ -271,6 +271,28 @@ export class CRMActivityRepository {
   /**
    * Get recent activities across all contacts
    */
+  /** How many activities of these types were written since `since`. */
+  async countByTypesSince(
+    userId: string,
+    types: string[],
+    since: Date
+  ): Promise<CRMActivityRepositoryResult<number>> {
+    try {
+      const { count, error } = await this.supabase
+        .from('crm_activities')
+        .select('*', { count: 'exact', head: true })
+        .eq('user_id', userId)
+        .in('activity_type', types)
+        .gte('created_at', since.toISOString());
+
+      if (error) throw error;
+      return { data: count ?? 0, error: null };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to count activities by type');
+      return { data: null, error: error as Error };
+    }
+  }
+
   async getRecent(
     userId: string,
     limit: number = 20

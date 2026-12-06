@@ -52,7 +52,11 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
+import { createLogger } from '@/lib/logger';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
+
+const logger = createLogger({ module: 'RetPackageEndingDetector' });
 
 /** Instalment states that mean this one is behind them. */
 const SETTLED = new Set(['paid', 'completed', 'succeeded']);
@@ -158,14 +162,14 @@ export class RetPackageEndingDetector extends BaseDetector {
       return null;
     }
 
-    const { data, error } = await this.supabase
-      .from('payment_plan_installments')
-      .select('id, payment_plan_id, contact_id, status, installment_number, amount, currency, due_date')
-      .eq('user_id', userId);
+    const rows = await detectorRows<InstallmentRow>(userId, {
+      entity: 'installments',
+      select: [
+        'id', 'payment_plan_id', 'contact_id', 'status',
+        'installment_number', 'amount', 'currency', 'due_date',
+      ],
+    });
 
-    if (error) throw error;
-
-    const rows = (data ?? []) as unknown as InstallmentRow[];
     if (rows.length === 0) {
       this.logDetection(userId, null);
       return null;
@@ -254,17 +258,29 @@ export class RetPackageEndingDetector extends BaseDetector {
   private async namesFor(userId: string, contactIds: string[]): Promise<Record<string, string>> {
     if (contactIds.length === 0) return {};
 
-    const { data } = await this.supabase
-      .from('crm_contacts')
-      .select('id, first_name, last_name')
-      .eq('user_id', userId)
-      .in('id', contactIds);
-
     const names: Record<string, string> = {};
-    for (const row of (data ?? []) as Array<{ id: string; first_name?: string; last_name?: string }>) {
-      const full = [row.first_name, row.last_name].filter(Boolean).join(' ').trim();
-      if (full) names[row.id] = full;
+
+    try {
+      const rows = await detectorRows<{
+        id: string;
+        first_name?: string | null;
+        last_name?: string | null;
+      }>(userId, {
+        entity: 'contacts',
+        where: [{ field: 'id', op: 'in', value: contactIds }],
+        select: ['id', 'first_name', 'last_name'],
+      });
+
+      for (const row of rows) {
+        const full = [row.first_name, row.last_name].filter(Boolean).join(' ').trim();
+        if (full) names[row.id] = full;
+      }
+    } catch (err) {
+      /* The error was discarded here before. A package ending is worth saying
+         without the client's name; it is not worth losing over one. */
+      logger.warn({ err, userId }, 'Could not read client names for the ending packages');
     }
+
     return names;
   }
 }

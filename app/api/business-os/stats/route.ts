@@ -2903,21 +2903,25 @@ export async function GET(request: NextRequest) {
         collection_method: (businessProfile as any)?.collection_method ?? null,
         online_presence_mode: presenceMode,
         /*
-         * ⚠️ BOTH ARE null UNTIL `20261105_own_site_and_lead_arrival.sql` IS
-         * APPLIED, and that is deliberate rather than an oversight.
+         * Both are REAL now, and this comment used to say the opposite.
          *
-         * The select above fetches a NAMED COLUMN LIST. Adding these two to it
-         * before the migration ran made PostgREST reject the whole select with
-         * 42703, and the error is discarded at the destructure below — so
-         * `businessProfile` came back null and `scheduling_availability` with
-         * it. Every business looked like it had no working hours, and the
-         * dashboard told owners nobody could book them. The comment above the
-         * select describes the same failure from a previous occurrence.
+         * It warned that they would be null until
+         * `20261105_own_site_and_lead_arrival.sql` was applied, and that
+         * omitting them from the select was deliberate. Both halves are now
+         * out of date: the migration has landed — `has_website` and
+         * `leads_arrive_by_email` are both `boolean` on `business_profiles` in
+         * the live database, verified 2026-12-04 — and the select above asks
+         * for them, with its own comment saying why that became safe.
          *
-         * So the columns are added to the select in the SAME change that
-         * applies the migration. Until then these read undefined and resolve to
-         * null, which suppresses the mailbox offer — the safe direction by
-         * design.
+         * Left stale, this was worse than no comment: it told a reader that two
+         * working fields were inert, next to the only code that reads them.
+         *
+         * The hazard it describes is still real and still worth knowing. The
+         * select fetches a NAMED COLUMN LIST, so naming a column that does not
+         * exist makes PostgREST reject the WHOLE select with 42703, and the
+         * error is discarded at the destructure below — which once made every
+         * business look like it had no working hours, because
+         * `scheduling_availability` went down with it.
          */
         has_own_website: (businessProfile as any)?.has_website ?? null,
         leads_arrive_by_email: (businessProfile as any)?.leads_arrive_by_email ?? null,

@@ -20,10 +20,13 @@
  *   ?action=create   open the invoice composer, which is how the dashboard's
  *                    "create invoice" and the assistant's reply both arrive.
  *
- * `?invoice=` and `?transaction=` are NOT answered here yet: the orders page
- * uses them to highlight one row in a list this page keeps behind a door, so
- * honouring them means deciding what "highlight" means in this design. Until
- * then those links keep going to the orders page, where they still work.
+ *   ?invoice=<id>&contact=<id>
+ *                    open the order holding that invoice in the drawer. In
+ *                    this design "highlight" means "open": the Needs-you
+ *                    card's "Open the invoice" lands here.
+ *
+ * `?transaction=` is NOT answered here yet; those links keep going to the
+ * orders page, where they still work.
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
@@ -36,7 +39,14 @@ import { NotYetGate } from '@/components/business-os/setup/NotYetGate';
 function MoneyPageContent() {
   const searchParams = useSearchParams();
 
-  return <MoneyFlowPage openCreate={searchParams.get('action') === 'create'} />;
+  const invoiceId = searchParams.get('invoice');
+
+  return (
+    <MoneyFlowPage
+      openCreate={searchParams.get('action') === 'create'}
+      openInvoice={invoiceId ? { invoiceId, contactId: searchParams.get('contact') } : undefined}
+    />
+  );
 }
 
 function MoneyPage() {

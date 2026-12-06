@@ -60,6 +60,8 @@ import { AgentsStoppedDetector } from './catalog/AgentsStoppedDetector';
 import { PricingIntroOfferStuckDetector } from './catalog/PricingIntroOfferStuckDetector';
 import { CashBookingUnpaidDetector } from './catalog/CashBookingUnpaidDetector';
 import { CashWorkUnbilledDetector } from './catalog/CashWorkUnbilledDetector';
+import { BizStoppedTogetherDetector } from './catalog/BizStoppedTogetherDetector';
+import type { BusinessState } from '../state/BusinessState';
 import { CashCancelledUnrefundedDetector } from './catalog/CashCancelledUnrefundedDetector';
 import { ConvDeclineReasonDetector } from './catalog/ConvDeclineReasonDetector';
 import { RetCancelPatternDetector } from './catalog/RetCancelPatternDetector';
@@ -92,6 +94,22 @@ const logger = createLogger({ module: 'DetectorEngine' });
  * `wins` has no detector category: win insights are recorded from events, not
  * detected, so nothing here maps to it.
  */
+/**
+ * Detectors that report on the PLATFORM, not on the business.
+ *
+ * Exempt from the vector gate, because that gate asks "does this business have
+ * enough data for an inference to be sound" and these make no inference about
+ * the business. An agent that has dead-lettered has dead-lettered.
+ *
+ * Keep this set tiny. Anything that reads a business's own rows and draws a
+ * conclusion belongs on the other side of the gate, however tempting it is to
+ * exempt it to make a card appear.
+ */
+const PLATFORM_HEALTH_DETECTORS = new Set<string>([
+  'agents_stopped',
+  'sys_automation_unadopted',
+]);
+
 const CATEGORY_VECTOR: Record<BusinessEventCategory, VectorKey> = {
   acquisition: 'conv',   // traffic — gated on visitors, like conversion
   conversion: 'conv',
@@ -101,6 +119,37 @@ const CATEGORY_VECTOR: Record<BusinessEventCategory, VectorKey> = {
   operations: 'ops',
   pricing: 'price',
 };
+
+/**
+ * Why a detector said nothing it could not have said anything about.
+ *
+ * `dark`     its vector has too little evidence for the claim it makes
+ * `cooldown` it spoke recently enough that speaking again adds nothing
+ * `threw`    it failed, so it knows nothing either way
+ *
+ * The first two protect an open insight from the stale sweep indefinitely. The
+ * third must not: see `getLastSilences`.
+ */
+export type DetectorSilenceReason = 'dark' | 'cooldown' | 'threw';
+
+export interface DetectorSilence {
+  detectorId: string;
+  reason: DetectorSilenceReason;
+}
+
+/**
+ * What a detector did, across the whole space of outcomes.
+ *
+ * `fired` returned a detection · `quiet` looked and found nothing, which is the
+ * ONE outcome that is evidence a condition ended · the other three are
+ * `DetectorSilenceReason`.
+ */
+export type DetectorOutcome = 'fired' | 'quiet' | DetectorSilenceReason;
+
+export interface DetectorRunRecord {
+  detectorId: string;
+  outcome: DetectorOutcome;
+}
 
 /**
  * Engine that runs all detectors
@@ -114,8 +163,10 @@ export class DetectorEngine {
    * at a time, so there is nothing to interleave with.
    */
   private lastEvaluatedCount = 0;
-  /** See `getLastSilentIds`. */
-  private lastSilentIds: string[] = [];
+  /** See `getLastSilences`. */
+  private lastSilences: DetectorSilence[] = [];
+  /** See `getLastOutcomes`. */
+  private lastOutcomes: DetectorRunRecord[] = [];
 
   constructor(supabase: SupabaseClient) {
     this.supabase = supabase;
@@ -197,6 +248,13 @@ export class DetectorEngine {
        */
       new CashBookingUnpaidDetector(supabase),
       new CashWorkUnbilledDetector(supabase),
+      /*
+       * The first detector that reads more than one domain. See its header:
+       * it reports two parts of the business going quiet in the SAME week
+       * while something else kept running, which no single-domain detector
+       * can see.
+       */
+      new BizStoppedTogetherDetector(supabase),
       new CashCancelledUnrefundedDetector(supabase),
       new ConvDeclineReasonDetector(supabase),
       new RetCancelPatternDetector(supabase),
@@ -244,16 +302,45 @@ export class DetectorEngine {
   }
 
   /**
-   * Detectors that said nothing because they COULD not, for the user most
-   * recently passed to `runForUser`.
+   * Detectors that said nothing because they COULD not, WITH THE REASON.
    *
-   * Three ways in: a vector with too little evidence, a cooldown, or a throw.
-   * None of them is evidence that a condition has ended, so the caller must
-   * protect these detectors' open insights from the stale sweep. See the
-   * comment in `runForUser`.
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHY THE REASON MATTERS, AND WHY THIS REPLACED `getLastSilentIds`.
+   *
+   * Three conditions were collected into one list and the caller protected all
+   * three from the stale sweep. Two of them deserve that indefinitely: a vector
+   * with too little evidence and a cooldown are both "we did not look", and
+   * closing the insight would be a claim nobody made.
+   *
+   * A THROW IS DIFFERENT. A detector that fails every run protected its card for
+   * ever — the condition could have ended months ago and the owner would still
+   * be looking at it, with nothing on screen to say the detector behind it had
+   * been broken since September. The failure is logged at `error` for an
+   * operator; it must not become a permanent card for an owner.
+   *
+   * So the caller decides per reason. `dark` and `cooldown` protect; `threw`
+   * does not.
+   * ───────────────────────────────────────────────────────────────────────────
    */
-  getLastSilentIds(): string[] {
-    return this.lastSilentIds;
+  getLastSilences(): DetectorSilence[] {
+    return this.lastSilences;
+  }
+
+  /**
+   * What every detector did on the last run, fired or not.
+   *
+   * There is no other record of this, which is why "why does this detector never
+   * fire" has never had an answer. 24 of the 49 have never written a single row
+   * platform-wide since 2026-09-14, and the five outcomes below are the whole
+   * space of reasons — two of them, `dark` and `quiet`, are entirely legitimate
+   * and indistinguishable from a bug without this.
+   *
+   * It also catches the class that hid two detectors writing non-UUID strings
+   * into a `uuid[]` column: they fired, PostgREST rejected the insert, the error
+   * was destructured away, and they reported `fired` while saving nothing.
+   */
+  getLastOutcomes(): DetectorRunRecord[] {
+    return this.lastOutcomes;
   }
 
   /**
@@ -310,6 +397,34 @@ export class DetectorEngine {
     detector: Detector,
     states: Map<VectorKey, VectorState> | null
   ): boolean {
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * A FINDING ABOUT OUR OWN MACHINERY IS NEVER GATED ON THE OWNER'S DATA.
+     *
+     * The vector gate exists so an INFERENCE about a business is not drawn
+     * from too little evidence. "Your agent has stopped" is not an inference
+     * about the business at all — it is a fact about the platform, and it is
+     * true whether the owner has one booking or a thousand.
+     *
+     * `agents_stopped` declares `category: 'conversion'`, which maps to the
+     * `conv` vector, which is gated on WEBSITE VISITORS. So an owner whose
+     * agent had died was not told, on the grounds that they did not have
+     * enough website traffic — and on a business with no website the card
+     * could never appear at all.
+     *
+     * `gaps/coverage.ts` names this exact failure as the worst outcome this
+     * module can produce: "An owner whose agent has finished its round,
+     * stalled, or been switched off must be TOLD — silence there is the worst
+     * outcome this module can produce, worse than a redundant card, because
+     * nobody ever discovers it."
+     *
+     * Exempted here rather than by re-categorising the detector, because its
+     * category also picks its vector, its cooldown bucket and its place on the
+     * dashboard — changing that to fix a gate would move three other things.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    if (PLATFORM_HEALTH_DETECTORS.has(detector.definition.id)) return true;
+
     const vector = CATEGORY_VECTOR[detector.definition.category];
     if (!vector) return true;
 
@@ -326,7 +441,14 @@ export class DetectorEngine {
   /**
    * Run all detectors for a single user
    */
-  async runForUser(userId: string): Promise<DetectionResult[]> {
+  /**
+   * `state` is the one assembled read of this business, built by the caller.
+   *
+   * Optional: the dry-run harness and the tests call this without one, and a
+   * detector that wants it falls back to reading for itself. Passing it lets
+   * a cross-domain detector share the snapshot instead of querying beside it.
+   */
+  async runForUser(userId: string, state?: BusinessState): Promise<DetectionResult[]> {
     const results: DetectionResult[] = [];
     const vectorStates = await this.getVectorStates(userId);
     let evaluated = 0;
@@ -351,12 +473,14 @@ export class DetectorEngine {
      * the insight the previous run had just created.
      * ─────────────────────────────────────────────────────────────────────────
      */
-    const silent: string[] = [];
+    const silences: DetectorSilence[] = [];
+    const outcomes: DetectorRunRecord[] = [];
 
     for (const detector of this.detectors) {
       if (!this.shouldRun(detector, vectorStates)) {
         const vector = CATEGORY_VECTOR[detector.definition.category];
-        silent.push(detector.definition.id);
+        silences.push({ detectorId: detector.definition.id, reason: 'dark' });
+        outcomes.push({ detectorId: detector.definition.id, outcome: 'dark' });
         logger.debug(
           {
             userId,
@@ -372,28 +496,41 @@ export class DetectorEngine {
 
       try {
         evaluated++;
-        const result = await detector.evaluate(userId);
+        const result = await detector.evaluate(userId, state);
         /* Read and cleared on every pass, so the flag can never carry from one
            user to the next. */
         const silencedByCooldown = detector.consumeCooldownSkip();
 
         if (result) {
           results.push(result);
+          outcomes.push({ detectorId: detector.definition.id, outcome: 'fired' });
           logger.debug(
             { userId, detectorId: detector.definition.id },
             'Detector fired'
           );
         } else if (silencedByCooldown) {
-          silent.push(detector.definition.id);
+          silences.push({ detectorId: detector.definition.id, reason: 'cooldown' });
+          outcomes.push({ detectorId: detector.definition.id, outcome: 'cooldown' });
           logger.debug(
             { userId, detectorId: detector.definition.id },
             'Detector silent on cooldown; its open insight is not swept'
           );
+        } else {
+          /*
+           * It looked and found nothing. NOT a silence: its open insight should
+           * be swept, because this is the only outcome that is evidence the
+           * condition ended. Recorded so "why does this detector never fire"
+           * has an answer — 24 of 49 have never written a row and nothing said
+           * which of these five outcomes each was having.
+           */
+          outcomes.push({ detectorId: detector.definition.id, outcome: 'quiet' });
         }
       } catch (error) {
         /* A detector that threw knows nothing about whether its condition still
-           holds, so its insight must survive this run. */
-        silent.push(detector.definition.id);
+           holds. Recorded as a silence so the caller can see it, but see
+           `getLastSilences`: a throw must NOT protect its insight for ever. */
+        silences.push({ detectorId: detector.definition.id, reason: 'threw' });
+        outcomes.push({ detectorId: detector.definition.id, outcome: 'threw' });
         logger.error(
           { err: error, userId, detectorId: detector.definition.id },
           'Detector evaluation failed'
@@ -401,7 +538,8 @@ export class DetectorEngine {
       }
     }
 
-    this.lastSilentIds = silent;
+    this.lastSilences = silences;
+    this.lastOutcomes = outcomes;
 
     this.lastEvaluatedCount = evaluated;
     logger.info({

@@ -15,6 +15,14 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
+
+/** As `processTransactions` already declares it: `amount` is `numeric`, so a string. */
+interface TransactionRow {
+  id: string;
+  amount: string;
+  contact_id?: string;
+}
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 import type { CashFlowMetricKey } from '../../metrics/types';
 
@@ -110,23 +118,37 @@ export class PaymentIssuesDetector extends BaseDetector {
 
     // Query payment issues in parallel (refunds handled by CashRefundPatternDetector)
     const [failedResult, pendingResult] = await Promise.all([
-      // Failed payments (last 14 days)
-      this.supabase
-        .from('payment_transactions')
-        .select('id, amount, contact_id')
-        .eq('user_id', userId)
-        .eq('status', 'failed')
-        .gte('created_at', lookbackDate.toISOString())
-        .gt('amount', 0),
+      /*
+       * Both reads through BizQL, so the owner filter is the compiler's job
+       * rather than two more places to remember it.
+       *
+       * `amount` stays a string in the row type below: `payment_transactions.amount`
+       * is `numeric`, PostgREST returns that as a string, and
+       * `processTransactions` already declares it that way and parses it.
+       */
+      detectorRows<TransactionRow>(userId, {
+        entity: 'transactions',
+        where: [
+          { field: 'status', op: 'eq', value: 'failed' },
+          { field: 'created_at', op: 'gte', value: lookbackDate.toISOString() },
+          { field: 'amount', op: 'gt', value: 0 },
+        ],
+        select: ['id', 'amount', 'contact_id'],
+      }).then(rows => ({ data: rows })),
 
-      // Pending payments (older than 2 days)
-      this.supabase
-        .from('payment_transactions')
-        .select('id, amount, contact_id')
-        .eq('user_id', userId)
-        .eq('status', 'pending')
-        .lt('created_at', new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString())
-        .gt('amount', 0),
+      detectorRows<TransactionRow>(userId, {
+        entity: 'transactions',
+        where: [
+          { field: 'status', op: 'eq', value: 'pending' },
+          {
+            field: 'created_at',
+            op: 'lt',
+            value: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+          },
+          { field: 'amount', op: 'gt', value: 0 },
+        ],
+        select: ['id', 'amount', 'contact_id'],
+      }).then(rows => ({ data: rows })),
     ]);
 
     // Process each type

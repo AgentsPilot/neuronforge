@@ -563,13 +563,46 @@ function toPromptShape(facts: BriefingFacts) {
     } else {
       const largest = [...pressing].sort((a, b) => b.amount - a.amount)[0];
       const overdueCount = pressing.filter(o => o.overdue).length;
-      const pressingTotal = pressing.reduce((sum, o) => sum + o.amount, 0);
-      shape.paymentsSummary = {
-        people: pressing.length,
-        total: formatMoney(pressingTotal, money.currency),
-        largest: { name: largest.name, amount: formatMoney(largest.amount, largest.currency) },
-        ...(overdueCount > 0 && { overdue: overdueCount }),
-      };
+
+      /*
+       * One total, and only when there is one currency to put on it.
+       *
+       * This summed every pressing debt and printed the result with
+       * `money.currency` — the DOMINANT currency, not the currency of the sum.
+       * On the one live account that bills in two, that is shekels added to
+       * dollars wearing a single symbol, in the object a model is handed to
+       * write the owner's morning briefing from.
+       *
+       * The instalments path in this same file already does this correctly,
+       * one line per currency. Here the fix is a refusal rather than lines,
+       * because this branch exists precisely to collapse many debts into one
+       * sentence, and there is no sentence that honestly adds two currencies.
+       * With more than one, the per-person list is sent instead — which is
+       * what the other branch above already does, and it carries each amount
+       * in its own currency.
+       */
+      const currencies = new Set(
+        pressing
+          .map(o => (typeof o.currency === 'string' ? o.currency.trim().toUpperCase() : ''))
+          .filter(code => /^[A-Z]{3}$/.test(code))
+      );
+
+      if (currencies.size > 1) {
+        shape.payments = pressing.map(o => ({
+          name: o.name,
+          amount: formatMoney(o.amount, o.currency),
+          ...(o.overdue && { overdue: true }),
+          ...(o.dueDate ? { dueDate: o.dueDate } : {}),
+        }));
+      } else {
+        const pressingTotal = pressing.reduce((sum, o) => sum + o.amount, 0);
+        shape.paymentsSummary = {
+          people: pressing.length,
+          total: formatMoney(pressingTotal, money.currency),
+          largest: { name: largest.name, amount: formatMoney(largest.amount, largest.currency) },
+          ...(overdueCount > 0 && { overdue: overdueCount }),
+        };
+      }
     }
   }
 

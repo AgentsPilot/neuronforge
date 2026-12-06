@@ -1073,6 +1073,62 @@ describe('repo-wide guard: the admin authorization surface', () => {
       const out = blankStringLiterals('const a = `x\ny`;');
       expect(out.split('\n')).toHaveLength(2);
     });
+
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * REGEX LITERALS, and why this is not a nicety.
+     *
+     * `stripComments` learned the regex-literal state after SA showed `/[/*]/`
+     * opening a phantom block comment. `blankStringLiterals` did not, and a
+     * regex holding a QUOTE opened a string here that never closed: every line
+     * after it was blanked, so every scan over this scaffold went blind to the
+     * rest of the file.
+     *
+     * It was not hypothetical. `bizql/compiler.ts` gained
+     * `.replace(/"/g, '\\"')`, and the FF1-R1 row-cap guard then reported ZERO
+     * offences in a file holding four `.limit()` calls above the cap — while
+     * its own baseline still listed them, which is the only reason anybody
+     * noticed. This guard reads the same scaffold to decide whether a route is
+     * gated, so the same blindness would have reached `requireAdmin`.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    it('a quote inside a regex literal does not open a string (the compiler.ts bug)', () => {
+      const src = 'const f = (v) => `"${String(v).replace(/"/g, \'x\')}"`;\nconst cap = thing.limit(2000);';
+      const out = blankStringLiterals(src);
+
+      expect(out.length).toBe(src.length);
+      /* The line AFTER the regex must still be readable code. */
+      expect(out.split('\n')[1]).toBe('const cap = thing.limit(2000);');
+    });
+
+    it('a brace inside a regex literal does not end an interpolation early', () => {
+      const src = 'const a = `${v.replace(/\\d{2}/g, \'\')}` + after;';
+      const out = blankStringLiterals(src);
+
+      expect(out.length).toBe(src.length);
+      expect(out.endsWith('+ after;')).toBe(true);
+      /* The brace is gone from the scaffold, not merely skipped: callers match
+         braces on this text. */
+      expect(out).not.toContain('{2}');
+    });
+
+    it('division is still division, so real code is not eaten', () => {
+      const src = 'const rate = total / count; const s = "keep";';
+      const out = blankStringLiterals(src);
+
+      expect(out.length).toBe(src.length);
+      expect(out).toContain('total / count');
+      /* The string after the division is still blanked, which proves the
+         scanner did not mistake `/ count; const s = "` for a regex. */
+      expect(out).toContain('"    "');
+    });
+
+    it('leaves comment openers alone, which are not this function\'s business', () => {
+      const src = 'const a = 1; // note\nconst b = 2;';
+      const out = blankStringLiterals(src);
+
+      expect(out).toBe(src);
+    });
   });
 
   // ─────────────────────────────────────────────────────────────────────────

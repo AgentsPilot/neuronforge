@@ -812,8 +812,15 @@ function applyFieldPredicate(
     case 'lte':
       return builder.lte(column, value as never);
     case 'contains':
-      // Array columns use containment; text columns use case-insensitive LIKE.
-      return field.type === 'string[]'
+      /*
+       * Array columns use containment; text columns use case-insensitive LIKE.
+       *
+       * BOTH array types, not just `string[]`: a numeric array reaching the
+       * `ilike` branch would ask Postgres to pattern-match an `integer[]`,
+       * which is an error rather than a wrong answer — but an error inside a
+       * detector read, which is the shape this module keeps having to fix.
+       */
+      return field.type === 'string[]' || field.type === 'number[]'
         ? builder.contains(column, [value] as never)
         : builder.ilike(column, `%${String(value)}%`);
     case 'starts_with':
@@ -823,6 +830,117 @@ function applyFieldPredicate(
     default:
       throw new BizQLValidationError([`unsupported operator '${op}'.`]);
   }
+}
+
+/**
+ * NOT over a plain field condition: the rows the condition itself would NOT
+ * return.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY "OR IS NULL".
+ *
+ * Every comparison PostgREST runs drops a row whose column is NULL, so the
+ * condition and its flipped operator are not complements: `tags not cs
+ * {spreadsheet-import}` would skip a contact with no tags at all, and that is
+ * exactly the contact "not tagged spreadsheet-import" is looking for. So the
+ * negation is the flipped operator OR the column being empty, which makes it
+ * the true complement of the rows the inner condition returns.
+ *
+ * This is what the follow-up-enquiries agent needed: its plan excludes imported
+ * contacts with `{ not: { field: 'tags', op: 'contains', ... } }`, and the
+ * compiler refused every run with "NOT currently supports only relation
+ * predicates". Generic on purpose: any entity, any field, any operator below.
+ *
+ * Derived fields are refused rather than guessed at: they lower to relation
+ * predicates, and their own `eq false` already says "not".
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function applyNegatedFieldPredicate(
+  builder: Builder,
+  entity: ResolvedEntity,
+  predicate: { field: string; op: string; value?: QueryValue },
+  ctx: QueryContext
+): Builder {
+  if (entity.derived?.[predicate.field]) {
+    throw new BizQLValidationError([
+      `NOT on the derived field '${entity.key}.${predicate.field}' is not supported; ` +
+        `use '${predicate.field} eq false' instead.`,
+    ]);
+  }
+
+  const field = requireReadableField(entity, predicate.field);
+  const column = field.column;
+  const op = predicate.op;
+  markOtherNarrowing(ctx);
+
+  if (op === 'is_null') return builder.not(column, 'is', null);
+  if (op === 'is_not_null') return builder.is(column, null);
+
+  if (predicate.value === undefined) {
+    throw new BizQLValidationError([
+      `operator '${op}' on '${entity.key}.${predicate.field}' requires a value.`,
+    ]);
+  }
+
+  const value = resolveValue(entity, field, predicate.value, ctx);
+  if (field.enumSource) {
+    throw new BizQLValidationError([
+      `NOT on '${entity.key}.${predicate.field}' is not supported; use 'neq' or 'not_in' instead.`,
+    ]);
+  }
+
+  // One value inside a PostgREST `or=` filter string. Double quotes keep a
+  // comma, a dot or a bracket from being read as filter syntax.
+  const literal = (v: unknown): string =>
+    `"${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  const list = (v: unknown): string =>
+    `(${(Array.isArray(v) ? v : [v]).map(literal).join(',')})`;
+  const arrayLiteral = (v: unknown): string =>
+    `{${(Array.isArray(v) ? v : [v]).map(literal).join(',')}}`;
+  const isArrayField = field.type === 'string[]' || field.type === 'number[]';
+
+  let flipped: string;
+  switch (op) {
+    case 'eq':
+    case 'in':
+      flipped = Array.isArray(value) || op === 'in'
+        ? `${column}.not.in.${list(value)}`
+        : `${column}.neq.${literal(value)}`;
+      break;
+    case 'neq':
+    case 'not_in':
+      flipped = Array.isArray(value) || op === 'not_in'
+        ? `${column}.in.${list(value)}`
+        : `${column}.eq.${literal(value)}`;
+      break;
+    case 'gt':
+      flipped = `${column}.lte.${literal(value)}`;
+      break;
+    case 'gte':
+      flipped = `${column}.lt.${literal(value)}`;
+      break;
+    case 'lt':
+      flipped = `${column}.gte.${literal(value)}`;
+      break;
+    case 'lte':
+      flipped = `${column}.gt.${literal(value)}`;
+      break;
+    case 'contains':
+      flipped = isArrayField
+        ? `${column}.not.cs.${arrayLiteral(value)}`
+        : `${column}.not.ilike.${literal(`*${String(value)}*`)}`;
+      break;
+    case 'starts_with':
+      flipped = `${column}.not.ilike.${literal(`${String(value)}*`)}`;
+      break;
+    case 'overlaps':
+      flipped = `${column}.not.ov.${arrayLiteral(value)}`;
+      break;
+    default:
+      throw new BizQLValidationError([`unsupported operator '${op}' under NOT.`]);
+  }
+
+  return builder.or(`${column}.is.null,${flipped}`);
 }
 
 /**
@@ -1164,8 +1282,12 @@ async function applyPredicate(
         ctx
       );
     }
+    if (isFieldPredicate(inner)) {
+      return box(applyNegatedFieldPredicate(builder, entity, inner, ctx));
+    }
     throw new BizQLValidationError([
-      `NOT currently supports only relation predicates; invert the operator instead.`,
+      `NOT currently supports only relation and simple field predicates; ` +
+        `received ${JSON.stringify(inner).slice(0, 80)}.`,
     ]);
   }
 

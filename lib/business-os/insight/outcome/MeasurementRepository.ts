@@ -42,6 +42,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
 import type { MovementVerdict } from './judgeMovement';
+import { readGapAtAction, type GapAtAction } from './gapAtAction';
 
 const logger = createLogger({ module: 'InsightMeasurementRepository' });
 
@@ -79,6 +80,43 @@ export interface DueInsight {
   direction: 'above' | 'below';
   outcomeOf: 'acted' | 'dismissed';
   actionAt: string;
+  /**
+   * The figure stored when the card fired.
+   *
+   * The only "before" that exists for a finding whose metric has no series:
+   * `derived_metrics` has one for 2 of the 11 live keys, and a state has
+   * nothing to re-read. Usable as a before ONLY where the detector is on the
+   * `GAP_MEASURABLE_DETECTORS` list, because elsewhere it is money or days
+   * rather than a count of the gap's rows.
+   *
+   * Preferred over only when `gapAtAction` is absent — see below.
+   *
+   * ⚠️ NOT RELIABLY A COUNT, even for a detector on that list.
+   * `cash_ar_overdue` stores MONEY here whenever one currency makes a total
+   * honest — every live row holds 222.04, 110.00, 4871.70 — and the count only
+   * on a multi-currency account. Use `affectedCount` for a count.
+   */
+  currentValue: number | null;
+  /**
+   * How many rows the finding was about.
+   *
+   * Always a count, in every detector, which `currentValue` is not. This is the
+   * baseline the gap fallback compares against a gap size, because a gap size
+   * is a count of rows and nothing else.
+   */
+  affectedCount: number | null;
+  /**
+   * The gap's size AT THE MOMENT THE OWNER ACTED, where it was taken.
+   *
+   * A better baseline than `currentValue` and not merely a fresher one: the
+   * card fired on the night's detection run, the owner acted days later, and
+   * overdue sets grow while they sit. Measuring from the earlier figure biases
+   * every verdict in one direction — against the action having helped.
+   *
+   * Stored in `insights.process_parameters` because `insight_measurements`
+   * refuses a horizon-0 row (`CHECK (horizon_days > 0)`, verified live).
+   */
+  gapAtAction: GapAtAction | null;
 }
 
 export interface MeasurementRow {
@@ -94,6 +132,16 @@ export interface MeasurementRow {
   direction: 'above' | 'below';
   verdict: MovementVerdict;
   changePercent: number | null;
+}
+
+/** The newest measured outcome for one detector. Never `unmeasurable`. */
+export interface LastVerdict {
+  verdict: 'improved' | 'worsened' | 'unchanged';
+  /** Whether the owner acted on that card or dismissed it. */
+  outcomeOf: 'acted' | 'dismissed' | 'automated';
+  horizonDays: number;
+  changePercent: number | null;
+  measuredAt: string | null;
 }
 
 export class MeasurementRepository {
@@ -114,7 +162,9 @@ export class MeasurementRepository {
 
     const { data, error } = await this.supabase
       .from('insights')
-      .select('id, user_id, detector_id, metric_key, direction, acted_at, dismissed_at')
+      .select(
+        'id, user_id, detector_id, metric_key, direction, acted_at, dismissed_at, current_value, affected_count, process_parameters'
+      )
       .or(`acted_at.lte.${cutoff},dismissed_at.lte.${cutoff}`)
       .not('metric_key', 'is', null)
       .limit(limit);
@@ -129,6 +179,9 @@ export class MeasurementRepository {
       direction: string | null;
       acted_at: string | null;
       dismissed_at: string | null;
+      current_value: number | string | null;
+      affected_count: number | string | null;
+      process_parameters: Record<string, unknown> | null;
     }>;
 
     if (candidates.length === 0) return [];
@@ -176,12 +229,42 @@ export class MeasurementRepository {
           return null;
         }
 
+        /*
+         * Null rejected before Number, because `Number(null)` is 0 and 0 is a
+         * meaningful reading here — it is what success looks like. Coercing an
+         * absent stored value to zero would report every unmeasurable finding
+         * as already solved.
+         */
+        const stored =
+          c.current_value === null || c.current_value === undefined
+            ? null
+            : Number(c.current_value);
+
+        /*
+         * The same null-before-Number care as `current_value` above: a card
+         * affecting zero rows is a real reading, and `Number(null)` is 0.
+         */
+        const affected =
+          c.affected_count === null || c.affected_count === undefined
+            ? null
+            : Number(c.affected_count);
+
         return {
           id: c.id,
           userId: c.user_id,
           detectorId: c.detector_id,
           metricKey: c.metric_key,
           direction: c.direction,
+          currentValue: stored !== null && Number.isFinite(stored) ? stored : null,
+          affectedCount: affected !== null && Number.isFinite(affected) ? affected : null,
+          /*
+           * Shape-checked on the way out of jsonb rather than trusted. The gap
+           * id travels with the size for the same reason: the allow-list could
+           * have changed between the action and this sweep, and comparing a
+           * reading of one gap against the count of another is the population
+           * error this module exists to avoid.
+           */
+          gapAtAction: readGapAtAction(c.process_parameters),
           outcomeOf,
           actionAt,
         };
@@ -273,6 +356,81 @@ export class MeasurementRepository {
    * conflict is swallowed here rather than failing the sweep. Nothing external
    * happens — no send, no charge — so this needs no claim/lease.
    */
+
+  /**
+   * What happened LAST time, per detector.
+   *
+   * ─────────────────────────────────────────────────────────────────────────
+   * THE HALF OF THE LOOP NOBODY COULD SEE.
+   *
+   * `insight_measurements` has been filling up correctly: on the reporting
+   * account `cash_ar_overdue` was acted on twice and the figure WORSENED both
+   * times (1450 → 1980, 1300 → 1542). The platform knew that and had no way
+   * to say it, so the same card went on giving the same advice as though the
+   * last two attempts had never happened.
+   *
+   * An advisor that cannot remember what its own advice did is a report.
+   *
+   * ONLY MEASURED VERDICTS COME BACK. `unmeasurable` is excluded on purpose:
+   * three of the six rows on that account are unmeasurable, and "we looked and
+   * could not tell" must never be rendered as a result. INV-1 — the absence of
+   * a verdict is not a verdict.
+   *
+   * Newest per detector, because the owner acts on a card more than once and
+   * the most recent attempt is the one worth recalling.
+   * ─────────────────────────────────────────────────────────────────────────
+   */
+  async lastVerdicts(
+    userId: string,
+    detectorIds: readonly string[]
+  ): Promise<Map<string, LastVerdict>> {
+    const out = new Map<string, LastVerdict>();
+    if (detectorIds.length === 0) return out;
+
+    const { data, error } = await this.supabase
+      .from('insight_measurements')
+      .select('detector_id, verdict, outcome_of, horizon_days, change_percent, measured_at')
+      .eq('user_id', userId)
+      .in('detector_id', [...new Set(detectorIds)])
+      .in('verdict', ['improved', 'worsened', 'unchanged'])
+      .order('measured_at', { ascending: false });
+
+    if (error) {
+      /*
+       * Silent on a failed read. A card that cannot recall its last outcome is
+       * the card we have always had; one that invents a recollection is worse.
+       */
+      logger.warn({ err: error, userId }, 'Could not read past outcomes; cards will not recall them');
+      return out;
+    }
+
+    for (const row of data ?? []) {
+      const key = (row as { detector_id?: string | null }).detector_id;
+      if (typeof key !== 'string' || out.has(key)) continue;
+
+      const r = row as {
+        verdict?: string | null;
+        outcome_of?: string | null;
+        horizon_days?: number | null;
+        change_percent?: number | string | null;
+        measured_at?: string | null;
+      };
+
+      out.set(key, {
+        verdict: r.verdict as LastVerdict['verdict'],
+        outcomeOf: (r.outcome_of ?? 'acted') as LastVerdict['outcomeOf'],
+        horizonDays: Number(r.horizon_days) || 0,
+        changePercent:
+          r.change_percent === null || r.change_percent === undefined
+            ? null
+            : Number(r.change_percent),
+        measuredAt: r.measured_at ?? null,
+      });
+    }
+
+    return out;
+  }
+
   async record(row: MeasurementRow): Promise<'written' | 'already'> {
     const { error } = await this.supabase.from('insight_measurements').insert({
       user_id: row.userId,

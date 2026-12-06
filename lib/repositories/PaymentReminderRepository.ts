@@ -20,6 +20,41 @@ import type {
 
 const logger = createLogger({ service: 'PaymentReminderRepository' });
 
+/*
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY THESE READS PAGE INSTEAD OF ASKING FOR 2,000 ROWS
+ *
+ * Two reads below once said `.limit(2000)`. PostgREST returns at most 1,000
+ * rows per call whatever the limit asks for, so the second thousand was never
+ * coming: the read silently returned 1,000 and both callers treated that as
+ * the whole window.
+ *
+ * Both are AGGREGATIONS, and truncation moves them in the dangerous direction.
+ * `countAutomaticEmailsSince` is how the platform knows how many chases it has
+ * already sent on its own; an undercount is permission to send more. A count
+ * that silently floors at a thousand is the shape of a double-send, which is
+ * the one failure the reminder system exists to avoid.
+ *
+ * So: pages of 1,000 ordered by `id`, the table's unique key, so pages neither
+ * overlap nor skip. Reaching the ceiling is an ERROR, never a partial answer,
+ * exactly as `BusinessOsFinanceSnapshotReadRepository` decided for the same
+ * reason. FF1-R1 (no single read above 1,000 rows) is enforced in CI by
+ * `rangeCap.source.guard.test.ts`.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+
+/** PostgREST's own per-call maximum. Asking for more returns this many. */
+const REMINDER_PAGE_SIZE = 1000;
+
+/**
+ * The point at which a reminder read stops and reports failure.
+ *
+ * Generous: it is the count of reminder rows one owner produced inside one
+ * window. Passing it means something is wrong with the data, and a wrong
+ * answer about what has already been sent is worse than no answer.
+ */
+const REMINDER_READ_CEILING = 20000;
+
 // ==================== TYPES ====================
 
 export type ReminderStatus = ServiceReminderStatus;
@@ -41,6 +76,8 @@ export interface PaymentReminderInsert {
   channel: string;
   template_id?: string | null;
   status?: ReminderStatus;
+  /** Set when the row records a send that already happened (an invoice chase). */
+  sent_at?: string | null;
   metadata?: Record<string, unknown>;
 }
 
@@ -74,6 +111,9 @@ export class PaymentReminderRepository {
           channel: row.channel,
           template_id: row.template_id ?? null,
           status: row.status ?? 'pending',
+          /* Was dropped here, so every invoice chase recorded as `sent` had a
+             null `sent_at` although its caller passed one. */
+          sent_at: row.sent_at ?? null,
           metadata: row.metadata ?? {},
         })
         .select()
@@ -514,6 +554,165 @@ export class PaymentReminderRepository {
       return { data: data || [], error: null };
     } catch (error) {
       logger.error({ err: error, installmentId }, 'Failed to find recent installment reminders');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Every row a filtered reminder read matches, in pages of `REMINDER_PAGE_SIZE`.
+   *
+   * `page` is a factory rather than a built query because a Supabase builder
+   * cannot be awaited twice. It must order by `id` and apply `.range`, which is
+   * what makes the pages disjoint.
+   *
+   * Throws rather than returning a partial list: every caller is counting, and
+   * a short count read as complete is the bug this replaced.
+   */
+  private async readAllPages<T>(
+    page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>,
+    label: string
+  ): Promise<T[]> {
+    const rows: T[] = [];
+    for (let offset = 0; ; offset += REMINDER_PAGE_SIZE) {
+      const { data, error } = await page(offset, offset + REMINDER_PAGE_SIZE - 1);
+      if (error) throw error;
+      const batch = data ?? [];
+      rows.push(...batch);
+      if (rows.length > REMINDER_READ_CEILING) {
+        throw new Error(`${label} passed its ceiling of ${REMINDER_READ_CEILING} reminder rows`);
+      }
+      /* A short page is the end of the data, which is the only honest stop. */
+      if (batch.length < REMINDER_PAGE_SIZE) break;
+    }
+    return rows;
+  }
+
+  /**
+   * How many payment reminder EMAILS the platform sent on its own since `since`.
+   *
+   * Emails, not rows: one chase can name several invoices and writes a row for
+   * each ("three rows, one email"), so rows to the same contact in the same
+   * minute are one email. A chase the owner sent by pressing the button carries
+   * `metadata.askedByAPerson` and is the owner's work, not the team's.
+   *
+   * `created_at` stands in where `sent_at` is null, which is every invoice
+   * chase written before `create` stopped dropping it.
+   */
+  async countAutomaticEmailsSince(userId: string, since: Date): Promise<PaymentRepositoryResult<number>> {
+    try {
+      const iso = since.toISOString();
+      const data = await this.readAllPages<{
+        contact_id: string;
+        sent_at: string | null;
+        created_at: string | null;
+        metadata: Record<string, unknown> | null;
+      }>(
+        (from, to) =>
+          this.supabase
+            .from('payment_reminders')
+            .select('contact_id, sent_at, created_at, metadata')
+            .eq('user_id', userId)
+            .eq('status', 'sent')
+            .or(`sent_at.gte.${iso},and(sent_at.is.null,created_at.gte.${iso})`)
+            .order('id', { ascending: true })
+            .range(from, to),
+        'countAutomaticEmailsSince'
+      );
+
+      const emails = new Set<string>();
+      for (const row of data ?? []) {
+        const meta = (row.metadata ?? {}) as Record<string, unknown>;
+        if (meta.askedByAPerson === true) continue;
+        const at = String(row.sent_at ?? row.created_at ?? '').slice(0, 16);
+        emails.add(`${row.contact_id}|${at}`);
+      }
+      return { data: emails.size, error: null };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to count automatic reminder emails');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The reminder EMAILS the platform sent on its own since `since`, newest
+   * first, for the team's work log. One entry per email, by the same rule as
+   * `countAutomaticEmailsSince`; owner-pressed chases left out.
+   */
+  async listAutomaticEmailsSince(
+    userId: string,
+    since: Date,
+    limit = 60
+  ): Promise<PaymentRepositoryResult<{ contact_id: string; at: string }[]>> {
+    try {
+      const iso = since.toISOString();
+      const { data, error } = await this.supabase
+        .from('payment_reminders')
+        .select('contact_id, sent_at, created_at, metadata')
+        .eq('user_id', userId)
+        .eq('status', 'sent')
+        .or(`sent_at.gte.${iso},and(sent_at.is.null,created_at.gte.${iso})`)
+        .limit(500);
+
+      if (error) throw error;
+
+      const emails = new Map<string, { contact_id: string; at: string }>();
+      for (const row of data ?? []) {
+        if (((row.metadata ?? {}) as Record<string, unknown>).askedByAPerson === true) continue;
+        const at = String(row.sent_at ?? row.created_at ?? '');
+        const key = `${row.contact_id}|${at.slice(0, 16)}`;
+        if (!emails.has(key)) emails.set(key, { contact_id: row.contact_id as string, at });
+      }
+      return {
+        data: [...emails.values()].sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, limit),
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to list automatic reminder emails');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * When the platform reminded about each of these invoices on its own, since
+   * `since`. Reminders the owner sent by pressing the button are left out, as
+   * in `countAutomaticEmailsSince`. `created_at` stands in for a null `sent_at`.
+   */
+  async automaticSendsForInvoices(
+    userId: string,
+    invoiceIds: string[],
+    since: Date
+  ): Promise<PaymentRepositoryResult<{ invoice_id: string; at: string }[]>> {
+    if (invoiceIds.length === 0) return { data: [], error: null };
+    try {
+      const data = await this.readAllPages<{
+        invoice_id: string;
+        sent_at: string | null;
+        created_at: string | null;
+        metadata: Record<string, unknown> | null;
+      }>(
+        (from, to) =>
+          this.supabase
+            .from('payment_reminders')
+            .select('invoice_id, sent_at, created_at, metadata')
+            .eq('user_id', userId)
+            .eq('status', 'sent')
+            .in('invoice_id', invoiceIds)
+            /* A scheduled reminder is created days before it is sent, so the
+               window is on `sent_at`, with `created_at` only where that is null. */
+            .or(`sent_at.gte.${since.toISOString()},and(sent_at.is.null,created_at.gte.${since.toISOString()})`)
+            .order('id', { ascending: true })
+            .range(from, to),
+        'automaticSendsForInvoices'
+      );
+
+      return {
+        data: (data ?? [])
+          .filter(row => ((row.metadata ?? {}) as Record<string, unknown>).askedByAPerson !== true)
+          .map(row => ({ invoice_id: row.invoice_id as string, at: String(row.sent_at ?? row.created_at) })),
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to read reminders for invoices');
       return { data: null, error: error as Error };
     }
   }

@@ -32,6 +32,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
 /** The window, and the one it is compared against. */
@@ -183,28 +184,26 @@ export class CashIncomeDropDetector extends BaseDetector {
    * one reliably carries.
    */
   private async takings(userId: string, from: string, to: string): Promise<Period> {
-    const [txResult, invResult] = await Promise.all([
-      this.supabase
-        .from('payment_transactions')
-        .select('id, amount, refunded_amount, currency, invoice_id')
-        .eq('user_id', userId)
-        .in('status', ['succeeded', 'refunded'])
-        .gte('created_at', from)
-        .lt('created_at', to),
-      this.supabase
-        .from('payment_invoices')
-        .select('id, amount, refunded_amount, currency')
-        .eq('user_id', userId)
-        .in('status', ['paid', 'refunded', 'partially_refunded'])
-        .gte('paid_at', from)
-        .lt('paid_at', to),
+    const [transactions, invoices] = await Promise.all([
+      detectorRows<SettledRow>(userId, {
+        entity: 'transactions',
+        where: [
+          { field: 'status', op: 'in', value: ['succeeded', 'refunded'] },
+          { field: 'created_at', op: 'gte', value: from },
+          { field: 'created_at', op: 'lt', value: to },
+        ],
+        select: ['id', 'amount', 'refunded_amount', 'currency', 'invoice_id'],
+      }),
+      detectorRows<SettledRow>(userId, {
+        entity: 'invoices',
+        where: [
+          { field: 'status', op: 'in', value: ['paid', 'refunded', 'partially_refunded'] },
+          { field: 'paid_at', op: 'gte', value: from },
+          { field: 'paid_at', op: 'lt', value: to },
+        ],
+        select: ['id', 'amount', 'refunded_amount', 'currency'],
+      }),
     ]);
-
-    if (txResult.error) throw txResult.error;
-    if (invResult.error) throw invResult.error;
-
-    const transactions = (txResult.data ?? []) as unknown as SettledRow[];
-    const invoices = (invResult.data ?? []) as unknown as SettledRow[];
 
     // An invoice already settled by one of these transactions is the same money.
     const settledByTransaction = new Set(
