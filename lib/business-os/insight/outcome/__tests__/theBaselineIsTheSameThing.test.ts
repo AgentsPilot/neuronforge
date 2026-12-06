@@ -87,8 +87,31 @@ describe('the gap fallback compares a count with a count', () => {
   const sweep = code('lib/business-os/insight/outcome/MeasurementService.ts');
 
   it('takes its baseline from affectedCount, never from current_value', () => {
+    /*
+     * Scoped to the `baseline` declaration rather than the whole file. The
+     * detector re-run reads `currentValue` legitimately, for a rate claim
+     * where that IS the comparable figure, so a file-wide ban now forbids
+     * something correct. See the twin assertion in
+     * `theBaselineIsTakenWhenTheOwnerActs`.
+     */
     expect(sweep).toContain('insight.affectedCount');
-    expect(sweep).not.toContain(': insight.currentValue');
+    const baseline = sweep.match(/const baseline =[\s\S]*?;/)?.[0] ?? '';
+    expect(baseline).toContain('insight.affectedCount');
+    expect(baseline).not.toContain('insight.currentValue');
+  });
+
+  it('lets the re-run read currentValue only when the claim is not an instance', () => {
+    /*
+     * The other half, and the reason the file-wide ban could be relaxed
+     * safely. `cash_ar_overdue` stores MONEY in `currentValue`, so reading it
+     * for an instance claim would compare money against a count. The field is
+     * chosen by `effectiveClaimType` — the same function the vector gate uses,
+     * so the two cannot disagree about what a detector claims.
+     */
+    const rerun = code('lib/business-os/insight/outcome/detectorRerun.ts');
+
+    expect(rerun).toContain('effectiveClaimType');
+    expect(rerun).toMatch(/effectiveClaimType\([^)]*\)\s*===\s*'instance'\s*\?\s*'affectedCount'/);
   });
 
   it('carries the count out of the database to do it', () => {
