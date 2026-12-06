@@ -28,34 +28,45 @@ These are **absolutely required** for the app to work:
 - `/api/admin/messages`
 - `/api/admin/token-usage`
 
-### 🔑 `ADMIN_EMAILS` — platform admin bootstrap (read before gating admin routes)
+### 🔑 Platform admin access — the `admin_users` table only (no env var)
 
-| Variable | Purpose | Format | Which environments |
-|----------|---------|--------|--------------------|
-| `ADMIN_EMAILS` | **Pre-seed safety net for platform admin access.** An email listed here is treated as a platform admin **at runtime** even if the `admin_users` database seed has not run in that environment — so the first operator is never locked out. | Comma, semicolon **or** whitespace separated. Case-insensitive (lower-cased on parse). Example: `owner@example.com,ops@example.com` | **Every environment you deploy to** (Development, Preview, Production) — **unless** you have confirmed the `admin_users` seed is applied there with `is_active = true`. |
+**No environment variable grants admin.** Admin access comes only from an active row in the `admin_users` table, which is also what the database predicate `public.is_platform_admin()` reads, so the app gates and the database always agree. Resolution order in `AdminAccessService.isAdmin()`: (1) `admin_users` row bound to the `user_id`; (2) `admin_users` row matching the email (lowercased), which then **self-heals** by binding the `user_id`.
 
-**The authoritative source is the `admin_users` table**, seeded by `supabase/migrations/20260701_seed_admin_users.sql` (or `scripts/seed-admin-users.ts`). `ADMIN_EMAILS` is a bootstrap fallback, not the source of truth. Resolution order in `AdminAccessService.isAdmin()`: (1) `admin_users` row bound to the `user_id`; (2) `admin_users` row matching the email — which then **self-heals** by binding the `user_id`; (3) `ADMIN_EMAILS`.
+> #### ⛔ `ADMIN_EMAILS` is retired — do not set it in any environment, Production included
+>
+> It used to grant admin at runtime, which made an env-only admin pass the app gates but fail every RLS policy. That grant was removed on 2026-12-06 ([requirement](/docs/requirements/ADMIN_EMAILS_ENV_REMOVAL_REQUIREMENT.md)). No code reads the variable any more. If it is still set on a deployment, the admin Environment page (`/admin/environment`) shows it as **Set** with a "should not be set" warning: delete it from that scope and redeploy. A new environment, Production included, never gets it.
 
-> #### ⚠️ `ADMIN_EMAILS` is app-side only — it is INVISIBLE to the database
->
-> Postgres has no access to the environment, so the SQL-side admin predicate **`public.is_platform_admin()`** implements only paths (1) and (2) — never the `ADMIN_EMAILS` fallback and never the self-heal write.
->
-> **Consequence:** *an admin who exists only in `ADMIN_EMAILS` and has never made an API call passes every app-code check and fails every RLS policy.* It presents as "the admin UI works but the table comes back empty".
->
-> **The fix is not to teach the database about the env var.** It is to apply the `admin_users` seed in that environment. `ADMIN_EMAILS` is a bootstrap, and an admin who relies on it permanently is half an admin.
->
-> See [ADMIN_IDENTIFICATION_AND_ACCESS.md](/docs/admin/ADMIN_IDENTIFICATION_AND_ACCESS.md) and the admin-authz requirement's FR-16.
+**Adding the first admin in a new environment** — in that environment's Supabase SQL editor, as the service role, with the person's address in place of the placeholder. No redeploy is needed:
+
+```sql
+insert into public.admin_users (user_id, email, notes)
+select
+  (select u.id from auth.users u where lower(u.email) = d.email limit 1),
+  d.email,
+  'Bootstrap admin'
+from (values (lower(trim('admin@example.com')))) as d(email)
+on conflict (email) do update set
+  is_active  = true,
+  user_id    = coalesce(excluded.user_id, admin_users.user_id),
+  updated_at = now();
+```
+
+Keep the word "into" out of any string or comment in that statement: the Supabase SQL editor misparses it there. Details and revoking: [ADMIN_IDENTIFICATION_AND_ACCESS.md § Bootstrapping Admins](/docs/admin/ADMIN_IDENTIFICATION_AND_ACCESS.md#bootstrapping-admins).
 
 **Verifying an environment** — both checks, both read-only:
 
 ```sql
--- 1. Is the seed applied here? Expect >= 1 row with is_active = true.
-SELECT email, user_id, is_active FROM admin_users;
+begin read only;
+select count(*) filter (where is_active) as active_rows,
+       count(*) filter (where is_active and user_id is null) as unbound_active_rows
+from public.admin_users;
+commit;
 ```
 
-2. In Vercel → Settings → Environment Variables, confirm `ADMIN_EMAILS` exists for that environment.
+1. `active_rows` is at least 1.
+2. In Vercel → Settings → Environment Variables, confirm `ADMIN_EMAILS` is **absent** for that environment.
 
-**If neither holds, admin access in that environment is denied to everyone** once the admin routes are gated — including the owner.
+**If `active_rows` is 0, admin access in that environment is denied to everyone**, the owner included, until a row is added with the SQL above.
 
 ### ⚡ High Priority Variables (Strongly Recommended)
 
@@ -65,7 +76,6 @@ Required for core features like scheduling and OAuth:
 |----------|---------|----------------|
 | `REDIS_URL` | Agent queue system (BullMQ) | `.env.local` line 42 |
 | `CRON_SECRET` | Secure cron endpoints | `.env.local` line 51 |
-| `ADMIN_EMAILS` | Platform admin bootstrap allow-list — **see the section above** | `.env.local`; set per environment in Vercel |
 | `GOOGLE_CLIENT_ID` | Google OAuth | `.env.local` line 15 |
 | `GOOGLE_CLIENT_SECRET` | Google OAuth | `.env.local` line 16 |
 | `RESEND_API_KEY` | **The email transport.** Must start with `re_`; without it every send falls through to SMTP/Gmail, which return no message id — so delivery and bounce events can never be matched. | Resend → API Keys |
@@ -278,7 +288,7 @@ If you're still experiencing issues after following this guide:
 
 ---
 
-**Last Updated**: 2025-10-20
+**Last Updated**: 2026-12-06
 **Related Files**: `.env.local`, `verify-env.js`
 **Deployment URL**: https://neuronforge-kohl.vercel.app/
 
@@ -291,3 +301,4 @@ If you're still experiencing issues after following this guide:
 | 2026-09-27 | `/api/run-scheduled-agents` schedule retired | Removed from `vercel.json` with the other two AgentsPilot crons (admin reorganisation slice 5, part A; OQ-4). The route and its variables are unchanged; re-adding the `vercel.json` entry re-enables it |
 | 2026-09-28 | Resend variables documented | `RESEND_API_KEY` and `RESEND_WEBHOOK_SECRET` were set (or needed) in Vercel and named in no doc and no `.env.example`, which is how the delivery webhook shipped without its endpoint ever being registered — all 87 `email_sends` rows had a null `delivered_at`. Setup: [Resend webhook guide](/docs/RESEND_WEBHOOK_SETUP_GUIDE.md) |
 | 2026-10-27 | `ENCRYPTION_SECRET` removed from the list | Its only reader was deleted with the unused username/password `POST /api/plugin-connections` |
+| 2026-12-06 | `ADMIN_EMAILS` retired | The variable no longer grants admin and no code reads it. The section is now "Platform admin access": the `admin_users` table is the only source; the variable must not be set in any environment, Production included; the first admin is added with one SQL statement; verification checks the variable is absent. Removed from the High Priority table. [Requirement](/docs/requirements/ADMIN_EMAILS_ENV_REMOVAL_REQUIREMENT.md) |

@@ -118,7 +118,7 @@ describe('the client-boundary helpers (negative controls)', () => {
     expect(pageFileViolations(file, "const m = require('@/lib/admin/environment');")).toHaveLength(1);
     expect(pageFileViolations(file, "import { EnvRow } from '@/lib/admin/environment-types';")).toHaveLength(1);
     expect(pageFileViolations(file, "export { EnvRow } from '@/lib/admin/environment-types';")).toHaveLength(1);
-    expect(pageFileViolations(file, "import { parseAdminEmails } from '@/lib/admin/adminEmailsEnv';")).toHaveLength(1);
+    expect(pageFileViolations(file, "import { requireAdmin } from '@/lib/admin/requireAdminRoute';")).toHaveLength(1);
     expect(pageFileViolations(file, "import type { EnvRow } from '@/lib/admin/environment-types';")).toEqual([]);
     expect(pageFileViolations(file, "import type {\r\n  EnvRow,\r\n} from \"@/lib/admin/environment-types\";")).toEqual([]);
     // A commented-out import is not an import.

@@ -17,8 +17,8 @@
  * ── Answers ──────────────────────────────────────────────────────────────
  *   400 invalid body · 422 a hard refusal on any line (nothing is stored, every
  *   problem is listed, SA O-7) · 409 another submit for the same model and unit
- *   ran at the same moment · 403 the caller has no active admin_users row (an
- *   ADMIN_EMAILS-only admin, SA O-15) · 500 anything else.
+ *   ran at the same moment · 403 the caller has no active admin_users row (e.g.
+ *   a row deactivated after the gate's cached read, SA O-15) · 500 anything else.
  */
 
 import { NextRequest, NextResponse } from 'next/server';

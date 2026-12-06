@@ -383,8 +383,8 @@ const CASES: Array<{ name: string; call: () => Promise<Response> }> = [
   { name: 'POST /api/admin/archiving/runs', call: () => archivingRuns.POST(req('/api/admin/archiving/runs', 'POST', { action: 'start', source: 'audit_trail', retentionDays: 365 })) },
 
   // ── ADMIN_BOS_CLEANUP slice 1 (2026-10-02) ──────────────────────────────
-  // The read-only list of who can open admin (`admin_users` rows plus
-  // ADMIN_EMAILS-only addresses). Gated from birth; the list must never be
+  // The read-only list of who can open admin (the active `admin_users`
+  // rows). Gated from birth; the list must never be
   // read before the gate answers.
   { name: 'GET /api/admin/admins', call: () => adminsList.GET(req('/api/admin/admins', 'GET')) },
 
