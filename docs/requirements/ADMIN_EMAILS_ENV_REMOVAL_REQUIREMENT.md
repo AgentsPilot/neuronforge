@@ -3,7 +3,7 @@
 > **Last Updated**: 2026-12-06
 
 **Created by:** BA
-**Status:** Draft — **security change, needs an SA ruling** before the workplan
+**Status:** ✅ Merged (PR #749, `bb7f5e35`) and live on staging. Rollout record: the workplan's Environment changes. Owed: R-5, a production bootstrap `admin_users` row at production setup.
 **Branch:** `fix/remove-admin-emails-env` (one small PR)
 
 ## Overview
@@ -210,3 +210,4 @@ The env-only admin list on staging `/admin/settings` is the only probe that show
 | 2026-12-06 | Workplan written | Dev: [ADMIN_EMAILS_ENV_REMOVAL_WORKPLAN.md](/docs/workplans/ADMIN_EMAILS_ENV_REMOVAL_WORKPLAN.md). Tasks T-1..T-17 mapped to S-1..S-11 and C-1..C-7; rollout R-1..R-5 per `env-change-protocol`; notes N-1..N-7 raised against the code. |
 | 2026-12-06 | SA workplan review | Workplan APPROVED WITH CONDITIONS (W-1, W-2). Corrections made here: SA R-4 now says only `scripts/` is outside the drift guard (N-2); C-1 is lowercase only, no trim, so the app gate matches `is_platform_admin()` exactly (N-5). |
 | 2026-12-06 | SA code review | Code approved for QA. 46 suites / 1529 tests pass; no typecheck errors in touched files; lint clean (0 errors). Dev's three deviations approved; SA made comment-only path fixes in three files. See the workplan's SA Code Review. |
+| 2026-12-06 | Merged + rolled out | PR #749 merged as `bb7f5e35`. `ADMIN_EMAILS` was in no Vercel scope, so no one lost access and no variable needed deleting. On staging an admin was served after the deploy, with no refusals. Production needs its bootstrap row (R-5). Details in the workplan's Environment changes. |
