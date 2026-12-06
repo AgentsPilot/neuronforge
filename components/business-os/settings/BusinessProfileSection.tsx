@@ -1747,7 +1747,13 @@ export function BusinessProfileSection({ onSaved }: BusinessProfileSectionProps)
       </FormSection>
 
       {/* Read-only Business Profile from Onboarding */}
-      {(businessProfile.website_url || businessProfile.clients_per_week > 0 || businessProfile.revenue_tier || isKnownVertical(businessProfile.vertical)) && (
+      {/*
+        * `clients_per_week` is gone from this condition as well as from the
+        * body. Left in, it would open an otherwise empty section for an account
+        * whose only non-null field is the guessed number — a heading over
+        * nothing.
+        */}
+      {(businessProfile.website_url || businessProfile.revenue_tier || isKnownVertical(businessProfile.vertical)) && (
         <div className="pt-4 border-t border-[var(--v2-border)]">
           <p className="text-xs font-semibold uppercase tracking-wide text-[var(--v2-text-muted)] mb-2">
             {t('settings.business.profile_subtitle')}
@@ -1789,14 +1795,31 @@ export function BusinessProfileSection({ onSaved }: BusinessProfileSectionProps)
                 </a>
               </div>
             )}
-            {businessProfile.clients_per_week > 0 && (
-              <div className="p-2 bg-[var(--v2-bg)] border border-[var(--v2-border)]" style={FIELD_RADIUS}>
-                <p className="text-[10px] text-[var(--v2-text-muted)]">{t('settings.business.clients_per_week')}</p>
-                <p className="text-xs font-medium text-[var(--v2-text-primary)]">
-                  {businessProfile.clients_per_week}
-                </p>
-              </div>
-            )}
+            {/*
+              * ─────────────────────────────────────────────────────────────
+              * `clients_per_week` IS NOT SHOWN, BECAUSE IT IS A GUESS.
+              *
+              * It was rendered here as a plain fact about her business, in a
+              * `<p>` with no input beside it, so she could read it and could
+              * not correct it.
+              *
+              * The onboarding audit records where the number comes from: it
+              * "was guessed from an adjective ('busy' = 15) or defaulted to
+              * 5". Live, EVERY non-null value on the platform is one of those
+              * two — two accounts read 5 and one reads 15 — and the column
+              * stores no provenance, so nothing can tell a real answer from
+              * the default.
+              *
+              * Showing a model's guess as settled fact is worse than showing
+              * nothing, and making the field editable would imply the current
+              * value meant something. If this is wanted, the honest version is
+              * to ASK her once and store the answer with its provenance; the
+              * field is still read and still on the type, waiting for that.
+              *
+              * It is also why `learned`'s onboarding part deliberately omits
+              * this column — see `insight/learn/types.ts`.
+              * ─────────────────────────────────────────────────────────────
+              */}
             {businessProfile.revenue_tier && (
               <div className="p-2 bg-[var(--v2-bg)] border border-[var(--v2-border)]" style={FIELD_RADIUS}>
                 <p className="text-[10px] text-[var(--v2-text-muted)]">{t('settings.business.revenue_tier')}</p>
