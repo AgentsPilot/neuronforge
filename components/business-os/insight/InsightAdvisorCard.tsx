@@ -1871,6 +1871,61 @@ export function InsightAdvisorCard({
    * rather than a hedge.
    * ───────────────────────────────────────────────────────────────────────────
    */
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE DENOMINATOR, WHICH STANDS IN FOR A BASELINE THE CARD DOES NOT HAVE.
+   *
+   * 142 of 145 live insights carry no `baseline_value`, measured 2026-12-06,
+   * and zero on every account checked that day. So for nearly every card there
+   * is no "up from" to be had, and the only honest way to say where she stands
+   * is the population the finding was drawn from: 16 overdue out of the 24
+   * invoices she is waiting on.
+   *
+   * ⚠️ IT RENDERS ONLY IF THE NOUN IS TRANSLATED. `t()` returns the KEY when a
+   * key is missing, so an unknown unit would print
+   * `insight.denominator.unpaid_invoice` to an owner — a raw identifier, and an
+   * INV-4 breach in any language. A unit with no authored sentence produces no
+   * line, which is the same rule the learned lines follow: silence beats a
+   * sentence nobody wrote.
+   *
+   * The unit names the POPULATION (`unpaid_invoice`), not the entity, because
+   * the share is only true of the set it was counted over.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const denominatorLine: string | null = (() => {
+    const params = insight?.process_parameters as
+      | { sample_size?: unknown; sample_unit?: unknown }
+      | undefined;
+
+    const total = params?.sample_size;
+    const unit = params?.sample_unit;
+    const affected = insight?.affected_count;
+
+    if (typeof total !== 'number' || !Number.isFinite(total) || total <= 0) return null;
+    if (typeof unit !== 'string' || unit.length === 0) return null;
+    if (typeof affected !== 'number' || affected <= 0) return null;
+    /* A share of more than one would read as a bug, and would be one. */
+    if (affected > total) return null;
+
+    /*
+     * ALL OF THEM IS ITS OWN SENTENCE.
+     *
+     * Measured on live data: two of four accounts have every unpaid invoice
+     * overdue, so "5 of the 5 invoices you are waiting on" is the COMMON case,
+     * not an edge. It is true and it is the sharpest thing on the card, and it
+     * also reads like a bug — the same way "paid 0 days after you raise them"
+     * did before the same-day wording was written for it. So the whole-share
+     * case gets copy that is unmistakably deliberate.
+     */
+    const key = `insight.denominator.${unit}${affected === total ? '_all' : ''}`;
+    const text = t(key, { affected, total });
+
+    /* No authored sentence for this unit: say nothing rather than print a key. */
+    if (!text || text === key) return null;
+
+    return text;
+  })();
+
   const learnedLines: string[] = (() => {
     const learned = insight?.process_parameters?.learned as
       | {
@@ -2682,6 +2737,15 @@ export function InsightAdvisorCard({
           comparison the data does not support.
           ─────────────────────────────────────────────────────────────────────
         */}
+        {!isResolved && denominatorLine && (
+          <p
+            className="text-[13px] leading-[1.5] text-[var(--v2-text-secondary)]"
+            style={{ marginTop: '10px' }}
+          >
+            {denominatorLine}
+          </p>
+        )}
+
         {!isResolved && learnedLines.length > 0 && (
           <div
             style={{

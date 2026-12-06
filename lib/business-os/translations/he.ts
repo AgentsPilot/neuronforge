@@ -3422,6 +3422,8 @@ export const he = {
     'myday.insight.let_me_handle': 'אם אני אטפל',
     'myday.insight.projected_recovery': 'בדרך כלל משחזר ~{amount}',
     'myday.insight.time_saved': 'חוסך ~{minutes} דקות',
+    'insight.denominator.unpaid_invoice': 'זה {affected} מתוך {total} החשבוניות שאתה ממתין לתשלום עליהן.',
+    'insight.denominator.unpaid_invoice_all': 'כל {total} החשבוניות שאתה ממתין לתשלום עליהן באיחור.',
     'myday.insight.affected_items': 'פריטים מושפעים',
     'myday.insight.what_next': 'מה קורה הלאה?',
     'myday.insight.run_now': 'תעשה את זה בשבילי',

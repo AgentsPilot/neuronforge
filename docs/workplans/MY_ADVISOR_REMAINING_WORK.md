@@ -49,7 +49,55 @@ to a pipeline change.
 
 ### F1. The denominator
 
-🔴 **Hard, and bigger than the plan thought.**
+🟢 **Shipped for the flagship card, 2026-12-06.** The pipeline, the copy and the
+guards are in; what remains is per-detector classification, below.
+
+**What the owner reads now**, on the card she sees most:
+
+> That is 2 of the 6 invoices you are waiting on.
+> Every one of the 5 invoices you are waiting on is overdue.
+
+The second is not an edge case: live on 2026-12-06, **two of four accounts had
+every unpaid invoice overdue**, so the whole-share wording is the common one. It
+exists because "5 of the 5" reads like a bug, the same way "paid 0 days after
+you raise them" did before the same-day wording was written for it.
+
+**How it travels.** `BaseDetector.createDetectionResult` no longer throws
+`sampleSize` away: it puts the figure and its unit on
+`process_parameters.sample_size` / `.sample_unit`, beside `learned` and
+`handled_by`. **No migration** — `insights` has no `sample_size` column and
+needs none, because the figure feeds one sentence and nothing aggregates it.
+
+**The unit names the POPULATION** (`unpaid_invoice`), not the entity. The share
+is only true of the set it was counted over, and a generic noun would let the
+same sentence quietly start meaning something else. A unit with no authored
+sentence renders NOTHING: `t()` returns the key when a key is missing, so an
+unknown unit would print `insight.denominator.unpaid_invoice` at an owner.
+
+**The denominator reuses step 0's declaration.** `UNPAID_INVOICE_STATUSES` from
+`lib/payments/overdueReceivables.ts`, so numerator and denominator are selected
+by one list and cannot drift. Deliberately NOT a far-future `asOfDate` on the
+existing read: that is exactly how `MetricsComputeService` came to disagree with
+this detector, and step 0 existed to remove it.
+
+#### What is left: 36 classification decisions, not a sweep
+
+`sampleSizeDeclared.guard.test.ts` already holds the list and argues the case
+better than this doc can: *"The fix is not 'add `sampleSize` to 42 files'. It is
+42 CLASSIFICATION decisions"*, because `effectiveClaimType` defaults an
+undeclared detector to `rate` and many are not rates at all. The dangerous
+direction is explicit: declaring `instance` makes a detector LOUDER, since an
+instance claim may run on a `learn` vector, which is the day-52 class of bug.
+
+So the list may only shrink, one file at a time, each removal a decision with a
+test run behind it. **Only 4 of 51 detectors declare a sample size today.** Any
+detector that starts declaring one now gets the sentence for free.
+
+---
+
+### F1 (historical). Why the plan called this hard
+
+🔴 **Bigger than the plan thought, and the reason is worth keeping.**
 
 The plan wanted every card to carry the denominator she already owns:
 
@@ -206,5 +254,6 @@ opt-in so read-only callers can assemble state without changing it.
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-06 | F1 shipped for the flagship card | `sampleSize` stopped being discarded by `createDetectionResult` and now travels on `process_parameters` with a unit naming its POPULATION, so no migration was needed. `cash_ar_overdue` declares its denominator from `UNPAID_INVOICE_STATUSES`, the same list step 0 declared, so the two cannot drift. Live on four accounts: 2 of 6, 4 of 5, and twice every-unpaid-invoice-overdue — which is why the whole-share case got its own wording, after reading the output showed "5 of the 5" and, before that, a partial line that was a fragment rather than a sentence. 33 tests: 5 on the detector, 16 on reachability including both variants in three dictionaries, and the card's refusal to print a key. What remains is the 36 classification decisions `sampleSizeDeclared.guard.test.ts` already catalogues and argues against sweeping |
 | 2026-12-06 | V1 answered, and it answered something else | 3 of 145 insights carry a real baseline, so the count did not rise and could not: `hasRealBaseline` reads the detection's own fields and the learned face writes neither. That splits step 1 into two jobs the plan ran together — wiring real baselines (not built) and holding a learned record (built) — and puts a figure behind F1, since 142 of 145 cards have no baseline to compare against. `learned` is 0 because the last detection run preceded the deploy by 45 minutes. Also found: `buildBusinessState` installs essential agents through `installedAutomations`, so the state assembler writes and the detect cron writes with it; `scripts/insight-state-check.ts` claimed to be read-only, and a run of it installed a real agent on a live account |
 | 2026-12-05 | Created | Recorded what the My Advisor plan has not finished, after steps 0 through 3 landed. F1 corrects the plan's premise that `sampleSize` already reached `DetectionResult`; N1 and N5 record two prescriptions measured and declined with their reasons |

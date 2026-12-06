@@ -268,9 +268,25 @@ export abstract class BaseDetector implements Detector {
          * one overdue invoice is one overdue invoice at any sample size.
          */
         sampleSize?: number;
+        /**
+         * What `sampleSize` counts, as a noun the owner would use.
+         *
+         * Required for the denominator to REACH HER. A bare number cannot be
+         * said: "measured across 10" is not a sentence, and guessing the noun
+         * is the fault `countNouns.ts` exists to stop — a count of empty hours
+         * once reached a weekly note as "29 clients missed their appointments",
+         * on a practice with six clients.
+         *
+         * Defaults to `affectedEntityType` when omitted, which is right
+         * wherever the finding and its denominator count the same kind of
+         * thing: 16 overdue invoices of her 60 invoices. Where they differ the
+         * detector must say so — `biz_stopped_together` measures over WEEKS and
+         * affects no entity at all.
+         */
+        sampleUnit?: string;
       }
   ): DetectionResult | null {
-    const { sampleSize, ...rest } = params;
+    const { sampleSize, sampleUnit, ...rest } = params;
 
     /*
      * `minSamples` finally does something.
@@ -298,6 +314,34 @@ export abstract class BaseDetector implements Detector {
       eligibleForAutomation: this.definition.eligibleForAutomation,
       ...rest,
       ...this.honest(rest),
+      /*
+       * ─────────────────────────────────────────────────────────────────────
+       * THE DENOMINATOR TRAVELS ON `process_parameters`, NOT A NEW COLUMN.
+       *
+       * `insights` has no `sample_size` column and this needs no DDL: the
+       * figure is display data for one sentence, read back by the card
+       * exactly as `learned` and `handled_by` already are. A column would buy
+       * aggregation nobody does and cost a migration to apply.
+       *
+       * It is attached here rather than left to each detector so that a
+       * detector volunteering a sample size gets the sentence for free, and
+       * so the number the owner reads is the same one `minSamples` was
+       * checked against directly above. Two paths to one figure is how the
+       * overdue total came to disagree with itself.
+       *
+       * Absent stays ABSENT. `sample_size: null` would be a denominator of
+       * nothing, and a card that said "of your 0 invoices" is worse than a
+       * card that says nothing.
+       * ─────────────────────────────────────────────────────────────────────
+       */
+      processParameters:
+        typeof sampleSize === 'number'
+          ? {
+              ...(rest.processParameters ?? {}),
+              sample_size: sampleSize,
+              sample_unit: sampleUnit ?? rest.affectedEntityType ?? null,
+            }
+          : rest.processParameters,
     };
   }
 

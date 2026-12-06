@@ -196,6 +196,8 @@ export const en = {
     'myday.insight.let_me_handle': 'If I handle it',
     'myday.insight.projected_recovery': 'Usually recover ~{amount}',
     'myday.insight.time_saved': 'Saves ~{minutes} minutes',
+    'insight.denominator.unpaid_invoice': 'That is {affected} of the {total} invoices you are waiting on.',
+    'insight.denominator.unpaid_invoice_all': 'Every one of the {total} invoices you are waiting on is overdue.',
     'myday.insight.affected_items': 'Affected items',
     'myday.insight.what_next': 'What happens next?',
     'myday.insight.run_now': 'Run this for me',

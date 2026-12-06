@@ -13,6 +13,7 @@ import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../ty
 import { PaymentInvoiceRepository } from '@/lib/repositories/PaymentRepository';
 import {
   OVERDUE_AFTER_DAYS,
+  UNPAID_INVOICE_STATUSES,
   overdueSelector,
   totalOverdue,
 } from '@/lib/payments/overdueReceivables';
@@ -114,6 +115,53 @@ export class CashArOverdueDetector extends BaseDetector {
       return null;
     }
 
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * THE DENOMINATOR: HER UNPAID INVOICES, NOT ALL OF THEM EVER.
+     *
+     * "16 overdue" says nothing about scale. "16 of your 24 unpaid invoices"
+     * does, and it is the figure that stands in for a baseline on a card that
+     * has none — which is nearly every card: 142 of 145 live insights carry no
+     * `baseline_value` at all.
+     *
+     * The population is the one `overdueReceivables.ts` already declares, so
+     * the denominator and the numerator are selected by the same list and
+     * cannot drift. All-time would be the wrong choice twice over: it only
+     * grows, so the share shrinks as she invoices more, and a paid invoice from
+     * last year is not something she is waiting on.
+     *
+     * A head-only count, so this costs no rows.
+     *
+     * ⚠️ Deliberately NOT a far-future `asOfDate` on the existing read. That is
+     * exactly how `MetricsComputeService` came to disagree with this detector
+     * about which invoices are overdue: `asOfDate: '9999-12-31'` neutralises
+     * the date test, and step 0 of this plan existed to remove it.
+     *
+     * The count does not apply `moneyHasNotMoved`, which is row-level, so a
+     * settled invoice whose status is stale is still counted in the
+     * denominator. That inflates it slightly and therefore UNDERSTATES the
+     * share that is overdue, which is the safe direction for an alarm.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    const unpaid = await invoiceRepo.count(userId, {
+      status: UNPAID_INVOICE_STATUSES.join(','),
+    });
+
+    /*
+     * Absent rather than wrong. A failed count, or one below the number of
+     * overdue invoices we are holding, cannot produce an honest "N of M" — and
+     * "16 of your 3" would be read as a bug, correctly.
+     */
+    const denominator =
+      unpaid.data !== null && unpaid.data >= owed.counted.length ? unpaid.data : undefined;
+
+    if (denominator === undefined) {
+      logger.info(
+        { userId, counted: owed.counted.length, unpaid: unpaid.data },
+        'No denominator for the overdue card: the unpaid count is missing or smaller than the overdue set'
+      );
+    }
+
     if (owed.singleCurrency === null) {
       logger.info(
         { userId, currencies: owed.byCurrency.map(c => c.currency), invoices: owed.counted.length },
@@ -173,6 +221,21 @@ export class CashArOverdueDetector extends BaseDetector {
       affectedEntityType: 'invoice',
       affectedEntityIds: owed.counted.map((inv) => inv.id),
       affectedCount: owed.counted.length,
+      /*
+       * The denominator and what it counts. `BaseDetector` puts both on
+       * `process_parameters` and the card builds the sentence from them; the
+       * unit is explicit rather than inferred, because a number with no noun
+       * is the fault `countNouns.ts` exists to prevent.
+       */
+      sampleSize: denominator,
+      /*
+       * `unpaid_invoice`, not `invoice`. The unit has to name the POPULATION,
+       * because that is what makes the share true: 24 is her unpaid invoices,
+       * not every invoice she has ever raised. A generic noun would let the
+       * same key be reused by a detector counting a different set, and the
+       * sentence would quietly start meaning something else.
+       */
+      sampleUnit: 'unpaid_invoice',
       /* Undefined where currencies span: no money claim rather than a wrong one. */
       estimatedImpactUsd: owed.total ?? undefined,
       impactDirection: 'loss',
