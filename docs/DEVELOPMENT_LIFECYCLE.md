@@ -329,7 +329,7 @@ Each needs to exist before the process can run. "ClickUp" says whether it maps o
 | **R7** | Health endpoint (`/api/health`: app up, database reachable): readiness at `/api/health` (200 when the database answers, 503 when it does not); liveness remains at `/api/system/health` ([workplan](/docs/workplans/r7-health-endpoint-workplan.md)) | PROD-4 | ✅ Done — PR #744, 2026-12-06 (feeds **S8.3**) |
 | **R8** | Uptime monitor on `app.agentspilot.ai/api/health`, alerting admin@ | PROD-4 | New (with S8) |
 | **R9** | Error tracking installed with alerts routed to admin@ → Barak/Offir | PROD-4 | **S8.1 / S8.2** + **S0.18** |
-| **R10** | Scripted smoke test runnable by the QA agent against any base URL (Staging and Production) | PROD-4 | **S10.2** |
+| **R10** | Scripted smoke test runnable by the QA agent against any base URL (Staging and Production). **SM-1 done** (PR #TBD): `npm run release:smoke -- --base-url --expect-sha --expect-env` checks the version stamp first (WRONG BUILD stops the run), then `/api/health`, three public pages, four signed-in API routes refusing an anonymous caller, and the stamp again at the end; GET only, no cookie, no secret, safe on Production ([requirement](/docs/requirements/R10_SMOKE_TEST_REQUIREMENT.md), [usage](/scripts/release-smoke/README.md), [workplan](/docs/workplans/r10-release-smoke-sm1-workplan.md)). **Open:** SM-2, the QA procedure that runs it at §5 steps 2 and 7; SM-3, signed-in checks (parked on U-4 and U-5) | PROD-4 | **S10.2** |
 | **R11** | `.github/release.yml` for grouped release notes; RM agent updated to cut the release branch, open release PRs from it, tag CalVer, publish Releases and move issues | PROD-4 | New |
 | **R12** | Agent definitions (TL, QA, RM, Dev) updated: file and reference GitHub issues, `Fixes #<n>` in PRs; CLAUDE.md points here | PROD-4 | New |
 | **R13** | **Staging data hygiene** — after the cutover, Staging holds test data only, so Staging credentials can go to outside contributors | PROD-3 | New |
@@ -349,6 +349,7 @@ Each needs to exist before the process can run. "ClickUp" says whether it maps o
 | Date | Change | Details |
 |---|---|---|
 | 2026-11-25 | Created | First version, from the ALM scoping session with the user: decisions L1–L12, preparations R1–R18 |
+| 2026-12-06 | R10 SM-1 | Release smoke `npm run release:smoke` (PR #TBD): version gate, health, P-1 to P-3 (P-4 optional, Staging only), four anonymous refusals, closing version check; verdicts GREEN, RED, WRONG BUILD. R10 row records SM-2 and SM-3 as open |
 | 2026-12-06 | R7 done | Readiness endpoint `GET /api/health` (PR #744): public, 200 when a service-role HEAD ping of the database answers within 3 s, else 503 with a fixed body; the verdict is cached ~10 s per instance. Liveness stays at `/api/system/health`. R8's monitor is to point at it |
 | 2026-12-06 | R3 Part 1 | Every workflow also triggers on `pull_request` into `production`; `push` unchanged, `merge_group` reviewed. R3 row records Part 2 (Barak, after R2) and two R2 prerequisites; §5 notes the expected Jest-gate red on a release PR |
 | 2026-11-27 | Release branch | Decision L17: release step 1 cuts `release/vYYYY.MM.DD` at the Staging SHA and the release PR comes from it (§3, §5 steps 1 and 4); merges to `main` held during steps 2–3 only; L8 and R11 updated |
