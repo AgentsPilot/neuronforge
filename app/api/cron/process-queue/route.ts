@@ -1,5 +1,14 @@
 // /app/api/cron/process-queue/route.ts
 // Worker endpoint called by Upstash QStash to process agent execution jobs
+//
+// Reachable without a session on purpose: QStash calls it, not a user. The
+// `agent_id` and `user_id` come from the job body, which is trusted only
+// because `verifySignatureAppRouter` checks the QStash signature. The wrapper
+// is applied when NODE_ENV is 'production' (see the `POST` export at the end).
+// Next.js builds with NODE_ENV 'production', so every deployed build applies
+// it; only the local `next dev` server exports the handler unwrapped.
+// Identity sweep § D: reviewed public route. Changing how identity is derived
+// here needs a new review.
 
 import { NextRequest, NextResponse } from 'next/server';
 import { verifySignatureAppRouter } from '@upstash/qstash/nextjs';

@@ -103,10 +103,11 @@ describe('AUDIT_EVENT_AUDIENCE is exhaustive over the catalogue', () => {
   // which is why this count moved twice: 76 Business OS events became 83 with
   // the automation estate and 85 with the acknowledgements, so the total is
   // 242 + 7 + 2.
-  it('pins the split: 85 Business OS, 82 shared, 84 AgentsPilot', () => {
-    expect(registered).toHaveLength(251);
+  // +1 shared (ADMIN_MAINTENANCE_BYPASS_ISSUED): maintenance mode MM-1, SA R-2 (2026-12-04).
+  it('pins the split: 85 Business OS, 83 shared, 84 AgentsPilot', () => {
+    expect(registered).toHaveLength(252);
     expect(eventsTagged('bos')).toHaveLength(85);
-    expect(eventsTagged('shared')).toHaveLength(82);
+    expect(eventsTagged('shared')).toHaveLength(83);
     expect(eventsTagged('agentspilot')).toHaveLength(84);
   });
 });

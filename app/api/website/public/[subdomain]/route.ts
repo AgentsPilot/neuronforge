@@ -6,6 +6,20 @@
  * - Blocks are merged with central website_content
  * - Services are fetched live from Scheduling capability
  * - Template content serves as fallback
+ *
+ * Reachable without a session on purpose: a visitor's browser loads a
+ * business's published site through it. The owner id is derived server-side
+ * from the live page found by subdomain (and slug), never taken from the
+ * request; no caller identity is trusted. It returns only what the owner has
+ * published: the live page's enabled blocks and page metadata (title,
+ * description, favicon, social image, language), bookable services (public
+ * columns), the business-profile contact details (email, phone, address,
+ * opening hours, registered name) injected into any contact or footer block on
+ * the page, the logo, the theme and a payment-collection readiness flag
+ * (`processorReady`). With no live page it returns a coming-soon status and the
+ * draft's theme only.
+ * Identity sweep § D: reviewed public route. Changing how identity is derived
+ * here needs a new review.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
