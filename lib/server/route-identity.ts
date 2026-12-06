@@ -116,9 +116,9 @@ export async function resolveActingUserIdentity(
     return { ok: true, userId: sessionUserId, sessionUserId, sessionUserEmail, actingAs: false };
   }
 
-  // isAdmin (not isAdminById): it also honours the seeded-by-email self-heal and the
-  // ADMIN_EMAILS bootstrap, so an operator whose admin_users row is not yet bound to a
-  // user_id is not locked out. admin_users is the only trusted admin signal — never
+  // isAdmin (not isAdminById): it also honours the seeded-by-email match and its
+  // self-heal, so an operator whose admin_users row is not yet bound to a user_id is
+  // not locked out. admin_users is the only trusted admin signal — never
   // profiles.role (CLAUDE.md security rules).
   // AdminAccessService already swallows its own errors and returns false, but do not
   // depend on that contract: if it ever throws, this must still deny rather than become

@@ -23,7 +23,6 @@
 
 import 'server-only';
 
-import { parseAdminEmails } from '@/lib/admin/adminEmailsEnv';
 import { parseBoostTestAccounts } from '@/lib/business-os/boost/boostCheckoutAccess';
 import { parseBooleanFlag } from '@/lib/utils/parseBooleanFlag';
 import { parseRecipientAllowList } from '@/lib/email/recipientAllowList';
@@ -258,9 +257,6 @@ function personalDisplay(entry: EnvPersonalEntry, raw: string | undefined): EnvD
   switch (entry.personalKind) {
     case 'single':
       return { kind: 'status', set: true };
-    case 'list-admin-emails':
-      // OQ-10: the one parser the admin gate and the Admin users page use.
-      return { kind: 'count', entries: parseAdminEmails(raw).size };
     case 'list-email-allowlist': {
       // PROD-1b (SA D-11): the recipient guard's own parser, so the page and the guard agree.
       const parsed = parseRecipientAllowList(raw);

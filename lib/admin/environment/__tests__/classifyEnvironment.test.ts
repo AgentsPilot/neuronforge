@@ -19,7 +19,6 @@ import {
   type EnvSource,
 } from '../classifyEnvironment';
 import { ENVIRONMENT_CATALOGUE, ENVIRONMENT_GROUP_ORDER, type EnvCatalogueEntry, type EnvConfigShape } from '../catalogue';
-import { parseAdminEmails } from '@/lib/admin/adminEmailsEnv';
 import { SUPABASE_PROJECTS, SUPABASE_URL_ROW_NAMES } from '../supabaseProjects';
 import type { EnvDisplay, EnvRow } from '@/lib/admin/environment-types';
 
@@ -38,7 +37,7 @@ function flagEntry(name: string, flagParser: 'lenient' | 'strict-true', flagDefa
 function secretEntry(name: string): EnvCatalogueEntry {
   return { name, group: 'tokens', role: 'Test entry.', sensitivity: 'secret', scope: 'server', expectedIn: OPT };
 }
-function personalEntry(name: string, personalKind: 'single' | 'list-admin-emails' | 'list-boost-accounts'): EnvCatalogueEntry {
+function personalEntry(name: string, personalKind: 'single' | 'list-boost-accounts'): EnvCatalogueEntry {
   return { name, group: 'admin', role: 'Test entry.', sensitivity: 'personal', personalKind, scope: 'server', expectedIn: OPT };
 }
 
@@ -178,20 +177,19 @@ describe('classifyEnvironment: config shape gates (SA-C2, SA-C4, RC-2)', () => {
 });
 
 describe('classifyEnvironment: personal (OQ-10)', () => {
-  it('C-13 ADMIN_EMAILS-style list counts with parseAdminEmails', () => {
-    const raw = 'a@example.test, b@example.test;;c@example.test  ,';
-    const entry = { ...personalEntry('ADMIN_LIST_X', 'list-admin-emails'), seeAlsoPath: '/admin/settings' } as EnvCatalogueEntry;
-    const { payload } = classifyEnvironment({ ADMIN_LIST_X: raw }, { catalogue: [entry] });
-    const row = payload.groups.flatMap((g) => g.rows)[0];
-    expect(row.display).toEqual({ kind: 'count', entries: parseAdminEmails(raw).size });
-    expect(row.seeAlsoPath).toBe('/admin/settings');
-    expect(JSON.stringify(payload)).not.toContain('example.test');
+  it('C-13 the retired ADMIN_EMAILS entry: a leftover value is Set with should-not-be-set, no count, no value', () => {
+    const row = allRows({ ADMIN_EMAILS: 'a@example.test, b@example.test', VERCEL_ENV: 'production', NODE_ENV: 'production' })
+      .find((r) => r.name === 'ADMIN_EMAILS');
+    expect(row?.display).toEqual({ kind: 'status', set: true });
+    expect(row?.diagnostics).toContain('should-not-be-set');
+    expect(row?.seeAlsoPath).toBeUndefined();
+    expect(JSON.stringify(row)).not.toContain('example.test');
   });
 
-  it('the real ADMIN_EMAILS entry links to Admin users', () => {
-    const row = allRows({ ADMIN_EMAILS: 'a@example.test' }).find((r) => r.name === 'ADMIN_EMAILS');
-    expect(row?.display).toEqual({ kind: 'count', entries: 1 });
-    expect(row?.seeAlsoPath).toBe('/admin/settings');
+  it('C-13b the retired ADMIN_EMAILS entry unset is Not set with no diagnostic', () => {
+    const row = allRows({ VERCEL_ENV: 'production', NODE_ENV: 'production' }).find((r) => r.name === 'ADMIN_EMAILS');
+    expect(row?.display).toEqual({ kind: 'status', set: false });
+    expect(row?.diagnostics).toEqual([]);
   });
 
   it('C-14 / D-10 the boost list counts valid account ids only, as the checkout does; unset is Not set', () => {
