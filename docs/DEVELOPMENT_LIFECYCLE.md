@@ -1,6 +1,6 @@
 # Development Lifecycle (ALM)
 
-> **Last Updated**: 2026-11-27
+> **Last Updated**: 2026-12-06
 
 ## Overview
 
@@ -114,6 +114,8 @@ Releases are **on demand** — whenever there is something worth shipping and th
 | 6 | **Approve and merge** the release PR | Approver (Barak or Offir) | Merged; Vercel Production build starts |
 | 7 | **Post-deploy verify** — Production reports the release SHA (§5.4), health endpoint green, smoke test against Production, error tracking quiet for 30 min | QA agent + approver | All four true; otherwise roll back (§6) |
 | 8 | **Publish** — tag, GitHub Release with notes, move released issues to *Released*, flip any flags listed in the PR | RM | Release published; on-duty person replies to customers whose reported bugs shipped |
+
+**A red Jest gate on the release PR can be expected (step 4).** Its quarantine ratchet compares against `production`, so a quarantine addition or refusal-ceiling raise merged to `main` since the last release turns the Jest gate red on the release PR. The approver reviews it and merges through the pull-request bypass (R2, R3).
 
 **Do not release** when the approver cannot watch the next 30 minutes, or into a known Sev 1/2 on Staging.
 
@@ -320,11 +322,11 @@ Each needs to exist before the process can run. "ClickUp" says whether it maps o
 |---|---|---|---|
 | **R1** | **Repo private + GitHub Team before launch** — moved out of HARDEN, because bugs will live in GitHub. Every org member is a paid seat; Actions use exceeds Team's included minutes, so add a payment method and a spending budget | PROD-0 / PROD-3 | Existing **S7.5**, re-phased |
 | **R2** | `production` branch + ruleset: PR required, required checks, 1 approval restricted to Barak/Offir, no direct push, no force-push, no deletion | PROD-3 | Extends **S7.2** |
-| **R3** | **CI runs on PRs into `production`** — every workflow triggers on `branches: [main]` only today, so a release or hotfix PR would get no checks. Add `production` to `pull_request` (and the required checks to its ruleset) | PROD-3 | New |
+| **R3** | **CI runs on PRs into `production`** — every workflow triggers on `branches: [main]` only today, so a release or hotfix PR would get no checks. Add `production` to `pull_request` (and the required checks to its ruleset). **Part 1 done** (PR #742): every workflow triggers on `pull_request: [main, production]`; `push` stays `[main]`; `merge_group` reviewed, no change ([workplan](/docs/workplans/r3-ci-on-production-prs-workplan.md)). **Part 2 — Barak, after R2:** the same required checks on the `production` ruleset, and the first PR into `production` showing them report. **R2 prerequisites:** (a) Barak and Offir as *pull-requests-only* bypass actors on `production`; (b) `production` is created from a `main` commit that already contains Part 1 — a PR run uses the workflow files of the merge ref, so a hotfix cut from an older `production` would get no checks | PROD-3 | New |
 | **R4** | `main` ruleset: 1 required approval, Barak + Offir as bypass actors (keeps the agent flow unblocked, gates outside contributors); **replace the merge queue** with *require branches to be up to date* — switch the queue off before going private (L16) | PROD-3 | New |
 | **R5** | GitHub Issues setup: `bug.yml` + `incident.yml` issue forms, the §8.3 labels, the Project board with the §8.4 columns and automations | PROD-4 | New |
 | **R6** | `support@agentspilot.ai` mailbox, shared by the three, + the on-duty rotation calendar | PROD-EXT | Extends **S1.5** (G5) |
-| **R7** | Health endpoint (`/api/health`: app up, database reachable) — none exists | PROD-4 | Feeds **S8.3** |
+| **R7** | Health endpoint (`/api/health`: app up, database reachable): readiness at `/api/health` (200 when the database answers, 503 when it does not); liveness remains at `/api/system/health` ([workplan](/docs/workplans/r7-health-endpoint-workplan.md)) | PROD-4 | ✅ Done — PR #744, 2026-12-06 (feeds **S8.3**) |
 | **R8** | Uptime monitor on `app.agentspilot.ai/api/health`, alerting admin@ | PROD-4 | New (with S8) |
 | **R9** | Error tracking installed with alerts routed to admin@ → Barak/Offir | PROD-4 | **S8.1 / S8.2** + **S0.18** |
 | **R10** | Scripted smoke test runnable by the QA agent against any base URL (Staging and Production) | PROD-4 | **S10.2** |
@@ -347,6 +349,8 @@ Each needs to exist before the process can run. "ClickUp" says whether it maps o
 | Date | Change | Details |
 |---|---|---|
 | 2026-11-25 | Created | First version, from the ALM scoping session with the user: decisions L1–L12, preparations R1–R18 |
+| 2026-12-06 | R7 done | Readiness endpoint `GET /api/health` (PR #744): public, 200 when a service-role HEAD ping of the database answers within 3 s, else 503 with a fixed body; the verdict is cached ~10 s per instance. Liveness stays at `/api/system/health`. R8's monitor is to point at it |
+| 2026-12-06 | R3 Part 1 | Every workflow also triggers on `pull_request` into `production`; `push` unchanged, `merge_group` reviewed. R3 row records Part 2 (Barak, after R2) and two R2 prerequisites; §5 notes the expected Jest-gate red on a release PR |
 | 2026-11-27 | Release branch | Decision L17: release step 1 cuts `release/vYYYY.MM.DD` at the Staging SHA and the release PR comes from it (§3, §5 steps 1 and 4); merges to `main` held during steps 2–3 only; L8 and R11 updated |
 | 2026-11-27 | GitHub Team, no merge queue | Decision L16: GitHub Team for the private repo; merge queue (Enterprise-only) replaced by *require branches up to date* in §3, §4 step 6 and §6.1; R1 and R4 extended |
 | 2026-11-27 | R19 done | Version stamp merged (PR #698): `GET /api/version` is public and returns environment, short SHA and build time only; Staging vs Production is read from the branch |

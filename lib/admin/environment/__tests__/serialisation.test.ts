@@ -61,15 +61,17 @@ jest.mock('@/lib/services/AuditTrailService', () => ({
 }));
 
 // RC-3(d): seams to make a row, and then the whole classification, throw an
-// error whose MESSAGE carries a fixture secret.
-let adminEmailsThrows = false;
-jest.mock('@/lib/admin/adminEmailsEnv', () => {
-  const actual = jest.requireActual('@/lib/admin/adminEmailsEnv');
+// error whose MESSAGE carries a fixture secret. The row seam is the boost
+// parser: the ADMIN_EMAILS parser that used to be the seam was deleted with the
+// setting (ADMIN_EMAILS_ENV_REMOVAL, N-1).
+let boostParseThrows = false;
+jest.mock('@/lib/business-os/boost/boostCheckoutAccess', () => {
+  const actual = jest.requireActual('@/lib/business-os/boost/boostCheckoutAccess');
   return {
     ...actual,
-    parseAdminEmails: (raw: string) => {
-      if (adminEmailsThrows) throw new Error(`parse failed on ${FIXTURE_FOR_ERRORS()}`);
-      return actual.parseAdminEmails(raw);
+    parseBoostTestAccounts: (...args: unknown[]) => {
+      if (boostParseThrows) throw new Error(`parse failed on ${FIXTURE_FOR_ERRORS()}`);
+      return actual.parseBoostTestAccounts(...args);
     },
   };
 });
@@ -129,9 +131,7 @@ for (const entry of ENVIRONMENT_CATALOGUE) {
   if (entry.sensitivity === 'secret') {
     fixtureEnv[entry.name] = secretFor(entry.name);
   } else if (entry.sensitivity === 'personal') {
-    if (entry.personalKind === 'list-admin-emails') {
-      fixtureEnv[entry.name] = `${secretFor(`${entry.name}#1`)}@example.test, ${secretFor(`${entry.name}#2`)}@example.test`;
-    } else if (entry.personalKind === 'list-boost-accounts') {
+    if (entry.personalKind === 'list-boost-accounts') {
       // Addresses, not account ids: the reader honours none, so the count is 0 (QA-3).
       fixtureEnv[entry.name] = `${secretFor(`${entry.name}#1`)}@example.test,${secretFor(`${entry.name}#2`)}`;
     } else {
@@ -234,7 +234,7 @@ beforeEach(() => {
   auditRecords.length = 0;
   consoleRecords.length = 0;
   auditBehaviour = 'resolve';
-  adminEmailsThrows = false;
+  boostParseThrows = false;
   denyListThrows = false;
   env.NODE_ENV = saved.NODE_ENV;
   mockGetUser.mockReset().mockResolvedValue({ id: '11111111-1111-4111-8111-11111111111a', email: 'ops@example.test' });
@@ -307,7 +307,8 @@ describe('SA-C7 serialisation gate', () => {
     expect(rows.get('STRIPE_CLIENT_ID')).toEqual({ kind: 'hidden', reason: 'not-plain-config' });
     expect(rows.get('ADMIN_BUSINESS_DELETE_ENABLED')).toEqual({ kind: 'flag', state: 'off', source: 'unrecognised' });
     expect(rows.get('CALIBRATION_AUTO_RCA_ENABLED')).toEqual({ kind: 'flag', state: 'off', source: 'unrecognised' });
-    expect(rows.get('ADMIN_EMAILS')).toEqual({ kind: 'count', entries: 2 });
+    // Retired (SA R-3): Set / Not set only, never a count.
+    expect(rows.get('ADMIN_EMAILS')).toEqual({ kind: 'status', set: true });
     expect(rows.get('BUSINESS_OS_CREDITS_BOOST_TEST_ACCOUNTS')).toEqual({ kind: 'count', entries: 0 });
     expect(data.uncategorised.map((r) => r.name)).toEqual(expect.arrayContaining([UNCATALOGUED_PLAIN, UNCATALOGUED_PATTERN]));
 
@@ -331,12 +332,12 @@ describe('SA-C7 serialisation gate', () => {
 
   it('S-6a a row error whose message carries a fixture is masked and leaks nothing, in development', async () => {
     env.NODE_ENV = 'development';
-    adminEmailsThrows = true;
+    boostParseThrows = true;
     const { status, body, parsed } = await runAndCollect();
     expect(status).toBe(200);
     const data = parsed.data as { groups: Array<{ rows: Array<{ name: string; display: unknown }> }> };
-    const adminEmails = data.groups.flatMap((g) => g.rows).find((r) => r.name === 'ADMIN_EMAILS');
-    expect(adminEmails?.display).toEqual({ kind: 'hidden', reason: 'classification-error' });
+    const boostRow = data.groups.flatMap((g) => g.rows).find((r) => r.name === 'BUSINESS_OS_CREDITS_BOOST_TEST_ACCOUNTS');
+    expect(boostRow?.display).toEqual({ kind: 'hidden', reason: 'classification-error' });
     expectNoLeakAnywhere(body);
   });
 

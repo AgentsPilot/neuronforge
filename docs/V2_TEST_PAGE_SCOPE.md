@@ -8,7 +8,7 @@
 
 ## Overview
 
-> **Rendered for admins only, on every deployment (PROD-1c A-1 and F-2).** The page is rendered for admins only on production, Vercel previews, `next dev` and a local `next start` alike; the API routes it calls are the boundary (`lib/security/testSurfaceGate.ts`; see [Admin Identification & Access](/docs/admin/ADMIN_IDENTIFICATION_AND_ACCESS.md) § The test and debug surface). Anyone else gets the not-found screen. Sign in through the app first, as an admin in the database your deployment uses (an `admin_users` row, or your address in that deployment's `ADMIN_EMAILS`). Session-scoped actions such as "Grant Free Tier to Me" act on the signed-in admin's own account; a flow that needs a separate test account runs through the product itself, and a test account is never added to `admin_users`.
+> **Rendered for admins only, on every deployment (PROD-1c A-1 and F-2).** The page is rendered for admins only on production, Vercel previews, `next dev` and a local `next start` alike; the API routes it calls are the boundary (`lib/security/testSurfaceGate.ts`; see [Admin Identification & Access](/docs/admin/ADMIN_IDENTIFICATION_AND_ACCESS.md) § The test and debug surface). Anyone else gets the not-found screen. Sign in through the app first, as an admin in the database your deployment uses (an active `admin_users` row there; no environment setting grants admin). Session-scoped actions such as "Grant Free Tier to Me" act on the signed-in admin's own account; a flow that needs a separate test account runs through the product itself, and a test account is never added to `admin_users`.
 
 The Test Plugins V2 page is a multi-tabbed testing interface that provides developers and administrators with tools to test and manage various aspects of the NeuronForge system. It includes five main functional areas accessible through tabs:
 1. **Plugins** - Plugin connectivity, authentication, and action execution
@@ -1271,5 +1271,5 @@ For issues or questions about the Test Page:
 
 ---
 
-**Last Updated:** December 4, 2026 (V6 API Call 1 takes identity from the session, identity sweep row 18)
+**Last Updated:** December 6, 2026 (admin access only from admin_users; ADMIN_EMAILS retired)
 **Maintained By:** NeuronForge Development Team

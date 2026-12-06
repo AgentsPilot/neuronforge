@@ -119,7 +119,8 @@ describe('environment catalogue', () => {
       }
       if (entry.sensitivity === 'personal') {
         // PROD-1b (SA D-11) added list-email-allowlist, counted by the recipient guard's parser.
-        expect(['single', 'list-admin-emails', 'list-boost-accounts', 'list-email-allowlist']).toContain(entry.personalKind);
+        // ADMIN_EMAILS_ENV_REMOVAL (SA R-3) removed list-admin-emails with the setting's last reader.
+        expect(['single', 'list-boost-accounts', 'list-email-allowlist']).toContain(entry.personalKind);
       }
       for (const where of ['production', 'preview', 'local'] as const) {
         expect(['required', 'optional', 'forbidden']).toContain(entry.expectedIn[where]);
@@ -179,12 +180,30 @@ describe('environment catalogue', () => {
       // PROD-1a (C-1): the retired server-only Supabase address. No code reads
       // it any more; the page still reports it and checks it names the same project.
       ['SUPABASE_URL', 'environment-page'],
+      // ADMIN_EMAILS_ENV_REMOVAL (SA R-3, R-4): retired; no code reads it any more.
+      ['ADMIN_EMAILS', 'environment-page'],
       ['QSTASH_CURRENT_SIGNING_KEY', 'sdk'],
       ['QSTASH_NEXT_SIGNING_KEY', 'sdk'],
     ]);
     for (const entry of ENVIRONMENT_CATALOGUE) {
       if (entry.consumedBy) expect(entry.consumedBy.note.trim().length).toBeGreaterThan(10);
     }
+  });
+
+  it('K-9 ADMIN_EMAILS is retired: Set / Not set only, forbidden everywhere, marked page-consumed (SA R-3, R-4)', () => {
+    // The marker is what makes the drift guard (G3-1c) fail if code reads the name
+    // again, and X/X/X is what makes a leftover value show should-not-be-set. Pinned
+    // so neither can be dropped quietly.
+    const entry = ENVIRONMENT_CATALOGUE.find((e) => e.name === 'ADMIN_EMAILS');
+    expect(entry).toMatchObject({
+      sensitivity: 'personal',
+      personalKind: 'single',
+      scope: 'server',
+      expectedIn: { production: 'forbidden', preview: 'forbidden', local: 'forbidden' },
+      consumedBy: { by: 'environment-page' },
+    });
+    expect(entry?.role.startsWith('Retired:')).toBe(true);
+    expect(entry?.seeAlsoPath).toBeUndefined();
   });
 
   it('E4-2 the TLS check switch is a server secret, forbidden on Vercel, read by the platform', () => {

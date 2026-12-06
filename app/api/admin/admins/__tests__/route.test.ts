@@ -2,9 +2,10 @@
  * GET /api/admin/admins (ADMIN_BOS_CLEANUP slice 1; conditions C-1, C-3, C-8;
  * SA W-4, W-10).
  *
- * The gate first (no read on any denial), the table/env split with a
- * case-insensitive overlap, a failed read as a 500 that carries no list, and
- * the leak check on the serialised body and every logger argument.
+ * The gate first (no read on any denial), the active table rows as the whole
+ * list (the retired ADMIN_EMAILS setting adds nothing: R-11), a failed read as
+ * a 500 that carries no list, and the leak check on the serialised body and
+ * every logger argument.
  *
  * The full four-case denial matrix also runs against this route through the
  * shared list in `app/api/admin/__tests__/adminGate.writes.test.ts`.
@@ -66,7 +67,7 @@ function row(over: Partial<Record<string, unknown>>) {
   };
 }
 
-/** Two rows: one bound with notes, one unbound. `ops@example.com` is also in the env in R-1. */
+/** Two rows: one bound with notes, one unbound. */
 const ROWS = [
   row({ id: 'row-id-aaaa', user_id: PLANTED_USER_ID, email: 'ops@example.com', notes: 'Founder', created_at: '2026-07-01T10:00:00.000Z' }),
   row({ id: 'row-id-bbbb', user_id: null, email: 'new.admin@example.com', notes: null, created_at: '2026-08-15T09:30:00.000Z' }),
@@ -83,12 +84,10 @@ type Body = {
   error?: string;
   details?: string;
   data?: {
-    tableAdmins: Array<{ email: string; linkedToLogin: boolean; addedAt: string; notes: string | null; alsoInEnv: boolean }>;
-    envOnlyAdmins: Array<{ email: string }>;
+    tableAdmins: Array<{ email: string; linkedToLogin: boolean; addedAt: string; notes: string | null }>;
   };
 };
 
-const savedEnv = process.env.ADMIN_EMAILS;
 const savedNodeEnv = process.env.NODE_ENV;
 const setNodeEnv = (value: string) => {
   // NODE_ENV is typed read-only; tests need to flip it.
@@ -101,12 +100,9 @@ beforeEach(() => {
   mockIsAdmin.mockResolvedValue(true);
   mockRecordRefused.mockResolvedValue(undefined);
   mockListActive.mockResolvedValue({ data: ROWS, error: null });
-  process.env.ADMIN_EMAILS = 'Ops@Example.com; extra@x.io';
 });
 
 afterEach(() => {
-  if (savedEnv === undefined) delete process.env.ADMIN_EMAILS;
-  else process.env.ADMIN_EMAILS = savedEnv;
   setNodeEnv(savedNodeEnv as string);
 });
 
@@ -130,69 +126,40 @@ describe('R-9: the gate, and nothing before it', () => {
 });
 
 describe('happy path', () => {
-  it('R-1: table rows in repository order, the env split, one overlap listed once', async () => {
+  it('R-1: the active table rows in repository order are the whole list', async () => {
     const res = await GET(req());
     expect(res.status).toBe(200);
     const body = (await res.json()) as Body;
     expect(body.success).toBe(true);
     expect(body.data).toEqual({
       tableAdmins: [
-        { email: 'ops@example.com', linkedToLogin: true, addedAt: '2026-07-01T10:00:00.000Z', notes: 'Founder', alsoInEnv: true },
-        { email: 'new.admin@example.com', linkedToLogin: false, addedAt: '2026-08-15T09:30:00.000Z', notes: null, alsoInEnv: false },
+        { email: 'ops@example.com', linkedToLogin: true, addedAt: '2026-07-01T10:00:00.000Z', notes: 'Founder' },
+        { email: 'new.admin@example.com', linkedToLogin: false, addedAt: '2026-08-15T09:30:00.000Z', notes: null },
       ],
-      envOnlyAdmins: [{ email: 'extra@x.io' }],
     });
     expect(mockListActive).toHaveBeenCalledTimes(1);
   });
 
-  it('R-2: a mixed-case table row matches a lowercase env address, both ways', async () => {
+  it('R-2: a mixed-case stored email is shown unchanged', async () => {
     mockListActive.mockResolvedValue({ data: [row({ email: 'Ops@Example.com' })], error: null });
-    process.env.ADMIN_EMAILS = 'ops@example.com';
-    let body = (await (await GET(req())).json()) as Body;
+    const body = (await (await GET(req())).json()) as Body;
     expect(body.data!.tableAdmins).toHaveLength(1);
-    // The stored email is shown unchanged.
-    expect(body.data!.tableAdmins[0]).toMatchObject({ email: 'Ops@Example.com', alsoInEnv: true });
-    expect(body.data!.envOnlyAdmins).toEqual([]);
-
-    mockListActive.mockResolvedValue({ data: [row({ email: 'ops@example.com' })], error: null });
-    process.env.ADMIN_EMAILS = 'OPS@EXAMPLE.COM';
-    body = (await (await GET(req())).json()) as Body;
-    expect(body.data!.tableAdmins[0]).toMatchObject({ email: 'ops@example.com', alsoInEnv: true });
-    expect(body.data!.envOnlyAdmins).toEqual([]);
+    expect(body.data!.tableAdmins[0].email).toBe('Ops@Example.com');
   });
 
-  it('R-2b: a table row with surrounding whitespace still matches', async () => {
-    mockListActive.mockResolvedValue({ data: [row({ email: ' Ops@Example.com ' })], error: null });
-    process.env.ADMIN_EMAILS = 'ops@example.com';
-    const body = (await (await GET(req())).json()) as Body;
-    expect(body.data!.tableAdmins[0].alsoInEnv).toBe(true);
-    expect(body.data!.envOnlyAdmins).toEqual([]);
-  });
-
-  it('R-3: an env address whose row is deactivated (not returned) is listed as env-only', async () => {
-    // listActive() does not return the deactivated row; the access check still grants it via the env.
-    mockListActive.mockResolvedValue({ data: [row({ email: 'ops@example.com' })], error: null });
-    process.env.ADMIN_EMAILS = 'ops@example.com, revoked@example.com';
-    const body = (await (await GET(req())).json()) as Body;
-    expect(body.data!.envOnlyAdmins).toEqual([{ email: 'revoked@example.com' }]);
-  });
-
-  it('R-3b: env-only addresses are sorted', async () => {
-    mockListActive.mockResolvedValue({ data: [], error: null });
-    process.env.ADMIN_EMAILS = 'zed@x.io,amy@x.io;mid@x.io';
-    const body = (await (await GET(req())).json()) as Body;
-    expect(body.data!.envOnlyAdmins.map((e) => e.email)).toEqual(['amy@x.io', 'mid@x.io', 'zed@x.io']);
-    expect(body.data!.tableAdmins).toEqual([]);
-  });
-
-  it('R-4: ADMIN_EMAILS unset or empty', async () => {
-    for (const value of [undefined, '']) {
-      if (value === undefined) delete process.env.ADMIN_EMAILS;
-      else process.env.ADMIN_EMAILS = value;
+  it('R-11 (AC-5): the retired ADMIN_EMAILS setting adds no field and no entry', async () => {
+    const unset = (await (await GET(req())).json()) as Body;
+    const saved = process.env.ADMIN_EMAILS;
+    process.env.ADMIN_EMAILS = 'ops@example.com, extra@example.com';
+    try {
       const body = (await (await GET(req())).json()) as Body;
-      expect(body.data!.envOnlyAdmins).toEqual([]);
-      expect(body.data!.tableAdmins.every((e) => e.alsoInEnv === false)).toBe(true);
-      expect(body.data!.tableAdmins).toHaveLength(2);
+      expect(Object.keys(body.data!)).toEqual(['tableAdmins']);
+      for (const entry of body.data!.tableAdmins) expect(Object.keys(entry).sort()).toEqual(['addedAt', 'email', 'linkedToLogin', 'notes']);
+      expect(body).toEqual(unset);
+      expect(JSON.stringify(body)).not.toMatch(/alsoInEnv|envOnlyAdmins|extra@example\.com/);
+    } finally {
+      if (saved === undefined) delete process.env.ADMIN_EMAILS;
+      else process.env.ADMIN_EMAILS = saved;
     }
   });
 
@@ -215,7 +182,7 @@ describe('a failed read is an error, never an empty list', () => {
     expect(body.success).toBe(false);
     expect(body.error).toBe('Failed to load admin list');
     expect(body.data).toBeUndefined();
-    expect(JSON.stringify(body)).not.toMatch(/tableAdmins|envOnlyAdmins/);
+    expect(JSON.stringify(body)).not.toMatch(/tableAdmins/);
     expect(mockLog.error).toHaveBeenCalledWith(
       expect.objectContaining({ err: expect.any(Error) }),
       'Failed to load admin list'
@@ -261,6 +228,6 @@ describe('nothing leaks', () => {
     const calls = [...mockLog.info.mock.calls, ...mockLog.warn.mock.calls, ...mockLog.error.mock.calls, ...mockLog.debug.mock.calls];
     expect(calls.length).toBeGreaterThan(0);
     for (const args of calls) expect(JSON.stringify(args)).not.toContain('@');
-    expect(mockLog.info).toHaveBeenCalledWith({ tableCount: 2, envOnlyCount: 1, overlapCount: 1 }, 'Admin list served');
+    expect(mockLog.info).toHaveBeenCalledWith({ tableCount: 2 }, 'Admin list served');
   });
 });

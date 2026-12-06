@@ -1,6 +1,6 @@
 # Workplan: Security Follow-ups from PR #73 (F4 / F8 / F9 / F10 / F11 + CR1 / F12 / F13)
 
-> **Last Updated**: 2026-09-21
+> **Last Updated**: 2026-12-06
 
 ## Overview
 
@@ -434,7 +434,7 @@ Found while auditing the identity flow. Both are pre-existing on `main` and neit
 | # | Finding | Severity |
 |---|---|---|
 | **F15** | `app/api/help-bot-v2/route.ts` — **no `getUser()` anywhere**, a module-level `createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)` (`:15-18`, so RLS is bypassed), and `:697` takes `x-user-id` straight from the header into `searchAgents(query, userId)` → `.from('agents').eq('user_id', userId).ilike('agent_name', …)` (`:85-87`). An anonymous caller who knows or guesses a user id can enumerate that user's **agent names**. Same class as the IDOR just fixed, but it reads real user data rather than plugin keys, and it does so through the service role | **High — recommend fixing next** |
-| **F16** | `app/api/analyze-workflow/route.ts:40` — the same `userId \|\| x-user-id \|\| 'anonymous'` pattern, but the value is only used for AI-analytics attribution (`:72`); no user-scoped read. Spoofable attribution, not a disclosure | Low |
+| ~~**F16**~~ | ✅ **RESOLVED** in the [identity sweep](/docs/workplans/IDENTITY_SWEEP_WORKPLAN.md) Slice 0 (PR #86). The sweep reclassified it upward, from Attribution/Low to Gate/High (sweep row 15): the route also took `systemPrompt` and `userMessage` from the body, which made it an open LLM proxy on the platform's key. It now calls `getUser()` and returns 401 before the body is read, and analytics attribution is the session id; neither `body.userId` nor `x-user-id` is read. Original finding: ~~`app/api/analyze-workflow/route.ts:40` — the same `userId \|\| x-user-id \|\| 'anonymous'` pattern, but the value is only used for AI-analytics attribution (`:72`); no user-scoped read. Spoofable attribution, not a disclosure~~ | ~~Low~~ → High, fixed |
 
 **Architectural recommendation for TL:** stop fixing this one route at a time. Four routes have now been hardened
 across two cycles and the grep still finds more. Commission a single **legacy `x-user-id` sweep**: enumerate every
@@ -723,3 +723,4 @@ Everything below is blocked on the user, not on Dev. None of it is expected to f
 | 2026-09-21 | Dev response appended | CR1 applied (comment-only); F12 + F13 added to the branch on user approval — 7 items total. F14 remains out of scope |
 | 2026-09-21 | QA-1 rebase | F8 dropped entirely (main owns the eslint config since PR #76); branch rebased onto `origin/main` 9aeeb50e with zero conflicts; QA-2 fixed; QA-3 deferred; F15 raised. 6 security items remain |
 | 2026-09-21 | QA report appended | Live cookie-less probes on :3005 (10/10 401), F11 headers verified, full npm test vs baseline, 2 mutation controls + 1 end-to-end guard control, lint/build checked. Verdict CONDITIONAL PASS: 7 security items pass; F8 needs a rebase (QA-1); P1-P7 pending a session |
+| 2026-12-06 | F16 marked resolved (identity sweep B8) | F16 was fixed in the [identity sweep](/docs/workplans/IDENTITY_SWEEP_WORKPLAN.md) Slice 0 (PR #86), which reclassified it from Attribution/Low to Gate/High. Checked on current `main`: `app/api/analyze-workflow/route.ts` calls `getUser()` and returns 401 before the body is read (`:68-74`), attribution is `user.id` (`:77`), and no body or header user id is read |

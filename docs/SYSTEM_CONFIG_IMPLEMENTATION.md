@@ -367,7 +367,7 @@ The `system_settings_config` table is designed for ANY system-wide configuration
 **Feature Flags**:
 - `enable_new_ui_feature`
 - `enable_beta_plugin`
-- `maintenance_mode`
+- `maintenance_mode`: **not built here, on purpose.** Maintenance mode must work when the database is down, so it is a Vercel Global Config switch read in middleware, not a row in this table. See [MAINTENANCE_MODE_REQUIREMENT.md](/docs/requirements/MAINTENANCE_MODE_REQUIREMENT.md) and [FEATURE_FLAGS.md](/docs/FEATURE_FLAGS.md)
 
 **Email Settings**:
 - `smtp_host`
