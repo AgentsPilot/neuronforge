@@ -1,5 +1,5 @@
 {
-  "ignoreCommand": "bash .github/ci/non-deploying-change.sh",
+  "ignoreCommand": "bash .github/ci/vercel-ignore-build.sh",
   "git": {
     "deploymentEnabled": {
       "gh-readonly-queue/**": false
