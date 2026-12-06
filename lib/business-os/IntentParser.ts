@@ -11,6 +11,7 @@ import { ProviderFactory } from '@/lib/ai/providerFactory';
 import { ParsedIntent, IntentType } from './DraftManagerTypes';
 import { createLogger } from '@/lib/logger';
 import { generateCapabilityPrompt } from './CapabilityRegistry';
+import { moneySaid } from '@/lib/business-os/moneySaid';
 
 const logger = createLogger({ module: 'IntentParser' });
 
@@ -181,7 +182,7 @@ export function generateResponse(
 
   switch (intentType) {
     case 'service.create':
-      return `Added <b>${entities.service_name || 'new service'}</b> (${entities.duration_minutes || 60} min · ${entities.is_free ? 'Free' : `$${entities.price || 0}`}). See it in the preview — nothing's live until you publish.`;
+      return `Added <b>${entities.service_name || 'new service'}</b> (${entities.duration_minutes || 60} min · ${entities.is_free ? 'Free' : (moneySaid(entities.price as number | undefined) ?? 'no price yet')}). See it in the preview — nothing's live until you publish.`;
 
     case 'service.update':
       return `Updated <b>${entityName || entities.service_name || 'the service'}</b>. Check the preview to see your changes.`;
@@ -200,7 +201,15 @@ export function generateResponse(
       return `Updated <b>${entityName || entities.contact_name || 'the contact'}</b>.`;
 
     case 'invoice.create':
-      return `Created a draft invoice for <b>$${entities.amount || 0}</b>. Review it in the preview before sending.`;
+      /*
+       * No symbol: the amount came out of her own sentence and nothing here
+       * knows the currency, so `$` was a claim. `|| 0` was the second half of
+       * the same fault — an unstated amount rendered as a real $0 invoice.
+       */
+      const said = moneySaid(entities.amount as number | undefined);
+      return said
+        ? `Created a draft invoice for <b>${said}</b>. Review it in the preview before sending.`
+        : `Created a draft invoice. Add the amount and review it in the preview before sending.`;
 
     case 'report.query':
       return `Here's your ${entities.metric || 'report'} for ${entities.period || 'the selected period'}.`;
