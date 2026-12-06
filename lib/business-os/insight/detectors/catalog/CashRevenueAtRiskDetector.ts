@@ -411,6 +411,17 @@ export class CashRevenueAtRiskDetector extends BaseDetector {
        */
       affectedEntityType: 'contact',
       affectedEntityIds: invoiceIds,
+      /*
+       * The ids are INVOICES, and the chase needs to know that.
+       *
+       * `affectedEntityType` above labels the count and must stay `contact`.
+       * `InsightActionEnqueuer` routes on the ids' kind, so without this the
+       * chase it offers was refused on every press: `chase_overdue_invoices`
+       * accepts `invoice`, the detection said `contact`, and the owner got a
+       * button that queued nothing. `insight-dry-run` flagged it; no static
+       * test could, because the type is decided here at runtime.
+       */
+      actionEntityType: 'invoice',
       // The number the owner acts on is how many PEOPLE to chase, not how many
       // documents exist — one client with three unpaid instalments is one call.
       affectedCount: contacts.size,

@@ -67,7 +67,15 @@ function describe(result: DetectionResult): Row {
     count: result.affectedCount ?? 0,
     money: result.estimatedImpactUsd ?? null,
     percentChange: result.percentChange ?? 0,
-    entityType: String(result.affectedEntityType ?? '—'),
+    /*
+     * The kind of the IDS, resolved exactly as `InsightActionEnqueuer` resolves
+     * it. This read `affectedEntityType` alone, which labels the COUNT, so it
+     * reported a mismatch for `cash_revenue_at_risk` long after the detector
+     * declared `actionEntityType: 'invoice'` and the button worked again. A
+     * harness that does not mirror the dispatcher cries wolf, and a warning
+     * that is always there is a warning nobody reads.
+     */
+    entityType: String(result.actionEntityType ?? result.affectedEntityType ?? '—'),
     entityIdCount: (result.affectedEntityIds ?? []).length,
     pairedProcessId: result.pairedProcessId ?? null,
     note: JSON.stringify(result.processParameters ?? {}).slice(0, 90),
