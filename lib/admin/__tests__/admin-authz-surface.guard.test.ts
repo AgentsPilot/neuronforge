@@ -148,6 +148,12 @@ import {
   stripComments,
 } from '@/tests/helpers/source-scan';
 import type { HandlerScan } from '@/tests/helpers/source-scan';
+import {
+  listEveryFileUnconditionally,
+  listSourceFiles,
+  SKIP_ANY_DEPTH,
+  SKIP_AT_ROOT_ONLY,
+} from '@/tests/helpers/guard-file-walk';
 
 /*
  * Re-exported because this file's own unit tests below exercise it, and because
@@ -184,9 +190,11 @@ const SQL_SCAN_ROOTS = [path.join('supabase', 'migrations'), path.join('supabase
  * Now: tool output that can appear at any depth is skipped by name; the
  * repo-root build directories are skipped ONLY at the root, where they are
  * actually build output.
+ *
+ * The two sets and the walker MOVED to tests/helpers/guard-file-walk.ts
+ * (identity sweep Slice A, SA G2), so every guard shares this one rule instead
+ * of carrying its own copy. The D3 tests below still assert it here.
  */
-const SKIP_ANY_DEPTH = new Set(['node_modules', '.git', '.next', '.claude']);
-const SKIP_AT_ROOT_ONLY = new Set(['dist', 'build', 'coverage', 'out', '.vercel']);
 
 
 /** Values of a `role`-ish field that would denote elevated access. */
@@ -462,47 +470,21 @@ const R8_ALLOWED = new Set(R8_ALLOW.map((e) => e.id));
 // Scanning primitives
 // ───────────────────────────────────────────────────────────────────────────
 
-function walk(dir: string, exts: RegExp): string[] {
-  if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
-    const full = path.join(dir, e.name);
-    if (e.isDirectory()) {
-      if (SKIP_ANY_DEPTH.has(e.name)) return [];
-      // Depth matters: `build` directly under the repo root is build output;
-      // `app/admin/build` is a route segment. See SKIP_AT_ROOT_ONLY.
-      const isRootChild = path.dirname(full) === REPO_ROOT;
-      if (isRootChild && SKIP_AT_ROOT_ONLY.has(e.name)) return [];
-      return walk(full, exts);
-    }
-    return exts.test(e.name) ? [full] : [];
-  });
-}
-
 /**
- * An INDEPENDENT enumeration, with no skip logic at all.
+ * The walker and the independent listing MOVED to
+ * tests/helpers/guard-file-walk.ts (identity sweep Slice A, SA G2). `walk` stays
+ * as a one-line wrapper so the rules below read as before; the root-only skip is
+ * relative to REPO_ROOT (`app/admin/build` is a route segment, `build/` at the
+ * root is build output).
  *
- * R8's anti-vacuity check compares the scanned set against a second listing. QA
- * pointed out that while both sides call `walk`, a bug in `walk`'s skip list
- * moves both sides together and the equality proves nothing — which is exactly
- * how D3 hid. This function shares no code with `walk`, so a skip-list mistake
- * shows up as a mismatch instead of cancelling out.
- *
- * Safe to run without skips because it is only ever pointed at `app/admin`,
- * which contains no `node_modules`.
+ * R8's anti-vacuity check compares the scanned set against a second listing,
+ * `listEveryFileUnconditionally`, which shares no code with the walker (QA D3:
+ * if both sides used the walker, a skip-list bug would move them together and
+ * the equality would prove nothing). The D3 tests assert that on its source.
+ * It is only ever pointed at `app/admin`, which contains no `node_modules`.
  */
-function listEveryFileUnconditionally(dir: string): string[] {
-  if (!fs.existsSync(dir)) return [];
-  const found: string[] = [];
-  const stack = [dir];
-  while (stack.length > 0) {
-    const current = stack.pop()!;
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) stack.push(full);
-      else found.push(full);
-    }
-  }
-  return found;
+function walk(dir: string, exts: RegExp): string[] {
+  return listSourceFiles(REPO_ROOT, dir, exts);
 }
 
 /*
@@ -685,6 +667,10 @@ describe('repo-wide guard: the admin authorization surface', () => {
       expect(independent.length).toBeGreaterThan(0);
       expect(listEveryFileUnconditionally.toString()).not.toContain('SKIP_ANY_DEPTH');
       expect(listEveryFileUnconditionally.toString()).not.toContain('walk(');
+      // The walker now lives in tests/helpers/guard-file-walk.ts under this
+      // name. Without this line the check would pass by construction after the
+      // rename (SA SC-8).
+      expect(listEveryFileUnconditionally.toString()).not.toContain('listSourceFiles');
     });
 
     it('D-4: scans every route-file extension Next.js accepts', () => {

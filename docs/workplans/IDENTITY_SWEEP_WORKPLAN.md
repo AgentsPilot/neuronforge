@@ -31,6 +31,7 @@ under a local full `npm test`).
 **Status:** In progress — see the slice lines below
 **Slice B1/B2 (the `/api/agents` family), 2026-11-30:** **MERGED (PR #725).** See [identity-sweep-slice-b1-agents-session-identity-workplan.md](/docs/workplans/identity-sweep-slice-b1-agents-session-identity-workplan.md). The six surviving routes now take the caller from the session only; all seven `getUserIdFromRequest` copies are deleted (B2's included). Rows 6, 8 and 9 were already deleted by RLS slice 2c-1. `agents/[id]/execution-status`, which had no session check, was gated in the same slice by the user's decision. A per-family source guard pins the result until A1 lands.
 **Slice B rest (rows 16–19, tasks B4/B5), 2026-12-05:** **MERGED (PR #736)** and live-verified: signed-out requests to the three AI routes return 401, and the intake POST returns 410. See [identity-sweep-slice-b-rest-workplan.md](/docs/workplans/identity-sweep-slice-b-rest-workplan.md). `generate/input-schema`, `v6/compile-workflow` and `v6/generate-semantic-grounded` now require a session and take identity from it only; the intake POST refuses before any database read; the intake GET is unchanged.
+**Slice A (guard + CI), 2026-12-06:** implemented, SA + QA reviewed, awaiting user diff approval — see [identity-sweep-slice-a-guard-workplan.md](/docs/workplans/identity-sweep-slice-a-guard-workplan.md).
 
 ---
 

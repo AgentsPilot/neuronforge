@@ -23,8 +23,12 @@
  * or hide code. String CONTENTS are read from the original text by offset,
  * because for S-1 the header name is the evidence.
  *
- * Interim: when the sweep's repo-wide identity guard (Slice A) lands, Slice A's
- * task list says whether this file is deleted or kept (SA Q-8).
+ * Kept beside the repo-wide guard (lib/security/__tests__/identity-surface.guard.test.ts),
+ * decided in identity sweep Slice A, task A13. This file is STRICTER for its family:
+ * S-2 has no session exemption, so a `body.userId` in an agents route fails even
+ * when the file calls `getUser()`. The repo-wide I2 rule is file-level and would
+ * pass that (its documented gap G4). S-3's helper-name check has no repo-wide
+ * equivalent. Both run in `npm run test:security-guards`.
  */
 
 import { readdirSync, readFileSync, statSync } from 'fs';

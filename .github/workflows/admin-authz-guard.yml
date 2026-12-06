@@ -1,5 +1,22 @@
 # Admin Authorization Surface Guard
 #
+# ── THIS JOB RUNS TWO SCRIPTS, IN TWO STEPS ────────────────────────────────
+#   1. `npm run test:authz-guard`: the admin authz surface guard and the
+#      SECURITY DEFINER guard (both described below).
+#   2. `npm run test:security-guards` (.github/ci/security-guards.mjs): the
+#      security guards, added by identity sweep Slice A:
+#        lib/security/__tests__/identity-surface.guard.test.ts   (no route takes
+#            the caller's identity from the request; rules I1a-I3)
+#        app/api/plugins/__tests__/plugin-definition-egress.guard.test.ts
+#        app/api/plugins/__tests__/dead-plugin-routes-removed.guard.test.ts
+#        app/api/agents/__tests__/identitySource.guard.test.ts
+#      The script fails unless exactly those four suites ran.
+# Either step failing turns the required `Admin authz surface guard` check
+# red; the failing STEP's name says which script it was. Step 2 runs even when
+# step 1 is red (`!cancelled()`), so one failure never hides the other. They
+# share this job so no second install and no new required check are needed
+# (SA ruling SQ-2, docs/workplans/identity-sweep-slice-a-guard-workplan.md).
+#
 # Runs lib/admin/__tests__/admin-authz-surface.guard.test.ts, the repo-wide
 # static scan that fails when an admin surface ships without its guard:
 #   R1  an /api/admin route handler that does not use `requireAdmin`
@@ -35,10 +52,12 @@
 # workflow would be DEFEATED BY THE CHANGE IT GUARDS. It would go green by not
 # running.
 #
-# Neither existing workflow runs `npm test` either (`plugin-tests.yml` runs the
-# plugin suites; `bos-llm-typecheck.yml` runs a scoped tsc), so this guard has
-# nowhere else to attach. `bos-llm-typecheck.yml` made the same no-filter
-# choice deliberately and documents it in its own header.
+# When this job was written, no workflow ran `npm test` (`plugin-tests.yml` runs
+# the plugin suites; `bos-llm-typecheck.yml` runs a scoped tsc), so this guard
+# had nowhere else to attach. The Jest PR gate (`tests.yml`) now runs these
+# suites too; this job stays because it names the guards and, for step 2,
+# proves each one ran. `bos-llm-typecheck.yml` made the same no-filter choice
+# deliberately and documents it in its own header.
 #
 # Do not add a `paths:` filter here. The guard is a few seconds of static file
 # reading; the cost of running it on every PR is far below the cost of the hole
@@ -133,7 +152,7 @@ on:
     types: [checks_requested]
   workflow_dispatch:
 
-# Read-only: the job checks out and runs one Jest file.
+# Read-only: the job checks out and runs two Jest scripts (static source scans).
 permissions:
   contents: read
 
@@ -207,6 +226,13 @@ jobs:
       - name: Run the admin authz surface guard
         if: steps.scope.outputs.skip != 'true'
         run: npm run test:authz-guard
+
+      # Identity sweep Slice A (SA SC-6). `!cancelled()` so a red admin step
+      # above does not skip this one: one failure must never hide the other.
+      # The step name is what tells a reader which script went red.
+      - name: Run the security guards (identity, plugin egress, dead routes, agents identity)
+        if: ${{ !cancelled() && steps.scope.outputs.skip != 'true' }}
+        run: npm run test:security-guards
 
       - name: Note the skip in the run summary
         if: steps.scope.outputs.skip == 'true'
