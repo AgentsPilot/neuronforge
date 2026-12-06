@@ -50,6 +50,22 @@
 -- the WHOLE query.
 -- ─────────────────────────────────────────────────────────────────────────────
 
+-- ─────────────────────────────────────────────────────────────────────────────
+-- APPLIED 2026-12-06 to the live project, verified rather than assumed.
+--
+--   before   0 of 2 target columns, 23 columns, 14 rows
+--   after    2 of 2 target columns, 25 columns, 14 rows
+--
+-- Both nullable with NO default, so all 14 existing rows read NULL, which means
+-- "never asked" and not "asked and chose none". 0 rows carry priorities and 0
+-- carry a confirmation timestamp, which is correct: nobody has been asked yet.
+--
+-- The real risk was never the DDL. It was PostgREST refusing the whole select
+-- for an unknown column, so the app's own client was used to select both
+-- columns after the apply: no error, both null. The reader is live rather than
+-- degrading.
+-- ─────────────────────────────────────────────────────────────────────────────
+
 ALTER TABLE public.user_preferences
   ADD COLUMN IF NOT EXISTS help_priorities text[];
 
