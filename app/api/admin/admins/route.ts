@@ -11,14 +11,10 @@
  * position is pinned by this route's own test (R-9) and the shared denial list.
  *
  * ── What it returns ───────────────────────────────────────────────────────
- * - `tableAdmins`: every ACTIVE row of `admin_users`, in `created_at` order.
- * - `envOnlyAdmins`: addresses in `ADMIN_EMAILS` with no active row. That
- *   includes an address whose row was DEACTIVATED: the access check still
- *   grants it through the environment setting, so listing it is the truth.
- * - A table admin who is also in `ADMIN_EMAILS` is listed once, with
- *   `alsoInEnv: true`: removing the row alone does not revoke their access.
- * Emails are compared trimmed and lowercased on both sides through one helper,
- * because a hand-inserted row can be mixed case (SA W-4).
+ * - `tableAdmins`: every ACTIVE row of `admin_users`, in `created_at` order,
+ *   with the email as stored. The table is the only source of admin access;
+ *   no environment setting grants it
+ *   (docs/requirements/ADMIN_EMAILS_ENV_REMOVAL_REQUIREMENT.md).
  *
  * The body is built by explicit field picking. The row `id`, `user_id`,
  * `granted_by`, `updated_at`, `is_active` and any profile or auth data never
@@ -49,12 +45,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 
-import { readEnvAdminEmails } from '@/lib/admin/adminEmailsEnv';
-import type {
-  AdminListData,
-  AdminListEnvEntry,
-  AdminListTableEntry,
-} from '@/lib/admin/adminList-types';
+import type { AdminListData, AdminListTableEntry } from '@/lib/admin/adminList-types';
 import { requireAdmin } from '@/lib/admin/requireAdminRoute';
 import { createLogger } from '@/lib/logger';
 import { adminUserRepository } from '@/lib/repositories/AdminUserRepository';
@@ -65,11 +56,6 @@ export const dynamic = 'force-dynamic';
 const logger = createLogger({ module: 'AdminAdminsAPI' });
 
 const LOAD_FAILED = 'Failed to load admin list';
-
-/** The one normaliser for both sides of the table/env comparison (SA W-4). */
-function normaliseEmail(email: string): string {
-  return email.trim().toLowerCase();
-}
 
 function failure(err: unknown): NextResponse {
   const message = err instanceof Error ? err.message : String(err);
@@ -88,7 +74,7 @@ export async function GET(request: NextRequest) {
   const requestLogger = logger.child({ correlationId });
 
   try {
-    // FIRST statement: nothing above touches the request body, the database or the env.
+    // FIRST statement: nothing above touches the request body or the database.
     const gate = await requireAdmin(requestLogger);
     if (gate instanceof NextResponse) return gate;
 
@@ -99,37 +85,17 @@ export async function GET(request: NextRequest) {
       return failure(error ?? new Error('Admin list missing without an error'));
     }
 
-    const envEmails = new Set([...readEnvAdminEmails()].map(normaliseEmail));
-    const tableEmails = new Set<string>();
+    const tableAdmins: AdminListTableEntry[] = rows.map((row) => ({
+      email: row.email,
+      linkedToLogin: row.user_id !== null,
+      addedAt: row.created_at,
+      notes: row.notes,
+    }));
 
-    const tableAdmins: AdminListTableEntry[] = rows.map((row) => {
-      const key = normaliseEmail(row.email);
-      tableEmails.add(key);
-      return {
-        email: row.email,
-        linkedToLogin: row.user_id !== null,
-        addedAt: row.created_at,
-        notes: row.notes,
-        alsoInEnv: envEmails.has(key),
-      };
-    });
-
-    const envOnlyAdmins: AdminListEnvEntry[] = [...envEmails]
-      .filter((email) => !tableEmails.has(email))
-      .sort()
-      .map((email) => ({ email }));
-
-    const data: AdminListData = { tableAdmins, envOnlyAdmins };
+    const data: AdminListData = { tableAdmins };
 
     // Counts only: never an address.
-    requestLogger.info(
-      {
-        tableCount: tableAdmins.length,
-        envOnlyCount: envOnlyAdmins.length,
-        overlapCount: tableAdmins.filter((entry) => entry.alsoInEnv).length,
-      },
-      'Admin list served'
-    );
+    requestLogger.info({ tableCount: tableAdmins.length }, 'Admin list served');
 
     return NextResponse.json({ success: true, data });
   } catch (err) {

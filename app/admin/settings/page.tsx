@@ -6,16 +6,14 @@
  * ADMIN_BOS_CLEANUP slice 1 (FR-AU1 to FR-AU5; conditions C-3, C-4; SA W-3, W-5).
  *
  * The only request this page makes is `GET /api/admin/admins`. It lists the
- * active rows of the `admin_users` table and, separately, the addresses granted
- * only by the `ADMIN_EMAILS` environment setting. A table admin who is also in
- * that setting carries a marker, because deactivating the row alone does not
- * revoke their access.
+ * active rows of the `admin_users` table, the only source of admin access (no
+ * environment setting grants it: docs/requirements/ADMIN_EMAILS_ENV_REMOVAL_REQUIREMENT.md).
  *
  * There is no add, remove or role control, by decision (OQ-1 = B). The page
  * used to manage a JSON list in `system_settings_config` that granted nothing.
  *
  * A list is shown only when the response vouches for it: anything other than
- * `success: true` with both lists as arrays is an error, and a failed refresh
+ * `success: true` with `tableAdmins` as an array is an error, and a failed refresh
  * clears the previous list instead of leaving it on screen as if it were
  * current. "No active rows" is never shown for a failed read.
  *
@@ -50,7 +48,7 @@ const ADMIN_LIST_URL = '/api/admin/admins';
 const WHAT = 'the admin list';
 
 /**
- * A 2xx `success: true` whose lists are not both arrays (SA W-3a). Same words as
+ * A 2xx `success: true` whose list is not an array (SA W-3a). Same words as
  * the shared fallback, which the helper does not export (the Invites and
  * Messages precedent); a test pins that the two never drift (SA S-5).
  */
@@ -58,11 +56,11 @@ const UNUSABLE = 'Could not read the admin list. Try again in a moment.';
 
 type Status = 'loading' | 'ready' | 'error';
 
-/** Lists this page can vouch for (SA W-3a). `success: true` is checked by the helper. */
+/** A list this page can vouch for (SA W-3a). `success: true` is checked by the helper. */
 function isAdminListData(data: unknown): data is AdminListData {
   if (!data || typeof data !== 'object') return false;
-  const candidate = data as { tableAdmins?: unknown; envOnlyAdmins?: unknown };
-  return Array.isArray(candidate.tableAdmins) && Array.isArray(candidate.envOnlyAdmins);
+  const candidate = data as { tableAdmins?: unknown };
+  return Array.isArray(candidate.tableAdmins);
 }
 
 const CARD = 'rounded-xl border border-slate-700 bg-slate-800/40 p-4';
@@ -145,7 +143,7 @@ export default function AdminUsersPage() {
 
         {data && status !== 'error' && (
           <>
-            {/* Table admins */}
+            {/* Table admins: the only source of access */}
             <section className={CARD}>
               <h2 className={CARD_TITLE}>
                 <Shield className="h-4 w-4 text-slate-400" aria-hidden="true" />
@@ -167,41 +165,6 @@ export default function AdminUsersPage() {
                         <span>Added {formatUtc(admin.addedAt)}</span>
                       </div>
                       {admin.notes && <p className="mt-1 text-sm text-slate-400">{admin.notes}</p>}
-                      {admin.alsoInEnv && (
-                        <p className="mt-2 text-xs text-sky-300">
-                          Also in the environment setting: removing the row alone does not revoke access
-                        </p>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-
-            {/* Environment admins */}
-            <section className={CARD}>
-              <h2 className={CARD_TITLE}>
-                <Shield className="h-4 w-4 text-slate-400" aria-hidden="true" />
-                Admins set in the server configuration
-              </h2>
-              {/* LF-5: says where these come from, so no one looks for them in the list above. */}
-              <p className="mb-3 text-sm text-slate-400">
-                Added through the ADMIN_EMAILS setting, not through the list above. Changing it needs a redeploy.
-              </p>
-              {data.envOnlyAdmins.length === 0 ? (
-                <p className="text-sm text-slate-400">
-                  No extra admins come from the server configuration. Everyone with access is in the list above.
-                </p>
-              ) : (
-                <ul className="space-y-3">
-                  {data.envOnlyAdmins.map((admin) => (
-                    <li
-                      key={admin.email}
-                      data-testid="env-admin"
-                      className={`flex items-center gap-2 text-sm font-medium text-white ${ITEM}`}
-                    >
-                      <Mail className="h-4 w-4 text-slate-400" aria-hidden="true" />
-                      {admin.email}
                     </li>
                   ))}
                 </ul>
@@ -220,11 +183,10 @@ export default function AdminUsersPage() {
         <div className="flex items-start gap-3">
           <Info className="mt-0.5 h-5 w-5 flex-shrink-0 text-slate-400" aria-hidden="true" />
           <div className="space-y-1 text-sm text-slate-300">
-            <p>Access comes from the admin_users table or the ADMIN_EMAILS environment setting.</p>
+            <p>Access comes only from the admin_users table.</p>
             <p className="text-slate-400">
-              To add or remove an admin, run the seed script or SQL, as described in
-              docs/admin/ADMIN_IDENTIFICATION_AND_ACCESS.md § Bootstrapping Admins. Table changes reach every
-              server within about a minute; an ADMIN_EMAILS change needs a redeploy.
+              To add or remove an admin, run the SQL in docs/admin/ADMIN_IDENTIFICATION_AND_ACCESS.md §
+              Bootstrapping Admins. Changes reach every server within about a minute.
             </p>
           </div>
         </div>

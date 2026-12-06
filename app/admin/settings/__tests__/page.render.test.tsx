@@ -18,7 +18,7 @@ import '@testing-library/jest-dom';
 import * as fs from 'fs';
 import * as path from 'path';
 import { StrictMode } from 'react';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const mockWarn = jest.fn();
@@ -37,13 +37,14 @@ import AdminUsersPage from '../page';
 import { ADMIN_NETWORK_ERROR } from '@/app/admin/components/layout/readAdminResponse';
 import type { AdminListData } from '@/lib/admin/adminList-types';
 
-const OVERLAP_MARKER = 'Also in the environment setting: removing the row alone does not revoke access';
 const TABLE_HEADING = 'From the admin_users table';
-// LF-5 (user-approved copy, 2026-10-13): the section title, its note and its empty sentence.
-const ENV_HEADING = 'Admins set in the server configuration';
-const ENV_NOTE = 'Added through the ADMIN_EMAILS setting, not through the list above. Changing it needs a redeploy.';
-const ENV_EMPTY_TEXT =
-  'No extra admins come from the server configuration. Everyone with access is in the list above.';
+// ADMIN_EMAILS_ENV_REMOVAL: the retired env section's words; none may render any more.
+const RETIRED_TEXTS = [
+  'Admins set in the server configuration',
+  'Added through the ADMIN_EMAILS setting',
+  'Also in the environment setting',
+  'No extra admins come from the server configuration',
+];
 const REFRESH = 'Refresh the admin list';
 const ROUTE_ERROR = 'Failed to load admin list';
 const UNUSABLE = 'Could not read the admin list. Try again in a moment.';
@@ -51,10 +52,9 @@ const EMPTY_TABLE_TEXT = 'No active rows in the admin_users table.';
 
 const LIST: AdminListData = {
   tableAdmins: [
-    { email: 'ops@example.com', linkedToLogin: true, addedAt: '2026-07-01T10:00:00.000Z', notes: 'Founder', alsoInEnv: true },
-    { email: 'new.admin@example.com', linkedToLogin: false, addedAt: '2026-08-15T09:30:00.000Z', notes: null, alsoInEnv: false },
+    { email: 'ops@example.com', linkedToLogin: true, addedAt: '2026-07-01T10:00:00.000Z', notes: 'Founder' },
+    { email: 'new.admin@example.com', linkedToLogin: false, addedAt: '2026-08-15T09:30:00.000Z', notes: null },
   ],
-  envOnlyAdmins: [{ email: 'extra@x.io' }],
 };
 
 type Reply = { status: number; body: unknown } | 'reject';
@@ -90,10 +90,8 @@ async function expectError(text: string) {
 
 function expectNoList() {
   expect(screen.queryByText(TABLE_HEADING)).not.toBeInTheDocument();
-  expect(screen.queryByText(ENV_HEADING)).not.toBeInTheDocument();
   expect(screen.queryByText(EMPTY_TABLE_TEXT)).not.toBeInTheDocument();
   expect(screen.queryAllByTestId('table-admin')).toHaveLength(0);
-  expect(screen.queryAllByTestId('env-admin')).toHaveLength(0);
 }
 
 beforeEach(() => {
@@ -114,49 +112,32 @@ describe('what the page shows', () => {
     expect(rows[1]).toHaveTextContent('Added 2026-08-15 09:30 UTC');
   });
 
-  it('P-2: the overlap marker is on exactly the overlapping row', async () => {
+  it('P-2 (AC-6): the table is the only list; no environment section, marker or item', async () => {
     await renderLoaded();
-    expect(screen.getAllByText(OVERLAP_MARKER)).toHaveLength(1);
-    const [overlapping, other] = screen.getAllByTestId('table-admin');
-    expect(within(overlapping).getByText(OVERLAP_MARKER)).toBeInTheDocument();
-    expect(within(other).queryByText(OVERLAP_MARKER)).not.toBeInTheDocument();
-  });
-
-  it('P-3: the environment section heading and its address', async () => {
-    await renderLoaded();
-    expect(screen.getByText(ENV_HEADING)).toBeInTheDocument();
-    // LF-5: the note sits in the same section as the title, directly after it.
-    const note = screen.getByText(ENV_NOTE);
-    expect(note.closest('section')).toBe(screen.getByText(ENV_HEADING).closest('section'));
-    expect(note.previousElementSibling).toBe(screen.getByText(ENV_HEADING).closest('h2'));
-    expect(note).toHaveClass('text-slate-400');
-    const envRows = screen.getAllByTestId('env-admin');
-    expect(envRows).toHaveLength(1);
-    expect(envRows[0]).toHaveTextContent('extra@x.io');
-  });
-
-  it('P-3b: no env-only addresses says so', async () => {
-    await renderLoaded({ ...LIST, envOnlyAdmins: [] });
-    expect(screen.getByText(ENV_EMPTY_TEXT)).toBeInTheDocument();
-    // LF-5: the note stays when the list is empty; the old sentence is gone.
-    expect(screen.getByText(ENV_NOTE)).toBeInTheDocument();
-    expect(screen.queryByText('No addresses beyond the table.')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([TABLE_HEADING]);
+    expect(screen.getAllByTestId('table-admin')).toHaveLength(2);
+    expect(screen.queryAllByTestId('env-admin')).toHaveLength(0);
+    const text = document.body.textContent ?? '';
+    for (const retired of RETIRED_TEXTS) expect({ retired, shown: text.includes(retired) }).toEqual({ retired, shown: false });
   });
 
   it('P-8: an empty table, with no error, says so truthfully', async () => {
-    await renderLoaded({ tableAdmins: [], envOnlyAdmins: [] });
+    await renderLoaded({ tableAdmins: [] });
     expect(screen.getByText(EMPTY_TABLE_TEXT)).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('P-9: the info box names both sources and the doc path as text, with no /docs link', async () => {
+  it('P-9 (AC-6): the info box names the table as the only source and the doc path as text, with no /docs link', async () => {
     await renderLoaded();
     const info = screen.getByTestId('access-info');
-    expect(info).toHaveTextContent('admin_users');
-    expect(info).toHaveTextContent('ADMIN_EMAILS');
-    expect(info).toHaveTextContent('docs/admin/ADMIN_IDENTIFICATION_AND_ACCESS.md § Bootstrapping Admins');
-    expect(info).toHaveTextContent('within about a minute');
-    expect(info).toHaveTextContent('needs a redeploy');
+    expect(info).toHaveTextContent('Access comes only from the admin_users table.');
+    expect(info).toHaveTextContent(
+      'To add or remove an admin, run the SQL in docs/admin/ADMIN_IDENTIFICATION_AND_ACCESS.md § Bootstrapping Admins. Changes reach every server within about a minute.'
+    );
+    const body = document.body.textContent ?? '';
+    for (const gone of ['ADMIN_EMAILS', 'redeploy', 'seed script', 'server configuration', 'environment setting']) {
+      expect({ gone, shown: body.includes(gone) }).toEqual({ gone, shown: false });
+    }
     const docLinks = Array.from(document.querySelectorAll('a')).filter((a) => (a.getAttribute('href') ?? '').includes('docs'));
     expect(docLinks).toHaveLength(0);
   });
@@ -206,9 +187,9 @@ describe('never a list it cannot vouch for (SA W-3)', () => {
 
   it.each([
     ['no data', { success: true }],
-    ['tableAdmins missing', { success: true, data: { envOnlyAdmins: [] } }],
-    ['envOnlyAdmins not an array', { success: true, data: { tableAdmins: [], envOnlyAdmins: null } }],
-    ['tableAdmins an object', { success: true, data: { tableAdmins: {}, envOnlyAdmins: [] } }],
+    ['tableAdmins missing', { success: true, data: {} }],
+    ['tableAdmins null', { success: true, data: { tableAdmins: null } }],
+    ['tableAdmins an object', { success: true, data: { tableAdmins: {} } }],
     ['not an object', 'ok'],
   ])('P-6 (W-3a): a malformed 200 (%s) is an error, not "No active rows"', async (_label, body) => {
     stubFetch({ status: 200, body });

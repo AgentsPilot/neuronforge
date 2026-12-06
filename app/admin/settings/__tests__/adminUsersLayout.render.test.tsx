@@ -29,9 +29,8 @@ import type { AdminListData } from '@/lib/admin/adminList-types';
 
 const LIST: AdminListData = {
   tableAdmins: [
-    { email: 'ops@example.com', linkedToLogin: true, addedAt: '2026-07-01T10:00:00.000Z', notes: 'Founder', alsoInEnv: true },
+    { email: 'ops@example.com', linkedToLogin: true, addedAt: '2026-07-01T10:00:00.000Z', notes: 'Founder' },
   ],
-  envOnlyAdmins: [{ email: 'extra@x.io' }],
 };
 
 const REQUEST = ['/api/admin/admins', { method: 'GET' }];
@@ -171,7 +170,6 @@ function buttonNames(): string[] {
 
 function expectNoList() {
   expect(screen.queryAllByTestId('table-admin')).toHaveLength(0);
-  expect(screen.queryAllByTestId('env-admin')).toHaveLength(0);
   expect(screen.queryByText('From the admin_users table')).not.toBeInTheDocument();
   expect(screen.queryByText('No active rows in the admin_users table.')).not.toBeInTheDocument();
 }
@@ -260,7 +258,7 @@ describe('A-5: error words (§5.10)', () => {
   const cases: Array<[string, Reply, string]> = [
     ['500 with the route sentence', answer(500, { success: false, error: 'Failed to load admin list' }), 'Failed to load admin list'],
     ['200 success: false', answer(200, { success: false, error: 'nope' }), 'nope'],
-    ['malformed 200', answer(200, { success: true, data: { tableAdmins: {}, envOnlyAdmins: [] } }), UNUSABLE],
+    ['malformed 200', answer(200, { success: true, data: { tableAdmins: {} } }), UNUSABLE],
     ['non-JSON 502', notJson(502), UNUSABLE],
     ['401', answer(401, { success: false, error: 'Unauthorized' }), SESSION_ENDED],
     ['403', answer(403, { success: false, error: 'Forbidden' }), SESSION_ENDED],
@@ -281,7 +279,7 @@ describe('A-5: error words (§5.10)', () => {
   });
 
   it('S-5: a malformed 200 and a non-JSON body show the same words (page literal = shared fallback)', async () => {
-    queueFetch(answer(200, { success: true, data: { envOnlyAdmins: [] } }));
+    queueFetch(answer(200, { success: true, data: {} }));
     const first = render(<AdminUsersPage />);
     await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument());
     const malformed = screen.getByTestId('admin-list-error').textContent;
@@ -349,8 +347,7 @@ describe('A-7b: Try again after a failed refresh shows no stale list while it re
 
 describe('A-8: dates in UTC through formatUtc', () => {
   const row = (addedAt: string) => ({
-    tableAdmins: [{ email: 'a@example.com', linkedToLogin: true, addedAt, notes: null, alsoInEnv: false }],
-    envOnlyAdmins: [],
+    tableAdmins: [{ email: 'a@example.com', linkedToLogin: true, addedAt, notes: null }],
   });
 
   it.each([
