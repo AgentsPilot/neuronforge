@@ -73,7 +73,66 @@ export const CATEGORIES_FOR_CONCERN: Readonly<Record<string, readonly DetectorCa
   get_paid_faster: ['cash_flow'],
   keep_clients: ['retention'],
   raise_prices: ['pricing'],
+
+  /*
+   * ⚠️ ADDED BECAUSE `sales` WAS UNREACHABLE.
+   *
+   * The seven detector categories include `sales`, and no recorded concern
+   * mapped to it — so `sales_stalled` and `sales_reply_slow` could never be
+   * lifted whatever she said, and `sales_stalled` fires on live accounts. A
+   * preference that cannot reach a third of what the module detects is not a
+   * preference, it is a subset nobody declared.
+   *
+   * `conversion` comes with it: an enquiry answered late and an enquiry that
+   * never became a booking are the same complaint from her side.
+   */
+  reply_faster: ['sales', 'conversion'],
 };
+
+/**
+ * The options she is actually offered, and why there are six rather than
+ * fourteen.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE KEYS ABOVE COLLAPSE, SO THE QUESTION MUST TOO.
+ *
+ * Fourteen keys map onto seven categories, and the lift is applied BY
+ * CATEGORY. `payment_collection`, `late_payments` and `get_paid_faster` all
+ * mean `cash_flow`, so offering all three would ask her to choose between
+ * synonyms and change nothing whichever she picked. Asking a question whose
+ * answers are indistinguishable is worse than not asking.
+ *
+ * So one option per category, six covering all seven (`grow_clients` carries
+ * `acquisition` and `conversion`), each stored as a key the map above already
+ * understands. The extra keys stay, because an EXTRACTION may still produce
+ * them and they must keep resolving.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE WORDS ARE THE PLATFORM'S OWN, NOT NEW ONES.
+ *
+ * The weekly-note prompt already bans these concepts and gives the plain
+ * replacement for each: "acquisition" to people finding you, "conversion" to
+ * enquiries turning into bookings, "retention" to clients coming back, "cash
+ * flow" to getting paid. The labels reuse that vocabulary, because a question
+ * phrased in business-school terms is the same defect as a card phrased in
+ * them.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export const HELP_PRIORITY_OPTIONS = [
+  'get_paid_faster',
+  'reply_faster',
+  'grow_clients',
+  'keep_clients',
+  'save_time',
+  'raise_prices',
+] as const;
+
+export type HelpPriority = (typeof HELP_PRIORITY_OPTIONS)[number];
+
+/** Is this one of the keys the question offers? Anything else is refused. */
+export function isHelpPriority(value: unknown): value is HelpPriority {
+  return typeof value === 'string' && (HELP_PRIORITY_OPTIONS as readonly string[]).includes(value);
+}
 
 /**
  * How much a matching finding is lifted.

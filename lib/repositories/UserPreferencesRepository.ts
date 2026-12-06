@@ -260,6 +260,140 @@ export class UserPreferencesRepository {
   }
 
   /**
+   * What she chose when asked, and whether she has ever been asked.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * `asked` IS THE POINT, AND IT IS NOT THE SAME AS AN EMPTY LIST.
+   *
+   * `{ priorities: [], asked: false }` means nobody has put the question to
+   * her. `{ priorities: [], asked: true }` means she answered "none of these".
+   * A surface that conflates them will either nag her for ever or never ask at
+   * all, which is the distinction `user_preferences.timezone` already keeps
+   * between "not asked" and "chose UTC".
+   *
+   * `asked` is derived from the TIMESTAMP, not from the array, because the
+   * timestamp is the provenance: priorities with no stamp were not written by
+   * the question and are not hers.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  async findHelpPriorities(
+    userId: string
+  ): Promise<RepositoryResult<{ priorities: string[]; asked: boolean; confirmedAt: string | null }>> {
+    const methodLogger = this.logger.child({ method: 'findHelpPriorities', userId });
+    try {
+      const { data, error } = await this.supabase
+        .from(USER_PREFERENCES)
+        .select('help_priorities, help_priorities_confirmed_at')
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      const row = (data ?? {}) as {
+        help_priorities?: unknown;
+        help_priorities_confirmed_at?: unknown;
+      };
+      const confirmedAt =
+        typeof row.help_priorities_confirmed_at === 'string'
+          ? row.help_priorities_confirmed_at
+          : null;
+
+      return {
+        data: {
+          priorities:
+            confirmedAt && Array.isArray(row.help_priorities)
+              ? (row.help_priorities as string[])
+              : [],
+          asked: confirmedAt !== null,
+          confirmedAt,
+        },
+        error: null,
+      };
+    } catch (error) {
+      const safe = safeDbError(error);
+      methodLogger.error({ dbError: safe }, 'Failed to read the help priorities');
+      const out = new Error(safe.message) as Error & { code?: string };
+      if (safe.code) out.code = safe.code;
+      return { data: null, error: out };
+    }
+  }
+
+  /**
+   * Save what she said she wants help with, creating the row if there is none.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE TIMESTAMP IS WRITTEN WITH THE ARRAY, ALWAYS, IN ONE STATEMENT.
+   *
+   * `help_priorities_confirmed_at` is the only proof on this platform that a
+   * preference came from the OWNER rather than from an extraction, and the
+   * ranking ignores priorities that arrive without it. Two statements would
+   * allow a row with an array and no stamp, which the reader would silently
+   * discard — a save that looked like it worked and changed nothing.
+   *
+   * AN EMPTY ARRAY IS A REAL ANSWER and is saved with a stamp like any other.
+   * "She was asked and chose none" must stay distinguishable from "never
+   * asked", which is NULL. Refusing to store `[]` would collapse the two and
+   * leave the question asking itself for ever.
+   *
+   * Shaped on `saveConfirmedTimezone` deliberately, including the duplicate-key
+   * retry: update first, insert only if no row was touched, and if that insert
+   * loses a race to a concurrent insert, update instead. Never upserts, so an
+   * existing row's other columns are left alone.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  async saveHelpPriorities(
+    userId: string,
+    priorities: string[],
+    options: { confirmedAt: string }
+  ): Promise<RepositoryResult<true>> {
+    const methodLogger = this.logger.child({ method: 'saveHelpPriorities', userId });
+    const { confirmedAt } = options;
+    const changes = {
+      help_priorities: priorities,
+      help_priorities_confirmed_at: confirmedAt,
+      updated_at: confirmedAt,
+    };
+
+    const updateExisting = async (): Promise<number> => {
+      const { error, count } = await this.supabase
+        .from(USER_PREFERENCES)
+        .update(changes, { count: 'exact' })
+        .eq('user_id', userId);
+      if (error) throw error;
+      if (count === null || count === undefined) {
+        throw Object.assign(new Error('Update count unavailable'), { code: 'COUNT_UNAVAILABLE' });
+      }
+      if (count > 1) {
+        methodLogger.warn({ count }, 'More than one preferences row updated for one user');
+      }
+      return count;
+    };
+
+    try {
+      if ((await updateExisting()) >= 1) return { data: true, error: null };
+
+      // `user_id` last, so nothing spread before it can replace it.
+      const row = { ...changes, user_id: userId };
+      const { error: insertError } = await this.supabase.from(USER_PREFERENCES).insert(row);
+
+      if (!insertError) return { data: true, error: null };
+      if ((insertError as { code?: string }).code !== '23505') throw insertError;
+
+      methodLogger.info('Preferences row created concurrently; updating it instead');
+      if ((await updateExisting()) >= 1) return { data: true, error: null };
+      throw Object.assign(new Error('No preferences row to update after a duplicate-key insert'), {
+        code: 'NO_ROW_AFTER_RETRY',
+      });
+    } catch (error) {
+      const safe = safeDbError(error);
+      methodLogger.error({ dbError: safe }, 'Failed to save the help priorities');
+      const out = new Error(safe.message) as Error & { code?: string };
+      if (safe.code) out.code = safe.code;
+      return { data: null, error: out };
+    }
+  }
+
+  /**
    * Save the user's language, creating the row if there is none.
    *
    * Callers must also write `business_profiles.language` in the same action

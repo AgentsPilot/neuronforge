@@ -72,6 +72,7 @@ import { RequiredMark, RequiredStrip } from '@/components/business-os/settings/R
 import { missingSettingsProfileFields } from '@/lib/business-os/setup/profileReadiness';
 import { industryForVertical } from '@/lib/business-os/setup/industryForVertical';
 import { createLogger } from '@/lib/logger';
+import { HelpPrioritiesSection } from './HelpPrioritiesSection';
 
 const logger = createLogger({ module: 'BusinessProfileSection' });
 
@@ -1747,6 +1748,13 @@ export function BusinessProfileSection({ onSaved }: BusinessProfileSectionProps)
       </FormSection>
 
       {/* Read-only Business Profile from Onboarding */}
+      {/*
+        * The one question nobody had asked her, placed where the guessed
+        * `clients_per_week` used to be shown as fact. Same subject, opposite
+        * direction: this one has an answer she gives and can change.
+        */}
+      <HelpPrioritiesSection />
+
       {/*
         * `clients_per_week` is gone from this condition as well as from the
         * body. Left in, it would open an otherwise empty section for an account
