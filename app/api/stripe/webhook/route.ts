@@ -1,5 +1,19 @@
 // app/api/stripe/webhook/route.ts
 // Stripe webhook handler - processes payment events and updates database
+//
+// Reachable without a session on purpose: Stripe calls it, not a user. Every
+// delivery must carry a `stripe-signature` that verifies against one of the
+// configured webhook secrets (`constructWebhookEvent`, which wraps
+// `stripe.webhooks.constructEvent`), or it gets a 400 before any event is
+// handled; the signature is the authentication. No owner id is taken from
+// outside the verified event. The handlers keyed on `metadata.user_id` run
+// only for the platform's own events (no `event.account`). On Connect events
+// the owner is resolved from the sending account (`resolveAccountOwner`), or
+// an owner taken from metadata or a stored row is checked against it
+// (`accountOwns`). Disputes are matched to the stored payment by the Stripe
+// charge / payment-intent id in the signed event. Replies are acknowledgements.
+// Identity sweep § D: reviewed public route. Changing how identity is derived
+// here needs a new review.
 
 import { NextRequest, NextResponse } from 'next/server';
 import { crmActivityRepository } from '@/lib/repositories/CRMActivityRepository';
