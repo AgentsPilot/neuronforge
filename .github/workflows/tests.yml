@@ -55,8 +55,9 @@ name: Tests
 on:
   push:
     branches: [main]
+  # production: release and hotfix PRs. Not on push - see docs/workplans/r3-ci-on-production-prs-workplan.md (DEVELOPMENT_LIFECYCLE.md R3).
   pull_request:
-    branches: [main]
+    branches: [main, production]
   # Merge queue: GitHub runs the required checks on the queue's temporary
   # gh-readonly-queue/main/pr-<n>-<sha> commit. Without this trigger nothing
   # reports there and every queued PR times out. Inert while the queue is
@@ -223,6 +224,10 @@ jobs:
           # G3 ratchets the quarantine against the base. HEAD^1 on PR and
           # push (unchanged); on merge_group the queue commit's first parent,
           # which this job's scope step fetched. Unresolvable = fail closed.
+          # On a PR into production HEAD^1 is production's tip, so a quarantine
+          # addition or ceiling raise merged to main since the last release
+          # fails G3 again on the release PR. Expected: the approver merges
+          # with the pull-request bypass (r3-ci-on-production-prs-workplan.md SA-Q3).
           G3_BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || 'HEAD^1' }}
         run: |
           node .github/ci/jest-gate-check.mjs \

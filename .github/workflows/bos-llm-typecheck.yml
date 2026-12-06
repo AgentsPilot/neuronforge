@@ -34,8 +34,9 @@ name: Business OS LLM Type Check
 on:
   push:
     branches: [main]
+  # production: release and hotfix PRs. Not on push - see docs/workplans/r3-ci-on-production-prs-workplan.md (DEVELOPMENT_LIFECYCLE.md R3).
   pull_request:
-    branches: [main]
+    branches: [main, production]
   # Merge queue: GitHub runs the required checks on the queue's temporary
   # gh-readonly-queue/main/pr-<n>-<sha> commit. Without this trigger nothing
   # reports there and every queued PR times out. Inert while the queue is
