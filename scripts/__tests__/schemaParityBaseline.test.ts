@@ -673,16 +673,22 @@ export function auditBeforeSchema(raw: string): string[] {
     problems.push(`event triggers: the guard expects ${names.join(',') || 'nothing'}, not exactly staging's six (SA R-6)`);
   }
 
-  // The extensions, pinned (SA R-8), and checked after they are created.
+  // The extensions (SA R-8, revised by the SA ruling of 2026-12-05): created at
+  // the platform default, then the exact reviewed default asserted.
   const creates = top.code.match(/^CREATE EXTENSION .*$/gm) ?? [];
   if (JSON.stringify(creates) !== JSON.stringify([
-    "CREATE EXTENSION vector WITH SCHEMA public VERSION '0.8.0';",
-    "CREATE EXTENSION btree_gist WITH SCHEMA public VERSION '1.7';",
+    'CREATE EXTENSION vector WITH SCHEMA public;',
+    'CREATE EXTENSION btree_gist WITH SCHEMA public;',
   ])) {
-    problems.push(`extensions: expected vector 0.8.0 then btree_gist 1.7 in public, found ${creates.join(' / ') || 'none'}`);
+    problems.push(`extensions: expected vector then btree_gist in public, no VERSION clause, found ${creates.join(' / ') || 'none'}`);
+  }
+  // On this platform the applying role is not a superuser, so supautils
+  // refuses a VERSION clause with a WARNING and installs the default.
+  if (/\bCREATE\s+EXTENSION\b[^;]*\bVERSION\b/i.test(deep.bare)) {
+    problems.push('extensions: a CREATE EXTENSION carries VERSION, which supautils refuses to the applying role (it warns and installs the default)');
   }
   const extCheck = doBlock(deep.code, 'extensions');
-  if (!/ext\.extname = 'vector' AND ext\.extversion = '0\.8\.0'/.test(extCheck)
+  if (!/ext\.extname = 'vector' AND ext\.extversion = '0\.8\.2'/.test(extCheck)
     || !/ext\.extname = 'btree_gist' AND ext\.extversion = '1\.7'/.test(extCheck)
     || !/<> 2 THEN\s+RAISE EXCEPTION/.test(extCheck)) {
     problems.push('extensions: the installed versions are not asserted');
@@ -1017,11 +1023,17 @@ describe('the fragment audits can fail', () => {
     ['an event trigger name dropped', (s) => s.replace("'pgrst_ddl_watch', 'pgrst_drop_watch']::text[] THEN", "'pgrst_ddl_watch']::text[] THEN"), /event triggers: the guard expects/],
     ['the automatic-RLS trigger allowed', (s) => s.replace("ARRAY[\n       'issue_graphql_placeholder'", "ARRAY[\n       'ensure_rls', 'issue_graphql_placeholder'"), /event triggers: the guard expects/],
     ['the event trigger names unsorted', (s) => s.replace('ORDER BY evt.evtname::text COLLATE "C"', 'ORDER BY evt.evtname::text'), /guard: does not refuse on event trigger names sorted/],
-    // SA R-8: the pins.
-    ['vector unpinned', (s) => s.replace("CREATE EXTENSION vector WITH SCHEMA public VERSION '0.8.0';", 'CREATE EXTENSION vector WITH SCHEMA public;'), /extensions: expected vector 0\.8\.0/],
-    ['btree_gist pinned to another version', (s) => s.replace("btree_gist WITH SCHEMA public VERSION '1.7';", "btree_gist WITH SCHEMA public VERSION '1.8';"), /extensions: expected/],
+    // SA R-8, revised by the SA ruling of 2026-12-05: no VERSION clause, the exact default asserted.
+    ['a VERSION clause put back on vector', (s) => s.replace('CREATE EXTENSION vector WITH SCHEMA public;', "CREATE EXTENSION vector WITH SCHEMA public VERSION '0.8.0';"), /extensions: a CREATE EXTENSION carries VERSION, which supautils refuses/],
+    ['a VERSION clause put on btree_gist', (s) => s.replace('CREATE EXTENSION btree_gist WITH SCHEMA public;', "CREATE EXTENSION btree_gist WITH SCHEMA public VERSION '1.7';"), /extensions: a CREATE EXTENSION carries VERSION, which supautils refuses/],
     ['an extension created IF NOT EXISTS', (s) => s.replace('CREATE EXTENSION vector WITH', 'CREATE EXTENSION IF NOT EXISTS vector WITH'), /silent no-op: IF NOT EXISTS/],
-    ['the version assertion removed', (s) => s.replace("AND ext.extversion = '0.8.0'", ''), /extensions: the installed versions are not asserted/],
+    ['the version assertion removed', (s) => s.replace("AND ext.extversion = '0.8.2'", ''), /extensions: the installed versions are not asserted/],
+    ['vector asserted at staging\'s 0.8.0', (s) => s.replace("ext.extversion = '0.8.2'", "ext.extversion = '0.8.0'"), /extensions: the installed versions are not asserted/],
+    ['vector asserted as a LIKE range', (s) => s.replace("ext.extversion = '0.8.2'", "ext.extversion LIKE '0.8.%'"), /extensions: the installed versions are not asserted/],
+    ['vector asserted as a >= range', (s) => s.replace("ext.extversion = '0.8.2'", "ext.extversion >= '0.8.0'"), /extensions: the installed versions are not asserted/],
+    ['btree_gist asserted at another version', (s) => s.replace("ext.extversion = '1.7'", "ext.extversion = '1.8'"), /extensions: the installed versions are not asserted/],
+    ['the extension count compared with <> 1', (s) => s.replace("'1.7'))) <> 2 THEN", "'1.7'))) <> 1 THEN"), /extensions: the installed versions are not asserted/],
+    ['the extension refusal downgraded to a notice', (s) => s.replace('<> 2 THEN\n    RAISE EXCEPTION', '<> 2 THEN\n    RAISE NOTICE'), /extensions: the installed versions are not asserted/],
     ['an ALTER EXTENSION UPDATE added', (s) => s.replace('-- 4a.', 'ALTER EXTENSION vector UPDATE;\n-- 4a.'), /ALTER EXTENSION/],
     // SA A-1: neutralise, then assert the end state.
     ['the neutraliser removed', (s) => s.replace(/DO \$neutralise\$[\s\S]*?\$neutralise\$;\n/, ''), /neutralise: no DO \$neutralise\$ block/],
@@ -1034,7 +1046,7 @@ describe('the fragment audits can fail', () => {
     ['the neutraliser limited to public', (s) => s.replace("AND nsp.nspname IN ('public', 'operator_private')\n  LOOP", "AND nsp.nspname IN ('public')\n  LOOP"), /neutralise: not in our schemas/],
     ['the per-schema half of the end state removed', (s) => s.replace("AND nsp.nspname IN ('public', 'operator_private')\n  ) THEN", 'AND false\n  ) THEN'), /end state: no refusal when postgres keeps a default ACL in our schemas/],
     // Order, qualification, the tripwire.
-    ['the extensions created before the guard', (s) => s.replace('DO $guard$\n', "CREATE EXTENSION vector WITH SCHEMA public VERSION '0.8.0';\nDO $guard$\n").replace(/(\$guard\$;\n[\s\S]*?)CREATE EXTENSION vector WITH SCHEMA public VERSION '0\.8\.0';\n/, '$1'), /order: (extensions runs before guard|a statement changes the project before the guard)/],
+    ['the extensions created before the guard', (s) => s.replace('DO $guard$\n', 'CREATE EXTENSION vector WITH SCHEMA public;\nDO $guard$\n').replace(/(\$guard\$;\n[\s\S]*?)CREATE EXTENSION vector WITH SCHEMA public;\n/, '$1'), /order: (extensions runs before guard|a statement changes the project before the guard)/],
     ['an unqualified table', (s) => s.replace('FROM storage.buckets AS bkt', 'FROM buckets AS bkt'), /unqualified name after FROM: buckets/],
     ['a function defined', (s) => s.replace('-- 3. Extensions', 'CREATE FUNCTION public.x() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$;\n-- 3. Extensions'), /defines a function/],
     ['the SECURITY DEFINER phrase in a comment', (s) => s.replace('-- 3. Extensions', '-- security definer\n-- 3. Extensions'), /SECURITY DEFINER guard/],
@@ -1148,6 +1160,13 @@ const SEED_META = ['set', 'pset', 'o', 'ir', 'copy'];
 const SEED_SET_LINES = ['\\set ON_ERROR_STOP on', '\\set QUIET on', '\\set QUIET off'];
 const ADMIN_USERS_EMPTIED = "(CASE WHEN src.key = 'admin_users' THEN jsonb_set(to_jsonb(src), ARRAY['value'], '[]'::jsonb) ELSE to_jsonb(src) END)";
 const subtraction = (cols: readonly string[]) => `- ARRAY[${cols.map((c) => `'${c}'`).join(', ')}]::text[]`;
+/**
+ * The export's override for a jsonb-copied table (SA ruling 2026-12-05, V-1, V-2):
+ * exactly the nulled columns set to JSON null, plus any extra pairs. Built from
+ * SEED_TABLES[].nulled, never hard-coded: jsonb_populate_record silently ignores
+ * a key that matches no column, so a misspelt key would null nothing.
+ */
+const exportOverride = (cols: readonly string[], extra: readonly string[] = []) => `'{${[...cols.map((c) => `"${c}": null`), ...extra].join(', ')}}'::jsonb`;
 const quotedList = (s: string) => [...s.matchAll(/'([^']+)'/g)].map((m) => m[1]);
 const norm = (s: string) => s.replace(/\r\n?/g, '\n');
 /** Blank every psql meta-command line, so only SQL is left. Offsets never move. */
@@ -1389,6 +1408,16 @@ export function auditSeedExport(raw: string): string[] {
   const shape = /^\\copy \(SELECT (rec|src)\.\* FROM public\.(\w+) AS src(.*) ORDER BY src\.(\w+)::text COLLATE "C"\) TO 'seed-([\w]+)\.csv' WITH \(FORMAT csv, HEADER\)$/;
   const parsed = copyLines.map((l) => shape.exec(l));
   if (parsed.some((m) => !m)) problems.push('copy: a \\copy line is not a read of one seed table to its own file');
+  // SA ruling 2026-12-05: a NULL base, or a row rebuilt from to_jsonb(src),
+  // sends every column through JSON, and jsonb_populate_record turns a JSON
+  // null in a jsonb column into SQL NULL. U5r then failed NOT NULL on
+  // system_settings_config.value. The source row must be the base.
+  copyLines.forEach((l) => {
+    if (/jsonb_populate_record\(\s*NULL::/i.test(l) || /\bto_jsonb\(/i.test(l)) {
+      const table = /FROM public\.(\w+) AS src/.exec(l)?.[1] ?? '?';
+      problems.push(`copy: ${table} rebuilds its row from JSON (a NULL base or to_jsonb), which turns a JSON null in a jsonb column into SQL NULL; use the source row as the base`);
+    }
+  });
   const order = parsed.map((m) => m?.[2] ?? '?');
   if (JSON.stringify(order) !== JSON.stringify(SEED_NAMES)) problems.push(`copy: expected the 19 seed tables in load order, found ${order.join(',')}`);
   for (const [parent, child] of SEED_PARENTS) {
@@ -1404,8 +1433,12 @@ export function auditSeedExport(raw: string): string[] {
       if (m[1] !== 'src' || m[3] !== '') problems.push(`copy: ${t.name} is not copied as it is`);
       return;
     }
-    const source = t.name === 'system_settings_config' ? `${ADMIN_USERS_EMPTIED} ` : 'to_jsonb(src) ';
-    const lateral = ` CROSS JOIN LATERAL jsonb_populate_record(NULL::public.${t.name}, ${source}${subtraction(t.nulled)}) AS rec`;
+    // SA ruling 2026-12-05, V-1: the source row is the base, and the override
+    // holds exactly the nulled columns (V-2), plus the admin_users value (R-3).
+    const override = t.name === 'system_settings_config'
+      ? `CASE WHEN src.key = 'admin_users' THEN ${exportOverride(t.nulled, ['"value": []'])} ELSE ${exportOverride(t.nulled)} END`
+      : exportOverride(t.nulled);
+    const lateral = ` CROSS JOIN LATERAL jsonb_populate_record(src, ${override}) AS rec`;
     if (m[1] !== 'rec' || m[3] !== lateral) problems.push(`copy: ${t.name} does not null exactly ${t.nulled.join(', ')} at the source${t.name === 'system_settings_config' ? ' and empty the admin_users key' : ''}`);
   });
 
@@ -1736,8 +1769,15 @@ describe('the seed audits can fail', () => {
     ['the identity check removed', (s) => s.replace("AND (att.attgenerated <> '' OR att.attidentity <> '')", 'AND false'), /guard: does not refuse on a generated or identity column/],
     ['the json check removed', (s) => s.replace("'pg_catalog.json'::pg_catalog.regtype, ", ''), /guard: does not refuse on a json column/],
     ['the refusal downgraded', (s) => s.replace('IF pg_catalog.cardinality(refusals) > 0 THEN\n    RAISE EXCEPTION', 'IF pg_catalog.cardinality(refusals) > 0 THEN\n    RAISE NOTICE'), /guard: does not refuse on the refusal raises/],
-    ['updated_by copied as it is (a staging user id reaches the file)', (s) => s.replace("\\copy (SELECT rec.* FROM public.exchange_rates AS src CROSS JOIN LATERAL jsonb_populate_record(NULL::public.exchange_rates, to_jsonb(src) - ARRAY['updated_by']::text[]) AS rec ORDER BY", '\\copy (SELECT src.* FROM public.exchange_rates AS src ORDER BY'), /copy: exchange_rates does not null exactly updated_by/],
-    ['the admin_users key exported as it is', (s) => s.replace("jsonb_populate_record(NULL::public.system_settings_config, (CASE WHEN src.key = 'admin_users' THEN jsonb_set(to_jsonb(src), ARRAY['value'], '[]'::jsonb) ELSE to_jsonb(src) END) - ARRAY", 'jsonb_populate_record(NULL::public.system_settings_config, to_jsonb(src) - ARRAY'), /copy: system_settings_config does not null exactly updated_by at the source and empty the admin_users key/],
+    ['updated_by copied as it is (a staging user id reaches the file)', (s) => s.replace(`\\copy (SELECT rec.* FROM public.exchange_rates AS src CROSS JOIN LATERAL jsonb_populate_record(src, '{"updated_by": null}'::jsonb) AS rec ORDER BY`, '\\copy (SELECT src.* FROM public.exchange_rates AS src ORDER BY'), /copy: exchange_rates does not null exactly updated_by/],
+    ['the admin_users key exported as it is', (s) => s.replace("CASE WHEN src.key = 'admin_users' THEN '{", "CASE WHEN src.key = 'none' THEN '{"), /copy: system_settings_config does not null exactly updated_by at the source and empty the admin_users key/],
+    // SA ruling 2026-12-05: a JSON null in a jsonb column must not become SQL NULL.
+    ['(a) exchange_rates put back to the NULL-base form', (s) => s.replace(`FROM public.exchange_rates AS src CROSS JOIN LATERAL jsonb_populate_record(src, '{"updated_by": null}'::jsonb)`, "FROM public.exchange_rates AS src CROSS JOIN LATERAL jsonb_populate_record(NULL::public.exchange_rates, to_jsonb(src) - ARRAY['updated_by']::text[])"), /copy: exchange_rates rebuilds its row from JSON \(a NULL base or to_jsonb\), which turns a JSON null in a jsonb column into SQL NULL/],
+    ['(b) system_settings_config put back to the old form', (s) => s.replace(`jsonb_populate_record(src, CASE WHEN src.key = 'admin_users' THEN '{"updated_by": null, "value": []}'::jsonb ELSE '{"updated_by": null}'::jsonb END)`, "jsonb_populate_record(NULL::public.system_settings_config, (CASE WHEN src.key = 'admin_users' THEN jsonb_set(to_jsonb(src), ARRAY['value'], '[]'::jsonb) ELSE to_jsonb(src) END) - ARRAY['updated_by']::text[])"), /copy: system_settings_config rebuilds its row from JSON \(a NULL base or to_jsonb\), which turns a JSON null/],
+    ['(c) one override key renamed (jsonb_populate_record would ignore it and null nothing)', (s) => s.replace(`'{"proposal_id": null, "proposal_line_id": null}'::jsonb`, `'{"proposal_id": null, "proposal_line": null}'::jsonb`), /copy: ai_model_pricing does not null exactly proposal_id, proposal_line_id at the source/],
+    ['(d) the admin_users CASE removed', (s) => s.replace(`CASE WHEN src.key = 'admin_users' THEN '{"updated_by": null, "value": []}'::jsonb ELSE '{"updated_by": null}'::jsonb END`, `'{"updated_by": null}'::jsonb`), /copy: system_settings_config does not null exactly updated_by at the source and empty the admin_users key/],
+    ['(e) the base src swapped for a NULL base', (s) => s.replace(`jsonb_populate_record(src, '{"proposal_id"`, `jsonb_populate_record(NULL::public.ai_model_pricing, '{"proposal_id"`), /copy: ai_model_pricing rebuilds its row from JSON \(a NULL base or to_jsonb\)/],
+    ['(f) the src base kept but the row rebuilt from to_jsonb', (s) => s.replace(`FROM public.ais_system_config AS src CROSS JOIN LATERAL jsonb_populate_record(src, '{"updated_by": null}'::jsonb)`, "FROM public.ais_system_config AS src CROSS JOIN LATERAL jsonb_populate_record(src, to_jsonb(src) - ARRAY['updated_by']::text[])"), /copy: ais_system_config rebuilds its row from JSON \(a NULL base or to_jsonb\)/],
     ['a table dropped', (s) => s.replace(/^\\copy \(SELECT src\.\* FROM public\.storage_plans .*\n/m, ''), /copy: expected the 19 seed tables in load order/],
     ['a child copied before its parent', (s) => {
       const parent = /^\\copy \(SELECT src\.\* FROM public\.capabilities .*\n/m.exec(s)?.[0] ?? '';

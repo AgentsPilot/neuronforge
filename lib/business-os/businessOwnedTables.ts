@@ -265,11 +265,11 @@ export const USER_OWNED_TABLES: Record<string, string> = {
   issue_reports:
     'Problem reports the person sent the platform. Account level, keyed to auth.users: a business ' +
     'Reset or Purge must not erase an open report; the account deletion removes them.',
-  // Issue reporting 1.3a (CR-19, migration 20261139).
+  // Issue reporting 1.3a (CR-19, migration 20261139); wording 1.4b (SA CR-B2, migration 20261141).
   issue_report_outbox:
-    'The delivery state of the support email of each report. Account level, keyed to auth.users and to ' +
-    'issue_reports: a business Reset or Purge must not drop an email still owed to support; the account ' +
-    'deletion removes it.',
+    'The delivery state of the emails of each report (to support, and the acknowledgement to the customer). ' +
+    'Account level, keyed to auth.users and to issue_reports: a business Reset or Purge must not drop an ' +
+    'email still owed to support or to the customer; the account deletion removes it.',
   profiles: 'Account level.',
   plugin_connections: 'Account level — the user\'s own third-party credentials.',
   admin_users: 'Platform authorization.',

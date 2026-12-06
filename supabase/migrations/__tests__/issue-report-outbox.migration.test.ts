@@ -12,6 +12,14 @@
  * lose its SKIP LOCKED, let the reaper rewrite a key, or let a CHECK drift from
  * the constants of issueReportOutboxModel.ts.
  *
+ * Slice 1.4a (BUSINESS_OS_ISSUE_REPORTING_SLICE_1_4_WORKPLAN.md F-12, SA RC
+ * review): migration 20261141 widened the kind and skip-reason CHECKs, so the
+ * model now holds more values than this file's text. This file's text never
+ * changes, so its kind and skip-reason pins are the fixed 1.3a lists below;
+ * the model is pinned to the 20261141 CHECKs in
+ * issue-report-acknowledgement.migration.test.ts, and here only to start with
+ * the 1.3a values.
+ *
  * Each rule is a detector returning its problems ([] means it holds). The
  * negative controls feed planted, broken copies to the same detectors, so a
  * detector that cannot fail is caught here, not on the live database.
@@ -63,6 +71,10 @@ const raw = Object.fromEntries(Object.entries(FILE).map(([name, parts]) => [name
 >;
 
 const TABLE = 'public.issue_report_outbox';
+
+/** The kinds and skip reasons 20261139 itself wrote (1.3a), fixed: the file's text never changes (F-12). */
+const KINDS_1_3A = ['support_email'] as const;
+const SKIP_REASONS_1_3A = ['cancelled_by_admin', 'report_missing', 'account_missing'] as const;
 const CLEANUP_8 = 'public.operator_test_account_cleanup(text, text, text, text, uuid, text, uuid, jsonb)';
 const SEARCH_PATH = 'SET search_path = pg_catalog, public, pg_temp';
 
@@ -260,12 +272,12 @@ function checkConstraintProblems(sql: string): string[] {
   const expect = (name: string, body: string) => {
     if (constraintOf(sql, name) !== `CONSTRAINT ${name} CHECK ${body}`) problems.push(`${name} differs: ${constraintOf(sql, name)}`);
   };
-  expect('issue_report_outbox_kind_check', `(kind IN (${quotedList(ISSUE_REPORT_OUTBOX_KINDS)}))`);
+  expect('issue_report_outbox_kind_check', `(kind IN (${quotedList(KINDS_1_3A)}))`);
   expect('issue_report_outbox_status_check', `(status IN (${quotedList(ISSUE_REPORT_OUTBOX_STATUSES)}))`);
   expect('issue_report_outbox_idempotency_key_shape', `(idempotency_key = ('${ISSUE_REPORT_OUTBOX_KEY_PREFIX}' || id::text))`);
   expect('issue_report_outbox_attempts_check', '(attempts >= 0)');
   expect('issue_report_outbox_error_message_shape', `(error_message IS NULL OR error_message ~ '${ISSUE_REPORT_OUTBOX_ERROR_MESSAGE_PATTERN.source}')`);
-  expect('issue_report_outbox_skip_reason_check', `(skip_reason IS NULL OR skip_reason IN (${quotedList(ISSUE_REPORT_OUTBOX_SKIP_REASONS)}))`);
+  expect('issue_report_outbox_skip_reason_check', `(skip_reason IS NULL OR skip_reason IN (${quotedList(SKIP_REASONS_1_3A)}))`);
   expect('issue_report_outbox_external_ref_length', `(external_ref IS NULL OR char_length(external_ref) <= ${ISSUE_REPORT_OUTBOX_EXTERNAL_REF_MAX_LENGTH})`);
   expect('issue_report_outbox_sent_shape', "((status = 'sent') = (sent_at IS NOT NULL))");
   expect('issue_report_outbox_skipped_shape', "(status <> 'skipped' OR skip_reason IS NOT NULL)");
@@ -355,7 +367,7 @@ function submitProblems(sql: string): string[] {
     'VALUES (v_report_id, p_user_id, p_reference, p_message, p_category_hint, p_page, p_area, p_environment);';
   const outbox =
     'INSERT INTO public.issue_report_outbox (id, report_id, user_id, kind, idempotency_key) ' +
-    `VALUES (v_outbox_id, v_report_id, p_user_id, '${ISSUE_REPORT_OUTBOX_KINDS[0]}', '${ISSUE_REPORT_OUTBOX_KEY_PREFIX}' || v_outbox_id::text);`;
+    `VALUES (v_outbox_id, v_report_id, p_user_id, '${KINDS_1_3A[0]}', '${ISSUE_REPORT_OUTBOX_KEY_PREFIX}' || v_outbox_id::text);`;
   const flat = squash(fn);
   if (!flat.includes(report)) problems.push('the report insert differs');
   if (!flat.includes(outbox)) problems.push('the outbox insert differs');
@@ -533,8 +545,13 @@ describe('20261139: the issue_report_outbox table (issue reporting 1.3a)', () =>
     expect(columnProblems(raw.migration)).toEqual([]);
   });
 
-  it('M-1: the nine named CHECKs, with the values of issueReportOutboxModel.ts', () => {
+  it('M-1: the nine named CHECKs, with the fixed 1.3a kinds and skip reasons and the other values of issueReportOutboxModel.ts', () => {
     expect(checkConstraintProblems(raw.migration)).toEqual([]);
+  });
+
+  it('F-12: the model still starts with the 1.3a kinds and skip reasons (later slices only add values)', () => {
+    expect(ISSUE_REPORT_OUTBOX_KINDS.slice(0, KINDS_1_3A.length)).toEqual([...KINDS_1_3A]);
+    expect(ISSUE_REPORT_OUTBOX_SKIP_REASONS.slice(0, SKIP_REASONS_1_3A.length)).toEqual([...SKIP_REASONS_1_3A]);
   });
 
   it('M-1: the error-message shape admits the two markers and plain codes, and refuses an address, upper case, a quote or an over-long code', () => {

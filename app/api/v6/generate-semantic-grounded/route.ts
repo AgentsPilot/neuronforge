@@ -36,6 +36,7 @@ import { detectAmbiguities } from '@/lib/agentkit/v6/ambiguity-detection'
 import { createLogger } from '@/lib/logger'
 import { determineV6Pathway, explainPathwayDecision } from '@/lib/agentkit/v6/utils/PathwayDetector'
 import { HardRequirementsExtractor } from '@/lib/agentkit/v6/requirements/HardRequirementsExtractor'
+import { getUser } from '@/lib/auth'
 
 // Create module-scoped logger
 const logger = createLogger({ module: 'V6', route: '/api/v6/generate-semantic-grounded' })
@@ -46,7 +47,8 @@ const logger = createLogger({ module: 'V6', route: '/api/v6/generate-semantic-gr
 
 interface GenerateSemanticGroundedRequest {
   enhanced_prompt: any // EnhancedPrompt structure from Thread-Based Phase 3
-  userId: string
+  // No `userId` field: identity comes from the session (identity sweep row 18,
+  // SA Q2). The field used to be required here and then never read.
   config?: {
     provider?: 'openai' | 'anthropic'
     model?: string
@@ -194,6 +196,12 @@ export async function POST(request: NextRequest) {
   requestLogger.info('Request received')
 
   try {
+    // Signed-in callers only: every call runs a multi-phase LLM pipeline.
+    const user = await getUser()
+    if (!user) {
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
+    }
+
     const body: GenerateSemanticGroundedRequest = await request.json()
 
     // Validate request
@@ -201,14 +209,6 @@ export async function POST(request: NextRequest) {
       requestLogger.warn('Missing required field: enhanced_prompt')
       return NextResponse.json(
         { error: 'Missing required field: enhanced_prompt' },
-        { status: 400 }
-      )
-    }
-
-    if (!body.userId) {
-      requestLogger.warn('Missing required field: userId')
-      return NextResponse.json(
-        { error: 'Missing required field: userId' },
         { status: 400 }
       )
     }
@@ -537,13 +537,14 @@ export async function POST(request: NextRequest) {
 
     const errorMessage = error instanceof Error ? error.message : 'Unknown error'
     const errorStack = error instanceof Error ? error.stack : undefined
+    const isDevelopment = process.env.NODE_ENV === 'development'
 
     return NextResponse.json(
       {
         success: false,
         error: 'Failed to generate semantic grounded plan',
-        details: errorMessage,
-        stack: process.env.NODE_ENV === 'development' ? errorStack : undefined
+        details: isDevelopment ? errorMessage : undefined,
+        stack: isDevelopment ? errorStack : undefined
       },
       { status: 500 }
     )
@@ -557,7 +558,7 @@ export async function OPTIONS(request: NextRequest) {
     headers: {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-id'
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization'
     }
   })
 }

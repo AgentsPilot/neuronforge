@@ -97,9 +97,15 @@ describe('AUDIT_EVENT_AUDIENCE is exhaustive over the catalogue', () => {
   //    literals in app/api/business-os/automation-agents/route.ts and were
   //    absent from this catalogue, so the registry could not answer the one
   //    question it exists for (2026-12-04).
-  it('pins the split: 83 Business OS, 82 shared, 84 AgentsPilot', () => {
-    expect(registered).toHaveLength(249);
-    expect(eventsTagged('bos')).toHaveLength(83);
+  // +2 Business OS (BOS_ISSUE_REPORT_ACKNOWLEDGED, _ACKNOWLEDGEMENT_FAILED): issue reporting slice 1.4b, the customer acknowledgement, SA Q-S3 (2026-12-04).
+  //
+  // The two entries above landed in the same release from different branches,
+  // which is why this count moved twice: 76 Business OS events became 83 with
+  // the automation estate and 85 with the acknowledgements, so the total is
+  // 242 + 7 + 2.
+  it('pins the split: 85 Business OS, 82 shared, 84 AgentsPilot', () => {
+    expect(registered).toHaveLength(251);
+    expect(eventsTagged('bos')).toHaveLength(85);
     expect(eventsTagged('shared')).toHaveLength(82);
     expect(eventsTagged('agentspilot')).toHaveLength(84);
   });

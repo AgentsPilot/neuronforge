@@ -47,7 +47,7 @@ const HOOK_FILE = 'hooks/useSupportEmail.ts';
 const DEFAULT_READERS = [CONTACT_FILE, RESOLVER_FILE, HOOK_FILE];
 
 /**
- * (c) Every use of the support address (U-1 to U-9), with the text that shows
+ * (c) Every use of the support address (U-1 to U-10), with the text that shows
  * it reads the resolved value: the resolver (server), the hook (browser), or
  * the address taken as an argument (the pure builders).
  */
@@ -68,7 +68,13 @@ const USE_READ_PATHS: Record<string, string> = {
   // U-9 (issue reporting slice 1.3d): problem report emails. The config reader takes the
   // resolved setting as its argument (only its signature holds this text); the drain reads it.
   'lib/business-os/issue-reports/issueReportSupportConfig.ts': 'resolved: ResolvedSupportEmail', // U-9, the reader
-  'lib/business-os/issue-reports/issueReportOutboxDrain.ts': 'resolveSupportEmail(', // U-9, its wiring
+  'lib/business-os/issue-reports/issueReportOutboxDrain.ts': 'resolveSupportEmail(', // U-9 and U-10, its wiring
+  // U-10 (issue reporting slice 1.4b): the customer acknowledgement's Reply-To and its
+  // "write to us at" line. Its config reader takes the same resolved setting as its
+  // argument and the template takes the address as an argument; the drain's one read
+  // (above) stays the wiring for both kinds.
+  'lib/business-os/issue-reports/issueReportAcknowledgementConfig.ts': 'resolved: ResolvedSupportEmail', // U-10, the reader
+  'lib/email/templates/issue-report-acknowledgement.ts': 'supportEmail: string', // U-10, the builder
 };
 
 /** (e) Names retired by SUPPORT_EMAIL_CONFIG (SA OQ-3). */
@@ -237,7 +243,7 @@ describe('DangerZonePanel copy', () => {
     }
   });
 
-  it('(c) every use (U-1 to U-9) reads the resolved value and never the default', () => {
+  it('(c) every use (U-1 to U-10) reads the resolved value and never the default', () => {
     expect(usesNotReadingTheSetting(SOURCES)).toEqual([]);
     // The panel reads the hook rather than any constant.
     expect(panelSource).toMatch(/import \{ useSupportEmail \} from '@\/hooks\/useSupportEmail'/);

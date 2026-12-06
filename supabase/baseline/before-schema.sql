@@ -22,7 +22,8 @@
 --      ours, our bucket ids, a trigger on auth.users, the two extensions
 --      already installed, pg_graphql installed, or an event-trigger set other
 --      than the six platform triggers staging has. No exception handler.
---   3. The two extensions in public, at versions pinned to staging's (SA R-8).
+--   3. The two extensions in public, at this project's default versions,
+--      asserted to the ones U5r reviewed (SA ruling 2026-12-05, supersedes R-8).
 --   4. postgres's default privileges in our schemas are emptied, and then the
 --      END STATE is asserted: no default-ACL row for postgres in public, in
 --      operator_private or globally (SA A-1). That is the built-in model that
@@ -182,23 +183,34 @@ BEGIN
 END
 $guard$;
 
--- 3. Extensions (SA R-8). pg_dump --schema writes no CREATE EXTENSION. The
--- versions are pinned to staging's, so a newer default on this project cannot
--- drift P16. A version this project cannot install fails here, closed. Never
--- ALTER EXTENSION ... UPDATE on one environment alone: moving either version
--- is a migration applied to both.
-CREATE EXTENSION vector WITH SCHEMA public VERSION '0.8.0';
-CREATE EXTENSION btree_gist WITH SCHEMA public VERSION '1.7';
+-- 3. Extensions (SA R-8, as revised by the SA ruling of 2026-12-05). pg_dump
+-- --schema writes no CREATE EXTENSION. There is no VERSION clause: on this
+-- platform the applying role is not a superuser, and the platform (supautils)
+-- forbids a VERSION clause to it; it installs the default version and warns.
+-- The assertion below pins the exact default that U5r reviewed (vector 0.8.2,
+-- btree_gist 1.7), so a default that has moved since fails here, closed,
+-- inside the transaction. Staging has vector 0.8.0: a recorded known
+-- difference until the follow-up FU-V. Never ALTER EXTENSION ... UPDATE on one
+-- environment alone: moving either version is a migration applied to both.
+CREATE EXTENSION vector WITH SCHEMA public;
+CREATE EXTENSION btree_gist WITH SCHEMA public;
 
 DO $extensions$
+DECLARE
+  -- Read in the same block, so a refusal names what is installed.
+  installed text := (SELECT pg_catalog.string_agg(pg_catalog.format('%s %s in %s', ext.extname, ext.extversion, nsp.nspname), ', ' ORDER BY ext.extname)
+                     FROM pg_catalog.pg_extension AS ext
+                     JOIN pg_catalog.pg_namespace AS nsp ON nsp.oid = ext.extnamespace
+                     WHERE ext.extname IN ('vector', 'btree_gist'));
 BEGIN
   IF (SELECT pg_catalog.count(*)
       FROM pg_catalog.pg_extension AS ext
       JOIN pg_catalog.pg_namespace AS nsp ON nsp.oid = ext.extnamespace
       WHERE nsp.nspname = 'public'
-        AND ((ext.extname = 'vector' AND ext.extversion = '0.8.0')
+        AND ((ext.extname = 'vector' AND ext.extversion = '0.8.2')
           OR (ext.extname = 'btree_gist' AND ext.extversion = '1.7'))) <> 2 THEN
-    RAISE EXCEPTION USING MESSAGE = 'refused, nothing was applied: vector 0.8.0 and btree_gist 1.7 are not both installed in public';
+    RAISE EXCEPTION USING MESSAGE = 'refused, nothing was applied: vector 0.8.2 and btree_gist 1.7 are not both installed in public (found: '
+      || coalesce(installed, 'none') || ')';
   END IF;
 END
 $extensions$;

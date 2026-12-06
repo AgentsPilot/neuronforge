@@ -413,7 +413,7 @@ apiCommunications = [{ phase: 'import', ... }]
 **V6 Flow Components:**
 
 **API Call 1: `/api/v6/generate-semantic-grounded`**
-- Input: Enhanced Prompt, userId, provider/model
+- Input: Enhanced Prompt, provider/model (signed-in session required; identity comes from the session, not the body)
 - Output: semantic_plan, grounded_plan, ambiguity_report
 - Runs: Phase 1 (Understanding) + Phase 2 (Grounding) + 5-Layer Detection
 
@@ -1271,5 +1271,5 @@ For issues or questions about the Test Page:
 
 ---
 
-**Last Updated:** November 30, 2026 (Agent Execution tab: engine toggle removed, PROD-1c F8-3)
+**Last Updated:** December 4, 2026 (V6 API Call 1 takes identity from the session, identity sweep row 18)
 **Maintained By:** NeuronForge Development Team

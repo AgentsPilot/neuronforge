@@ -4,11 +4,15 @@
 // §4, §5; requirement OQ-S5, CR-6, SR-4, SR-5): the fixed values of the outbox
 // `issue_report_outbox`, in one place.
 //
-// Migration 20261139_issue_report_outbox.sql writes these same values as CHECK
-// constraints and as literals in its three functions.
-// supabase/migrations/__tests__/issue-report-outbox.migration.test.ts pins the
-// two to each other, so a value changed here without a migration (or the
-// reverse) fails CI. The 1.3b store-first write and the 1.3c drain read them.
+// Migration 20261139_issue_report_outbox.sql wrote these values as CHECK
+// constraints and as literals in its three functions; slice 1.4a
+// (BUSINESS_OS_ISSUE_REPORTING_SLICE_1_4_WORKPLAN.md §5, D-1, D-3) widened the
+// kind and skip-reason CHECKs in 20261141_issue_report_acknowledgement.sql.
+// supabase/migrations/__tests__/issue-report-acknowledgement.migration.test.ts
+// pins these constants to the 20261141 CHECKs, so a value changed here without
+// a migration (or the reverse) fails CI. The 20261139 test pins its own 1.3a
+// values as a fixed list, because that file's text never changes. The 1.3b
+// store-first write and the 1.3c drain read them.
 //
 // PURE on purpose: no imports and nothing at runtime but constants and one
 // shape check, like issueReportModel.ts.
@@ -16,8 +20,14 @@
 // No backslash escape appears in this file: lib/ is scanned by Tailwind, and a
 // backslash + hex in a scanned file breaks the build.
 
-/** What a row delivers. 1.3 ships the support email; 1.4 adds the acknowledgement with its own migration. */
-export const ISSUE_REPORT_OUTBOX_KINDS = ['support_email'] as const;
+/**
+ * What a row delivers. 1.3 shipped the support email. Slice 1.4a adds the
+ * customer's acknowledgement ("we got it"), written in the same transaction as
+ * the report by `issue_report_submit` (20261141). The drain claims only the
+ * kinds in its own explicit list, so this constant widening alone sends nothing
+ * (1.4b adds the acknowledgement to that list with its delivery branch).
+ */
+export const ISSUE_REPORT_OUTBOX_KINDS = ['support_email', 'acknowledgement'] as const;
 export type IssueReportOutboxKind = (typeof ISSUE_REPORT_OUTBOX_KINDS)[number];
 
 /**
@@ -30,8 +40,21 @@ export type IssueReportOutboxStatus = (typeof ISSUE_REPORT_OUTBOX_STATUSES)[numb
 /** The status a new row is stored with (the column default). */
 export const ISSUE_REPORT_OUTBOX_INITIAL_STATUS: IssueReportOutboxStatus = 'pending';
 
-/** Why a row was closed without a send. Set exactly when the status is `skipped`. */
-export const ISSUE_REPORT_OUTBOX_SKIP_REASONS = ['cancelled_by_admin', 'report_missing', 'account_missing'] as const;
+/**
+ * Why a row was closed without a send. Set exactly when the status is `skipped`.
+ * Slice 1.4a (D-3) adds the three acknowledgement reasons: the account has no
+ * email on record (a phone-only account), the account is closed (its email is
+ * the reserved placeholder), and, off production, the account's address is not
+ * on the recipient allow-list.
+ */
+export const ISSUE_REPORT_OUTBOX_SKIP_REASONS = [
+  'cancelled_by_admin',
+  'report_missing',
+  'account_missing',
+  'no_account_email',
+  'account_closed',
+  'recipient_not_allowlisted',
+] as const;
 export type IssueReportOutboxSkipReason = (typeof ISSUE_REPORT_OUTBOX_SKIP_REASONS)[number];
 
 /**
