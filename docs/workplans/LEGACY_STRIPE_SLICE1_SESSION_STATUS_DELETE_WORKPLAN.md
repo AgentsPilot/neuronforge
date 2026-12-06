@@ -4,8 +4,8 @@
 
 **Developer:** Dev
 **Ruling:** [LEGACY_STRIPE_ROUTES_REPOSITORY_RULING.md](/docs/workplans/LEGACY_STRIPE_ROUTES_REPOSITORY_RULING.md) §1, §4 row 1, §5 S-B
-**Branch:** not yet created. Built in an agent worktree from `origin/main` `da535b53`, uncommitted. RM creates the `fix/...` branch.
-**Status:** Code Complete (built, not merged)
+**Branch:** `fix/legacy-stripe-session-status-delete` (from `da535b53`)
+**Status:** Committed, PR open (merge after the 2026-12-07 production launch)
 
 ## Overview
 
@@ -91,7 +91,7 @@ None blocking.
 
 ## Commit Info
 
-[RM will populate this section]
+**Release:** branch `fix/legacy-stripe-session-status-delete`; commits `2344834a` (ruling doc) and `bd9b4399` (slice 1); [PR #747](https://github.com/AgentsPilot/neuronforge/pull/747). Not on auto-merge: merges after the 2026-12-07 production launch, on Barak's OK.
 
 ---
 
@@ -100,3 +100,4 @@ None blocking.
 | Date | Change | Details |
 |---|---|---|
 | 2026-12-06 | Created; slice 1 built (Dev) | Route deleted, guard added, L-7 confirmed covered by the Business OS return marker, server re-read and nightly reconcile; reuse plan, P-10 workplan and ruling updated. Uncommitted |
+| 2026-12-06 | Committed, PR opened (RM) | Commits `2344834a` and `bd9b4399` on `fix/legacy-stripe-session-status-delete`; [PR #747](https://github.com/AgentsPilot/neuronforge/pull/747). Merge held until after the 2026-12-07 launch |
