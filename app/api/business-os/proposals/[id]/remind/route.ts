@@ -61,6 +61,17 @@ export async function POST(
           { status: 409 }
         );
       }
+      /*
+       * Reminded inside the last seven days. A rule, not a fault: one nudge a
+       * week per quote, whoever presses. It fell through to the 500 below, so
+       * the card read "did not go through" and looked like a broken button.
+       */
+      if (outcome.reason === 'already_reminded') {
+        return NextResponse.json(
+          { success: false, error: 'That quote was already reminded this week', code: 'already_reminded' },
+          { status: 409 }
+        );
+      }
       if (outcome.reason === 'no_email') {
         return NextResponse.json(
           { success: false, error: 'That client has no email address', code: 'no_client_email' },

@@ -193,6 +193,15 @@ export interface NeedsYouItemCardProps {
    * control with nothing to press — reported as "looks weird".
    */
   handoff?: string;
+  /**
+   * What the server said when it turned the press down, in the owner's words.
+   *
+   * Without it a refused press looked like nothing at all: the button spun,
+   * then went back to its first label, and the owner read that as "the email
+   * did not send and I do not know why". Reported on a quote chased inside
+   * its seven-day window.
+   */
+  refusal?: string;
   links?: CardLink[];
 
   /* ── Band 3 ── */
@@ -366,6 +375,7 @@ export function NeedsYouItemCard(props: NeedsYouItemCardProps) {
     secondaries = [],
     confirmSlot,
     handoff,
+    refusal,
     links = [],
     factsTitle,
     facts,
@@ -828,6 +838,20 @@ export function NeedsYouItemCard(props: NeedsYouItemCardProps) {
             </div>
           )}
 
+          {refusal && (
+            <p
+              role="alert"
+              className="m-0 rounded-[10px] px-3 py-2.5 text-[12.5px]"
+              style={{
+                lineHeight: 1.5,
+                color: 'var(--v2-text-primary)',
+                background: 'rgba(245,158,11,0.10)',
+                border: '1px solid rgba(245,158,11,0.55)',
+              }}
+            >
+              {refusal}
+            </p>
+          )}
         </div>
       </div>
 

@@ -754,6 +754,20 @@ function describeGap(
     Array.isArray(item.chaseDates) && item.chaseDates.length > 0
       ? item.chaseDates[item.chaseDates.length - 1]
       : null;
+  /*
+   * Chased inside the last seven days: one quote reminder a week is the rule
+   * `sendQuoteReminder` enforces, so the card withholds "Chase it" and says
+   * here when the next one can go instead.
+   */
+  const nextChaseAt =
+    lastChase && Date.now() - new Date(lastChase).getTime() < 7 * 86400000
+      ? new Date(new Date(lastChase).getTime() + 7 * 86400000).toISOString()
+      : null;
+  const chaseWaitLine = nextChaseAt
+    ? say('gaps.card.why.chase_wait', 'Reminded on {last}. The next reminder can go on {next}.')
+        .replace('{last}', day(lastChase as string))
+        .replace('{next}', day(nextChaseAt))
+    : undefined;
   /* A quote's valid-until date has gone by. */
   const validPast = item.validUntil
     ? (/^\d{4}-\d{2}-\d{2}$/.test(item.validUntil)
@@ -1778,7 +1792,7 @@ function describeGap(
           : unopened
             ? say('gaps.card.sitting_with_unopened', 'sitting with {who}, not opened yet').replace('{who}', who)
             : `${say('gaps.card.sitting_with', 'sitting with')} ${who}`,
-        why: contextLine,
+        why: chaseWaitLine ?? contextLine,
         primaryLabel: say('gaps.card.chase_it', 'Chase it'),
         primaryAction: 'chase_quote',
         secondaries: [
@@ -1911,9 +1925,9 @@ function describeGap(
         secondLink: { label: say('gaps.card.open_quote', 'Open the quote'), target: 'quote' },
         factsTitle: say('gaps.card.facts.clock', 'The quote, and the clock on it'),
         facts,
-        why: lastChase
+        why: chaseWaitLine ?? (lastChase
           ? say('gaps.card.why.chased_on', 'Chased already, last on {date}').replace('{date}', day(lastChase))
-          : undefined,
+          : undefined),
         story: storyOf(
           step('gaps.card.story.sent', 'sent {date}', item.sentAt ?? item.since),
           step('gaps.card.story.chased', 'chased {date}', lastChase),

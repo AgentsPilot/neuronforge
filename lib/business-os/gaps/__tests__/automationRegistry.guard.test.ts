@@ -28,6 +28,7 @@ const QUEUE_KINDS = [
   'meeting_reminder',
   'meeting_complete',
   'quote_chase',
+  'quote_last_call',
 ];
 
 describe('the automation registry', () => {

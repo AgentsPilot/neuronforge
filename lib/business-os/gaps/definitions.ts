@@ -3191,7 +3191,22 @@ const quoteExpired: GapDefinition = {
 
 const quoteDeadlineUnanswered: GapDefinition = {
   id: 'quote_deadline_unanswered',
-  blocksOn: 'owner',
+  /*
+   * THE CLIENT'S MOVE, LIKE EVERY OTHER QUOTE WAITING ON AN ANSWER.
+   *
+   * It was `owner`, on the reasoning that an offer which expires is the
+   * owner's. But the owner's move here was only ever "chase it", which is the
+   * quote chaser's job, so the card asked the owner to do by hand what a
+   * switched-on chaser exists to do. Reported from a live account, where the
+   * press was then refused by the weekly reminder limit. The owner asked:
+   * why deal with it at all if there are chasers?
+   *
+   * Now it follows the chaser (`chase_quotes`, `alsoGapIds`): hidden while the
+   * chaser is on, back on the card when it is off. When the date passes the
+   * quote moves to `quote_expired`, which IS the owner's: only they can put
+   * the offer back with a new date.
+   */
+  blocksOn: 'client',
   /* The same three days the client gets before anybody is told to act. */
   staleAfterHours: 72,
   action: 'chase_quote',
