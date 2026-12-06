@@ -71,7 +71,14 @@ const CATALOG = join(process.cwd(), 'lib/business-os/insight/detectors/catalog')
  * not be patched after the fact: it does not form a plural by suffix, so the
  * singular is a different phrase and sometimes a different verb.
  */
-const NOT_YET_SINGULAR = new Set([
+const NOT_YET_SINGULAR = new Set<string>([
+  /*
+   * `Set<string>` is written out BECAUSE the list is empty. `new Set([])`
+   * infers `Set<never>`, so every `.has(id)` below stops compiling — the same
+   * trap `everyDetectorQueryIsScoped.guard.test.ts` hit when ITS list reached
+   * zero earlier today, and the annotation is what lets a list finish the job
+   * it was built for without the guard that reads it ceasing to compile.
+   */
 ]);
 
 /** "1 words" in English. */

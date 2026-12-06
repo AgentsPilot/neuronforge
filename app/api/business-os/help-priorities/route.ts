@@ -127,10 +127,15 @@ export async function PUT(request: NextRequest) {
     AuditTrailService.getInstance()
       .log({
         action: AUDIT_EVENTS.SETTINGS_PREFERENCES_UPDATED,
-        entityType: 'user_preferences',
+        /*
+         * `user` and not `user_preferences`: the audited entity types are a
+         * closed union and the preferences row has no identity of its own, it
+         * is keyed by the user. `entityId` is the user id either way.
+         */
+        entityType: 'user',
         entityId: user.id,
         userId: user.id,
-        metadata: { field: 'help_priorities', chosen: parsed.data.priorities.length },
+        details: { field: 'help_priorities', chosen: parsed.data.priorities.length },
       })
       .catch(err => requestLogger.error({ err }, 'Audit failed'));
 

@@ -133,7 +133,13 @@ describe('the route and the control cannot drift from the ranking', () => {
      * by operators. The count is enough to know the question is being used.
      */
     expect(route).toMatch(/chosen:\s*parsed\.data\.priorities\.length/);
-    expect(route).not.toMatch(/metadata:\s*\{[^}]*priorities:\s*parsed/);
+    /*
+     * `details`, which is the field `AuditLogInput` actually has — this first
+     * said `metadata`, which the type does not carry, so the negative
+     * assertion was vacuous as well as the write being a type error.
+     */
+    expect(route).toMatch(/details:\s*\{[^}]*chosen:/);
+    expect(route).not.toMatch(/details:\s*\{[^}]*priorities:\s*parsed/);
   });
 
   it('the control saves only on an explicit press', () => {

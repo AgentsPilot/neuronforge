@@ -228,7 +228,9 @@ export function concernMultiplier(
    * top would let a model's reading of one sentence she typed at signup move
    * her cards further than her own answer does.
    */
-  const statedCategories = categoriesFor(concerns.stated);
+  /* `stated` is OPTIONAL on the type, so it may be undefined as well as null,
+     and `categoriesFor` takes only the latter. */
+  const statedCategories = categoriesFor(concerns.stated ?? null);
   if (statedCategories.has(category as DetectorCategory)) return STATED_LIFT;
 
   const painCategories = categoriesFor(concerns.painPoints);
