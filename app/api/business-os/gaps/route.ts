@@ -835,6 +835,8 @@ export async function GET(request: NextRequest) {
           raisedAt: item.raisedAt ?? null,
           paymentTerms: item.paymentTerms ?? null,
           remindersSent: item.remindersSent ?? null,
+          ownerReminders: item.ownerReminders ?? null,
+          lastOwnerReminderAt: item.lastOwnerReminderAt ?? null,
           reminderDates: item.reminderDates ?? null,
           nextReminderAt: item.nextReminderAt ?? null,
           chaseDays: item.chaseDays ?? null,

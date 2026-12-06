@@ -697,6 +697,10 @@ export interface GapItem {
   paymentTerms?: string;
   /** How many overdue reminders have actually GONE, not how many are queued. */
   remindersSent?: number;
+  /** Of `remindersSent`, how many the owner sent by pressing "send a reminder". */
+  ownerReminders?: number;
+  /** When the owner last sent one by hand. The card reads it as "you reminded them". */
+  lastOwnerReminderAt?: string;
   /** When each of those went, oldest first, so the card can show the trail. */
   reminderDates?: string[];
   /**

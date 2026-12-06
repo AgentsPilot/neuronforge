@@ -979,17 +979,23 @@ export function MoneyFlowPage({
                 onPick={() => pickState('paid')}
                 picked={filter === 'paid'}
               />
+              {/*
+                Outstanding is NOT YET DUE, and Overdue sits beside it rather
+                than inside it: two groups that do not overlap, so each figure
+                is exactly the rows its filter lists. The owner's choice, after
+                QA read "Outstanding" as excluding what is late.
+              */}
               <Key
                 tone={TONE.wait}
-                label={t('payments.outstanding') || 'Still owed'}
-                value={asMoney(outstanding)}
+                label={t('payments.outstanding') || 'Outstanding'}
+                value={asMoney(notYetDue)}
                 onPick={() => pickState('unpaid')}
                 picked={filter === 'unpaid'}
               />
               {overdue > 0 && (
                 <Key
                   tone={TONE.late}
-                  label={t('money.of_which_late') || 'of which late'}
+                  label={t('payments.overdue_total') || 'Overdue'}
                   value={asMoney(overdue)}
                   onPick={() => pickState('overdue')}
                   picked={filter === 'overdue'}
@@ -1017,7 +1023,7 @@ export function MoneyFlowPage({
 
             <p className="mt-3 border-t border-[var(--v2-border)] pt-3 text-[13px] leading-relaxed text-[var(--v2-text-muted)]">
               {t('money.whole_book_note') ||
-                'Every amount you were ever owed is in one of these four, and in only one of them. The red sits inside the yellow because money that is late is money you are owed, counted once.'}
+                'Every amount you were ever owed is in exactly one of these. Outstanding is money whose date is still ahead; Overdue is money past its date.'}
             </p>
           </>
         )}
@@ -1075,7 +1081,7 @@ export function MoneyFlowPage({
             {asMoney(overdue)}
           </p>
           <p className="m-0 mt-2 text-[13px] leading-relaxed text-[var(--v2-text-muted)]">
-            {t('money.late_note') || 'Past its due date. Already counted in what you are owed, above.'}
+            {t('money.late_note') || 'Past its due date. Not part of Outstanding above.'}
           </p>
         </section>
 

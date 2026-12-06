@@ -1196,6 +1196,8 @@ export const en = {
     'gaps.card.no_show_note': 'Marks it as a no-show. Your cancellation terms then apply.',
     'gaps.card.nobody_confirmed': 'No person confirmed this one',
     'gaps.card.nobody_reminded': 'Nobody has reminded them yet',
+    'gaps.card.you_reminded': 'You reminded them {when}',
+    'gaps.card.today_word': 'today',
     'gaps.card.nobody_said': 'and nobody has said',
     'gaps.card.not_billing': 'Not billing this',
     'gaps.card.not_billing_note': 'Marks the work as free and clears the card.',
@@ -7183,11 +7185,11 @@ export const en = {
        before an invoice was raised was never billed, and it is inside this
        total. The sum of what every order is worth. */
     'money.everything': 'Total order value',
-    'money.whole_book_note': 'Every amount you were ever owed is in one of these four, and in only one of them. The red sits inside the yellow because money that is late is money you are owed, counted once.',
+    'money.whole_book_note': 'Every amount you were ever owed is in exactly one of these. Outstanding is money whose date is still ahead; Overdue is money past its date.',
     // Explains the nesting in the bar, which is the one device the page has to teach.
     'money.nested_note': 'The red sits inside the yellow, not beside it: money that is late is money you are owed, so it is counted once.',
     'money.needs_you': 'Needs chasing',
-    'money.late_note': 'Past its due date. Already counted in what you are owed, above.',
+    'money.late_note': 'Past its due date. Not part of Outstanding above.',
     'money.not_due_yet': 'Not due yet',
     'money.not_due_note': 'Agreed, with the date still ahead. Nothing to do about it today.',
     'money.fell_through': 'What will not arrive',

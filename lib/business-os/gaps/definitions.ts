@@ -901,10 +901,16 @@ const invoiceUnpaid: GapDefinition = {
        * really go out depends on the last send of every kind.
        */
       const lastSentAt = new Map<string, number>();
+      /* When the OWNER last pressed "send a reminder" on each invoice. The
+         chase writes `metadata.askedByAPerson` for exactly this: so the card
+         can say "you reminded them today" instead of crediting the platform
+         and recommending the chase the owner has just made. */
+      const ownerLastAt = new Map<string, number>();
+      const ownerCount = new Map<string, number>();
       for (const ids of chunked(invoiceIds)) {
         const { data: sentRows } = await supabaseServer
           .from('payment_reminders')
-          .select('invoice_id, status, sent_at')
+          .select('invoice_id, status, sent_at, metadata')
           .eq('user_id', userId)
           .eq('status', 'sent')
           .in('invoice_id', ids);
@@ -932,6 +938,11 @@ const invoiceUnpaid: GapDefinition = {
           const list = sentOn.get(invoiceId) ?? [];
           list.push(at);
           sentOn.set(invoiceId, list);
+
+          if ((reminder.metadata as { askedByAPerson?: boolean } | null)?.askedByAPerson) {
+            ownerLastAt.set(invoiceId, Math.max(ownerLastAt.get(invoiceId) ?? 0, at));
+            ownerCount.set(invoiceId, (ownerCount.get(invoiceId) ?? 0) + 1);
+          }
         }
       }
 
@@ -1188,6 +1199,11 @@ const invoiceUnpaid: GapDefinition = {
           return str(first?.description) || undefined;
         })(),
         remindersSent: (sentOn.get(row.id as string) ?? []).length || undefined,
+        /* How many of those the owner sent by hand, and when the last one went. */
+        ownerReminders: ownerCount.get(row.id as string) || undefined,
+        lastOwnerReminderAt: ownerLastAt.has(row.id as string)
+          ? new Date(ownerLastAt.get(row.id as string) as number).toISOString()
+          : undefined,
         reminderDates: (() => {
           const list = sentOn.get(row.id as string);
           if (!list || list.length === 0) return undefined;

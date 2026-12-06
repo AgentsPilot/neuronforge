@@ -237,6 +237,8 @@ export function CRMTaskList({
       setSelectedIds(new Set());
       fetchTasks();
       onTasksUpdated?.();
+      /* The advisor may have had cards about these tasks; see LiveDashboard. */
+      window.dispatchEvent(new Event('business-os:insights-changed'));
     } catch (error) {
       logger.error({ err: error }, 'Failed to mark tasks complete');
     } finally {
@@ -290,6 +292,9 @@ export function CRMTaskList({
             t.id === task.id ? { ...t, status: task.status } : t
           )
         );
+      } else if (newStatus === 'completed') {
+        /* The advisor may have had a card about this task; see LiveDashboard. */
+        window.dispatchEvent(new Event('business-os:insights-changed'));
       }
       onTasksUpdated?.();
     } catch (error) {
@@ -354,6 +359,9 @@ export function CRMTaskList({
             t.id === task.id ? { ...t, status: task.status } : t
           )
         );
+      } else if (newStatus === 'completed') {
+        /* The advisor may have had a card about this task; see LiveDashboard. */
+        window.dispatchEvent(new Event('business-os:insights-changed'));
       }
       onTasksUpdated?.();
     } catch (error) {

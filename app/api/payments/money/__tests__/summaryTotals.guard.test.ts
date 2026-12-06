@@ -160,6 +160,14 @@ describe('every KPI filter counts what its figure counts', () => {
     expect(unpaid).toContain('outstandingOf(item) > 0');
   });
 
+  /* Outstanding means NOT YET DUE: the owner's choice after QA read it as
+     excluding late money. Overdue is beside it, not inside it. */
+  it('unpaid leaves out what is late', () => {
+    const unpaid = route.slice(route.indexOf("case 'unpaid':"), route.indexOf("case 'overdue':"));
+
+    expect(unpaid).toContain('flow.outstanding - flow.overdue > 0');
+  });
+
   it('overdue still counts entries AND plan periods', () => {
     const overdue = route.slice(route.indexOf("case 'overdue':"), route.indexOf("case 'paid':"));
 

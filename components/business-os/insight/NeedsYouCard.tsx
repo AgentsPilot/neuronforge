@@ -289,6 +289,8 @@ export interface GapItemView {
   paymentTerms?: string | null;
   remindersSent?: number | null;
   reminderDates?: string[] | null;
+  ownerReminders?: number | null;
+  lastOwnerReminderAt?: string | null;
   nextReminderAt?: string | null;
   chaseDays?: number[] | null;
   offerAgent?: string | null;
@@ -2332,9 +2334,25 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
       realAction === 'chase_quote' &&
       lastQuoteChase !== null &&
       Date.now() - Date.parse(lastQuoteChase) < QUOTE_CHASE_WINDOW_MS;
+    /*
+     * AND AN INVOICE THE OWNER CHASED BY HAND IN THE LAST DAY.
+     *
+     * The drawer's "send a reminder" said "Reminder sent", and this card went
+     * on recommending "Chase payment" for the same invoice: a second email to
+     * the same client within minutes, one press away. The card now says "You
+     * reminded them today" instead (`lastOwnerReminderAt`), and the chase
+     * comes back after a day. The other answers stay.
+     */
+    const ownerChasedToday =
+      realAction === 'chase_payment' &&
+      Boolean(item.lastOwnerReminderAt) &&
+      Date.now() - Date.parse(item.lastOwnerReminderAt as string) < 86_400_000;
     const hasPrimary =
       hostPrimary ||
-      (Boolean(realAction) && !THE_REPLY_BOX_DOES_THIS.has(realAction as string) && !chasedThisWeek);
+      (Boolean(realAction) &&
+        !THE_REPLY_BOX_DOES_THIS.has(realAction as string) &&
+        !chasedThisWeek &&
+        !ownerChasedToday);
     const primaryLabel =
       /* The auto-held stage keeps ITS wording: "mark done and bill" is the
          wrong request over an hour only a clock vouched for. */

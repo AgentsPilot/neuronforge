@@ -183,8 +183,25 @@ function matchesFilter(item: MoneyItem, filter: string): boolean {
      * about the entries; the money owed is what the figure and this filter are
      * about.
      */
-    case 'unpaid':
-      return outstandingOf(item) > 0;
+    /*
+     * ── AND NOW IT MEANS "NOT YET DUE" ──────────────────────────────────────
+     *
+     * It listed everything owed, late included, with Overdue as a subset.
+     * QA reported the Outstanding filter "includes past due transactions as
+     * well", and the page agreed with them in one place: the strip's orange
+     * Outstanding cell is the NOT-YET-DUE amount, yet clicking it listed the
+     * late orders too. The owner chose: Outstanding and Overdue are two
+     * groups that do not overlap.
+     *
+     * Still asked of the money rather than a rolled-up status, for the reason
+     * above, and from `itemFlow`, the same per-row figures the page sums: an
+     * order shows here when part of what it owes is not yet late. An order
+     * with one late bill and one still ahead shows under both.
+     */
+    case 'unpaid': {
+      const flow = itemFlow(item);
+      return outstandingOf(item) > 0 && flow.outstanding - flow.overdue > 0;
+    }
     /*
      * Late, which is a subset of unpaid rather than a rival to it.
      *

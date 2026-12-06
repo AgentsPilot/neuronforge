@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { crmActivityRepository } from '@/lib/repositories/CRMActivityRepository';
 import { activitySentence } from '@/lib/business-os/activityText';
 import { supabaseServer } from '@/lib/supabaseServer';
+import { recheckInsightsForEntity } from '@/lib/business-os/insight/recheckForEntity';
 
 const logger = createLogger({ module: 'CRMTaskAPI' });
 const auditTrail = AuditTrailService.getInstance();
@@ -140,7 +141,9 @@ export async function PUT(request: NextRequest, context: RouteContext) {
       entityId: id,
       userId: user.id,
       resourceName: result.data.title,
-      metadata: {
+      /* `details`, the audit input's field. This said `metadata`, which the
+         type refuses, so the status and priority were never recorded. */
+      details: {
         status: validated.status,
         priority: validated.priority
       },
@@ -174,6 +177,19 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         source_capability: 'crm',
         source_entity_id: id,
       }).catch(err => requestLogger.warn({ err }, 'Task-completed activity logging failed (non-blocking)'));
+    }
+
+    /*
+     * Finished or cancelled: ask the advisor's cards about this task again, so
+     * "this task is overdue" closes now rather than at tonight's run. Awaited
+     * (a serverless function may stop once it answers) but never fails the
+     * request: see `recheckInsightsForEntity`.
+     */
+    if (
+      (validated.status === 'completed' || validated.status === 'cancelled') &&
+      before.data?.status !== validated.status
+    ) {
+      await recheckInsightsForEntity(user.id, id);
     }
 
     // 5. Return success

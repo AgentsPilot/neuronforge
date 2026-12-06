@@ -51,6 +51,9 @@ export const AUDIT_ENTITY_TYPES = [
   // answerable independently of the invoice it produced.
   'proposal',
   'crm_contact',
+  // The task routes have always audited under this name (30 live rows) while
+  // the type refused it, so every one of those calls failed the typecheck.
+  'crm_task',
   'business_profile',
   'website_page',
   // Publishing an intake decides what every future client is asked, so it is

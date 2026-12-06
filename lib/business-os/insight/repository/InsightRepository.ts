@@ -2361,6 +2361,68 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
   }
 
   /**
+   * Open insights that name this record among the ones they are about.
+   *
+   * For `recheckInsightsForEntity`: when a task is completed (or any record a
+   * card names changes), the cards about it are the ones worth asking again.
+   * A live snooze is left out, for the reason `resolveStaleInsights` gives.
+   */
+  async openInsightsNaming(
+    userId: string,
+    entityId: string
+  ): Promise<RepositoryResult<Array<{ id: string; detector_id: string }>>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('insights')
+        .select('id, detector_id, status, snoozed_until')
+        .eq('user_id', userId)
+        .in('status', OPEN_STATUSES)
+        .contains('affected_entity_ids', [entityId]);
+
+      if (error) throw error;
+
+      const now = Date.now();
+      const rows = (data ?? []).filter(row => {
+        if (row.status !== 'snoozed') return true;
+        if (!row.snoozed_until) return false;
+        const until = new Date(row.snoozed_until).getTime();
+        return !Number.isNaN(until) && until <= now;
+      });
+      return {
+        data: rows.map(row => ({ id: String(row.id), detector_id: String(row.detector_id) })),
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to read insights naming a record');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Close these insights: their detector, asked again just now, no longer
+   * finds anything. The same write `resolveStaleInsights` makes, for a known
+   * set of ids rather than a whole run.
+   */
+  async resolveByIds(userId: string, ids: string[]): Promise<RepositoryResult<number>> {
+    if (ids.length === 0) return { data: 0, error: null };
+    try {
+      const at = new Date().toISOString();
+      const { error } = await this.supabase
+        .from('insights')
+        .update({ status: 'resolved', resolved_at: at, updated_at: at })
+        .in('id', ids)
+        .eq('user_id', userId)
+        .in('status', OPEN_STATUSES);
+
+      if (error) throw error;
+      return { data: ids.length, error: null };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to resolve insights by id');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
    * Mark an insight as handed to a standing automation.
    */
   async markAutomated(id: string, userId: string): Promise<RepositoryResult<Insight>> {
