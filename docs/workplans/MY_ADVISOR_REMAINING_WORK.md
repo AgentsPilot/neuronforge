@@ -26,6 +26,7 @@ to a pipeline change.
 - [Where the plan stands](#where-the-plan-stands)
 - [F. Feature work not built](#f-feature-work-not-built)
 - [V. Verification never run](#v-verification-never-run)
+- [V5, answered](#v5-answered)
 - [V1, answered](#v1-answered)
 - [D. Decisions that are the owner's, not ours](#d-decisions-that-are-the-owners-not-ours)
 - [N. Deliberately not doing, with the reason](#n-deliberately-not-doing-with-the-reason)
@@ -153,8 +154,8 @@ be described as verified.
 | **V2** | ~~Open all ~10 cards and read each as teaching~~ **Done 2026-12-06 for the templated copy: 12 cards rendered across 2 accounts in both languages, which found the plural defect below. The LLM-written lines still want a cron run** | Twice this week, reading the live output caught a defect every test passed over: three cards with the identical sentence, and "paid 0 days after you raise them" on an overdue card | localhost |
 | **V3** | ~~Hebrew render: no Latin prose, no untranslated key~~ **Done 2026-12-06: 0 leaks and 0 untranslated keys across every live detection, checked by script rather than by eye** | `INV-4`. The teaching copy is new in all three languages and has only been checked by template enumeration | localhost, Hebrew |
 | **V4** | ~~`verifyCardText` warn log empty across a full detection run~~ **Advanced 2026-12-06: `insight-dry-run` reports "Nothing suspicious" across 9 accounts and 59 detections, after fixing the one thing it found.** The LLM-side warn log still wants a real cron run | Partly done |
-| **V5** | Two profiles, same findings, different `pain_points` → different order, same figures | The plan's test for step 3. Unit-tested; never run end to end | Two accounts |
-| **V6** | Scoped typecheck with `NODE_OPTIONS=--max-old-space-size=8192`, confirming the command **exited** rather than crashed | A bare `tsc` OOMs on this repo and the crash reads as "clean" to a grep | — |
+| **V5** | ~~Same findings, different `pain_points` → different order~~ **Run live 2026-12-06: the lift applies and the figures are untouched, but the ORDER did not move and the reason matters.** See [V5, answered](#v5-answered) | — | Done |
+| **V6** | ~~Scoped typecheck confirming the command exited~~ **Done 2026-12-06: full `tsc --noEmit` at 8 GB, exit code captured as 2 rather than a crash, 1,811 errors repo-wide, none on a line this work touched** | — | Done |
 
 ---
 
@@ -179,6 +180,51 @@ Recorded so these are not re-opened as oversights.
 | **N3** | Cohort or industry comparison | Rejected 2026-10-06. Her own past is the only yardstick, and the only one defensible on a platform holding no industry data |
 | **N4** | Unifying the other overdue-invoice definitions (`snapshots.ts` `OWED`, `definitions.ts` `ISSUED`, `BriefingFactsService`, `CashArAgingDetector`, `stats/route.ts`) | They answer different questions. `stats/route.ts` counts unpaid invoices, not overdue ones; `ISSUED` is the set a chase may target. Step 0 unified the ones that shared a `metric_key` and therefore had to agree |
 | **N5** | Filtering the outcome loop's gap reads to match the card | Would introduce the bug it was meant to fix. The baseline is `affected_count` for every insight acted on before `gapAtAction` existed, and that is the detector's unfiltered count. Filtering only the later reading compares 16 unfiltered invoices with 11 filtered ones and reports an improvement on a day nothing happened. The loop now refuses to measure what it cannot attribute instead: see `attributableToOwner` in `gapAsMeasure.ts` |
+
+---
+
+## V5, answered
+
+Run live on `5f63adbd`, the only account on the platform with recorded concerns
+(pain points `no_shows`, `payment_collection`, `manual_reminders`; goals
+`save_time`, `grow_clients`). The same four findings ranked twice: once with her
+concerns, once as if she had never been asked.
+
+| Finding | With | Without | Lift | Category |
+|---|---|---|---|---|
+| `cash_ar_aging` | 86.25 | 75.00 | ×1.150 | cash_flow |
+| `cash_revenue_at_risk` | 69.00 | 60.00 | ×1.150 | cash_flow |
+| `cash_ar_overdue` | 67.27 | 58.50 | ×1.150 | cash_flow |
+| `sys_automation_unadopted` | 60.56 | 48.45 | ×1.250 | operations |
+
+**The lift is real and correctly calibrated.** `cash_flow` takes ×1.15 from
+`payment_collection`; `operations` takes ×1.25 because it matches both a pain
+point (`manual_reminders`) and a goal (`save_time`), which is what
+`CONCERN_LIFT_BOTH` exists for.
+
+**The figures are untouched**, which is the half of V5 that mattered most: the
+multiplier changes rank and never a number.
+
+### ⚠️ But the order did not move, and that is a property of the design
+
+Three of the four findings are `cash_flow`, so they receive the SAME
+multiplier, and a uniform multiplier cannot reorder items that share it. The
+only cross-category pair sits 6.7 points apart, while the differential between
+×1.15 and ×1.25 near a score of 60 is worth about 6. It came one point short.
+
+So **a concern lift can only reorder findings of DIFFERENT categories that are
+already close.** On an account whose findings are dominated by one category, and
+`cash_*` dominates nearly every account here, it does nothing at all.
+
+That follows from keying on category rather than detector id, which
+`whatSheCaresAbout.ts` chose deliberately so that 50 detectors do not become 50
+map entries that go stale silently. Recorded rather than changed: a finer key
+would reorder more and rot faster.
+
+**What it means for the plan:** step 3 works, and it is close to inert on real
+data. If ordering by what she cares about is meant to be visible to her, the
+levers are the size of the lift and the granularity of the key, and both are
+product decisions rather than bugs.
 
 ---
 
@@ -254,6 +300,7 @@ opt-in so read-only callers can assemble state without changing it.
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-06 | V5 and V6 answered; the concern lift is real and nearly inert | V5 run live on the only account with recorded concerns. The lift applies exactly as designed (`cash_flow` ×1.15 from `payment_collection`, `operations` ×1.25 for matching both a pain point and a goal) and the figures are untouched, which is the half that mattered. But the ORDER did not move: three of four findings share `cash_flow`, and a uniform multiplier cannot reorder items that share it. The one cross-category pair sat 6.7 points apart against a differential worth about 6, so it came a point short. A concern lift can therefore only reorder findings of DIFFERENT categories already close together, and on an account dominated by one category it does nothing — a consequence of keying on category rather than detector id, chosen deliberately so 50 detectors do not become 50 entries that rot. Recorded rather than changed. V6 done: full `tsc` at 8 GB with the exit code captured as 2 rather than a crash, which is the distinction the ship drill asks for because an OOM prints a V8 trace and no diagnostics; 1,811 errors repo-wide, none on a line this work touched |
 | 2026-12-06 | Every card that found one thing said "1 things" (V2, V3) | Rendering all 12 live cards in English and Hebrew found that **11 of 11 detectors firing with a count of one showed broken grammar**: "1 חשבוניות שלא שולמו", "יש 1 אנשים לפנות אליהם", "1 Agents Have Stopped Working". Hebrew is the worse half structurally: the English copy mostly carries a `plural ? 's' : ''` ternary while the Hebrew interpolates a count straight into a plural noun, and Hebrew does not form a plural by suffix, so the singular is a different phrase and sometimes a different verb. The module already knew the rule — `LanguageContext`'s interval copy says "'1 ימים' is as wrong as '1 days'" — and the cards did not follow it. 28 strings fixed across 12 detectors: everything that fires at one on live data, plus `cash_ar_overdue`, the most-fired card of all, which happened not to hit one that day. Also fixed by reading rather than by regex: "לקוח אחד דחה את הפגישה **שלהם**", a singular subject with a plural possessive. The remaining 22 are pinned in `oneOfSomethingReadsLikeOne.guard.test.ts`, which asserts each is STILL wrong so a fix cannot be made without delisting, and which a new detector fails until its copy reads correctly at one. V3 came free and clean: 0 Latin-in-Hebrew leaks and 0 untranslated keys across every live detection, checked by script |
 | 2026-12-06 | A chase button that queued nothing, found by the dry run | `insight-dry-run` flagged `cash_revenue_at_risk` offering `chase_overdue_invoices` while reporting `contact`. Not a false positive: `InsightActionEnqueuer` routes on `affectedEntityType`, and `chase_overdue_invoices` accepts only `invoice`, so every press returned `skipped` with nothing queued and one `warn` line as the only trace. The cause is one field doing two jobs — `affectedEntityType` labels the COUNT (three PEOPLE owing across sixteen invoices, and "3 invoices" there was itself a fixed defect) while the enqueuer used it to route and to pick the column the ids are written into. `actionEntityType` now states what `affectedEntityIds` ARE, defaulting to `affectedEntityType` for every detector whose count and ids are one kind. The harness was one step behind the dispatcher it exists to mirror and now resolves the type the same way, because a warning that is always present is a warning nobody reads. Dry run across 9 accounts: 59 detections, nothing threw, "Nothing suspicious" |
 | 2026-12-06 | F1 shipped for the flagship card | `sampleSize` stopped being discarded by `createDetectionResult` and now travels on `process_parameters` with a unit naming its POPULATION, so no migration was needed. `cash_ar_overdue` declares its denominator from `UNPAID_INVOICE_STATUSES`, the same list step 0 declared, so the two cannot drift. Live on four accounts: 2 of 6, 4 of 5, and twice every-unpaid-invoice-overdue — which is why the whole-share case got its own wording, after reading the output showed "5 of the 5" and, before that, a partial line that was a fragment rather than a sentence. 33 tests: 5 on the detector, 16 on reachability including both variants in three dictionaries, and the card's refusal to print a key. What remains is the 36 classification decisions `sampleSizeDeclared.guard.test.ts` already catalogues and argues against sweeping |
