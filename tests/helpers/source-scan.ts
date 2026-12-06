@@ -39,6 +39,54 @@
 const QUOTES = new Set(["'", '"', '`']);
 
 /**
+ * Could a `/` at this point START a regex literal rather than be a division?
+ *
+ * The standard rule: a regex may begin where an expression may begin. After an
+ * identifier, a literal, a `)` or a `]` the slash is division.
+ *
+ * The `<` carve-out is for TSX: `</div>` must NOT read as a regex opener, and
+ * `a < /re/.source` is not a shape this repo contains.
+ *
+ * ⚠️ SHARED BY BOTH SCANNERS ON PURPOSE. `stripComments` grew this rule after
+ * SA showed `/[/*]/` opening a phantom block comment that deleted 22,686 of
+ * one file's characters. `blankStringLiterals` never got it, and that
+ * asymmetry is the whole bug this function was extracted to prevent: a regex
+ * holding a quote, as in `.replace(/"/g, '\\"')`, opened a string there that
+ * never closed, and every source guard went blind from that line to the end of
+ * the file. Two scanners may keep their own loops; they may not keep their own
+ * idea of what a regex is.
+ */
+export function regexMayStartHere(lastCode: string): boolean {
+  if (lastCode === '') return true;
+  if (lastCode === '<') return false;
+  return !/[A-Za-z0-9_$)\]'"`]/.test(lastCode);
+}
+
+/**
+ * The index of the `/` that closes the regex literal opening at `start`, or -1.
+ *
+ * A regex cannot span a newline, so an unclosed slash means the slash was
+ * division after all. Returning -1 for that case is the conservative
+ * direction: the caller leaves the character as ordinary code.
+ */
+export function regexEndsAt(code: string, start: number): number {
+  let j = start + 1;
+  let inClass = false;
+  while (j < code.length && code[j] !== '\n') {
+    const d = code[j];
+    if (d === '\\') {
+      j += 2;
+      continue;
+    }
+    if (d === '[') inClass = true;
+    else if (d === ']') inClass = false;
+    else if (d === '/' && !inClass) return j;
+    j++;
+  }
+  return -1;
+}
+
+/**
  * Blank the CONTENTS of string and template literals, preserving length and
  * newlines.
  *
@@ -74,11 +122,19 @@ export function blankStringLiterals(code: string): string {
   // while this stack is non-empty and we are not inside a nested brace.
   const templates: { braceDepth: number }[] = [];
   let i = 0;
+  /** The last non-whitespace character of real code, for the regex decision. */
+  let lastCode = '';
 
   const inTemplateText = () => templates.length > 0 && templates[templates.length - 1].braceDepth === 0;
 
+  const emit = (c: string) => {
+    out.push(c);
+    if (!/\s/.test(c)) lastCode = c;
+  };
+
   while (i < code.length) {
     const c = code[i];
+    const next = code[i + 1];
 
     // ── inside the literal text of a template ──────────────────────────────
     if (inTemplateText()) {
@@ -89,14 +145,15 @@ export function blankStringLiterals(code: string): string {
         continue;
       }
       if (c === '`') {
-        out.push('`');
+        emit('`');
         templates.pop();
         i++;
         continue;
       }
-      if (c === '$' && code[i + 1] === '{') {
+      if (c === '$' && next === '{') {
         // Interpolated CODE — visible on purpose.
         out.push('$', '{');
+        lastCode = '{';
         templates[templates.length - 1].braceDepth = 1;
         i += 2;
         continue;
@@ -107,24 +164,97 @@ export function blankStringLiterals(code: string): string {
     }
 
     // ── code: either top level, or inside a `${ … }` interpolation ─────────
+    //
+    /*
+     * REGEX LITERALS FIRST, and before the brace counter.
+     *
+     * The body is BLANKED, not copied. `stripComments` copies it through
+     * because it only has to avoid reading a `/*` in there; this function
+     * produces the scaffold that callers then match BRACES and PARENS on, so
+     * anything structural inside a regex has to be gone, not merely skipped.
+     *
+     * Two characters in there do the damage. A quote opens a string that never
+     * closes, which is how `.replace(/"/g, '\\"')` in `bizql/compiler.ts`
+     * blanked every line after it and left the FF-1d row cap guard reporting
+     * zero offences in a file holding four above the cap. A brace moves
+     * `braceDepth` and would end an interpolation early, or send
+     * `findBodyBrace` to the wrong closing brace and make a route read as
+     * ungated.
+     *
+     * ⚠️ A COMMENT IS COPIED WHOLE AND NEVER READ, which is what this function
+     * always did and what the first version of this regex branch broke.
+     *
+     * Skipping only the two delimiter characters was not enough. In
+     * `// app/api/test/analyze-prompt/route.ts` the FIRST slash is excluded
+     * (its neighbour is a slash), emitted, and sets `lastCode` to `/` — and the
+     * SECOND slash then looks exactly like a regex opener, because `/` is not
+     * an identifier. The scanner "closed" that regex at the next slash in the
+     * path and blanked what lay between.
+     *
+     * Comment prose is full of parentheses, and blanking some of them leaves
+     * the rest UNBALANCED: 94 structural characters vanished from one route
+     * file that way, `matchParen` then lost the handler's argument list, and
+     * the G-9 route-gate guard reported two test routes as unparseable. It
+     * fails closed, so the gate went red rather than quiet — but a guard that
+     * cannot read a file cannot check it either.
+     *
+     * `lastCode` is preserved ACROSS the comment, because a comment is not
+     * code: in `x = /* note *<slash> /re/` the regex is still the first thing
+     * after the `=`.
+     */
+    if (c === '/' && (next === '/' || next === '*')) {
+      const savedLastCode = lastCode;
+      if (next === '/') {
+        while (i < code.length && code[i] !== '\n') {
+          out.push(code[i]);
+          i += 1;
+        }
+      } else {
+        const close = code.indexOf('*/', i + 2);
+        const stop = close === -1 ? code.length : close + 2;
+        for (let j = i; j < stop; j += 1) out.push(code[j]);
+        i = stop;
+      }
+      lastCode = savedLastCode;
+      continue;
+    }
+
+    if (c === '/' && regexMayStartHere(lastCode)) {
+      const end = regexEndsAt(code, i);
+      if (end !== -1) {
+        out.push('/');
+        for (let j = i + 1; j < end; j += 1) out.push(code[j] === '\n' ? '\n' : ' ');
+        out.push('/');
+        lastCode = '/';
+        i = end + 1;
+        // Flags, so `/x/g.test(…)` leaves `g` as the last code character.
+        while (i < code.length && /[a-z]/.test(code[i])) {
+          emit(code[i]);
+          i += 1;
+        }
+        continue;
+      }
+    }
+
     if (templates.length > 0) {
       const top = templates[templates.length - 1];
       if (c === '{') {
         top.braceDepth++;
-        out.push(c);
+        emit(c);
         i++;
         continue;
       }
       if (c === '}') {
         top.braceDepth--;
         out.push(c);
+        lastCode = top.braceDepth === 0 ? '`' : '}';
         i++;
         continue;
       }
     }
 
     if (c === '`') {
-      out.push('`');
+      emit('`');
       templates.push({ braceDepth: 0 });
       i++;
       continue;
@@ -146,10 +276,11 @@ export function blankStringLiterals(code: string): string {
         out.push(code[i]); // the closing quote, or the newline that ended it
         i++;
       }
+      lastCode = c;
       continue;
     }
 
-    out.push(c);
+    emit(c);
     i++;
   }
 
@@ -254,20 +385,8 @@ export function stripComments(source: string): string {
   const inTemplateText = () =>
     templates.length > 0 && templates[templates.length - 1].braceDepth === 0;
 
-  /**
-   * Could a `/` here START a regex literal rather than be a division?
-   *
-   * The standard rule: a regex may begin where an expression may begin. After an
-   * identifier, a literal, a `)` or a `]` the slash is division.
-   *
-   * The `<` carve-out is for TSX: `</div>` must NOT read as a regex opener, and
-   * `a < /re/.source` is not a shape this repo contains.
-   */
-  const regexMayStartHere = () => {
-    if (lastCode === '') return true;
-    if (lastCode === '<') return false;
-    return !/[A-Za-z0-9_$)\]'"`]/.test(lastCode);
-  };
+  /* The shared rule. See `regexMayStartHere` for why it is not inlined here. */
+  const mayStartRegex = () => regexMayStartHere(lastCode);
 
   const emit = (c: string) => {
     out += c;
@@ -330,7 +449,7 @@ export function stripComments(source: string): string {
      * the slash was division after all and is emitted as an ordinary character.
      * That is the conservative direction: code stays code.
      */
-    if (c === '/' && regexMayStartHere()) {
+    if (c === '/' && mayStartRegex()) {
       let j = i + 1;
       let inClass = false;
       let closed = false;

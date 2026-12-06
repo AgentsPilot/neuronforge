@@ -9,8 +9,8 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
-import { KernelTrigger } from '../kernel/KernelTrigger';
 import { enqueueInsightActions } from './InsightActionEnqueuer';
+import { refuseUnpromptedAction } from '../act/advisorAction';
 import { TRIGGERABLE_PROCESSES, getProcess, getProcessForDetector } from '../kernel/TriggerableProcesses';
 import { DetectorEngine } from '../detectors/DetectorEngine';
 import type { Insight } from '../repository/InsightRepository';
@@ -75,12 +75,10 @@ export interface AutomationRunResult {
 
 export class AutomationManager {
   private supabase: SupabaseClient;
-  private kernelTrigger: KernelTrigger;
   private detectorEngine: DetectorEngine;
 
   constructor(supabase: SupabaseClient) {
     this.supabase = supabase;
-    this.kernelTrigger = new KernelTrigger(supabase);
     this.detectorEngine = new DetectorEngine(supabase);
   }
 
@@ -228,6 +226,45 @@ export class AutomationManager {
    */
   async runAutomation(automation: InsightAutomation): Promise<AutomationRunResult> {
     const { id, user_id, detector_id, kernel_process_id, process_parameters, quiet_hours_start, quiet_hours_end, max_items_per_run } = automation;
+
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * THE LANE IS RETIRED, AND THIS IS WHERE IT STOPS.
+     *
+     * Everything below enqueues client messages with NO PERSON PRESENT: this
+     * method is reached only from `runDueAutomations`, which runs from
+     * `/api/cron/insight-automations` every five minutes in production. It
+     * reads `insight_automations`, runs the row's detector, and calls
+     * `enqueueInsightActions` — the one action `ACTION_CEILINGS` caps at
+     * `act_on_approval` PERMANENTLY, because it writes to named clients.
+     *
+     * `insight_automations` holds 0 rows and always has, so nothing has ever
+     * been sent this way. An empty table is not a policy, though, and a single
+     * inserted row would have started unapproved client messages on a
+     * five-minute cadence. The lane also duplicates one that IS adopted: the
+     * install route moved to `installAutomation` and the agent estate, with the
+     * reason recorded — "two standing rules for one press is how this product
+     * gets two senders for one job".
+     *
+     * So the decision is taken here rather than straddled: a standing rule that
+     * acts unprompted is refused BY RUNG, not by the table happening to be
+     * empty. Raising it later is an edit to `ACTION_CEILINGS` — which is what
+     * that table is for — and not a change to this method.
+     *
+     * The body is left intact deliberately. It is the only written description
+     * of what this lane would do, including the quiet-hours and per-run caps it
+     * honoured, and it is what an adoption decision would start from.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    const refusal = refuseUnpromptedAction('enqueue_insight_actions');
+    if (refusal) {
+      logger.warn(
+        { automationId: id, userId: user_id, detectorId: detector_id, ...refusal },
+        'Standing rule not run: sending to clients needs an approval a cron cannot give'
+      );
+      await this.updateNextCheck(id, automation.check_interval_minutes);
+      return { automationId: id, status: 'skipped', reason: refusal.code };
+    }
 
     logger.info({ automationId: id, userId: user_id, detectorId: detector_id }, 'Running automation');
 

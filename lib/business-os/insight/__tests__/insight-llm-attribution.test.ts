@@ -244,7 +244,31 @@ describe('both ids reach the generators, and neither is substituted for the othe
 
     await repo.saveCorrelationResults(U1, summary, new Map([['cash_ar_overdue', 'i0']]), ids(R1, G_A));
 
-    expect(createCorrelated).toHaveBeenCalledWith(U1, correlated, ['i0'], { runId: R1, groupId: G_A });
+    /*
+     * The fifth argument is `coveredBy`: the agents already doing this work,
+     * named for the narrator so a correlated card stops telling an owner to do
+     * by hand what their own agent does on a schedule. Empty here because this
+     * test is about the two IDS and passes none — which is also the default.
+     *
+     * The sixth is `forceRestate`, and `false` is the default: a correlated
+     * card is rewritten only when its own inputs moved, never because a run
+     * happened. The dev-only re-narration path is the one caller that passes
+     * true.
+     *
+     * Asserted explicitly rather than loosened to `expect.anything()`: this
+     * case exists to prove neither id is substituted for the other, and a
+     * matcher that stops counting arguments would not notice a third id
+     * arriving in the wrong slot. That strictness is why adding the sixth
+     * argument turned this red, which is the guard working.
+     */
+    expect(createCorrelated).toHaveBeenCalledWith(
+      U1,
+      correlated,
+      ['i0'],
+      { runId: R1, groupId: G_A },
+      [],
+      false
+    );
     expect(health).toHaveBeenCalledWith(U1, summary, [{ id: 'i1' }], { runId: R1, groupId: G_A });
   });
 });

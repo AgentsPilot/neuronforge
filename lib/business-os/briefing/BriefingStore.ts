@@ -13,7 +13,14 @@
 import { createHash } from 'crypto';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { createLogger } from '@/lib/logger';
-import { narrateBriefing, PROMPT_VERSION, type BriefingLanguage, type BriefingSource, type BusinessType } from './BriefingNarrator';
+import {
+  buildStatements,
+  narrateBriefing,
+  PROMPT_VERSION,
+  type BriefingLanguage,
+  type BriefingSource,
+  type BusinessType,
+} from './BriefingNarrator';
 import { resolveBosLlmSettings } from '@/lib/business-os/llm/modelSettings';
 import type { BriefingFacts } from './BriefingFactsService';
 import { bosBriefingGroupId } from '@/lib/business-os/llm/callCatalog';
@@ -89,9 +96,49 @@ export async function getBriefing(
 /**
  * A fingerprint of everything the narration depends on.
  *
- * Language is part of it: the same day told in Hebrew and in English are two
- * different rows' worth of text, and a user who switches language should not
- * be served the previous one from cache.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * IT HASHES THE NARRATION INPUT ITSELF, NOT A LIST OF FACTS
+ *
+ * This used to enumerate fields of `BriefingFacts` by hand, and the list went
+ * stale every single time the facts grew. Its own comment recorded the pattern
+ * three times over — "these three were added to the facts and not to this
+ * hash", "the quotes are part of the fingerprint for the same reason the leads
+ * are", "and the phases, for exactly the reason above" — and the rule it kept
+ * restating was: "a fact the narrator may read is a fact this function must
+ * hash. Adding one without the other is silent — no error, just yesterday's
+ * sentence."
+ *
+ * A rule that has to be remembered on every change is not a rule. At the time
+ * of this rewrite NINE fields the narrator can read were still missing:
+ * `repliesWaiting`, `quotesAccepted`, `quotesDeclined`, `noShows`,
+ * `syncFailures`, `instalmentsDue`, `retrying`, `unanswered` and
+ * `connections` — the last of which leads the briefing, ahead of the day
+ * itself, because a dead lead channel is the product not working.
+ *
+ * So the key is now `buildStatements(facts, language)`, which IS the narration
+ * input: `buildPrompt` joins its output under "TODAY:" and the model sees
+ * nothing else about the business. That makes the fingerprint correct by
+ * construction in both directions — a new fact that reaches the prose changes
+ * the key automatically, and a field the narrator never mentions does not bust
+ * the cache for no reason.
+ *
+ * `composeFallback` needs no separate term: it is `todayStatements` plus
+ * `outlookStatements`, two of the three sources `buildStatements` composes, so
+ * the superset already covers the deterministic path.
+ *
+ * ⚠️ `isQuiet` IS HASHED SEPARATELY because it is not a statement. It decides
+ * which path produces the stored text at all, so a day that stops being quiet
+ * must not keep serving the quiet version.
+ *
+ * ⚠️ ONE CLOCK READ LIVES INSIDE `buildStatements`: the seven-day pressing
+ * horizon on owed money. So this key can change without any fact changing —
+ * when an invoice crosses that boundary. That is a real change in what the
+ * model is shown, so re-narrating is correct rather than thrash; it can happen
+ * at most once per invoice.
+ *
+ * Language, prompt version, model and business type stay in the key for the
+ * reasons recorded below. They are not facts, so `buildStatements` cannot
+ * carry them.
  */
 export function hashFacts(
   facts: BriefingFacts,
@@ -111,8 +158,6 @@ export function hashFacts(
    */
   model: string = 'default'
 ): string {
-  const { appointments, money, outlook } = facts;
-
   const material = JSON.stringify({
     language,
     /*
@@ -136,64 +181,10 @@ export function hashFacts(
      */
     businessType: [businessType.vertical, businessType.subVertical, businessType.name],
     date: facts.day.date,
-    total: appointments.total,
-    ready: appointments.ready,
-    awaiting: appointments.awaitingIntake.map(p => [p.name, p.timeLocal]),
-    first: appointments.first
-      ? [appointments.first.name, appointments.first.timeLocal, appointments.first.serviceName, appointments.first.note]
-      : null,
-    cancelled: appointments.cancelled.map(c => [c.name, c.timeLocal, c.reason]),
-    owed: money.owed.map(o => [o.name, o.amount, o.currency, o.overdue]),
-    /*
-     * Everything the text can say has to be in the fingerprint.
-     *
-     * These three were added to the facts and not to this hash, so each could
-     * change the briefing's words without changing its key — and the cached
-     * version from earlier in the day would be served instead. The money one
-     * was the visible failure: an invoice settled at 14:49 produced a new
-     * "$500 came in today" line that no reader ever saw, because nothing about
-     * the fingerprint had moved.
-     *
-     * The rule this keeps breaking: a fact the narrator may read is a fact this
-     * function must hash. Adding one without the other is silent — no error,
-     * just yesterday's sentence.
-     */
-    completed: appointments.completed,
-    awaitingPayment: appointments.awaitingPayment.map(p => [p.name, p.timeLocal]),
-    received: [money.receivedToday, money.receivedCount],
-    /*
-     * The currency is hashed separately from the amounts because it can move
-     * on its own. With nothing owed it is taken from the day's takings, so
-     * $500 and ₪500 produce identical amounts and counts but different text —
-     * and the symbol on a money figure is not a detail this dashboard gets to
-     * be casual about, having already shipped a ₪ on USD once.
-     */
-    currency: money.currency,
-    /*
-     * The outlook is part of the fingerprint because it is part of the text.
-     * On an otherwise empty day it is the ONLY content, so leaving it out would
-     * pin the first quiet briefing of the day in place: someone books an
-     * appointment for next week, or a new person gets in touch at noon, and the
-     * card would keep showing the version written before either happened.
-     */
-    next: outlook.next
-      ? [outlook.next.name, outlook.next.dateLocal, outlook.next.timeLocal, outlook.next.serviceName]
-      : null,
-    newLeads: outlook.newLeads,
-    /*
-     * The quotes are part of the fingerprint for the same reason the leads are:
-     * they are part of the text. Without them a quote request arriving at noon
-     * leaves the card showing the version written this morning, which is the
-     * exact staleness the comment above warns about.
-     */
-    quotesWaiting: outlook.quotesWaiting,
-    quotesOut: outlook.quotesOut,
-    /*
-     * And the phases, for exactly the reason above: they are part of the text, so
-     * a phase becoming billable at noon must not leave the card showing the
-     * version written this morning.
-     */
-    stagesToBill: outlook.stagesToBill,
+    /* See the header: the narration input itself, not a list of its parts. */
+    statements: buildStatements(facts, language),
+    /* Not a statement, and it decides which path writes the text. */
+    isQuiet: facts.isQuiet,
   });
 
   return createHash('sha256').update(material).digest('hex').slice(0, 32);

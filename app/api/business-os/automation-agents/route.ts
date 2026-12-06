@@ -46,6 +46,8 @@ import {
   configureAutomation,
   updateAgentSchedule,
 } from '@/lib/business-os/automations/install';
+import { paidAfterReminderThisWeek, tasksDoneThisWeek, teamLog } from '@/lib/business-os/automations/teamWeek';
+import { AUDIT_EVENTS } from '@/lib/audit/events';
 
 const logger = createLogger({ module: 'AutomationAgentsAPI' });
 const auditTrail = AuditTrailService.getInstance();
@@ -251,7 +253,35 @@ export async function GET(request: NextRequest) {
       availableAutomations(user.id),
     ]);
 
-    return NextResponse.json({ success: true, data: installed, available });
+    /*
+     * What the team did this week, for YourStaffCard's header.
+     *
+     * Its own catch: a reassurance line that cannot be read must never take
+     * the agents list down with it. Null means "not known", and the card then
+     * leaves the line out rather than printing a zero it did not measure.
+     */
+    let week: { tasks: number; paidAfterReminder: { currency: string; amount: number; invoices: number }[] } | null =
+      null;
+    try {
+      const [tasks, paidAfterReminder] = await Promise.all([
+        tasksDoneThisWeek(user.id, installed),
+        paidAfterReminderThisWeek(user.id),
+      ]);
+      week = { tasks, paidAfterReminder };
+    } catch (err) {
+      requestLogger.warn({ err }, 'Could not count this week\'s team work');
+    }
+
+    /* The work log for the employee pages. Same rule as the week: a failure
+       here leaves the log empty and never takes the list down. */
+    let log: Awaited<ReturnType<typeof teamLog>> = [];
+    try {
+      log = await teamLog(user.id, installed);
+    } catch (err) {
+      requestLogger.warn({ err }, 'Could not read the team work log');
+    }
+
+    return NextResponse.json({ success: true, data: installed, available, week, log });
   } catch (error) {
     requestLogger.error({ err: error }, 'Could not list automation agents');
     return NextResponse.json(
@@ -437,7 +467,7 @@ export async function POST(request: NextRequest) {
     if (!outcome.alreadyInstalled) {
       auditTrail
         .log({
-          action: 'AUTOMATION_AGENT_INSTALLED',
+          action: AUDIT_EVENTS.BOS_AUTOMATION_AGENT_INSTALLED,
           entityType: 'agent',
           entityId: outcome.agentId,
           userId: user.id,
@@ -522,7 +552,7 @@ export async function PATCH(request: NextRequest) {
 
       auditTrail
         .log({
-          action: 'AUTOMATION_AGENT_RESCHEDULED',
+          action: AUDIT_EVENTS.BOS_AUTOMATION_AGENT_RESCHEDULED,
           entityType: 'agent',
           entityId: validated.agentId,
           userId: user.id,
@@ -592,7 +622,7 @@ export async function PATCH(request: NextRequest) {
 
       auditTrail
         .log({
-          action: 'AUTOMATION_AGENT_RECONFIGURED',
+          action: AUDIT_EVENTS.BOS_AUTOMATION_AGENT_RECONFIGURED,
           entityType: 'agent',
           entityId: validated.agentId,
           userId: user.id,
@@ -629,7 +659,7 @@ export async function PATCH(request: NextRequest) {
 
       auditTrail
         .log({
-          action: 'AUTOMATION_AGENT_RUN_REQUESTED',
+          action: AUDIT_EVENTS.BOS_AUTOMATION_AGENT_RUN_REQUESTED,
           entityType: 'agent',
           entityId: validated.agentId,
           userId: user.id,
@@ -655,7 +685,7 @@ export async function PATCH(request: NextRequest) {
     auditTrail
       .log({
         action:
-          validated.action === 'pause' ? 'AUTOMATION_AGENT_PAUSED' : 'AUTOMATION_AGENT_RESUMED',
+          validated.action === 'pause' ? AUDIT_EVENTS.BOS_AUTOMATION_AGENT_PAUSED : AUDIT_EVENTS.BOS_AUTOMATION_AGENT_RESUMED,
         entityType: 'agent',
         entityId: validated.agentId,
         userId: user.id,
@@ -712,7 +742,7 @@ export async function DELETE(request: NextRequest) {
 
     auditTrail
       .log({
-        action: 'AUTOMATION_AGENT_REMOVED',
+        action: AUDIT_EVENTS.BOS_AUTOMATION_AGENT_REMOVED,
         entityType: 'agent',
         entityId: validated.agentId,
         userId: user.id,

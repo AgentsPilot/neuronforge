@@ -29,6 +29,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
 export class SalesStalledDetector extends BaseDetector {
@@ -96,18 +97,16 @@ export class SalesStalledDetector extends BaseDetector {
      * A contact whose `source` says they arrived through a form IS an enquiry;
      * the event rail was a second, empty record of the same fact.
      */
-    const { data: enquiries, error } = await this.supabase
-      .from('crm_contacts')
-      .select('id, created_at')
-      .eq('user_id', userId)
-      .in('source', ['website_form', 'conversion_page'])
-      .lt('created_at', cutoffDate.toISOString());
+    const enquiries = await detectorRows<{ id: string; created_at: string }>(userId, {
+      entity: 'contacts',
+      where: [
+        { field: 'source', op: 'in', value: ['website_form', 'conversion_page'] },
+        { field: 'created_at', op: 'lt', value: cutoffDate.toISOString() },
+      ],
+      select: ['id', 'created_at'],
+    });
 
-    if (error) {
-      throw error;
-    }
-
-    if (!enquiries || enquiries.length === 0) {
+    if (enquiries.length === 0) {
       this.logDetection(userId, null);
       return null;
     }
@@ -121,23 +120,33 @@ export class SalesStalledDetector extends BaseDetector {
      * made themselves. Each means somebody is no longer waiting, and counting
      * them would tell the owner off for work they have already done.
      */
-    const [repliedResult, bookedResult] = await Promise.all([
-      this.supabase
-        .from('crm_activities')
-        .select('contact_id')
-        .eq('user_id', userId)
-        .in('contact_id', contactIds)
-        .in('activity_type', ['booking_link_sent', 'booking_link_chase']),
-      this.supabase
-        .from('scheduling_bookings')
-        .select('contact_id')
-        .eq('user_id', userId)
-        .in('contact_id', contactIds),
+    /*
+     * Was the enquiry answered — by a link we sent, or by them booking?
+     *
+     * Both reads through BizQL. The `.in('contact_id', …)` lists came from a
+     * scoped read above, which is the "scoped by proxy" shape the guard
+     * declares; the compiler now adds the owner filter itself, so neither read
+     * depends on that reasoning holding.
+     */
+    const [replied, booked] = await Promise.all([
+      detectorRows<{ contact_id: string }>(userId, {
+        entity: 'activities',
+        where: [
+          { field: 'contact_id', op: 'in', value: contactIds },
+          { field: 'activity_type', op: 'in', value: ['booking_link_sent', 'booking_link_chase'] },
+        ],
+        select: ['contact_id'],
+      }),
+      detectorRows<{ contact_id: string }>(userId, {
+        entity: 'bookings',
+        where: [{ field: 'contact_id', op: 'in', value: contactIds }],
+        select: ['contact_id'],
+      }),
     ]);
 
     const answered = new Set<string>([
-      ...(repliedResult.data || []).map((r: { contact_id: string }) => r.contact_id),
-      ...(bookedResult.data || []).map((r: { contact_id: string }) => r.contact_id),
+      ...replied.map(r => r.contact_id),
+      ...booked.map(r => r.contact_id),
     ]);
 
     const stalledEnquiries = enquiries.filter(e => !answered.has(e.id));

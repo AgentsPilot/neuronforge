@@ -1073,6 +1073,119 @@ describe('repo-wide guard: the admin authorization surface', () => {
       const out = blankStringLiterals('const a = `x\ny`;');
       expect(out.split('\n')).toHaveLength(2);
     });
+
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * REGEX LITERALS, and why this is not a nicety.
+     *
+     * `stripComments` learned the regex-literal state after SA showed `/[/*]/`
+     * opening a phantom block comment. `blankStringLiterals` did not, and a
+     * regex holding a QUOTE opened a string here that never closed: every line
+     * after it was blanked, so every scan over this scaffold went blind to the
+     * rest of the file.
+     *
+     * It was not hypothetical. `bizql/compiler.ts` gained
+     * `.replace(/"/g, '\\"')`, and the FF1-R1 row-cap guard then reported ZERO
+     * offences in a file holding four `.limit()` calls above the cap — while
+     * its own baseline still listed them, which is the only reason anybody
+     * noticed. This guard reads the same scaffold to decide whether a route is
+     * gated, so the same blindness would have reached `requireAdmin`.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    it('a quote inside a regex literal does not open a string (the compiler.ts bug)', () => {
+      const src = 'const f = (v) => `"${String(v).replace(/"/g, \'x\')}"`;\nconst cap = thing.limit(2000);';
+      const out = blankStringLiterals(src);
+
+      expect(out.length).toBe(src.length);
+      /* The line AFTER the regex must still be readable code. */
+      expect(out.split('\n')[1]).toBe('const cap = thing.limit(2000);');
+    });
+
+    it('a brace inside a regex literal does not end an interpolation early', () => {
+      const src = 'const a = `${v.replace(/\\d{2}/g, \'\')}` + after;';
+      const out = blankStringLiterals(src);
+
+      expect(out.length).toBe(src.length);
+      expect(out.endsWith('+ after;')).toBe(true);
+      /* The brace is gone from the scaffold, not merely skipped: callers match
+         braces on this text. */
+      expect(out).not.toContain('{2}');
+    });
+
+    it('division is still division, so real code is not eaten', () => {
+      const src = 'const rate = total / count; const s = "keep";';
+      const out = blankStringLiterals(src);
+
+      expect(out.length).toBe(src.length);
+      expect(out).toContain('total / count');
+      /* The string after the division is still blanked, which proves the
+         scanner did not mistake `/ count; const s = "` for a regex. */
+      expect(out).toContain('"    "');
+    });
+
+    it('leaves comment openers alone, which are not this function\'s business', () => {
+      const src = 'const a = 1; // note\nconst b = 2;';
+      const out = blankStringLiterals(src);
+
+      expect(out).toBe(src);
+    });
+
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * A COMMENT IS COPIED WHOLE, AND THIS IS THE CASE THAT PROVES IT.
+     *
+     * The regex branch first skipped only the two delimiter characters, which
+     * is not enough: in `// app/api/thing/route.ts` the first slash is excluded
+     * because its neighbour is a slash, and emitting it sets `lastCode` to `/`
+     * — so the SECOND slash reads as a regex opener and the scanner blanks
+     * everything up to the next slash in the path.
+     *
+     * Comment prose is full of parentheses. Blanking some leaves the rest
+     * unbalanced, and 94 structural characters disappeared from one route file
+     * that way: `matchParen` lost the handler's argument list and the G-9
+     * route-gate guard declared two real routes unparseable. A guard that
+     * cannot read a file cannot check it.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    it('a path in a line comment is not read as a regex (the G-9 regression)', () => {
+      const src = '// app/api/thing/route.ts\nexport async function POST(req) { return 1; }';
+      const out = blankStringLiterals(src);
+
+      expect(out).toBe(src);
+    });
+
+    it('keeps parentheses inside comment prose, so paren matching stays balanced', () => {
+      const src = '// template (:682), selector (:3116), loader\nconst f = (a) => a;';
+      const out = blankStringLiterals(src);
+
+      /* Every paren survives: the count is what `matchParen` walks. */
+      expect((out.match(/\(/g) ?? []).length).toBe((src.match(/\(/g) ?? []).length);
+      expect((out.match(/\)/g) ?? []).length).toBe((src.match(/\)/g) ?? []).length);
+      expect(out).toBe(src);
+    });
+
+    it('a block comment is copied whole and does not consume the code after it', () => {
+      const src = 'const a = 1; /* note (x) and /slash/ */ const b = (2);';
+      const out = blankStringLiterals(src);
+
+      expect(out).toBe(src);
+    });
+
+    it('a comment does not disturb the regex decision that follows it', () => {
+      /*
+       * A comment is not code, so `lastCode` must survive it: the `=` is still
+       * the last real character, and what follows is a regex whose quote must
+       * not open a string.
+       */
+      const src = 'const re = /* why */ /"/g; const s = "keep";';
+      const out = blankStringLiterals(src);
+
+      expect(out.length).toBe(src.length);
+      expect(out).toContain('/* why */');
+      /* The string after the regex is still blanked, which only happens if the
+         regex was recognised and its quote never opened a literal. */
+      expect(out).toContain('"    "');
+    });
   });
 
   // ─────────────────────────────────────────────────────────────────────────

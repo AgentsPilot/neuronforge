@@ -1,8 +1,7 @@
 'use client';
 
 import React, { useState, useCallback, useEffect, useRef } from 'react';
-import { Loader2, Check, Clock, Bot, AlertTriangle } from 'lucide-react';
-import { Switch } from '@/components/ui/switch';
+import { Loader2, Check, Clock, Bot, AlertTriangle, UserRound } from 'lucide-react';
 import { useLanguage, type CurrencyCode } from '@/lib/business-os/LanguageContext';
 /* The registry, for the one field that joins an insight to the standing
    automation doing the same work — see `nextStep` below. */
@@ -16,6 +15,7 @@ import {
 } from '@/lib/business-os/schedule/ranges';
 import { IntervalPicker } from '@/components/business-os/schedule/IntervalPicker';
 import { BeforeAfterPanel, type ProjectionColumn } from './BeforeAfterPanel';
+import { openAgentOnTeam, openChaserOnTeam } from './staffEvents';
 import type { InsightData, InsightProjection } from './InsightDetailModal';
 
 // ===========================
@@ -34,13 +34,14 @@ export type InsightCardState = 'default' | 'running' | 'completed' | 'automate_o
 export type CardStage = 'setup' | 'win' | 'run' | 'automate';
 
 /**
- * A job the platform is offering to take on, shown in this same carousel.
+ * A chaser (operational automation) and the owner's answer to it.
  *
- * Operational advice is still advice: the owner sees one card that sometimes
- * reports a pattern in the numbers and sometimes asks to handle a chore. Two
- * cards would have meant an advisor that changes costume depending on which
- * kind of help it is offering, which reads as two products — and, for a while,
- * meant a card offering advice above another announcing it had none.
+ * These were pages of this carousel, after the insights. They now live on the
+ * team card (YourStaffCard): every chaser that is on is a duty of an employee,
+ * and every one that is not is offered under "Can also do". The advisor is
+ * left with insights (trends), and only READS this list to say whether an
+ * insight's work is already being chased. The type stays here because the
+ * dashboard, the team card and the duty drawer all import it from here.
  */
 export interface OperationalItem {
   id: string;
@@ -120,6 +121,27 @@ interface PendingInsight extends Omit<InsightData, 'eligible_for_automation'> {
   projection?: InsightProjection;
   eligible_for_automation?: boolean;
   process_parameters?: Record<string, unknown>;
+  /**
+   * Narrower findings folded into this one. See `visible/rollUp.ts`.
+   *
+   * Present only on a card whose parts were on screen as rival cards until
+   * now — the same unpaid invoices at four totals, the same nine people four
+   * ways. They are rendered as lines here, so folding loses nothing.
+   */
+  parts?: Array<{ id: string; detector_id: string; title?: string | null }>;
+  /**
+   * What happened the last time this finding was acted on or dismissed.
+   *
+   * Attached by the insights route from `insight_measurements`, which has been
+   * recording verdicts for weeks with nothing reading them back. Never
+   * `unmeasurable`: "we looked and could not tell" is not a result.
+   */
+  lastOutcome?: {
+    verdict: 'improved' | 'worsened' | 'unchanged';
+    outcomeOf: 'acted' | 'dismissed' | 'automated';
+    horizonDays: number;
+    changePercent: number | null;
+  };
   affected_entity_type?: string;
 }
 
@@ -157,33 +179,15 @@ interface InsightAdvisorCardProps {
    */
   currency?: string | null;
   /**
-   * Undecided automations, carouselled AFTER the insights.
+   * Every chaser (operational automation) and the owner's answer to it.
    *
-   * After rather than before: an insight is something the business did not
-   * know, and it earns the first slot. An approval is asked once and then
-   * never again, so it can wait a page.
+   * READ ONLY. The chasers used to be pages of this carousel, after the
+   * insights; they now live on the team card (YourStaffCard), which shows and
+   * switches them. This card still needs the answers to say whether an
+   * insight's work is already being chased (`chaserOn`, `nextStep`) and to
+   * point at the chaser that would fix it (`jumpToChaser`).
    */
   operational?: OperationalItem[];
-  /**
-   * `settings` is sent with the answer rather than saved separately, so the
-   * lead time an owner picked before pressing Approve is the one that takes
-   * effect. Without it the first reminder would go out at the default and the
-   * choice they made on screen would apply only from the second.
-   */
-  onOperationalDecide?: (
-    id: string,
-    approve: boolean,
-    settings?: OperationalSettings
-  ) => Promise<void>;
-  /**
-   * Save an owner notification on its own, with NO decision attached.
-   *
-   * A separate callback rather than a third argument to `onOperationalDecide`,
-   * because the two must not share a request: that one always sends an answer,
-   * and on an automation nobody has answered yet, sending `false` alongside a
-   * notification change would record a decline the owner never gave.
-   */
-  onOperationalNotify?: (id: string, next: OperationalNotifications) => Promise<void>;
   currentIndex: number;
   projection?: InsightProjection;
   automationConfig?: AutomationConfig;
@@ -273,64 +277,6 @@ const RUNNING_STEP_KEYS: Record<string, string[]> = {
   default: ['insight.step.default.1', 'insight.step.default.2', 'insight.step.default.3'],
 };
 
-/**
- * The lead times on offer, in hours before the appointment.
- *
- * A short list rather than a free number box. Every one of these is a sentence
- * somebody would say out loud — "an hour before", "the day before" — and a
- * field that accepts 37 invites an answer nobody means. The column takes
- * anything from 1 to 168, so a value set elsewhere still displays; it simply
- * is not one of the buttons.
- */
-const REMINDER_LEADS = [1, 2, 3, 24, 48];
-
-/**
- * A lead time in the words somebody would use for it.
- *
- * Whole days are said as days. "24 hours before" and "the day before" are the
- * same instant, and only one of them is how anyone describes when they want to
- * be reminded about Tuesday's appointment.
- */
-function leadLabel(hours: number, t: (key: string) => string): string {
-  if (hours >= 24 && hours % 24 === 0) {
-    const days = hours / 24;
-    return days === 1
-      ? t('automation.reminder_day')
-      : t('automation.reminder_days').replace('{n}', String(days));
-  }
-  return hours === 1
-    ? t('automation.reminder_hour')
-    : t('automation.reminder_hours').replace('{n}', String(hours));
-}
-
-const labelStyle: React.CSSProperties = {
-  fontSize: '12.5px',
-  fontWeight: 600,
-  letterSpacing: '0.02em',
-  color: 'var(--v2-text-secondary)',
-  marginBottom: '8px',
-};
-
-/** A choice chip, selected or not. Same shape for both rows. */
-function chipStyle(selected: boolean, isRTL: boolean): React.CSSProperties {
-  return {
-    border: selected ? '1.5px solid var(--v2-primary)' : '1.5px solid var(--v2-border)',
-    background: selected
-      /* `color-mix` is safe INLINE: an unsupported declaration is dropped and
-         the chip falls back to transparent. The same expression as a Tailwind
-         class would emit bare `var(--v2-primary)` as its fallback and paint the
-         chip solid — the note in NeedsYouCard records that. */
-      ? 'color-mix(in srgb, var(--v2-primary) 12%, transparent)'
-      : 'transparent',
-    color: selected ? 'var(--v2-text-primary)' : 'var(--v2-text-secondary)',
-    borderRadius: '999px',
-    padding: '7px 14px',
-    fontSize: '13.5px',
-    fontWeight: 600,
-    cursor: 'pointer',
-    fontFamily: isRTL ? '"Heebo", system-ui, sans-serif' : '"Inter", system-ui, sans-serif',
-  };
-}
 
 // ===========================
 // Component (matching mockup .adv)
@@ -340,7 +286,6 @@ export function InsightAdvisorCard({
   currency,
   insights,
   operational = [],
-  onOperationalDecide,
   currentIndex,
   projection,
   automationConfig,
@@ -349,7 +294,6 @@ export function InsightAdvisorCard({
   onAction,
   onAutomate,
   onDeclineAutomate,
-  onOperationalNotify,
   onAgentInstalled,
   installedAutomationIds,
   installedAgents,
@@ -402,25 +346,6 @@ export function InsightAdvisorCard({
     (automationConfig?.suggestedParams?.days_threshold as number) || 14
   );
   const [vertical, setVertical] = useState<string | null>(null);
-
-  /*
-   * The reminder settings while the owner is choosing them.
-   *
-   * Held locally so the controls respond immediately, and re-seeded whenever
-   * the card turns to a different page — the carousel reuses one component
-   * across every automation, so without the effect below a lead time chosen on
-   * one page would appear as the answer on the next.
-   */
-  const [reminder, setReminder] = useState<OperationalSettings | null>(null);
-
-  /*
-   * The owner alert, held locally only so the switch responds at once.
-   *
-   * Unlike `reminder`, every change is sent immediately and reverted if the save
-   * is refused: this switch is already on and is not part of any approval, so
-   * there is no later press for it to ride along with.
-   */
-  const [notifications, setNotifications] = useState<OperationalNotifications | null>(null);
 
   // Fetch user's vertical for personalized advisor badge
   useEffect(() => {
@@ -523,9 +448,16 @@ export function InsightAdvisorCard({
     cadenceInterval ??
     (offeredAgent ? CADENCE_INTERVAL[offeredAgent.cadenceChoices[0]] : cadenceRange.min);
 
+  /*
+   * `defaultStopAfterDays` is OPTIONAL on an agent (`ranges.ts`), so spending
+   * it directly produced `every: number | undefined`, which is not a
+   * `ScheduleInterval`. An agent that declares no default falls back to the
+   * bottom of its own range, which is the same answer the no-agent branch
+   * gives rather than a number invented here.
+   */
   const stopAfterValue =
     stopAfterInterval ??
-    (offeredAgent
+    (offeredAgent && offeredAgent.defaultStopAfterDays !== undefined
       ? { every: offeredAgent.defaultStopAfterDays, unit: 'days' as const }
       : stopAfterRange.min);
 
@@ -621,31 +553,21 @@ export function InsightAdvisorCard({
    * ───────────────────────────────────────────────────────────────────────────
    * WHERE THE SWITCH ACTUALLY LIVES.
    *
-   * An insight card cannot turn a chaser on. `operationalItem` is only set
-   * once `currentIndex` passes the insights, because the automations are their
-   * own pages appended AFTER them — so on an insight card it is always
-   * undefined and no branch of the footer can offer that switch.
+   * An insight card does not turn a chaser on itself: one place owns that
+   * switch. It used to be the chaser's own page of this carousel; it is now
+   * the chaser's place on the team card (YourStaffCard). So this names the
+   * chaser, and the button below opens it there (`openChaserOnTeam`): the
+   * drawer if it is on, its "Can also do" offer if it is not.
    *
-   * Which left the owner with a card saying nothing was being sent and no way
-   * to act on it from there. This is the index of the page that CAN: the
-   * chaser's own card, already built, already wired to write the column.
-   *
-   * Null when the carousel does not carry it, and the button is not drawn.
+   * Null when the platform does not offer this business that chaser, and the
+   * button is not drawn.
    * ───────────────────────────────────────────────────────────────────────────
    */
   const jumpToChaser = (() => {
     if (!coveringOperational) return null;
-    const at = operational.findIndex(item => item.id === coveringOperational.id);
-    return at < 0 ? null : insights.length + at;
+    return operational.some(item => item.id === coveringOperational.id) ? coveringOperational.id : null;
   })();
 
-  /*
-   * Past the insights, the carousel is showing an automation to approve.
-   *
-   * Indexed rather than interleaved so `onIndexChange` and the dots below stay
-   * a single running position, which is what makes this one card rather than
-   * two sharing a shell.
-   */
   /*
    * Already sorted itself out.
    *
@@ -797,38 +719,14 @@ export function InsightAdvisorCard({
       : t('insight.next.not_covered') || 'Nothing is set to chase these automatically.';
   })();
 
-  const operationalItem =
-    currentIndex >= insights.length ? operational[currentIndex - insights.length] : undefined;
-
-  const totalPages = insights.length + operational.length;
-
   /*
-   * Follow the page.
-   *
-   * Keyed on the automation's id rather than on the settings object, which is
-   * a fresh literal on every fetch and would reset the owner's half-made
-   * choice each time the dashboard refreshed.
+   * Insight pages only. The chasers were pages after the insights; they now
+   * live on the team card (YourStaffCard), so the carousel counts insights.
    */
-  const settingsFor = operationalItem?.settings;
-  const settingsOwnerId = settingsFor ? operationalItem!.id : null;
+  const totalPages = insights.length;
 
-  useEffect(() => {
-    setReminder(settingsFor ? { ...settingsFor } : null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settingsOwnerId]);
-
-  // Same follow-the-page rule, keyed on the id for the same reason.
-  const notificationsFor = operationalItem?.notifications;
-  const notificationsOwnerId = notificationsFor ? operationalItem!.id : null;
-
-  useEffect(() => {
-    setNotifications(notificationsFor ? { ...notificationsFor } : null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [notificationsOwnerId]);
-
-  // Setup stage only when there is genuinely nothing to say — an automation
-  // waiting to be approved is something to say.
-  const effectiveStage = operationalItem ? 'run' : !insight ? 'setup' : stage;
+  // Setup stage only when there is genuinely nothing to say.
+  const effectiveStage = !insight ? 'setup' : stage;
 
   // Setup stage content (Day 1 - no insights yet)
   const setupContent = {
@@ -852,13 +750,9 @@ export function InsightAdvisorCard({
   };
 
   // Use setup content if no insight available
-  const displayTitle = operationalItem
-    ? t(operationalItem.labelKey)
-    : insight?.title || setupContent.title;
-  const displayDescription = operationalItem
-    ? t(operationalItem.hintKey)
-    : insight?.description || setupContent.description;
-  const displayCategory = operationalItem ? 'ops' : insight?.category || setupContent.category;
+  const displayTitle = insight?.title || setupContent.title;
+  const displayDescription = insight?.description || setupContent.description;
+  const displayCategory = insight?.category || setupContent.category;
 
   const categoryColor = CATEGORY_COLORS[displayCategory] || '#F97316';
   const stepKeys = insight ? (RUNNING_STEP_KEYS[insight.detector_id] || RUNNING_STEP_KEYS.default) : RUNNING_STEP_KEYS.default;
@@ -868,26 +762,15 @@ export function InsightAdvisorCard({
   /*
    * Whether "handle it for me" can do anything.
    *
-   * An operational page always can — it is an approval. An insight can only if
-   * it carries a process; thirteen detectors describe something no process
+   * An insight can only if it carries a process; thirteen detectors describe something no process
    * implements, and offering to run one was how the card came to report success
    * for work that never started.
    */
   const canRun =
-    !isResolved && (!!operationalItem || !!insight?.paired_process_id || !!offeredAgent);
+    !isResolved && (!!insight?.paired_process_id || !!offeredAgent);
 
   // Get eyebrow text based on stage
   const getEyebrowText = () => {
-    /*
-     * Still "your advisor", as on every other page.
-     *
-     * Only the SUB line changes — which is how `setup`, `win` and `automate`
-     * already work. Replacing the main line too made the operational page read
-     * as a different card, which is the thing merging them was meant to stop.
-     */
-    if (operationalItem) {
-      return { main: t('insight.advisor') || 'Your advisor', sub: t('automation.eyebrow') };
-    }
     switch (effectiveStage) {
       case 'setup':
         return { main: t('insight.advisor') || 'Your advisor', sub: t('insight.stage.setup.eyebrow') || 'Nothing to advise on yet — so here\'s the only thing that matters' };
@@ -902,7 +785,6 @@ export function InsightAdvisorCard({
 
   // Get category label
   const getCategoryLabel = () => {
-    if (operationalItem) return t('automation.category');
     if (effectiveStage === 'setup') {
       return t('insight.category.setup') || 'Getting you switched on';
     }
@@ -913,8 +795,6 @@ export function InsightAdvisorCard({
 
   // Get "seen" text for first occurrence tracking
   const getSeenText = () => {
-    // An approval is a question, not an observation — nothing was "seen".
-    if (operationalItem) return null;
     /*
      * NOTHING ABOUT AN OPEN QUESTION ON A CARD THAT IS CLOSED.
      *
@@ -1068,97 +948,6 @@ export function InsightAdvisorCard({
       setCardState('default');
     }
   }, [insight, onAction, steps.length, canAutomate]);
-
-  /**
-   * Approve or decline the automation on this page.
-   *
-   * Deliberately NOT routed through `cardState`: the running/completed states
-   * narrate a job being carried out, and this is a permission being granted for
-   * jobs not yet due. The page simply leaves the carousel once answered,
-   * because the parent stops sending it.
-   */
-  /**
-   * What this operational page is: a job already running, one turned down, or a
-   * question not yet answered.
-   *
-   * Drives both buttons. Without it the card asked "shall I do this?" about
-   * automations the owner had already switched on, because the only thing it
-   * knew about them was the label.
-   */
-  const operationalState: 'on' | 'off' | 'unanswered' | null = !operationalItem
-    ? null
-    : operationalItem.enabled
-      ? 'on'
-      : operationalItem.declined
-        ? 'off'
-        : 'unanswered';
-
-  const handleDecide = useCallback(
-    async (approve: boolean) => {
-      if (!operationalItem || !onOperationalDecide) return;
-      // Settings ride along with the approval — see the prop's doc comment.
-      await onOperationalDecide(operationalItem.id, approve, reminder ?? undefined);
-      onIndexChange(0);
-    },
-    [operationalItem, onOperationalDecide, onIndexChange, reminder]
-  );
-
-  /**
-   * Change a setting on an automation that is already running.
-   *
-   * Saved as it is changed rather than behind a Save button: there is no other
-   * screen for these, and a control that looks like it took effect and did not
-   * is the worse failure. The carousel deliberately does NOT move — the owner
-   * is adjusting the thing in front of them, not answering a question.
-   *
-   * While it is still off, the change stays local and goes with the approval.
-   */
-  const handleSettings = useCallback(
-    (next: OperationalSettings) => {
-      setReminder(next);
-      if (operationalItem?.enabled && onOperationalDecide) {
-        /*
-         * Only the three WRITABLE fields go up. `noticeHours` is derived from the
-         * services and comes down from the gaps API to explain the choice — it is
-         * not the owner's to set. The save route's Zod is not strict today so an
-         * extra key would be stripped silently, which is precisely why sending it
-         * is worth avoiding: the day somebody adds `.strict()`, every lead-time
-         * change would start failing for a reason nobody would look for here.
-         */
-        void onOperationalDecide(operationalItem.id, true, {
-          hoursBefore: next.hoursBefore,
-          notifyClient: next.notifyClient,
-          notifyOwner: next.notifyOwner,
-        });
-      }
-    },
-    [operationalItem, onOperationalDecide]
-  );
-
-  /**
-   * Change an owner notification. Always saved, never deferred.
-   *
-   * The opposite of `handleSettings` above, which holds the choice until the
-   * approval carries it. There is no approval here to wait for: the alert is on
-   * from the day the account exists, and somebody switching it off is not
-   * answering a question about the automation. Deferring it would show a switch
-   * that moved and changed nothing.
-   *
-   * Reverted on refusal, so the card cannot claim a save the server declined.
-   */
-  const handleNotifications = useCallback(
-    async (next: OperationalNotifications) => {
-      if (!operationalItem || !onOperationalNotify) return;
-      const previous = notifications;
-      setNotifications(next);
-      try {
-        await onOperationalNotify(operationalItem.id, next);
-      } catch {
-        setNotifications(previous);
-      }
-    },
-    [operationalItem, onOperationalNotify, notifications]
-  );
 
   // Handle automate
   const handleAutomate = useCallback(async () => {
@@ -1419,10 +1208,21 @@ export function InsightAdvisorCard({
    * ───────────────────────────────────────────────────────────────────────────
    */
   type ChainStep = {
-    kind: 'chaser' | 'agent';
+    /*
+     * `owner` is the end of the hand-off, and it is the step this chain was
+     * missing. The chaser and the agent say who is acting; neither could say
+     * that some of the work has come BACK — an agent stops at the day the owner
+     * set, and anything older is theirs again.
+     *
+     * On the reporting account: 16 overdue invoices, all 16 presented as the
+     * owner's problem. 14 were inside the chaser's window. The two that
+     * genuinely needed a person sat at days 61 and 68 — exactly the two past
+     * its reach — and nothing on the card said so.
+     */
+    kind: 'chaser' | 'agent' | 'owner';
     name: string;
     /** 'done' fills the node, 'blocked' warns, 'idle' is the dashed ring. */
-    state: 'done' | 'blocked' | 'idle' | 'standing';
+    state: 'done' | 'blocked' | 'idle' | 'standing' | 'yours';
     /** The receipt, already in the reader's language. Null for a standing rule. */
     receipt: string | null;
     /** The quiet line under a step with no receipt to show. */
@@ -1495,6 +1295,179 @@ export function InsightAdvisorCard({
   }
 
   /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE SERVER'S OWN ANSWER, WHERE THE CLIENT LOOKUP HAS NONE.
+   *
+   * The agent step above needs THREE things to line up: the catalogue has to
+   * map this detector through `answersDetectors`, the host has to pass
+   * `installedAutomationIds`, and the id has to be in it. That is right when
+   * all three hold, and silent when any one does not — and on the reporting
+   * account roughly half the live detectors have no `answersDetectors` entry
+   * at all, so a card an installed agent was genuinely working said nothing.
+   *
+   * `process_parameters.handled_by` is written by the detection run from
+   * `agentCoverage`, the SAME read the ranking uses to demote covered work, so
+   * it cannot disagree with the rank. It carries the agent's name already
+   * localised, because the run knows the owner's language and the card should
+   * not be re-deriving that.
+   *
+   * A FALLBACK, NOT A SECOND SOURCE. It draws only when the step above did
+   * not: two steps for one agent would be the "two senders for one job" shape
+   * this product has produced once already. And it carries NO receipt — the
+   * server knows an agent covers this, not what its last run found, and a
+   * promise dressed as a receipt is what attempt 2 of the chain above failed
+   * on.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const handedOff = insight?.process_parameters?.handled_by as
+    | { agents?: string[]; covered_to_day?: number | null }
+    | undefined;
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * "AN AGENT HAS STOPPED" MUST SAY WHICH AGENT, AND WHOSE MOVE IT IS.
+   *
+   * The detector has always stored each agent's name and reason, and this card
+   * never read them: it said "1 agent stopped, it needs you" and nothing else,
+   * while the team card showed that same agent green. The owner could not find
+   * the agent from either surface.
+   *
+   * `category` is written by the detector with the classifier the team card
+   * uses, so the two agree: `reconnect` and `data` are the owner's to fix,
+   * `busy` and `unknown` are ours. A row from before the field existed falls
+   * back to "ours" unless its reason asks for a reconnect.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const stoppedAgents =
+    insight?.detector_id === 'agents_stopped'
+      ? ((insight?.process_parameters?.agents as
+          | Array<{ agent_id: string; name: string; reason?: string; category?: string }>
+          | undefined) ?? []
+        ).map(a => ({
+          ...a,
+          category: a.category ?? (/reconnect|expired/i.test(a.reason ?? '') ? 'reconnect' : 'unknown'),
+        }))
+      : [];
+  const stoppedOnUsOnly =
+    stoppedAgents.length > 0 && stoppedAgents.every(a => a.category !== 'reconnect' && a.category !== 'data');
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * ONE ANSWER TO "IS SOMETHING DOING THIS", READ BY EVERY PART OF THE CARD.
+   *
+   * The card had three opinions about coverage and they disagreed on screen:
+   * the green banner needed `offeredAgent && agentAlreadyWorking` (a
+   * client-side catalogue lookup plus a prop), the hand-off rail needed
+   * `chainSteps`, and the "if you do nothing" column had no idea either
+   * existed — so one card announced "an agent is already handling this" above
+   * "this pattern will continue until it is handled".
+   *
+   * Either source counts. `agentAlreadyWorking` is what the owner pressed;
+   * `handedOff` is what the detection run computed from `agentCoverage`, the
+   * same read that DEMOTES a covered card. A card ranked as covered must never
+   * then tell the owner nobody is on it.
+   */
+  const isBeingHandled = Boolean(agentAlreadyWorking || (handedOff?.agents?.length ?? 0) > 0);
+
+  /*
+   * What the agent will NOT reach: the items past its stop day. Null when the
+   * server could not split this finding, which is not the same as zero — INV-1
+   * — so the copy falls back to "the agent keeps working through these"
+   * rather than promising there is nothing left over.
+   */
+  const handoffResidue =
+    (insight?.process_parameters?.coverage as { needs_you?: { count?: number } } | undefined)
+      ?.needs_you?.count ?? null;
+
+  if (
+    !chainSteps.some(step => step.kind === 'agent') &&
+    handedOff?.agents &&
+    handedOff.agents.length > 0
+  ) {
+    chainSteps.push({
+      kind: 'agent',
+      /*
+       * Already in the reader's language: `coveringAgentNames` resolves
+       * through the same dictionary this component would have used.
+       */
+      name: handedOff.agents.join(' · '),
+      /*
+       * `idle`, the dashed ring, not `done`. We know an agent answers this
+       * finding; we do not know that it has run. Filling the node would claim
+       * a result nobody measured.
+       */
+      state: 'idle',
+      receipt: null,
+      aside:
+        typeof handedOff.covered_to_day === 'number'
+          ? (t('insight.chain.covers_to_day') || 'handles these up to day {day}').replace(
+              '{day}',
+              String(handedOff.covered_to_day)
+            )
+          : t('insight.projection.agent_on_it') || 'is handling these',
+    });
+  }
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHERE THE HAND-OFF ENDS, AND THE WORK COMES BACK.
+   *
+   * An agent stops at the day the owner set. Anything older is theirs again,
+   * and until now the card had no way to say so: it showed all sixteen overdue
+   * invoices as the owner's problem while their own chaser was handling
+   * fourteen of them, and the two that genuinely needed a person — at days 61
+   * and 68, exactly the two past the agent's reach — looked identical to the
+   * rest.
+   *
+   * The figures come from `process_parameters.coverage`, computed server-side
+   * by `splitByCoverage` from the owner's OWN `stop_after_days` rather than a
+   * constant, which is what lets this say "day 60" and be right about it.
+   *
+   * ABSENT IS ABSENT. No bands means the server could not split this finding —
+   * a rate with no particular invoice behind it, or an invoice read that was
+   * truncated — and the step is simply not drawn. An empty "0 need you" would
+   * read as "your books are clear", which is the one thing it must never say
+   * when we do not know.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const bands = insight?.process_parameters?.coverage as
+    | {
+        covered_to_day: number | null;
+        needs_you: { count: number; by_currency: Array<{ currency: string; amount: number }> };
+        being_chased: { count: number };
+        past_the_agent: number;
+      }
+    | undefined;
+
+  if (bands && bands.past_the_agent > 0) {
+    /*
+     * Money per currency, never added across them. A business may price one
+     * client in another currency, and this platform holds no rate it is
+     * allowed to convert with.
+     */
+    const owed = (bands.needs_you.by_currency ?? [])
+      .map(line => `${line.currency} ${line.amount.toLocaleString()}`)
+      .join(' + ');
+
+    chainSteps.push({
+      kind: 'owner',
+      name: (t('insight.chain.yours_count') || '{n} need you').replace(
+        '{n}',
+        String(bands.needs_you.count)
+      ),
+      state: 'yours',
+      receipt: owed || null,
+      aside:
+        bands.covered_to_day !== null
+          ? (t('insight.chain.past_the_agent') || 'past day {day}, where the agent stops').replace(
+              '{day}',
+              String(bands.covered_to_day)
+            )
+          : t('insight.chain.nothing_covers') || 'nothing is chasing these',
+    });
+  }
+
+  /*
    * The rail, lifted from the bookings drawer so the two read as one system.
    *
    * 18px node on a 2px line, the line centred at 9px so it enters and leaves
@@ -1507,6 +1480,13 @@ export function InsightAdvisorCard({
     blocked: '#EAB308',
     standing: 'var(--v2-text-muted)',
     idle: 'var(--v2-text-muted)',
+    /*
+     * The owner's own step wears the card's accent, not the warning yellow.
+     * Work coming back at the end of a hand-off is their turn, not a fault —
+     * and `blocked` already means "the agent cannot act", which is a different
+     * thing and must stay distinguishable from it.
+     */
+    yours: 'var(--v2-primary)',
   };
 
   const coverageNode =
@@ -1565,6 +1545,11 @@ export function InsightAdvisorCard({
             >
               {step.state === 'idle' ? null : step.kind === 'agent' ? (
                 <Bot className="w-2.5 h-2.5" />
+              ) : step.kind === 'owner' ? (
+                /* A person, because this step is a person. The clock belongs to
+                   a standing rule and the robot to the agent; neither of those
+                   is who is holding these. */
+                <UserRound className="w-2.5 h-2.5" />
               ) : (
                 <Clock className="w-2.5 h-2.5" />
               )}
@@ -1629,14 +1614,13 @@ export function InsightAdvisorCard({
 
             {/*
               The one new control.
-              `jumpToChaser` pages the carousel to that automation's own card,
-              where "הפעל את זה" already exists and already writes the consent
-              column. No new write path, and the fix sits at the break rather
-              than in a settings page the owner has to go and find.
+              `jumpToChaser` opens that chaser on the team card, where its
+              switch already exists and already writes the consent column. No
+              new write path, and the fix sits one press from the break.
             */}
             {step.kind === 'agent' && sendingBlocked && jumpToChaser !== null && (
               <button
-                onClick={() => onIndexChange(jumpToChaser)}
+                onClick={() => openChaserOnTeam(jumpToChaser)}
                 style={{
                   marginTop: '5px',
                   alignSelf: 'flex-start',
@@ -1668,10 +1652,123 @@ export function InsightAdvisorCard({
             // projection actually carries. They were snake_case here, so every
             // projection silently fell through to the generic fallback text.
             left: {
-              label: t('insight.projection.do_nothing') || 'If you do nothing',
+              /*
+               * ─────────────────────────────────────────────────────────────
+               * "IF YOU DO NOTHING" IS FALSE WHEN SOMETHING ELSE IS DOING IT.
+               *
+               * The owner, pointing at card 5: "this example contradicts
+               * itself". It read
+               *
+               *   אם לא תעשה כלום      9 אנשים לא מתקדמים
+               *                        הדפוס הזה יימשך כל עוד לא יטופל
+               *   מה שאני עושה בזה     קביעת הפגישה הבאה, מצא 4 · טיפל ב-1
+               *                        הרצה הבאה: 15 בדצמ'
+               *   ✓                    קביעת הפגישה הבאה כבר מטפל בזה
+               *
+               * "will continue until it is handled" beside "is being handled,
+               * next run the 15th". Both halves came from code that had never
+               * heard of the other: the RIGHT column already adapts its label
+               * to `agentAlreadyWorking` a few lines below, and the left was
+               * never given the same fact. `ImpactProjector` cannot supply it
+               * either — it runs server-side off the detector and has never
+               * heard of the agent estate.
+               *
+               * So the heading changes with the truth. With an agent working,
+               * doing nothing YOURSELF is not the same as nothing happening,
+               * and the honest question is what is left over for the owner.
+               * ─────────────────────────────────────────────────────────────
+               */
+              label: isBeingHandled
+                ? t('insight.projection.if_you_leave_it') || 'If you leave it to the agent'
+                : t('insight.projection.do_nothing') || 'If you do nothing',
               value: renderLine(projection.doNothing?.summaryLine, projection.doNothing?.summary)
                 || `${insight?.affected_count || 0} outstanding`,
-              subtext: renderLine(projection.doNothing?.detailsLine, projection.doNothing?.details),
+              /*
+               * ─────────────────────────────────────────────────────────────
+               * INV-5, SAID ON THE CARD THAT BORROWS THE MONEY.
+               *
+               * Three money cards named the same 16 invoices and each showed
+               * its own correct total, so an owner reading down the deck and
+               * adding up what they were owed reached ₪10,743 against a real
+               * ₪4,871. Reported as "many duplicated cards of the same nature".
+               *
+               * NOT solved by deleting the subset cards. INV-6: a finding the
+               * run stops mentioning gets resolved by the next sweep as though
+               * the condition were false, and "owed past 60 days" is genuinely
+               * different knowledge from "everything outstanding". So all three
+               * stay, and the one whose entities are wholly inside another's
+               * says so instead of presenting a sibling total.
+               *
+               * `subset_of` is set only when a card owns NOTHING of its own and
+               * everything it holds came from ONE other card — a partial
+               * overlap is an intersection, not a nesting, and claiming
+               * otherwise would swap one wrong statement for another. See
+               * `visible/entityPartition.ts`.
+               * ─────────────────────────────────────────────────────────────
+               */
+              subtext: (() => {
+                const partition = insight?.process_parameters?.entity_partition as
+                  | { subset_of?: string | null }
+                  | undefined;
+                /*
+                 * THE CONTRADICTION, FIXED AT THE LINE THAT CAUSED IT.
+                 *
+                 * `projection.doNothing.details` is "this pattern will
+                 * continue without intervention". With an agent running, that
+                 * is simply untrue, and it sat one column away from that same
+                 * agent's next run time. Coverage is the stronger fact, so it
+                 * wins the line.
+                 */
+                if (isBeingHandled) {
+                  return handoffResidue !== null && handoffResidue > 0
+                    ? (t('insight.projection.residue_is_yours') ||
+                        '{n} of them are past the agent and still need you')
+                        .replace('{n}', String(handoffResidue))
+                    : t('insight.projection.agent_continues') ||
+                        'The agent keeps working through these on its schedule';
+                }
+                const own = renderLine(
+                  projection.doNothing?.detailsLine,
+                  projection.doNothing?.details
+                );
+                if (!partition?.subset_of) return own;
+
+                /* The other card's name, through the dictionary both use. */
+                const parentKey = `insight.detector.${partition.subset_of}`;
+                const parent = t(parentKey);
+                const named =
+                  parent && parent !== parentKey ? parent : t('insight.partition.another_card');
+
+                /*
+                 * ───────────────────────────────────────────────────────────
+                 * AN ENTITY STATEMENT, NOT A MONEY STATEMENT. I GOT THIS WRONG.
+                 *
+                 * This first read "already counted in {card}, not money on top
+                 * of it" — a claim about MONEY derived from evidence about
+                 * ENTITY IDS. It is false on live data.
+                 *
+                 * `cash_revenue_at_risk` stores `affectedEntityIds` = the
+                 * invoices alone (all the chase can act on) while its
+                 * `estimatedImpactUsd` is owed + quoted across invoices,
+                 * INSTALMENTS and proposals. On the reporting account that is
+                 * ₪8,246.69 = ₪6,946.69 invoices + ₪1,300 instalments, against
+                 * `cash_ar_overdue`'s ₪4,871.70 over the very same 16 ids. So
+                 * the ₪1,300 genuinely IS money on top, and the two invoice
+                 * figures disagree by a further ₪2,075.
+                 *
+                 * Entity nesting does not imply money nesting, and asserting
+                 * it broke INV-2 — a number has to be the thing it is
+                 * labelled as. The card now says only what the partition
+                 * actually knows: these same records appear on another card.
+                 * Why two cards price one invoice differently is a real defect
+                 * in the detectors, and it is not this line's job to paper
+                 * over it.
+                 * ───────────────────────────────────────────────────────────
+                 */
+                return (
+                  t('insight.partition.also_on') || 'these same records also appear on {card}'
+                ).replace('{card}', named);
+              })(),
             },
             right: {
               /*
@@ -1758,6 +1855,177 @@ export function InsightAdvisorCard({
             },
           }
         : null;
+
+  /**
+   * What this looks like for HER, from figures the detection carries.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * `process_parameters.learned` is written by the detection run from the
+   * `learned` face of the business snapshot, and holds NUMBERS ONLY. The
+   * sentences are authored copy in the three dictionaries, taking those
+   * numbers as parameters — so no explanatory string reaches an owner from a
+   * model, which is the rule this module's guards exist to hold.
+   *
+   * Every line is her own history. There is no industry figure on this
+   * platform and none is invented, so a missing comparison produces no line
+   * rather than a hedge.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const learnedLines: string[] = (() => {
+    const learned = insight?.process_parameters?.learned as
+      | {
+          againstYourNormal?: {
+            unit?: string;
+            periodType?: string;
+            normal?: number;
+            now?: number;
+            readings?: number;
+            deviations?: number | null;
+            side?: string;
+          };
+          yourCycle?: { hop?: string; medianDays?: number; journeys?: number };
+          yourServices?: Array<{
+            name?: string;
+            bookings?: number;
+            completed?: number;
+            completionPercent?: number | null;
+          }>;
+          metricsNeverSeen?: { never?: number; watched?: number };
+        }
+      | undefined;
+
+    if (!learned) return [];
+
+    /**
+     * A figure rendered as what it IS (INV-2).
+     *
+     * The unit travels on the fact precisely so this does not have to guess
+     * money from a key's namespace. A count wearing a currency symbol is the
+     * `₪0` defect in different clothes.
+     */
+    const figure = (value: number, unit: string | undefined): string => {
+      if (unit === 'usd') {
+        return formatCurrency(value, {
+          showFree: false,
+          currencyOverride: (currency ?? undefined) as CurrencyCode | undefined,
+        });
+      }
+      if (unit === 'percentage') return `${Math.round(value * 10) / 10}%`;
+      return String(Math.round(value * 10) / 10);
+    };
+
+    const lines: string[] = [];
+    const normal = learned.againstYourNormal;
+
+    if (
+      normal &&
+      typeof normal.now === 'number' &&
+      typeof normal.normal === 'number' &&
+      typeof normal.readings === 'number'
+    ) {
+      /*
+       * The period is in the KEY, not a parameter: `t()` substitutes
+       * parameters without translating them, so "a day" passed in would reach
+       * a Hebrew card in English. The same reason `ImpactProjector` bakes its
+       * period into its keys.
+       */
+      const key =
+        normal.side === 'at'
+          ? 'insight.learned.normal_at'
+          : `insight.learned.normal_${normal.side === 'below' ? 'below' : 'above'}_${
+              normal.periodType ?? 'daily'
+            }`;
+
+      const copy = t(key);
+      if (copy && copy !== key) {
+        lines.push(
+          copy
+            .replace('{now}', figure(normal.now, normal.unit))
+            .replace('{normal}', figure(normal.normal, normal.unit))
+            .replace('{readings}', String(normal.readings))
+        );
+      }
+
+      /*
+       * Whether it is unusual FOR HER, and only when her own spread makes that
+       * answerable. A zero deviation means every reading was identical, which
+       * `teachingFacts` reports as null rather than dividing by it.
+       */
+      if (typeof normal.deviations === 'number') {
+        const unusual = Math.abs(normal.deviations) >= 1.5;
+        const verdictKey = unusual
+          ? 'insight.learned.unusual_for_you'
+          : 'insight.learned.usual_for_you';
+        const verdict = t(verdictKey);
+        if (verdict && verdict !== verdictKey) lines.push(verdict);
+      }
+    }
+
+    const cycle = learned.yourCycle;
+    if (cycle?.hop && typeof cycle.medianDays === 'number' && typeof cycle.journeys === 'number') {
+      /*
+       * THE SAME-DAY CASE HAS ITS OWN WORDING.
+       *
+       * A median of 0 is a real measurement — on the reporting account
+       * invoices are settled the day they are raised, over 29 of them — and
+       * "paid 0 days after you raise them" reads as a bug rather than a fact.
+       * It is also the sharpest line an overdue card can carry: usually the
+       * same day, and these have been sitting. The flat "0 days" version read
+       * as a contradiction of the very card it sat on.
+       */
+      const sameDay = cycle.medianDays < 1;
+      const key = `insight.learned.cycle.${cycle.hop}${sameDay ? '_same_day' : ''}`;
+      const copy = t(key);
+      if (copy && copy !== key) {
+        lines.push(
+          copy
+            .replace('{days}', String(cycle.medianDays))
+            .replace('{journeys}', String(cycle.journeys))
+        );
+      }
+    }
+
+    for (const service of learned.yourServices ?? []) {
+      if (
+        !service.name ||
+        typeof service.bookings !== 'number' ||
+        typeof service.completed !== 'number' ||
+        typeof service.completionPercent !== 'number'
+      ) {
+        continue;
+      }
+      const copy = t('insight.learned.service_line');
+      if (!copy || copy === 'insight.learned.service_line') break;
+      lines.push(
+        copy
+          .replace('{name}', service.name)
+          .replace('{bookings}', String(service.bookings))
+          .replace('{completed}', String(service.completed))
+          .replace('{percent}', String(service.completionPercent))
+      );
+    }
+
+    const never = learned.metricsNeverSeen;
+    /*
+       Only when there is no comparison above it. On its own it explains why
+       this card has nothing to measure against; underneath a comparison it
+       would undercut the figure it just gave.
+    */
+    if (
+      lines.length === 0 &&
+      typeof never?.never === 'number' &&
+      typeof never?.watched === 'number'
+    ) {
+      const copy = t('insight.learned.never_seen');
+      if (copy && copy !== 'insight.learned.never_seen') {
+        lines.push(
+          copy.replace('{never}', String(never.never)).replace('{watched}', String(never.watched))
+        );
+      }
+    }
+
+    return lines;
+  })();
 
   const eyebrow = getEyebrowText();
   const seenText = getSeenText();
@@ -2144,6 +2412,306 @@ export function InsightAdvisorCard({
         </div>
 
         {/*
+          ─────────────────────────────────────────────────────────────────────
+          IS THIS BEING HANDLED, OR IS IT MINE? ON EVERY CARD, BEFORE ANYTHING
+          ELSE.
+
+          The owner's words: "I asked for each insight card to show which agent
+          or chaser is taking care of this. How do you expect the user to
+          understand if the issue is being handled or the user needs to take
+          action?"
+
+          The answer existed and was unreadable. `coverageNode` renders the
+          hand-off as a rail of nodes, but it sits as the VALUE OF THE RIGHT
+          COLUMN inside the two-column "if you do nothing / if I handle it"
+          block, two thirds down the card, typographically equal to everything
+          around it — and it draws nothing at all unless the chain has steps,
+          which is most cards. So a card an agent was working looked exactly
+          like a card nobody was touching.
+
+          This is one line, directly under the title, on EVERY card, and it
+          only ever answers that one question. The rail below keeps the detail;
+          this is the verdict.
+
+          THREE STATES, AND THE THIRD IS THE POINT. "Nothing is handling this"
+          has to be said out loud. `gaps/coverage.ts` is explicit that silence
+          about a hand-off is the worst outcome the module can produce, because
+          nobody ever discovers it — and an owner who cannot tell "no agent
+          exists" from "we did not check" will assume the robot has it.
+
+          It reads from `process_parameters`, written server-side by the
+          detection run from the same `agentCoverage` read the RANKING uses, so
+          the badge and the card's position cannot contradict each other. The
+          split counts come from the money bands where they exist.
+          ─────────────────────────────────────────────────────────────────────
+        */}
+        {!isResolved && (() => {
+          const bands = insight?.process_parameters?.coverage as
+            | { needs_you?: { count?: number }; being_chased?: { count?: number } }
+            | undefined;
+          const agents = handedOff?.agents ?? [];
+          /*
+           * The name, with the installed agent as a fallback.
+           *
+           * `handled_by` is written by the detection run, and a row the owner
+           * moved to `automated` is not rewritten by it — so a card the owner
+           * personally handed to an agent had no name to show and would have
+           * rendered "מטופל על ידי " with nothing after it. `offeredAgent`
+           * plus `agentAlreadyWorking` is exactly the fact the banner already
+           * trusts for that case.
+           */
+          const who =
+            agents.length > 0
+              ? agents.join(' · ')
+              : agentAlreadyWorking && offeredAgent
+                ? t(offeredAgent.nameKey)
+                : '';
+
+          const chased = bands?.being_chased?.count ?? null;
+          const yours = bands?.needs_you?.count ?? null;
+
+          /* Partly handled: the only state that needs two numbers. */
+          const isSplit =
+            agents.length > 0 && typeof chased === 'number' && typeof yours === 'number' && yours > 0;
+
+          const handled = who !== '';
+
+          /*
+           * WHEN NOBODY HAS IT, SAY WHO COULD.
+           *
+           * The owner, on the cold-leads card: "who covers this? which
+           * agent?" — and "אף אחד לא מטפל בזה. זה דורש אותך." gave them
+           * nowhere to go. The card already KNEW: its right column was
+           * rendering `follow_up_new_enquiries`'s own `watches` string
+           * ("אנשים שפנו ולא קבעו פגישה") and its button would have installed
+           * that agent. It simply never said the agent's name.
+           *
+           * `offeredAgent` is the same lookup the install button uses, so the
+           * name here and the thing the button installs cannot differ.
+           */
+          const couldHandle =
+            !handled && offeredAgent ? t(offeredAgent.nameKey) : '';
+
+          /*
+           * ───────────────────────────────────────────────────────────────
+           * THE CHASER DECIDES WHETHER THE AGENT SENDS ANYTHING.
+           *
+           * The owner: "what about the chaser? is it relevant for this card?
+           * you just added the agent but the user does not know who chases or
+           * chased or will chase it."
+           *
+           * Right, and the omission was dangerous rather than merely thin.
+           * `chase_invoices_enabled` GATES `sendInvoiceChase`: with it off the
+           * agent is installed, scheduled, and sends nothing. A line reading
+           * "מטופל על ידי גבייה של חשבוניות באיחור" would then be false in the
+           * way that matters most — the owner stops worrying about work that
+           * is not happening.
+           *
+           * `sendingBlocked` is already computed for the banner, and it is
+           * deliberately narrow: only `pairedAgentRelation: 'gates'` counts,
+           * because sharing a subject is not gating. Two automations merely
+           * touching the same records are not a sequence.
+           *
+           * Where the chaser genuinely IS the first half, both are named in
+           * order, because "who will chase this" is answered by the pair and
+           * not by either one alone.
+           */
+          const chaserGates = chaserInChain && Boolean(chaserName);
+
+          const text = stoppedAgents.length > 0
+            ? stoppedOnUsOnly
+              ? t('insight.status.on_us') || 'This one is on us. We are fixing it.'
+              : t('insight.status.yours') || 'Nothing is handling this. It needs you.'
+            : sendingBlocked
+            ? (t('insight.status.blocked') ||
+                '{who} is installed, but {chaser} is off, so nothing is being sent')
+                .replace('{who}', who || (offeredAgent ? t(offeredAgent.nameKey) : ''))
+                .replace('{chaser}', chaserName)
+            : handled && chaserGates && chaserOn
+              ? (t('insight.status.chaser_then_agent') ||
+                  '{chaser} goes first, then {who} takes over')
+                  .replace('{chaser}', chaserName)
+                  .replace('{who}', who)
+            : isSplit
+            ? (t('insight.status.split') || '{who} is handling {chased}, {yours} need you')
+                .replace('{who}', who)
+                .replace('{chased}', String(chased))
+                .replace('{yours}', String(yours))
+            : handled
+              ? (t('insight.status.handled') || 'Being handled by {who}').replace('{who}', who)
+              : couldHandle
+                ? (t('insight.status.could_handle') ||
+                    'Nobody is handling this yet. {who} can take it.').replace('{who}', couldHandle)
+                : t('insight.status.yours') || 'Nothing is handling this. It needs you.';
+
+          /*
+           * Amber for a split, because half-done is the state most likely to
+           * be misread as done. Green only when nothing is left over, and the
+           * card's own accent when it is entirely the owner's.
+           */
+          /*
+           * Amber for anything half-true, and `sendingBlocked` is the most
+           * dangerous of those: green beside "installed but sending nothing"
+           * is how an owner stops worrying about work that is not happening.
+           */
+          const ink = stoppedOnUsOnly
+            ? 'var(--v2-text-secondary)'
+            : sendingBlocked || isSplit
+            ? '#EAB308'
+            : handled
+              ? '#22C55E'
+              : 'var(--v2-primary)';
+
+          return (
+            <div
+              className="flex items-center gap-2"
+              style={{ marginBottom: '9px' }}
+              /* One sentence for a screen reader, since the dot carries no text. */
+              aria-label={text}
+            >
+              <span
+                aria-hidden="true"
+                style={{
+                  width: '7px',
+                  height: '7px',
+                  borderRadius: '50%',
+                  background: ink,
+                  flexShrink: 0,
+                }}
+              />
+              <span
+                className="text-xs font-medium"
+                style={{ color: ink, lineHeight: 1.4 }}
+              >
+                {text}
+              </span>
+            </div>
+          );
+        })()}
+
+        {/*
+          ─────────────────────────────────────────────────────────────────────
+          WHAT HAPPENED LAST TIME, BEFORE THE SAME ADVICE IS GIVEN AGAIN.
+
+          The platform has been measuring this all along. On the reporting
+          account `cash_ar_overdue` was acted on twice and the figure WORSENED
+          both times, and the card went on offering the same chase as though
+          neither attempt had happened. An advisor that cannot remember what
+          its own advice did is a report.
+
+          Shown for `worsened` and `unchanged` only. "It improved" is pleasant
+          and changes nothing about what to do next; the two that matter are
+          the ones that should make an owner pause before doing it a third
+          time. Deliberately a quiet line, not a warning banner: this is
+          context for a decision, not a reason to refuse one.
+          ─────────────────────────────────────────────────────────────────────
+        */}
+        {!isResolved && insight?.lastOutcome && insight.lastOutcome.verdict !== 'improved' && (
+          <div
+            className="flex items-center gap-2 text-xs"
+            style={{ marginBottom: '9px', color: 'var(--v2-text-muted)' }}
+          >
+            <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span style={{ lineHeight: 1.45 }}>
+              {(insight.lastOutcome.verdict === 'worsened'
+                ? t('insight.last_time.worsened') ||
+                  'Last time you acted on this, it got worse over the next {days} days'
+                : t('insight.last_time.unchanged') ||
+                  'Last time you acted on this, nothing changed over the next {days} days'
+              ).replace('{days}', String(insight.lastOutcome.horizonDays))}
+            </span>
+          </div>
+        )}
+
+        {/*
+          ─────────────────────────────────────────────────────────────────────
+          WHAT THIS ONE CARD IS MADE OF.
+
+          These were separate cards until today, each with its own total, and
+          the owner could not tell which number was theirs: "few cards on the
+          same issue separated". They are slices of this card's finding, so
+          they belong inside it.
+
+          Titles only, verbatim from the rows. Each already states its own
+          count and amount in the owner's language, and re-deriving a figure
+          here would be a second place for one to go wrong.
+          ─────────────────────────────────────────────────────────────────────
+        */}
+        {!isResolved && (insight?.parts?.length ?? 0) > 0 && (
+          <div
+            style={{
+              marginBottom: '9px',
+              paddingInlineStart: '11px',
+              borderInlineStart: '2px solid var(--v2-border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '3px',
+            }}
+          >
+            <div
+              className="text-xs"
+              style={{ color: 'var(--v2-text-muted)', marginBottom: '1px' }}
+            >
+              {t('insight.parts.of_which') || 'Of which'}
+            </div>
+            {insight!.parts!.map(part => (
+              <div
+                key={part.id}
+                className="text-xs"
+                style={{ color: 'var(--v2-text-secondary)', lineHeight: 1.45 }}
+              >
+                {part.title || t(`insight.detector.${part.detector_id}`)}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/*
+          WHAT THIS LOOKS LIKE FOR HER.
+          ─────────────────────────────────────────────────────────────────────
+          The first thing on this platform that tells an owner where a figure
+          sits against her OWN history. Everything here comes from
+          `process_parameters.learned`, written by the detection run from the
+          `learned` face of the business snapshot — FIGURES ONLY, with the
+          sentence authored in the three dictionaries. No explanatory string
+          reaches an owner from a model.
+
+          Her own past is the only yardstick. There is no industry figure on
+          this platform and none is invented, so where she has too little
+          history the section is simply absent rather than filled with a
+          comparison the data does not support.
+          ─────────────────────────────────────────────────────────────────────
+        */}
+        {!isResolved && learnedLines.length > 0 && (
+          <div
+            style={{
+              marginBottom: '9px',
+              paddingInlineStart: '11px',
+              borderInlineStart: '2px solid var(--v2-border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '3px',
+            }}
+          >
+            <div
+              className="text-xs"
+              style={{ color: 'var(--v2-text-muted)', marginBottom: '1px' }}
+            >
+              {t('insight.learned.heading') || 'What this looks like for you'}
+            </div>
+            {learnedLines.map((line, index) => (
+              <div
+                key={index}
+                className="text-xs"
+                style={{ color: 'var(--v2-text-secondary)', lineHeight: 1.45 }}
+              >
+                {line}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/*
           Description — AND NOT THE PROBLEM AGAIN ONCE THE CARD IS CLOSED.
 
           ───────────────────────────────────────────────────────────────────
@@ -2198,213 +2766,6 @@ export function InsightAdvisorCard({
         )}
 
         {/*
-          What is waiting on this right now.
-          
-          The whole reason an approval is asked HERE and not on a settings
-          screen: a count turns "enable invoice chasing" into "three invoices
-          are past due, shall I chase them" — a decision somebody can make
-          rather than a checkbox they skip.
-        */}
-        {operationalItem && operationalItem.waiting > 0 && (
-          <div
-            style={{
-              marginTop: '14px',
-              border: '1.5px solid rgba(249, 115, 22, 0.30)',
-              background: 'linear-gradient(180deg, rgba(249, 115, 22, 0.10), rgba(249, 115, 22, 0.03))',
-              borderRadius: '16px',
-              padding: '13px 16px',
-              fontSize: '14px',
-              color: 'var(--v2-text-primary)',
-              fontFamily: isRTL ? '"Heebo", system-ui, sans-serif' : '"Inter", system-ui, sans-serif',
-            }}
-          >
-            {t('automation.waiting_now').replace('{n}', String(operationalItem.waiting))}
-          </div>
-        )}
-
-        {/*
-          The settings, for the one automation that has any.
-
-          Shown whether it is on or off. Off, they are the choice being made
-          alongside the answer; on, they are the only place to change it. An
-          owner who has to switch an automation off to adjust its timing loses
-          every reminder due in between.
-        */}
-        {operationalItem && reminder && (
-          <div
-            style={{
-              marginTop: '14px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '12px',
-              border: '1.5px solid var(--v2-border)',
-              background: 'var(--v2-surface)',
-              borderRadius: '16px',
-              padding: '14px 16px',
-              fontFamily: isRTL ? '"Heebo", system-ui, sans-serif' : '"Inter", system-ui, sans-serif',
-            }}
-          >
-            <div>
-              <div style={labelStyle}>{t('automation.reminder_when')}</div>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                {REMINDER_LEADS.map(hours => (
-                  <button
-                    key={hours}
-                    type="button"
-                    onClick={() => handleSettings({ ...reminder, hoursBefore: hours })}
-                    style={chipStyle(reminder.hoursBefore === hours, isRTL)}
-                  >
-                    {leadLabel(hours, t)}
-                  </button>
-                ))}
-              </div>
-
-              {/*
-                What the chosen lead time costs, said here rather than discovered
-                by a client.
-
-                The reminder offers a reschedule link, and the reschedule route
-                refuses anything inside the service's notice window. At the
-                default 24 hours, four of the five choices above land inside it —
-                so this was a decision the owner made blind. The lead time itself
-                is never overridden: `sendMeetingReminder` simply withholds the
-                button when it cannot work, and this explains why.
-
-                `>` and not `>=`: a reminder sent exactly on the deadline carries
-                a link that is valid the instant it is sent and refused minutes
-                later. That is the case worth naming, not papering over with an
-                invented margin.
-              */}
-              {(() => {
-                const notice = reminder.noticeHours;
-                if (typeof notice !== 'number' || notice <= 0) return null;
-                const canChange = reminder.hoursBefore > notice;
-
-                return (
-                  <div
-                    style={{
-                      marginTop: '8px',
-                      fontSize: '12px',
-                      lineHeight: 1.5,
-                      color: canChange ? 'var(--v2-text-muted)' : '#B54708',
-                      textAlign: isRTL ? 'right' : 'left',
-                    }}
-                  >
-                    {canChange
-                      ? t('automation.reminder_can_change').replace('{hours}', String(notice))
-                      : t('automation.reminder_cannot_change').replace('{hours}', String(notice))}
-                  </div>
-                );
-              })()}
-            </div>
-
-            <div>
-              <div style={labelStyle}>{t('automation.reminder_who')}</div>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                {([
-                  ['notifyClient', t('automation.reminder_who_client')],
-                  ['notifyOwner', t('automation.reminder_who_owner')],
-                ] as const).map(([key, label]) => {
-                  const on = reminder[key];
-                  /*
-                   * The last one on cannot be switched off.
-                   *
-                   * With neither audience there is nobody to send to, and the
-                   * card would go on saying the reminder was running. The
-                   * server refuses the same combination; this stops the owner
-                   * reaching for it at all.
-                   */
-                  const isLastOn = on && !(key === 'notifyClient' ? reminder.notifyOwner : reminder.notifyClient);
-
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      disabled={isLastOn}
-                      title={isLastOn ? t('automation.reminder_needs_one') : undefined}
-                      onClick={() => handleSettings({ ...reminder, [key]: !on })}
-                      style={{ ...chipStyle(on, isRTL), cursor: isLastOn ? 'default' : 'pointer' }}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/*
-          "Tell me when somebody is waiting."
-
-          Its own block, below the automation's, because it is a different kind
-          of thing: the card above asks permission to write to the owner's
-          CLIENT, and this decides whether the owner hears about it at all. It is
-          on from the day the account exists, so it is never phrased as an offer.
-
-          Shown in every state — on, declined, unanswered — because it does not
-          depend on the automation. An owner who says no to the auto-reply still
-          needs to be told somebody is waiting, and this is now the only place
-          that switch exists.
-        */}
-        {operationalItem && notifications && (
-          <div
-            style={{
-              marginTop: '10px',
-              display: 'flex',
-              alignItems: 'flex-start',
-              justifyContent: 'space-between',
-              gap: '12px',
-              border: '1.5px solid var(--v2-border)',
-              background: 'var(--v2-surface)',
-              borderRadius: '16px',
-              padding: '14px 16px',
-              fontFamily: isRTL ? '"Heebo", system-ui, sans-serif' : '"Inter", system-ui, sans-serif',
-            }}
-          >
-            <label htmlFor="advisor-alert-owner" style={{ minWidth: 0, cursor: 'pointer' }}>
-              <span
-                style={{
-                  display: 'block',
-                  fontSize: '12.5px',
-                  color: 'var(--v2-text-primary)',
-                }}
-              >
-                {t('leads.alert_toggle')}
-              </span>
-              <span
-                style={{
-                  display: 'block',
-                  marginTop: '2px',
-                  fontSize: '11px',
-                  lineHeight: 1.4,
-                  color: 'var(--v2-text-muted)',
-                }}
-              >
-                {t('leads.alert_hint')}
-              </span>
-            </label>
-
-            {/*
-              `dir="ltr"` on the switch itself, as on the briefing card: the
-              shared Switch moves its thumb with a fixed rightward
-              `translate-x-[20px]`, so inside this RTL container the thumb would
-              start at the right edge and that shift would carry it out of the
-              track. The row around it still mirrors.
-            */}
-            <div dir="ltr" style={{ flexShrink: 0 }}>
-              <Switch
-                id="advisor-alert-owner"
-                checked={notifications.alertOwner}
-                onCheckedChange={next =>
-                  void handleNotifications({ ...notifications, alertOwner: next })
-                }
-              />
-            </div>
-          </div>
-        )}
-
-        {/*
           Before/After Projection (if available and in default state).
 
           NOT ON A CLOSED CARD. The panel poses a choice — "if you do nothing"
@@ -2415,8 +2776,55 @@ export function InsightAdvisorCard({
           the owner to decide something that is over, and reads as an offer that
           has stopped working rather than one that has been withdrawn.
         */}
-        {!operationalItem && projectionColumns && cardState === 'default' && !isResolved && !wasHandled && (
-          <BeforeAfterPanel left={projectionColumns.left} right={projectionColumns.right} />
+        {/*
+          A stopped-agent card names each agent, says why in the owner's words,
+          and opens that agent's drawer on the team. It replaces the generic
+          "if you do nothing / take the recommended action" panel, which named
+          nothing and pointed at no action.
+        */}
+        {stoppedAgents.length > 0 && cardState === 'default' && !isResolved && !wasHandled ? (
+          <ul className="list-none m-0 p-0 flex flex-col gap-2" style={{ marginTop: '12px', maxWidth: '46rem' }}>
+            {stoppedAgents.map(a => {
+              const key = `automation.failure.${a.category}`;
+              const said = t(key);
+              const ours = a.category !== 'reconnect' && a.category !== 'data';
+              return (
+                <li
+                  key={a.agent_id}
+                  className="flex items-center gap-3 flex-wrap rounded-xl px-3.5 py-3"
+                  style={{
+                    background: 'var(--v2-surface-hover)',
+                    border: `1px solid ${ours ? 'var(--v2-border)' : 'rgba(245,158,11,0.55)'}`,
+                  }}
+                >
+                  <Bot
+                    size={16}
+                    aria-hidden="true"
+                    className="shrink-0"
+                    style={{ color: ours ? 'var(--v2-error)' : 'var(--v2-warning)' }}
+                  />
+                  <span className="flex flex-col gap-0.5 min-w-0" style={{ flex: '1 1 220px' }}>
+                    <span className="text-[14px] font-semibold text-[var(--v2-text-primary)]">{a.name}</span>
+                    <span className="text-[13px] leading-relaxed" style={{ color: 'var(--v2-text-secondary)' }}>
+                      {said && said !== key ? said : t('automation.failure.unknown')}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openAgentOnTeam(a.agent_id)}
+                    className="min-h-[44px] px-3.5 rounded-xl text-[13px] font-semibold shrink-0 hover:bg-[var(--v2-surface)]"
+                    style={{ border: '1px solid var(--v2-border)', color: 'var(--v2-primary)' }}
+                  >
+                    {t('insight.stopped.open_agent')}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          projectionColumns && cardState === 'default' && !isResolved && !wasHandled && (
+            <BeforeAfterPanel left={projectionColumns.left} right={projectionColumns.right} />
+          )
         )}
 
         {/* Action buttons (default state): .adv-acts */}
@@ -2520,14 +2928,6 @@ export function InsightAdvisorCard({
             {canRun && (
             <button
               /*
-               * A running automation has nothing to approve, so the primary
-               * button stops being a button and becomes the status. Turning it
-               * off lives on the secondary, where the destructive choice
-               * belongs — a control labelled "Working on its own" that switches
-               * it off when pressed would be a trap.
-               */
-              disabled={operationalState === 'on'}
-              /*
                * ───────────────────────────────────────────────────────────
                * WHERE AN AGENT EXISTS, THE BUTTON INSTALLS IT. FULL STOP.
                *
@@ -2549,11 +2949,7 @@ export function InsightAdvisorCard({
                * ───────────────────────────────────────────────────────────
                */
               onClick={
-                operationalItem
-                  ? operationalState === 'on'
-                    ? undefined
-                    : () => handleDecide(true)
-                  : agentAlreadyWorking
+                agentAlreadyWorking
                     /* Not an offer and not a dead status: the agent has this,
                        and the press is the owner saying so and closing the
                        card. */
@@ -2589,29 +2985,21 @@ export function InsightAdvisorCard({
                * ───────────────────────────────────────────────────────────────
                */
               className={`adv-btn shrink-0 self-start inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-all hover:brightness-110 active:scale-[0.97] disabled:active:scale-100 disabled:hover:brightness-100${
-                operationalState === 'on' || agentAlreadyWorking ? '' : ' ap-primary-lift'
+                agentAlreadyWorking ? '' : ' ap-primary-lift'
               }`}
               style={
-                operationalState === 'on' || agentAlreadyWorking
+                agentAlreadyWorking
                   ? {
                       /* The settled chip, tinted from the success colour the
                          same way the list tints its `done` rows. */
                       background: 'color-mix(in srgb, var(--v2-success) 14%, transparent)',
                       color: 'var(--v2-success)',
-                      cursor: operationalState === 'on' ? 'default' : 'pointer',
+                      cursor: 'pointer',
                     }
                   : { background: 'var(--v2-primary)', color: '#fff' }
               }
             >
-              {operationalItem
-                ? operationalState === 'on'
-                  // Running. The only move left is to stop it, so the primary
-                  // button stops being an invitation.
-                  ? t('automation.running')
-                  : operationalState === 'off'
-                    ? t('automation.enable')
-                    : t('automation.approve')
-                : agentAlreadyWorking
+              {agentAlreadyWorking
                   ? t('insight.action.got_it') || 'I got it'
                   : t('insight.action.primary') || 'Handle it for me'}
             </button>
@@ -2647,11 +3035,11 @@ export function InsightAdvisorCard({
               So the choice is removed rather than relabelled. An owner with
               an agent on the job has one thing to say, and the primary says
               it. Everywhere else the secondary is unchanged — on an offer it
-              is a real decline, and on an automation page a reversible one.
+              is a real decline.
               ───────────────────────────────────────────────────────────────── */}
             {!agentAlreadyWorking && (
             <button
-              onClick={operationalItem ? () => handleDecide(false) : handleDismiss}
+              onClick={handleDismiss}
               /*
                * ─────────────────────────────────────────────────────────────
                * THE SAME SECONDARY AS THE NEEDS-YOU CARD: TEXT, NOT A BOX.
@@ -2676,12 +3064,8 @@ export function InsightAdvisorCard({
             >
               {isResolved
                 ? t('insight.action.acknowledge') || 'Got it'
-                : !canRun && !operationalItem
+                : !canRun
                 ? t('insight.action.acknowledge') || 'Got it'
-                : operationalItem
-                ? operationalState === 'on'
-                  ? t('automation.turn_off')
-                  : t('automation.decline')
                 : t('insight.action.secondary') || 'Not now'}
             </button>
             )}

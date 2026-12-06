@@ -9,10 +9,18 @@
  */
 
 import { RetPackageEndingDetector } from '../RetPackageEndingDetector';
+import * as detectorQuery from '../../detectorQuery';
 
 jest.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
+
+jest.mock('../../detectorQuery');
+
+const stub = detectorQuery as unknown as typeof import('../../__mocks__/detectorQuery');
+
+beforeEach(stub.__reset);
+
 
 interface Row {
   id: string;
@@ -42,23 +50,11 @@ function plan(planId: string, contactId: string | null, statuses: string[], amou
   }));
 }
 
-function mockSupabase(rows: Row[]) {
-  return {
-    from(table: string) {
-      const data = table === 'crm_contacts'
-        ? [{ id: 'c1', first_name: 'Dana', last_name: 'Levi' }]
-        : rows;
-      const chain: Record<string, unknown> = {
-        then: (resolve: (v: { data: unknown; error: null }) => unknown) => resolve({ data, error: null }),
-      };
-      for (const m of ['select', 'eq', 'in', 'order', 'limit', 'gte']) chain[m] = () => chain;
-      return chain;
-    },
-  };
-}
-
 function detector(rows: Row[]) {
-  const d = new RetPackageEndingDetector(mockSupabase(rows) as never);
+  stub.__setRows('installments', rows);
+  stub.__setRows('contacts', [{ id: 'c1', first_name: 'Dana', last_name: 'Levi' }]);
+
+  const d = new RetPackageEndingDetector({} as never);
   (d as unknown as { isOnCooldown: () => Promise<boolean> }).isOnCooldown = async () => false;
   (d as unknown as { logDetection: () => void }).logDetection = () => {};
   return d;

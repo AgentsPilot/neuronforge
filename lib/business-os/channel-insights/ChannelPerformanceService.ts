@@ -196,6 +196,22 @@ const SOURCE_CHANNEL: Record<string, Channel> = {
      their mailbox (the same channel `via: inbox_channel` already names). */
   spreadsheet_import: 'spreadsheet',
   email_enquiry: 'inbox',
+  /*
+   * WHAT THE OWNER SAID, when they added someone and picked "How did they find
+   * you?" (`SOURCE_OPTIONS` in the CRM drawer). None of these were here, so a
+   * contact marked Facebook fell through to the end and counted as "Direct /
+   * unknown": the one answer the owner had explicitly ruled out.
+   */
+  facebook: 'facebook',
+  instagram: 'instagram',
+  google: 'google',
+  tiktok: 'tiktok',
+  linkedin: 'linkedin',
+  youtube: 'youtube',
+  email: 'email',
+  qr: 'qr',
+  referral: 'referral',
+  smart_link: 'smart_link',
 };
 
 /** The tag the spreadsheet import has always written on what it files. */
@@ -211,6 +227,11 @@ const OWNER_SOURCES = new Set([
      eight on one live account, under "Direct / unknown" beside an "Added by
      you" tile that was missing them. */
   'manual',
+  /* "They called" and "I met them" from the same picker. The owner knows how
+     they met, but no channel tile stands for a phone call or a meeting, so they
+     count with the other people the owner brought in, never as unknown. */
+  'phone_call',
+  'in_person',
   /* The owner's own booking dialog; the public page writes `website_booking`. */
   'booking',
   'chat',

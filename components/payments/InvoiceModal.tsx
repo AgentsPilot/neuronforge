@@ -13,6 +13,7 @@ import {
 } from '@/lib/business-os/setup/profileReadiness';
 import { createLogger } from '@/lib/logger';
 import { useLanguage, type CurrencyCode } from '@/lib/business-os/LanguageContext';
+import { localeFor } from '@/components/business-os/settings/planUpgradeCopy';
 import {
   // No X: DialogContent renders its own close control, and a second one in the
   // header was the hand-rolled overlay's job.
@@ -210,7 +211,7 @@ function InvoiceDocumentStyles() {
 }
 
 export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, contactEmail }: Props) {
-  const { currencyCode, businessCurrency, availableCurrencies, t, isRTL } = useLanguage();
+  const { currencyCode, businessCurrency, availableCurrencies, t, isRTL, language } = useLanguage();
   const { openConfiguration } = useConfigurationDialog();
 
   /*
@@ -357,6 +358,25 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
     // all is not stored: it is the button that was pressed.
     send_via_stripe: true,
   });
+
+  /*
+   * The due date as the READER's language writes it.
+   *
+   * `due_date` is a plain yyyy-mm-dd string from the input. Parsed bare it is
+   * taken as UTC midnight, so anywhere behind UTC it renders as the day
+   * before — the classic off-by-one on a date with no time. Midday is far
+   * enough from either edge that no offset can move the day.
+   *
+   * Empty while nothing is chosen, so the field reads as waiting rather than
+   * as a date nobody picked.
+   */
+  const dueDateLabel = formData.due_date
+    ? new Date(`${formData.due_date}T12:00:00`).toLocaleDateString(localeFor(language), {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      })
+    : '';
 
   // Track when modal was last opened to prevent resetting during user interaction
   const wasOpenRef = React.useRef(false);
@@ -1205,14 +1225,38 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
                 <label className="block text-xs font-medium text-[var(--v2-text-secondary)] mb-1">
                   {t('invoice.due_date') || 'Due Date'}
                 </label>
-                <Input
-                  type="date"
-                  value={formData.due_date}
-                  onChange={(e) => {
-                    setFormData(prev => ({ ...prev, due_date: e.target.value }));
-                    setDueDatePreset('custom');
-                  }}
-                />
+                {/*
+                  ── THE DATE, WRITTEN BY US ─────────────────────────────────
+                  A native date input renders its value in the DEVICE locale,
+                  not the page's. On a Hebrew screen with an English phone it
+                  read "Jan 2, 2027" — English inside Hebrew, in a control that
+                  looked like nothing else on the form.
+
+                  The input stays, because it IS the picker: same value, same
+                  onChange, same keyboard, same accessible control. Only the
+                  text it draws is hidden, with our own formatting laid over
+                  it. Tapping anywhere still opens the native calendar and a
+                  screen reader still reads a real date field.
+                  ────────────────────────────────────────────────────────────
+                */}
+                <div className="relative">
+                  <Input
+                    type="date"
+                    aria-label={t('invoice.due_date') || 'Due Date'}
+                    className="text-transparent"
+                    value={formData.due_date}
+                    onChange={(e) => {
+                      setFormData(prev => ({ ...prev, due_date: e.target.value }));
+                      setDueDatePreset('custom');
+                    }}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 start-3 flex items-center text-sm text-[var(--v2-text-primary)]"
+                  >
+                    {dueDateLabel}
+                  </span>
+                </div>
               </div>
             </div>
           </div>

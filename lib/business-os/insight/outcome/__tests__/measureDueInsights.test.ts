@@ -17,9 +17,54 @@
  */
 
 import { measureDueInsights } from '../MeasurementService';
+import { agentCoverage } from '@/lib/business-os/gaps/coverage';
+import { findGaps } from '@/lib/business-os/gaps/findGaps';
 
 jest.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+
+/*
+ * ─────────────────────────────────────────────────────────────────────────────
+ * `agentCoverage` IS MOCKED BECAUSE IT DOES NOT TAKE THE INJECTED CLIENT.
+ *
+ * The sweep is handed a Supabase double, but `agentCoverage` imports
+ * `supabaseServer` at module scope and reads it directly. So the double never
+ * saw those reads and eleven of them went to the real network: the gate's G8
+ * check counted 11 refused connections to `test.supabase.co:443` from this one
+ * suite while all thirteen tests passed.
+ *
+ * Passing WAS the problem. `coverageFor` catches a failed coverage read and
+ * falls back to "nothing is covered", so a live call that could never succeed
+ * looked exactly like an owner with no agents. That is the thing CLAUDE.md
+ * names outright: "if a test only passes because the call fails, it is testing
+ * error handling by accident". The attribution branch was never exercised.
+ *
+ * `jest.requireActual` keeps `NO_COVERAGE` and the real types; only the read is
+ * replaced. The default is an empty map, which is what every existing test here
+ * assumed, so their expectations are unchanged.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+jest.mock('@/lib/business-os/gaps/coverage', () => ({
+  ...jest.requireActual('@/lib/business-os/gaps/coverage'),
+  agentCoverage: jest.fn(async () => new Map<string, number>()),
+}));
+
+/*
+ * `findGaps` is the SECOND seam that ignores the injected client, for the same
+ * reason and with the same consequence: it reads `supabaseServer` at module
+ * scope. The sweep reaches it whenever a finding is attributable to the owner
+ * and its metric has no series, which is the common case, so leaving it live
+ * put this suite back on the network the moment a test exercised that path.
+ *
+ * Mocked to serve nothing by default. That is also what makes the pair of
+ * attribution tests below meaningful: whether this was CALLED is the
+ * observable difference between "refused before reading" and "went on to
+ * read".
+ */
+jest.mock('@/lib/business-os/gaps/findGaps', () => ({
+  ...jest.requireActual('@/lib/business-os/gaps/findGaps'),
+  findGaps: jest.fn(async () => []),
 }));
 
 const DAY = 86_400_000;
@@ -160,6 +205,16 @@ function insight(over: Partial<Row> = {}): Row {
 beforeEach(() => {
   inserted = [];
   seriesRead = [];
+  /*
+   * Call counts are CLEARED, not just re-stubbed. Asserting a call count
+   * without this reads the whole file's history: the first version of the test
+   * below expected one coverage read and saw seven.
+   */
+  (agentCoverage as jest.Mock).mockClear();
+  (findGaps as jest.Mock).mockClear();
+  /* Nothing covered, and no gaps served, unless a test says otherwise. */
+  (agentCoverage as jest.Mock).mockResolvedValue(new Map<string, number>());
+  (findGaps as jest.Mock).mockResolvedValue([]);
 });
 
 describe('measuring a card that was acted on', () => {
@@ -270,6 +325,72 @@ describe('what it refuses to guess', () => {
       value_after: null,
       change_percent: null,
     });
+  });
+
+  it('will not credit her for a queue one of her agents is also working', async () => {
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * THE BRANCH THAT WAS NEVER EXERCISED.
+     *
+     * `cash_ar_overdue` has no `derived_metrics` series, so the sweep would
+     * normally fall through to the gap count for `invoice_unpaid`. When a
+     * chaser is working that same queue, a fall between the two readings has
+     * two possible authors and nothing in the data says which. Crediting the
+     * owner teaches this table the wrong lesson, and the table later decides
+     * which cards are worth her attention.
+     *
+     * It must also not reach `findGaps`, which reads `supabaseServer`
+     * directly and is not the double passed in here. The refusal happens
+     * BEFORE that read, which is why this test can assert it at all.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    (agentCoverage as jest.Mock).mockResolvedValue(new Map([['invoice_unpaid', 7]]));
+
+    const summary = await measureDueInsights(
+      mockSupabase({
+        insights: [
+          insight({
+            detector_id: 'cash_ar_overdue',
+            metric_key: 'cashflow.ar_overdue_usd',
+            affected_count: 16,
+          }),
+        ],
+        metrics: [],
+      }) as never,
+      { horizons: [30] }
+    );
+
+    expect(summary.horizons[0]).toMatchObject({ written: 1, unmeasurable: 1 });
+    expect(inserted[0]).toMatchObject({ verdict: 'unmeasurable', value_before: null });
+    /* Refused BEFORE the read, which is the whole point: the gap is never asked for. */
+    expect(findGaps).not.toHaveBeenCalled();
+  });
+
+  it('still reads the gap when no agent is working that queue', async () => {
+    /*
+     * The other half, so the refusal above cannot be satisfied by a loop that
+     * refuses everything. Coverage naming a DIFFERENT gap leaves this one
+     * attributable, and the sweep goes on to read it.
+     */
+    (agentCoverage as jest.Mock).mockResolvedValue(new Map([['booking_unbilled', 7]]));
+
+    await measureDueInsights(
+      mockSupabase({
+        insights: [
+          insight({
+            detector_id: 'cash_ar_overdue',
+            metric_key: 'cashflow.ar_overdue_usd',
+            affected_count: 16,
+          }),
+        ],
+        metrics: [],
+      }) as never,
+      { horizons: [30] }
+    );
+
+    expect(findGaps).toHaveBeenCalled();
+    /* One read per owner for the whole sweep, not one per insight. */
+    expect(agentCoverage).toHaveBeenCalledTimes(1);
   });
 
   it('stores unmeasurable when only one end has readings', async () => {

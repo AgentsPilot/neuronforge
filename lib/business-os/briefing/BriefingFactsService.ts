@@ -402,7 +402,30 @@ export async function buildBriefingFacts(
      * publish one at all; the number of NAMES it prints is still three,
      * capped separately where the people are built.
      */
-    findGaps(userId, { now: new Date(day.startUtc), named: BRIEFING_GAP_ITEMS }),
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * `hideWhatAgentsHandle`, FOR THE SAME REASON THE CARD ASKS FOR IT.
+     *
+     * The briefing called `findGaps` without it and imports neither coverage
+     * module, so the morning note narrated items an agent was already handling
+     * — telling the owner to answer an enquiry her own agent had queued a
+     * reply for. `NeedsYouCard`'s header asserted the two "cannot disagree
+     * about what is outstanding"; reading one registry makes the COUNTS agree
+     * and says nothing about which rows each surface shows.
+     *
+     * Same defect, same shape, same fix as the weekly verdict on 2026-12-04:
+     * never tell the owner to do work the coverage face reports as covered.
+     *
+     * The AUTOMATION SWEEP must keep calling without this flag
+     * (`LeadResponseDispatchService`), because hiding work from the thing that
+     * does the work would starve the agent of its own queue.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    findGaps(userId, {
+      now: new Date(day.startUtc),
+      named: BRIEFING_GAP_ITEMS,
+      hideWhatAgentsHandle: true,
+    }),
     /*
      * Payment-plan instalments: money owed on a SCHEDULE rather than an invoice.
      *

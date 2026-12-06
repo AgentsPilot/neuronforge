@@ -142,12 +142,44 @@ export class PaymentAutomationEngine {
       parameterKeys: Object.keys(parameters)
     }, 'Calling block executor');
 
-    // Return a placeholder - actual implementation would execute the block
-    return {
-      executed: true,
-      blockId,
-      parameters
-    };
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * ⚠️ THERE IS NO EXECUTOR HERE YET, AND IT MUST NOT PRETEND OTHERWISE.
+     *
+     * This returned `{ executed: true, blockId, parameters }` with the comment
+     * "actual implementation would execute the block". It logged, did nothing,
+     * and reported success.
+     *
+     * That was harmless for as long as nothing reached it: the whole payment
+     * automation lane had never run, because the default overdue rule matched
+     * `metadata.overdue_days` while the emitter writes `overdueDays`, so 25
+     * real events matched no rule and `payment_automation_executions` stayed
+     * empty from the day it was created.
+     *
+     * Fixing that field name means executions now get enqueued — and a
+     * placeholder returning success would mark every one of them `completed`.
+     * An operator would read "15 payment automations ran" for fifteen
+     * reminders nobody sent. A false record of success is worse than silence,
+     * because silence is at least discoverable.
+     *
+     * So it throws. The caller marks the execution failed, it retries, and it
+     * dead-letters — which is an accurate description of a subsystem with no
+     * executor wired to it.
+     *
+     * THE REAL EXECUTOR EXISTS. `app/api/payments/blocks/execute/route.ts`
+     * implements these blocks for real — `schedule_reminder` writes a
+     * `payment_reminders` row and emits `reminder.scheduled`. Wiring this to it
+     * is a deliberate decision and not a cleanup: those rows are drained by the
+     * `payment-reminders` cron, which sends real email to real clients. It
+     * needs the logic lifted out of the route into a service both can call, and
+     * it needs somebody to choose to turn client-facing sending on.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    throw new Error(
+      `Payment automation block '${blockId}' has no executor wired to this engine. ` +
+        'The implementations live in app/api/payments/blocks/execute and have not been ' +
+        'extracted into a service this engine can call. Refusing rather than reporting success.'
+    );
   }
 
   // ==================== RULE CRUD ====================

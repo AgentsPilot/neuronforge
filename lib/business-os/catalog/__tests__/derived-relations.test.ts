@@ -33,10 +33,22 @@ function reachableForeignKeys() {
     const table = PHYSICAL_CATALOG.tables[def.table];
     if (!table) continue;
 
+    /*
+     * The tenant column, when the scope is a column at all.
+     *
+     * `userScope` is a discriminated union, and this read was `userScope?.column`
+     * with no narrowing: unsound, and invisible because jest strips types. It
+     * happened to behave correctly — a relation-scoped entity yielded undefined,
+     * nothing matched, and nothing was skipped, which is right because such a
+     * table carries no tenant column and its FK to the parent IS a real link.
+     * Narrowed properly so the behaviour is stated rather than stumbled into.
+     */
+    const tenantColumn = def.userScope?.kind === 'column' ? def.userScope.column : null;
+
     for (const column of table.columns) {
       if (!column.foreignKey) continue;
       // Tenant scope is on every table and is not a link a person traverses.
-      if (column.name === def.userScope?.column) continue;
+      if (tenantColumn !== null && column.name === tenantColumn) continue;
 
       const target = tableToEntity.get(column.foreignKey.table);
       if (target) edges.push({ entity: entityKey, column: column.name, target });

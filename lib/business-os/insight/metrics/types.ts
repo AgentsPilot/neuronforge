@@ -49,6 +49,17 @@ export type ConversionMetricKey =
   | 'conversion.new_contacts'
   | 'conversion.lead_to_client_rate'
   | 'conversion.stage_progression_rate'
+  /*
+   * Named by `conv_abandoned_bookings` since it was written, and never declared
+   * here — one of the four type errors that let that detector ship with a
+   * method the engine could not call.
+   *
+   * No series feeds it, and that is the norm rather than an omission: most of
+   * the declared keys have no `METRIC_DEFINITIONS` entry, because a detector
+   * that counts rows directly uses its key as the label on the stored insight
+   * rather than as a series it reads back.
+   */
+  | 'conversion.abandoned_bookings'
   | 'conversion.cold_leads_count'
   | 'conversion.pipeline_velocity'
   | 'conversion.overdue_tasks'
@@ -161,7 +172,24 @@ export type OperationsMetricKey =
    * entity type to write the title, so borrowing one produced "1 service
    * waiting for automation action" about a client's intake form.
    */
-  | 'operations.automation_backlog';
+  | 'operations.automation_backlog'
+  /**
+   * How many parts of the business went quiet in the same week.
+   *
+   * No series backs this one and none should: `biz_stopped_together` compares
+   * four weekly series against EACH OTHER, so the finding is a shape across
+   * them rather than a level in any one. The outcome loop reads
+   * `derived_metrics` for a key and honestly reports `unmeasurable` when there
+   * is nothing there, which is the right answer here.
+   *
+   * It exists because `metricKey` is required and BORROWING a key that nearly
+   * fits is a documented defect on this platform: see
+   * `operations.automation_backlog` directly above, added after borrowing
+   * `operations.active_services` made a card say "1 service waiting for
+   * automation action" about a client's intake form. The narrator reads the
+   * metric to write the title, so a wrong key is wrong owner-facing text.
+   */
+  | 'operations.domains_stopped';
 
 // Pricing metrics
 export type PricingMetricKey =

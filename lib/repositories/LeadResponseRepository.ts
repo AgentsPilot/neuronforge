@@ -398,6 +398,54 @@ export class LeadResponseRepository {
     }
     return (data as LeadResponse[]) || [];
   }
+
+  /**
+   * How many queued messages actually went out since `since`.
+   *
+   * Every kind counts (booking link, its chase, meeting reminder, meeting
+   * marked done, form and quote chases): each is one thing the platform did
+   * for the owner. Read by the weekly total on YourStaffCard.
+   */
+  /** The messages that went out since `since`, newest first, for the team's work log. */
+  async listSentSince(
+    userId: string,
+    since: Date,
+    limit = 60
+  ): Promise<LeadResponseResult<{ kind: string; sent_at: string; contact_id: string | null }[]>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('lead_responses')
+        .select('kind, sent_at, contact_id')
+        .eq('user_id', userId)
+        .eq('status', 'sent')
+        .gte('sent_at', since.toISOString())
+        .order('sent_at', { ascending: false })
+        .limit(limit);
+
+      if (error) throw error;
+      return { data: (data ?? []) as { kind: string; sent_at: string; contact_id: string | null }[], error: null };
+    } catch (error) {
+      this.logger.error({ err: error, userId }, 'Could not list sent lead responses');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  async countSentSince(userId: string, since: Date): Promise<LeadResponseResult<number>> {
+    try {
+      const { count, error } = await this.supabase
+        .from('lead_responses')
+        .select('*', { count: 'exact', head: true })
+        .eq('user_id', userId)
+        .eq('status', 'sent')
+        .gte('sent_at', since.toISOString());
+
+      if (error) throw error;
+      return { data: count ?? 0, error: null };
+    } catch (error) {
+      this.logger.error({ err: error, userId }, 'Could not count sent lead responses');
+      return { data: null, error: error as Error };
+    }
+  }
 }
 
 export const leadResponseRepository = new LeadResponseRepository();

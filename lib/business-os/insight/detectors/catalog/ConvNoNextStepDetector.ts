@@ -27,6 +27,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
 /**
@@ -113,79 +114,95 @@ export class ConvNoNextStepDetector extends BaseDetector {
     const lookback = new Date(now.getTime() - LOOKBACK_DAYS * 86_400_000).toISOString();
     const graceCutoff = new Date(now.getTime() - GRACE_DAYS * 86_400_000).toISOString();
 
-    const [contactsResult, stagesResult, activityResult, bookingsResult, tasksResult] =
-      await Promise.all([
-        this.supabase
-          .from('crm_contacts')
-          .select('id, first_name, last_name, email, stage, created_at')
-          .eq('user_id', userId)
-          .lt('created_at', graceCutoff),
-
-        this.supabase
-          .from('crm_pipeline_stages')
-          .select('stage_key, stage_type')
-          .eq('user_id', userId),
-
-        // Anything at all having happened, recently.
-        this.supabase
-          .from('crm_activities')
-          .select('contact_id, activity_date')
-          .eq('user_id', userId)
-          .gte('activity_date', lookback),
-
-        // A future they already have.
-        this.supabase
-          .from('scheduling_bookings')
-          .select('contact_id')
-          .eq('user_id', userId)
-          .neq('status', 'cancelled')
-          .gte('start_time', now.toISOString()),
-
-        // A future the owner has written down.
-        this.supabase
-          .from('crm_tasks')
-          .select('contact_id')
-          .eq('user_id', userId)
-          .neq('status', 'completed')
-          .neq('status', 'cancelled'),
-      ]);
-
-    if (contactsResult.error) throw contactsResult.error;
-
     /*
-     * Each supporting read degrades on its own. A failure in any of them would
-     * otherwise make its exclusion silently empty — and an empty exclusion here
-     * does not under-report, it OVER-reports: everyone with a booking would be
-     * listed as having no next step. Bailing out is the safe direction.
+     * Still one `Promise.all`, and each read still names ITSELF when it fails.
+     *
+     * The error checks below used to read `result.error` per read, and the
+     * message they produced is the thing worth keeping: an empty exclusion here
+     * does not under-report, it OVER-reports -- everyone with a booking would
+     * be listed as having no next step -- so each read bails out loudly rather
+     * than quietly contributing nothing. `detectorRows` throws instead of
+     * returning an error, and a bare `Promise.all` would reject with whichever
+     * one lost the race and no idea which source it was. `named` restores that.
      */
-    for (const [source, error] of [
-      ['crm_pipeline_stages', stagesResult.error],
-      ['crm_activities', activityResult.error],
-      ['scheduling_bookings', bookingsResult.error],
-      ['crm_tasks', tasksResult.error],
-    ] as const) {
-      if (error) {
-        throw new Error(`no_next_step: ${source} unreadable — ${error.message}`);
-      }
-    }
+    const named = <T>(source: string, read: Promise<T[]>): Promise<T[]> =>
+      read.catch((err: unknown) => {
+        throw new Error(
+          `no_next_step: ${source} unreadable — ${err instanceof Error ? err.message : String(err)}`
+        );
+      });
+
+    const [contacts, stages, activity, bookings, tasks] = await Promise.all([
+      detectorRows<ContactRow>(userId, {
+        entity: 'contacts',
+        where: [{ field: 'created_at', op: 'lt', value: graceCutoff }],
+        select: ['id', 'first_name', 'last_name', 'email', 'stage', 'created_at'],
+      }),
+
+      named(
+        'crm_pipeline_stages',
+        detectorRows<{ stage_key: string | null; stage_type: string | null }>(userId, {
+          entity: 'pipeline_stages',
+          select: ['stage_key', 'stage_type'],
+        })
+      ),
+
+      // Anything at all having happened, recently.
+      named(
+        'crm_activities',
+        detectorRows<{ contact_id: string | null; activity_date: string | null }>(userId, {
+          entity: 'activities',
+          where: [{ field: 'activity_date', op: 'gte', value: lookback }],
+          select: ['contact_id', 'activity_date'],
+        })
+      ),
+
+      // A future they already have.
+      named(
+        'scheduling_bookings',
+        detectorRows<{ contact_id: string | null }>(userId, {
+          entity: 'bookings',
+          where: [
+            { field: 'status', op: 'neq', value: 'cancelled' },
+            { field: 'start_time', op: 'gte', value: now.toISOString() },
+          ],
+          select: ['contact_id'],
+        })
+      ),
+
+      // A future the owner has written down.
+      named(
+        'crm_tasks',
+        detectorRows<{ contact_id: string | null }>(userId, {
+          entity: 'tasks',
+          /*
+           * `{ $semantic: 'open' }` rather than the two `.neq` clauses this
+           * replaces. `crm_tasks.status.semanticTerms.open` is declared
+           * `['pending', 'in_progress']`, which against that enum is exactly
+           * "not completed and not cancelled" -- the same rows, now from the
+           * one place that says what an open task is.
+           */
+          where: [{ field: 'status', op: 'in', value: [{ $semantic: 'open' }] }],
+          select: ['contact_id'],
+        })
+      ),
+    ]);
 
     const terminalStages = new Set(
-      (stagesResult.data ?? [])
+      stages
         .filter(row => TERMINAL_STAGE_TYPES.has(String(row.stage_type)))
         .map(row => String(row.stage_key))
     );
 
     const hadActivity = new Set(
-      (activityResult.data ?? []).map(row => String(row.contact_id)).filter(Boolean)
+      activity.map(row => String(row.contact_id)).filter(Boolean)
     );
     const hasFuture = new Set(
-      (bookingsResult.data ?? []).map(row => String(row.contact_id)).filter(Boolean)
+      bookings.map(row => String(row.contact_id)).filter(Boolean)
     );
     const hasOpenTask = new Set(
-      (tasksResult.data ?? []).map(row => String(row.contact_id)).filter(Boolean)
+      tasks.map(row => String(row.contact_id)).filter(Boolean)
     );
-
-    const contacts = (contactsResult.data ?? []) as ContactRow[];
 
     const stranded = contacts.filter(contact => {
       if (contact.stage && terminalStages.has(contact.stage)) return false;
@@ -256,13 +273,19 @@ export class ConvNoNextStepDetector extends BaseDetector {
    * these are people who might be recovered, not orders already placed.
    */
   private async opportunityValue(userId: string, count: number): Promise<number | undefined> {
-    const { data, error } = await this.supabase
-      .from('scheduling_services')
-      .select('price')
-      .eq('user_id', userId)
-      .eq('is_active', true);
+    let data: Array<{ price: unknown }>;
+    try {
+      data = await detectorRows<{ price: unknown }>(userId, {
+        entity: 'services',
+        where: [{ field: 'is_active', op: 'eq', value: true }],
+        select: ['price'],
+      });
+    } catch {
+      // Unknown, not zero: the caller treats undefined as "no figure to show".
+      return undefined;
+    }
 
-    if (error || !data?.length) return undefined;
+    if (data.length === 0) return undefined;
 
     const prices = data
       .map(row => (typeof row.price === 'number' ? row.price : parseFloat(String(row.price))))

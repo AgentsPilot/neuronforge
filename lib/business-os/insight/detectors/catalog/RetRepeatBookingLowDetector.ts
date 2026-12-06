@@ -9,7 +9,21 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
+import { MEETING_STATUS_HELD } from '@/lib/business-os/bookingStatus';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
+
+/**
+ * `payment_amount` is `numeric`, which PostgREST returns as a STRING. Typed as
+ * it arrives rather than as `number`, because the arithmetic below already
+ * assumes a `parseFloat`.
+ */
+interface BookingRow {
+  contact_id: string | null;
+  id: string;
+  start_time: string | null;
+  payment_amount: string | number | null;
+}
 
 export class RetRepeatBookingLowDetector extends BaseDetector {
   definition: DetectorDefinition = {
@@ -63,25 +77,29 @@ export class RetRepeatBookingLowDetector extends BaseDetector {
      * repeat rate reads low for the wrong reason. The backfill gave every
      * historical `completed` row a `held`, so this covers both.
      */
-    const { data: bookings, error } = await this.supabase
-      .from('scheduling_bookings')
-      .select('contact_id, id, start_time, payment_amount')
-      .eq('user_id', userId)
-      .eq('meeting_status', 'held')
-      .gte('start_time', lookbackDate.toISOString())
-      .not('contact_id', 'is', null);
+    const bookings = await detectorRows<BookingRow>(userId, {
+      entity: 'bookings',
+      where: [
+        /*
+         * `MEETING_STATUS_HELD` rather than a bare `'held'`: one definition,
+         * beside `isMeetingHeld` and the status list it belongs to. Not a
+         * catalog semantic term -- `happened -> held` restates a value the enum
+         * already publishes, which the catalog's synonym guard refuses.
+         */
+        { field: 'meeting_status', op: 'eq', value: MEETING_STATUS_HELD },
+        { field: 'start_time', op: 'gte', value: lookbackDate.toISOString() },
+        { field: 'contact_id', op: 'is_not_null' },
+      ],
+      select: ['contact_id', 'id', 'start_time', 'payment_amount'],
+    });
 
-    if (error) {
-      throw error;
-    }
-
-    if (!bookings || bookings.length === 0) {
+    if (bookings.length === 0) {
       this.logDetection(userId, null);
       return null;
     }
 
     // Group bookings by client
-    const clientBookings: Record<string, typeof bookings> = {};
+    const clientBookings: Record<string, BookingRow[]> = {};
     bookings.forEach((b) => {
       // Grouped by contact, not by email text. `client_email` was dropped
       // with the rest of the denormalised client fields.

@@ -9,6 +9,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
 export class ConvFollowupOverdueDetector extends BaseDetector {
@@ -92,21 +93,31 @@ export class ConvFollowupOverdueDetector extends BaseDetector {
 
     const now = new Date();
 
-    // Get overdue tasks (status not completed or cancelled, due_date < now)
-    const { data: overdueTasks, error } = await this.supabase
-      .from('crm_tasks')
-      .select('id, title, due_date, contact_id, priority, created_at')
-      .eq('user_id', userId)
-      .neq('status', 'completed')
-      .neq('status', 'cancelled')
-      .lt('due_date', now.toISOString())
-      .order('due_date', { ascending: true });
+    /*
+     * Overdue tasks, through BizQL.
+     *
+     * The two `.neq('status', …)` become one `not_in`, which is the same filter
+     * stated once — and it is the shape the catalog can check, where two
+     * chained negations are just two strings nobody validated.
+     */
+    const overdueTasks = await detectorRows<{
+      id: string;
+      title: string;
+      due_date: string;
+      contact_id?: string;
+      priority: string | null;
+      created_at: string;
+    }>(userId, {
+      entity: 'tasks',
+      where: [
+        { field: 'status', op: 'not_in', value: ['completed', 'cancelled'] },
+        { field: 'due_date', op: 'lt', value: now.toISOString() },
+      ],
+      select: ['id', 'title', 'due_date', 'contact_id', 'priority', 'created_at'],
+      orderBy: [{ field: 'due_date', dir: 'asc' }],
+    });
 
-    if (error) {
-      throw error;
-    }
-
-    if (!overdueTasks || overdueTasks.length === 0) {
+    if (overdueTasks.length === 0) {
       this.logDetection(userId, null);
       return null;
     }
@@ -131,20 +142,40 @@ export class ConvFollowupOverdueDetector extends BaseDetector {
     let contactNames: Record<string, string> = {};
 
     if (contactIds.length > 0) {
-      const { data: contacts } = await this.supabase
-        .from('crm_contacts')
-        .select('id, first_name, last_name, email')
-        // Scoped: `.in('id', …)` alone is a cross-tenant read under the service
-        // role. See CashCardsExpiringDetector for the same fix.
-        .eq('user_id', userId)
-        .in('id', contactIds);
+      /*
+       * The names, also through BizQL. The scoping note this carried is no
+       * longer something a reader has to trust: `.in('id', …)` alone IS a
+       * cross-tenant read under the service role, and the compiler now adds
+       * the owner filter whether or not anybody remembers to.
+       */
+      const contacts = await detectorRows<{
+        id: string;
+        first_name: string | null;
+        last_name: string | null;
+        email: string | null;
+      }>(userId, {
+        entity: 'contacts',
+        /*
+         * Filtered, because `contact_id` is optional on a task and an
+         * `undefined` in an `in` list is a malformed filter rather than a
+         * no-op. BizQL would refuse it; better not to build it.
+         */
+        where: [
+          {
+            field: 'id',
+            op: 'in',
+            value: contactIds.filter((id): id is string => typeof id === 'string'),
+          },
+        ],
+        select: ['id', 'first_name', 'last_name', 'email'],
+      });
 
-      if (contacts) {
-        contactNames = contacts.reduce((acc, c) => {
-          acc[c.id] = `${c.first_name || ''} ${c.last_name || ''}`.trim() || c.email;
-          return acc;
-        }, {} as Record<string, string>);
-      }
+      contactNames = contacts.reduce((acc, c) => {
+        const label = `${c.first_name || ''} ${c.last_name || ''}`.trim() || c.email;
+        /* Left out rather than keyed to '', which reads as a bug on a card. */
+        if (label) acc[c.id] = label;
+        return acc;
+      }, {} as Record<string, string>);
     }
 
     // Estimate impact: each overdue task represents missed opportunity

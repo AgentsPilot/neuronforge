@@ -31,6 +31,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 import { OPERATIONAL_AUTOMATIONS, offerIsEarned } from '@/lib/business-os/gaps/automations';
 import { applicableAutomations, automationEvidence } from '@/lib/business-os/gaps/automationApplies';
@@ -132,20 +133,30 @@ export class SysAutomationUnadoptedDetector extends BaseDetector {
      * list is built from the registry so a fifth automation cannot be missed
      * here -- the failure mode would be silence, which looks like success.
      */
-    const columns = [
-      ...OPERATIONAL_AUTOMATIONS.map(a => a.column),
-      'automations_declined',
-    ].join(', ');
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * THROUGH THE REPOSITORY, NOT THROUGH BizQL — and that is the catalog's own
+     * instruction rather than a shortcut.
+     *
+     * `business_profile` is declared `queryable: false`, and `validatePlan`
+     * states the consequence in full: "holds one row of configuration and
+     * cannot be read with find. Everything it knows is exposed as an action."
+     * Its comment records why the rule exists — `find business_profile`
+     * "answers nothing, and reads like an answer", and the planner reliably
+     * picked it for questions it could not answer.
+     *
+     * A read of configuration is a repository read. That also satisfies
+     * CLAUDE.md rule 1 more directly than the raw `.from('business_profiles')`
+     * this replaces, and `findByUserId` selects `*` scoped to the owner, so
+     * there is no column list to drift out of step with
+     * `OPERATIONAL_AUTOMATIONS` — which was the failure mode the old comment
+     * above worried about, and it is now impossible rather than guarded.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    const profile = await businessProfileRepository.findByUserId(userId);
+    if (profile.error) throw profile.error;
 
-    const { data: profile, error } = await this.supabase
-      .from('business_profiles')
-      .select(columns)
-      .eq('user_id', userId)
-      .maybeSingle();
-
-    if (error) throw error;
-
-    const row = (profile ?? {}) as unknown as Record<string, unknown>;
+    const row = (profile.data ?? {}) as unknown as Record<string, unknown>;
 
     const declined = new Set(
       Array.isArray(row.automations_declined) ? (row.automations_declined as string[]) : []

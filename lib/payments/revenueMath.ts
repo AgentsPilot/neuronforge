@@ -187,3 +187,86 @@ export function collectedNotDoubleCounted(
 
   return cents(netRevenue(transactions || []) + netRevenue(unsettled));
 }
+
+/**
+ * The currencies a set of rows is actually denominated in.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY THIS EXISTS AT ALL
+ *
+ * `grossRevenue` and `netRevenue` above take no currency parameter, by design:
+ * their callers are expected to have narrowed to one currency first, the way
+ * `cancellationCost` does with its `inCurrency` filter. Nothing enforced that,
+ * and two callers never narrowed — so shekels were added to dollars and the
+ * total was labelled with a single code.
+ *
+ * A caller that cannot narrow must be able to find out, and then refuse. That
+ * is the established answer in this codebase rather than a novel one:
+ * `MetricsComputeService` returns null for `cashflow.ar_overdue_usd` when the
+ * rows span currencies, and `metrics/snapshots.ts` does the same for
+ * `cashflow.ar_total`. A refusal is a fact; a converted figure would be a
+ * guess, and this platform holds no rate it is allowed to guess with.
+ *
+ * UNREADABLE IS NOT A CURRENCY. A row whose code is absent or malformed is
+ * counted in `unreadable` and kept out of `codes`, so a caller can say what it
+ * could not read instead of folding it into a real currency or into USD.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export function distinctCurrencies(rows: RevenueRow[]): {
+  codes: string[];
+  unreadable: number;
+} {
+  const codes = new Set<string>();
+  let unreadable = 0;
+
+  for (const row of rows || []) {
+    const code = typeof row.currency === 'string' ? row.currency.trim().toUpperCase() : '';
+    if (/^[A-Z]{3}$/.test(code)) codes.add(code);
+    else unreadable++;
+  }
+
+  return { codes: Array.from(codes).sort(), unreadable };
+}
+
+/**
+ * One revenue figure, or a refusal, depending on what the rows hold.
+ *
+ * The shape a caller wants when it has somewhere to print exactly one number
+ * and no way to narrow the rows itself: a chat answer, a plugin result, a
+ * prompt. `total` is null whenever it cannot be stated honestly, and
+ * `currencies` says what was there instead, so the caller reports the refusal
+ * rather than a figure nobody can act on.
+ */
+export interface SingleCurrencyRevenue {
+  /** Net revenue, or null when the rows span more than one currency. */
+  total: number | null;
+  /** The currency `total` is in. Null when there is no single one. */
+  currency: string | null;
+  /** Every readable currency found, so a refusal can name them. */
+  currencies: string[];
+  /** Rows whose currency could not be read. Never folded into a code. */
+  unreadable: number;
+}
+
+/**
+ * Net revenue when, and only when, the rows are all in one currency.
+ *
+ * Rows with an unreadable currency do not make this refuse on their own — they
+ * are reported in `unreadable` and excluded from the sum — because a single
+ * malformed code should not deny the owner a figure the other rows can state.
+ * More than one READABLE currency does refuse: there is no number to give.
+ */
+export function netRevenueInOneCurrency(rows: RevenueRow[]): SingleCurrencyRevenue {
+  const { codes, unreadable } = distinctCurrencies(rows);
+
+  if (codes.length !== 1) {
+    return { total: null, currency: null, currencies: codes, unreadable };
+  }
+
+  const currency = codes[0];
+  const inCurrency = (rows || []).filter(
+    row => typeof row.currency === 'string' && row.currency.trim().toUpperCase() === currency
+  );
+
+  return { total: netRevenue(inCurrency), currency, currencies: codes, unreadable };
+}

@@ -1,16 +1,37 @@
 /**
- * Insight Automations Cron Job
+ * Insight Automations Cron Job — RETIRED LANE, kept as a no-op that says so.
  *
- * This endpoint is called by Vercel Cron to run due automations.
- * It runs every 5 minutes to:
- * 1. Find automations that are due for checking
- * 2. Run detectors to see if conditions are met
- * 3. Trigger kernel processes for matching automations
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHAT THIS DID, AND WHY IT NO LONGER DOES IT
  *
- * Vercel Cron config (add to vercel.json):
- * crons: [{ "path": "/api/cron/insight-automations", "schedule": "every 5 min" }]
+ * It ran every five minutes (`vercel.json`), read `insight_automations`, ran
+ * each due row's detector, and enqueued the resulting work — client messages —
+ * with no person present at any point.
+ *
+ * `insight_automations` holds 0 rows and always has, so nothing was ever sent.
+ * But an empty table is not a policy: one inserted row would have started
+ * unapproved client messages on a five-minute cadence, and
+ * `enqueue_insight_actions` is the single action `ACTION_CEILINGS` caps at
+ * `act_on_approval` permanently, precisely because it writes to named people.
+ *
+ * The lane also duplicated one that IS adopted. The install route moved to
+ * `installAutomation` and the owner's own agent estate, and recorded why: "two
+ * standing rules for one press is how this product gets two senders for one
+ * job." Running both is the duplicate-sender hazard this platform has produced
+ * once already.
+ *
+ * `AutomationManager.runAutomation` now refuses by RUNG — see the note there —
+ * so every due row is skipped with `beyond_autonomy_ceiling` and the run record
+ * shows it. The endpoint, its auth, its run record and its stats stay exactly
+ * as they were, which is what makes the refusal visible rather than silent.
+ *
+ * STILL SCHEDULED, deliberately for now. Removing the entry from `vercel.json`
+ * is a deployment change and belongs to the env-change protocol, not to a code
+ * edit; until then this answers honestly and cheaply against an empty table.
+ * ─────────────────────────────────────────────────────────────────────────────
  *
  * @see docs/INSIGHT_SYSTEM_PLAN.md
+ * @see lib/business-os/insight/act/actionCeilings.ts
  */
 
 import { NextRequest, NextResponse } from 'next/server';

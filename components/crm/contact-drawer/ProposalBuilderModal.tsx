@@ -536,6 +536,8 @@ export function ProposalBuilderModal({
       itemCount: number;
       subtotal: number;
       acceptedAt: string | null;
+      /** Accepted, or only sent so far. Absent from an older server: accepted. */
+      accepted?: boolean;
       sameService: boolean;
       content: ProposalContent;
     }>
@@ -2352,7 +2354,11 @@ export function ProposalBuilderModal({
                               {t('proposal.doc.reuse_items').replace(
                                 '{n}',
                                 String(candidate.itemCount)
-                              )}
+                              )}{' '}
+                              ·{' '}
+                              {candidate.accepted === false
+                                ? t('proposal.doc.reuse_sent')
+                                : t('proposal.doc.reuse_accepted')}
                             </span>
                           </span>
                         </button>

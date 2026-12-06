@@ -9,6 +9,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 /*
  * The grouping rule, shared with the other cancellation detector rather than
@@ -16,6 +17,22 @@ import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../ty
  * thing, and falls back to the old prose for rows that predate the code.
  */
 import { cancelReasonBucket } from '@/lib/business-os/cancellationReasons';
+
+/**
+ * Hours between the cancellation and the start, or null if either is unreadable.
+ *
+ * One place, because the two call sites below used to compute it separately and
+ * a guard added to one would not reach the other.
+ */
+function hoursBetween(startTime: string | null, cancelledAt: string | null): number | null {
+  if (!startTime || !cancelledAt) return null;
+
+  const start = new Date(startTime).getTime();
+  const cancelled = new Date(cancelledAt).getTime();
+  if (Number.isNaN(start) || Number.isNaN(cancelled)) return null;
+
+  return (start - cancelled) / (1000 * 60 * 60);
+}
 
 export class OpsLastMinuteCancelsDetector extends BaseDetector {
   definition: DetectorDefinition = {
@@ -81,19 +98,30 @@ export class OpsLastMinuteCancelsDetector extends BaseDetector {
     weekAgo.setDate(weekAgo.getDate() - 7);
 
     // Get cancelled bookings from last week (use updated_at since cancelled_at doesn't exist)
-    const { data: cancelledBookings, error } = await this.supabase
-      .from('scheduling_bookings')
-      .select('id, start_time, updated_at, payment_amount, cancellation_reason, cancel_reason')
-      .eq('user_id', userId)
-      .eq('status', 'cancelled')
-      .gte('updated_at', weekAgo.toISOString())
-      .not('start_time', 'is', null);
+    const cancelledBookings = await detectorRows<{
+      id: string;
+      start_time: string | null;
+      updated_at: string | null;
+      payment_amount: unknown;
+      cancellation_reason: string | null;
+      cancel_reason: string | null;
+    }>(userId, {
+      entity: 'bookings',
+      where: [
+        { field: 'status', op: 'eq', value: 'cancelled' },
+        /* `updated_at`, because nothing stamps a `cancelled_at` — and the
+           catalog's note on that field says what it costs: any later edit
+           moves it. */
+        { field: 'updated_at', op: 'gte', value: weekAgo.toISOString() },
+        { field: 'start_time', op: 'is_not_null' },
+      ],
+      select: [
+        'id', 'start_time', 'updated_at',
+        'payment_amount', 'cancellation_reason', 'cancel_reason',
+      ],
+    });
 
-    if (error) {
-      throw error;
-    }
-
-    if (!cancelledBookings || cancelledBookings.length === 0) {
+    if (cancelledBookings.length === 0) {
       this.logDetection(userId, null);
       return null;
     }
@@ -101,9 +129,16 @@ export class OpsLastMinuteCancelsDetector extends BaseDetector {
     // Filter to last-minute cancellations (cancelled within 24h of start_time)
     // Using updated_at as proxy for when cancellation happened
     const lastMinuteCancels = cancelledBookings.filter((booking) => {
-      const startTime = new Date(booking.start_time);
-      const cancelledAt = new Date(booking.updated_at);
-      const hoursBeforeStart = (startTime.getTime() - cancelledAt.getTime()) / (1000 * 60 * 60);
+      /*
+       * BOTH dates rejected before `new Date`, which is the guard rather than a
+       * type ceremony. `new Date(null)` is the EPOCH and not an invalid date,
+       * so `getTime()` returns 0 and a NaN check lets it straight through. A
+       * null `start_time` would have measured the gap from 1970, and a null
+       * `updated_at` to it; both happened to fall outside the window and so
+       * were filtered by accident, which is not the same as being excluded.
+       */
+      const hoursBeforeStart = hoursBetween(booking.start_time, booking.updated_at);
+      if (hoursBeforeStart === null) return false;
       return hoursBeforeStart >= 0 && hoursBeforeStart <= hoursThreshold;
     });
 
@@ -149,9 +184,12 @@ export class OpsLastMinuteCancelsDetector extends BaseDetector {
     // Analyze patterns
     const hourBreakdown: Record<string, number> = {};
     lastMinuteCancels.forEach((b) => {
-      const startTime = new Date(b.start_time);
-      const cancelledAt = new Date(b.updated_at);
-      const hoursBefore = Math.round((startTime.getTime() - cancelledAt.getTime()) / (1000 * 60 * 60));
+      /* Already filtered above, so a null here cannot happen — but the bucket
+         is owner-facing and a wrong one is worse than a missing one. */
+      const gap = hoursBetween(b.start_time, b.updated_at);
+      if (gap === null) return;
+
+      const hoursBefore = Math.round(gap);
       const bucket = hoursBefore <= 6 ? '0-6h' : hoursBefore <= 12 ? '6-12h' : '12-24h';
       hourBreakdown[bucket] = (hourBreakdown[bucket] || 0) + 1;
     });

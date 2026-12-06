@@ -34,7 +34,8 @@ const code = (source: string) =>
 
 const INSTALL = code(read('lib/business-os/automations/install.ts'));
 const ROUTE = code(read('app/api/business-os/automation-agents/route.ts'));
-const CARD = code(read('components/business-os/insight/RunningAgentsCard.tsx'));
+/* The duty drawer on the team card, where Run now lives. */
+const CARD = code(read('components/business-os/insight/YourStaffDialogs.tsx'));
 
 const runNow = INSTALL.slice(
   INSTALL.indexOf('export async function runAutomationNow'),
@@ -91,23 +92,23 @@ describe('the route', () => {
   });
 });
 
-describe('the row', () => {
+describe('the drawer', () => {
   it('offers it only while the agent is active', () => {
-    expect(CARD).toMatch(/agent\.status === 'active' &&[\s\S]{0,400}'run'/);
+    /* Hidden while paused, and while it needs the owner first. */
+    expect(CARD).toMatch(/\{!paused && !needs && \([\s\S]{0,300}call\('run', 'PATCH'/);
   });
 
   it('and says a run is coming, rather than reporting success silently', () => {
     /* The scheduler claims it within five minutes. A button that reports
        success while the row still shows yesterday reads as broken. */
-    expect(CARD).toContain('automation.run_queued');
-    expect(CARD).toContain('setRanAt');
+    expect(CARD).toMatch(/if \(ok\) setMessage\(t\('staff\.dlg\.ran'\)\)/);
   });
 
   it('in every language', () => {
     for (const lang of ['en', 'he', 'es']) {
       const dict = read(`lib/business-os/translations/${lang}.ts`);
-      expect(dict).toContain("'automation.run_now':");
-      expect(dict).toContain("'automation.run_queued':");
+      expect(dict).toContain("'staff.dlg.run_now':");
+      expect(dict).toContain("'staff.dlg.ran':");
     }
   });
 });
@@ -191,7 +192,16 @@ describe('a retry in flight does not pass for health', () => {
        first `return out;` is three lines in and slices the body away. */
     const body = fn.slice(0, fn.lastIndexOf('return out;'));
 
-    expect(body).toMatch(/run\.status !== 'failed' && run\.status !== 'completed'\) continue/);
+    /*
+     * Asked through `settledState` now, which is the shared decision both
+     * ledgers read — see `theNewestSettledRunIsTheAnswer`. The literal pair
+     * this used to pin was ALSO wrong in a second way it could not see: it
+     * treated `success` as unsettled, and 101 live scheduled rows carry it.
+     * What has to hold is that an unsettled row is skipped, whichever list of
+     * statuses that is.
+     */
+    expect(body).toMatch(/const state = settledState\(run\.status\);/);
+    expect(body).toMatch(/if \(state === null\) continue;/);
   });
 
   it('and the skip happens BEFORE the agent is marked seen', () => {
@@ -202,7 +212,7 @@ describe('a retry in flight does not pass for health', () => {
        first `return out;` is three lines in and slices the body away. */
     const body = fn.slice(0, fn.lastIndexOf('return out;'));
 
-    const skip = body.indexOf("run.status !== 'failed' && run.status !== 'completed'");
+    const skip = body.indexOf('if (state === null) continue;');
     const seen = body.indexOf('seen.add(id)');
 
     expect(skip).toBeGreaterThan(-1);

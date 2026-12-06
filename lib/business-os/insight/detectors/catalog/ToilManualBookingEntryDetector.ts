@@ -36,6 +36,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorCount, detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 import { createLogger } from '@/lib/logger';
 import { deadReason } from './WebLinkDeadDestinationDetector';
@@ -119,15 +120,12 @@ export class ToilManualBookingEntryDetector extends BaseDetector {
   async evaluate(userId: string): Promise<DetectionResult | null> {
     const since = new Date(Date.now() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000).toISOString();
 
-    const { data: bookings, error } = await this.supabase
-      .from('scheduling_bookings')
-      .select('id, booking_source, created_at')
-      .eq('user_id', userId)
-      .gte('created_at', since);
+    const rows = await detectorRows<BookingRow>(userId, {
+      entity: 'bookings',
+      where: [{ field: 'created_at', op: 'gte', value: since }],
+      select: ['id', 'booking_source', 'created_at'],
+    });
 
-    if (error) throw error;
-
-    const rows = (bookings ?? []) as BookingRow[];
     if (rows.length === 0) {
       this.logDetection(userId, null);
       return null;
@@ -140,18 +138,35 @@ export class ToilManualBookingEntryDetector extends BaseDetector {
      * say. An active service is the booking surface; a smart link is the other
      * route to the same thing, and either one is enough.
      */
-    const [{ count: bookableServices }, { data: links }] = await Promise.all([
-      this.supabase
-        .from('scheduling_services')
-        .select('id', { count: 'exact', head: true })
-        .eq('user_id', userId)
-        .eq('is_active', true),
-      this.supabase
-        .from('smart_links')
-        .select('code, name, destination_url, is_active')
-        .eq('user_id', userId)
-        .eq('is_active', true),
+    const [services, links] = await Promise.all([
+      /*
+       * COUNTED, not collected — it was already a `head: true` count and stays
+       * one. `compute` is the catalog's form of that question.
+       */
+      detectorCount(userId, {
+        entity: 'services',
+        where: [{ field: 'is_active', op: 'eq', value: true }],
+      }),
+      detectorRows<{
+        code: string | null;
+        name: string | null;
+        destination_url: string | null;
+        is_active: boolean | null;
+      }>(userId, {
+        entity: 'links',
+        where: [{ field: 'is_active', op: 'eq', value: true }],
+        select: ['code', 'name', 'destination_url', 'is_active'],
+      }),
     ]);
+
+    /*
+     * An approximate count is treated as "some", which is the direction that
+     * matters here: this asks whether there is ANYWHERE for a client to book
+     * themselves, so over-counting cannot invent a route that does not exist,
+     * while reading a capped count as zero would tell an owner to build one
+     * they already have.
+     */
+    const bookableServices = services.value;
 
     /*
      * A link that does not open is not a route she can use.

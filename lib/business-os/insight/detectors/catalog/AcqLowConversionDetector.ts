@@ -31,6 +31,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
+import { detectorRows } from '../detectorQuery';
 
 /**
  * Every way arriving on the website turns into someone in the CRM.
@@ -140,17 +141,17 @@ export class AcqLowConversionDetector extends BaseDetector {
      * an owner to look at a form; "18 booked, 1 enquired" tells them the site
      * already works and where it works, which is a different action entirely.
      */
-    const { data: converted, error: contactsError } = await this.supabase
-      .from('crm_contacts')
-      .select('source')
-      .eq('user_id', userId)
-      .in('source', WEBSITE_CONVERSION_SOURCES as unknown as string[])
-      .gte('created_at', thirtyDaysAgo.toISOString())
-      .limit(5000);
-
-    if (contactsError) {
-      throw contactsError;
-    }
+    /* The 5,000 ceiling is kept: it was explicit here before, and a count
+       read off a truncated page would understate the conversion rate. */
+    const converted = await detectorRows<{ source: string | null }>(userId, {
+      entity: 'contacts',
+      where: [
+        { field: 'source', op: 'in', value: [...WEBSITE_CONVERSION_SOURCES] },
+        { field: 'created_at', op: 'gte', value: thirtyDaysAgo.toISOString() },
+      ],
+      select: ['source'],
+      limit: 5000,
+    });
 
     const bySource: Record<string, number> = {};
     for (const row of converted || []) {

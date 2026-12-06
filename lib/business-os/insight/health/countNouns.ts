@@ -193,3 +193,30 @@ export function mentionsPeople(text: string, language: string): boolean {
       : haystack.includes(word)
   );
 }
+
+/**
+ * Words naming a DOCUMENT or an EVENT, per language.
+ *
+ * The counterpart to `PEOPLE_WORDS`. A count of people described with one of
+ * these is the mirror of the defect `verifyClaim` already guards: there, a
+ * count of empty hours was pinned onto clients ("29 clients who missed
+ * meetings"); here, a count of three PEOPLE who owe money was rendered as
+ * "שלוש הצעות לא נענו" — three quotes.
+ */
+const DOCUMENT_WORDS: Record<string, string[]> = {
+  en: ['invoice', 'invoices', 'quote', 'quotes', 'proposal', 'proposals', 'booking', 'bookings', 'appointment', 'appointments', 'payment', 'payments'],
+  he: ['חשבונית', 'חשבוניות', 'הצעה', 'הצעות', 'הזמנה', 'הזמנות', 'פגישה', 'פגישות', 'תור', 'תורים', 'תשלום', 'תשלומים'],
+  es: ['factura', 'facturas', 'presupuesto', 'presupuestos', 'reserva', 'reservas', 'cita', 'citas', 'pago', 'pagos'],
+};
+
+/** Does this text name a document or an event as the thing being counted? */
+export function mentionsDocuments(text: string, language: string): boolean {
+  const words = DOCUMENT_WORDS[language] ?? DOCUMENT_WORDS.en;
+  const haystack = text.toLocaleLowerCase();
+
+  return words.some(word =>
+    /^[a-z]+$/.test(word)
+      ? new RegExp(`\\b${word}\\b`).test(haystack)
+      : haystack.includes(word)
+  );
+}

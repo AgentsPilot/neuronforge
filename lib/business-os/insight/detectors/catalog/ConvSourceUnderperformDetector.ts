@@ -10,6 +10,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
+import { detectorRows } from '../detectorQuery';
 import { buildClientStageFilter } from '@/lib/crm/StageTypeUtils';
 import { resolveChannel } from '@/lib/business-os/channel-insights/channelFromReferrer';
 
@@ -67,17 +68,20 @@ export class ConvSourceUnderperformDetector extends BaseDetector {
     // which lib/utils/attribution.ts has been recording for every lead. The flat
     // `source` column is kept only as a fallback for rows captured before that,
     // and for contacts entered by hand.
-    const { data: contacts, error } = await this.supabase
-      .from('crm_contacts')
-      .select('id, source, stage, created_at, referrer_domain, utm_source')
-      .eq('user_id', userId)
-      .gte('created_at', sixtyDaysAgo.toISOString());
+    const contacts = await detectorRows<{
+      id: string;
+      source: string | null;
+      stage: string | null;
+      created_at: string | null;
+      referrer_domain: string | null;
+      utm_source: string | null;
+    }>(userId, {
+      entity: 'contacts',
+      where: [{ field: 'created_at', op: 'gte', value: sixtyDaysAgo.toISOString() }],
+      select: ['id', 'source', 'stage', 'created_at', 'referrer_domain', 'utm_source'],
+    });
 
-    if (error) {
-      throw error;
-    }
-
-    if (!contacts || contacts.length < 10) {
+    if (contacts.length < 10) {
       // Need at least 10 contacts total
       this.logDetection(userId, null);
       return null;
@@ -109,7 +113,14 @@ export class ConvSourceUnderperformDetector extends BaseDetector {
       }
 
       sourceStats[source].totalLeads++;
-      if (clientStagesLower.includes(contact.stage?.toLowerCase())) {
+      /*
+       * A contact with no stage counts as a lead and not as a conversion. The
+       * row shape was untyped before this read went through the catalog, so
+       * `includes(undefined)` compiled and an unstaged contact depended on
+       * `undefined` not being in the list rather than on being excluded.
+       */
+      const stage = contact.stage?.toLowerCase();
+      if (stage && clientStagesLower.includes(stage)) {
         sourceStats[source].convertedLeads++;
       }
     });
@@ -184,8 +195,25 @@ export class ConvSourceUnderperformDetector extends BaseDetector {
       thresholdValue: Math.round(thresholdRate),
       percentChange: -Math.round(avgDeviation),
       direction: 'below',
+      /*
+       * NO `affectedEntityIds`. This detector's subject is the business.
+       *
+       * `insights.affected_entity_ids` is `uuid[]` in the live database, and
+       * this passed a lead-source NAME such as `website_form`, which is not a UUID and never could be. PostgREST
+       * rejects the WHOLE insert with 22P02, the repository destructures the
+       * error away, and the detector reported success while saving nothing.
+       *
+       * Verified 2026-12-03: this detector has written ZERO rows, ever, since
+       * the catalogue began on 2026-09-14. It was built, registered, and
+       * silently dead.
+       *
+       * `affectedEntityType` STAYS. It is not an id and it is load-bearing
+       * copy: `countNouns` maps it to "places enquiries come from", which is what makes the card say
+       * what the count is of. And every detail is already carried in
+       * `processParameters` below, so nothing is lost by not pretending these
+       * are entity rows.
+       */
       affectedEntityType: 'lead_source',
-      affectedEntityIds: underperformers.map((s) => s.source),
       affectedCount: totalUnderperformingLeads,
       estimatedImpactUsd: opportunityCost === undefined ? undefined : Math.round(opportunityCost),
       impactDirection: 'loss',
