@@ -10,6 +10,10 @@ import 'server-only';
  * API version as `StripeService`: a guard test reads both files and fails if
  * they drift, so the platform never speaks two Stripe API versions by accident.
  *
+ * Also used by the legacy platform routes `app/api/stripe/cancel-subscription`,
+ * `reactivate-subscription` and `invoices` (B-1): they used to build a client at
+ * module load, which fails the build when production has no Stripe key.
+ *
  * Server-only: the secret key must never reach a client bundle. A missing key
  * throws `stripe_key_missing` on first use (never at import), and callers map
  * that to a refusal.
