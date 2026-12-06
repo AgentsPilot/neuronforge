@@ -9,6 +9,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorCount, detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 /*
  * The grouping rule, shared with the other cancellation detector rather than
@@ -62,19 +63,23 @@ export class RetCancellationSpikeDetector extends BaseDetector {
     const twoWeeksAgo = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
 
     // Get current week cancellations (use updated_at since cancelled_at doesn't exist)
-    const { data: currentWeek, error: currentError } = await this.supabase
-      .from('scheduling_bookings')
-      .select('id, service_id, cancellation_reason, cancel_reason, updated_at')
-      .eq('user_id', userId)
-      .eq('status', 'cancelled')
-      .gte('updated_at', weekAgo.toISOString())
-      .lt('updated_at', now.toISOString());
+    const currentWeek = await detectorRows<{
+      id: string;
+      service_id: string | null;
+      cancellation_reason: string | null;
+      cancel_reason: string | null;
+      updated_at: string | null;
+    }>(userId, {
+      entity: 'bookings',
+      where: [
+        { field: 'status', op: 'eq', value: 'cancelled' },
+        { field: 'updated_at', op: 'gte', value: weekAgo.toISOString() },
+        { field: 'updated_at', op: 'lt', value: now.toISOString() },
+      ],
+      select: ['id', 'service_id', 'cancellation_reason', 'cancel_reason', 'updated_at'],
+    });
 
-    if (currentError) {
-      throw currentError;
-    }
-
-    const currentCount = currentWeek?.length || 0;
+    const currentCount = currentWeek.length;
 
     // No cancellations this week - nothing to report
     if (currentCount === 0) {
@@ -83,19 +88,24 @@ export class RetCancellationSpikeDetector extends BaseDetector {
     }
 
     // Get previous week cancellations (use updated_at since cancelled_at doesn't exist)
-    const { data: previousWeek, error: previousError } = await this.supabase
-      .from('scheduling_bookings')
-      .select('id')
-      .eq('user_id', userId)
-      .eq('status', 'cancelled')
-      .gte('updated_at', twoWeeksAgo.toISOString())
-      .lt('updated_at', weekAgo.toISOString());
+    /*
+     * COUNTED, not collected. This selected `id` and took the array's length,
+     * which is a page size dressed as a figure — and it is the DENOMINATOR of
+     * the percent change below, so a capped previous week would read as a quiet
+     * one and turn an ordinary week into a spike.
+     */
+    const previous = await detectorCount(userId, {
+      entity: 'bookings',
+      where: [
+        { field: 'status', op: 'eq', value: 'cancelled' },
+        { field: 'updated_at', op: 'gte', value: twoWeeksAgo.toISOString() },
+        { field: 'updated_at', op: 'lt', value: weekAgo.toISOString() },
+      ],
+    });
 
-    if (previousError) {
-      throw previousError;
-    }
-
-    const previousCount = previousWeek?.length || 0;
+    /* An approximate count cannot be a baseline; treated as unknown-zero, the
+       same as it was when the read was capped and nobody could tell. */
+    const previousCount = previous.approximate ? 0 : previous.value ?? 0;
 
     // Calculate percent change
     let percentChange: number;

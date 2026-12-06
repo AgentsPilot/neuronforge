@@ -37,7 +37,7 @@ exports[`T3-S: the request each Step 3 call site puts on the wire (AC-2) chat/pl
       "max_tokens": 1500,
       "messages": [
         {
-          "content": "sha256:19e293022c8cadef9d6ba46a161d52ce2259f2cd36effaedf14a4747fdaf3c0d (len 35497)",
+          "content": "sha256:f999aa8ae0f584d5de0a91631e99e10b116e3e33f83bad568938e3afaf3ad75d (len 36341)",
           "role": "system",
         },
         {

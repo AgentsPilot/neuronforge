@@ -5,11 +5,12 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { isOpenStatus } from '@/lib/business-os/insight/openStatuses';
+import { mayRaiseAgain } from '@/lib/business-os/insight/lifecycle/mayRaiseAgain';
 import { createLogger } from '@/lib/logger';
 import { BaselineCalculator } from '../../metrics/BaselineCalculator';
 import { resolveBusinessTimezone } from '@/lib/business-os/businessDay';
 import type { Detector, DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
+import type { BusinessState } from '../../state/BusinessState';
 import type { MetricKey, PeriodType } from '../../metrics/types';
 
 /**
@@ -61,7 +62,25 @@ export abstract class BaseDetector implements Detector {
   /**
    * Main evaluation method - must be implemented by subclasses
    */
-  abstract evaluate(userId: string): Promise<DetectionResult | null>;
+  /**
+   * The finding, or null.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * `state` IS OPTIONAL AND ADDITIVE, ON PURPOSE.
+   *
+   * `BusinessState` is one assembled read of the whole business, and until now
+   * nothing consumed it — so a detector wanting more than its own domain ran
+   * its own queries beside the snapshot, which is the duplication the snapshot
+   * exists to remove.
+   *
+   * Optional because every existing detector ignores it and must keep
+   * compiling untouched, and because a detector must still work when called
+   * without one: the dry-run harness and the tests do exactly that. A detector
+   * that NEEDS the state falls back to reading for itself rather than
+   * returning nothing.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  abstract evaluate(userId: string, state?: BusinessState): Promise<DetectionResult | null>;
 
   /**
    * Whether the last evaluation said nothing because it was SILENCED.
@@ -137,34 +156,16 @@ export abstract class BaseDetector implements Detector {
       .limit(1)
       .single();
 
-    if (!data) {
-      this.silencedByCooldown = false;
-      return false;
-    }
+    /*
+     * One rule, shared with `InsightPrioritizer.applyCooldowns`.
+     *
+     * The logic used to live here in full, and the prioritizer had its own
+     * older copy that asked the question of `last_surfaced_at` — so the two
+     * disagreed, and the one that ran first in the pipeline was the wrong one.
+     * `mayRaiseAgain` is now the only place the rule exists.
+     */
+    const onCooldown = !mayRaiseAgain(data, cooldownHours, new Date());
 
-    /* On screen right now: evaluate, so the open row is refreshed. */
-    if (isOpenStatus(data.status)) {
-      this.silencedByCooldown = false;
-      return false;
-    }
-
-    /* `created_at` only as a fallback for a row written before `detected_at`
-       was set; a row with neither is not evidence of a recent finding. */
-    const raisedAtValue = data.detected_at ?? data.created_at;
-    if (!raisedAtValue) {
-      this.silencedByCooldown = false;
-      return false;
-    }
-
-    const raisedAt = new Date(raisedAtValue);
-    if (Number.isNaN(raisedAt.getTime())) {
-      this.silencedByCooldown = false;
-      return false;
-    }
-
-    const cooldownEnd = new Date(raisedAt.getTime() + cooldownHours * 60 * 60 * 1000);
-
-    const onCooldown = new Date() < cooldownEnd;
     /* Recorded for the engine, which has to tell a silenced detector from a
        quiet one before the sweep decides whose insight is stale. */
     this.silencedByCooldown = onCooldown;

@@ -77,8 +77,8 @@ export function AgentHeader({
     const scheduleText = formatScheduleDisplay('scheduled', agent.schedule_cron)
 
     // Add next run time if available
-    if (agent.next_run_at) {
-      const nextRun = formatNextRun(agent.next_run_at, agent.timezone || 'UTC')
+    if (agent.next_run) {
+      const nextRun = formatNextRun(agent.next_run, agent.timezone || 'UTC')
       return `${scheduleText} • Next: ${nextRun}`
     }
 

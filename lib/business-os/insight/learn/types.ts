@@ -1,0 +1,273 @@
+/**
+ * What the platform has worked out about how THIS business runs.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE THING THAT DID NOT EXIST
+ *
+ * The module runs 50 fixed checks and reports which tripped. It has never held
+ * an understanding of a particular business: not what a normal week looks like,
+ * not what she sells or what an hour of it earns, not how long her own cycle
+ * takes, not which findings she acts on and which she scrolls past, not what
+ * she said she wanted when she signed up. A card could therefore state a fact
+ * and never say whether it was unusual for her.
+ *
+ * Everything here is COMPUTED FROM HER OWN ROWS. There is no industry norm on
+ * this platform and none is invented: `businessHealth.ts` refuses a 0-100 grade
+ * because "'your retention scores 62/100' is an opinion wearing a number's
+ * clothes", and cohort comparison was rejected as a product in 2026-10. Her own
+ * past is the only yardstick, which is also the only one we can defend.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * FIVE PARTS, FIVE SILENCES
+ *
+ * Each part carries its own read, not just the face, because a conclusion
+ * depends on ONE of them and INV-9 says anything a conclusion depends on must
+ * declare what its silence means. A face-level read alone would say "partial"
+ * and leave a caller unable to tell whether it was her normals or her services
+ * that failed.
+ *
+ * ⚠️ `metric_baselines` IS NOT THE HOME FOR ANY OF THIS, despite its name. Its
+ * columns are `total_executions`, `success_rate`, `total_time_saved_seconds`,
+ * `avg_execution_duration_ms`: it records AGENT RUN statistics and belongs to
+ * the AgentPilot agent system. Its emptiness is not a missing baseline store —
+ * it is a different system's table with a confusingly similar name, the same
+ * trap as the two things on this platform called "insights". Her normals come
+ * from `derived_metrics`, which has real history.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * TYPES ONLY, NO RUNTIME IMPORTS
+ *
+ * Same discipline as `BusinessState`: importable from a client component, a
+ * pure test and the repository without dragging a Supabase client into the
+ * browser bundle.
+ *
+ * @module lib/business-os/insight/learn/types
+ */
+
+import type { FaceRead } from '../state/BusinessState';
+
+/** Every part declares how well it was read, exactly as a face does. */
+export interface PartRead {
+  read: FaceRead;
+}
+
+// ── her normal, per metric ──────────────────────────────────────────────────
+
+/**
+ * What this metric usually reads for her, and how sure we are.
+ *
+ * Present only for a metric with enough of her own history behind it.
+ * `BaselineCalculator`'s minimums (7 daily, 4 weekly, 3 monthly samples) decide
+ * that, and a metric short of them is ABSENT rather than present with a small
+ * sample — a mean of two readings is not a normal, and a card that compared
+ * against one would be inventing the very benchmark this module refuses.
+ *
+ * ⚠️ A LONG SERIES OF ZEROS IS NOT A NORMAL, and the sample count alone does
+ * not catch it. On one live account 11 of 13 series that pass the sample
+ * minimum are zeros end to end, and on the reporting account `page_views` has
+ * ONE non-zero reading in 119 days: mean 0.008, deviation 0.09. "Today is
+ * unusual for you" against a mean of 0.008 is arithmetic, not a comparison —
+ * the same class as the 275% refund rate and the `₪0` impact line this module
+ * has already corrected twice. So `nonZeroReadings` is carried and gated on.
+ *
+ * A RATE that sits at zero most days is different and is kept: 8 non-zero
+ * readings of `cancellation_rate` in 59 days means she does cancel sometimes,
+ * and that IS her normal.
+ */
+export interface MetricNormal {
+  metricKey: string;
+  periodType: 'daily' | 'weekly' | 'monthly';
+  /** Her own mean over the lookback. */
+  mean: number;
+  /** How much it moves. A high deviation means "usual" is a wide range for her. */
+  stdDev: number;
+  /** How many of her own readings that is. Never hidden: it is the claim's weight. */
+  sampleSize: number;
+  /**
+   * How many of those readings were not zero.
+   *
+   * The difference between "this is what usually happens to you" and "this has
+   * essentially never happened". Carried rather than only gated on, so a
+   * caller can say how thin the evidence is instead of implying it is solid.
+   */
+  nonZeroReadings: number;
+  /** The most recent reading, so a caller can say where she is against her own mean. */
+  latest: number | null;
+}
+
+export interface NormalsPart extends PartRead {
+  /** One entry per metric with a usable normal. Empty is a real answer: new account. */
+  byMetric: MetricNormal[] | null;
+  /** How many metrics were looked at, so "10 of 24" can be said rather than "10". */
+  considered: number | null;
+  /**
+   * How many were dropped for never having moved.
+   *
+   * Reported rather than silently subtracted. "Fourteen of the things we watch
+   * have never happened on your account" is a true and useful statement about a
+   * business, and it is a different fact from a read that failed.
+   */
+  flat: number | null;
+}
+
+// ── what she sells ──────────────────────────────────────────────────────────
+
+/**
+ * One service, as her own bookings describe it.
+ *
+ * `earningsPerHour` is present ONLY where both a price and a duration exist.
+ * On the reporting account her most-booked service (24 bookings) carries no
+ * price at all and three others carry no duration, so a figure computed with a
+ * default for either would be fiction attached to her best-selling work.
+ */
+export interface ServiceEconomics {
+  serviceId: string;
+  name: string;
+  /** Her list price, as stored. Null where she never set one. */
+  price: number | null;
+  /**
+   * The currency of `price`. `scheduling_services.currency` is the authority
+   * for what a client is charged (CLAUDE.md § Currency & Timezone), so it is
+   * carried here and never replaced by the business default.
+   */
+  currency: string | null;
+  durationMinutes: number | null;
+  bookings: number;
+  completed: number;
+  /** Null rather than 0 when she has no bookings of it: there is no rate yet. */
+  completionRate: number | null;
+  /** Price per hour, in `currency`. Null unless price AND duration are both set. */
+  earningsPerHour: number | null;
+}
+
+export interface ServicesPart extends PartRead {
+  services: ServiceEconomics[] | null;
+  /** Services with a price but no duration, or the reverse. Named, not hidden. */
+  incomplete: number | null;
+}
+
+// ── how long her own cycle takes ────────────────────────────────────────────
+
+/** The four hops a piece of work makes through her business. */
+export type CycleHop =
+  | 'enquiry_to_quote'
+  | 'quote_to_decision'
+  | 'enquiry_to_booking'
+  | 'invoice_to_payment';
+
+/**
+ * One hop, measured on her own rows.
+ *
+ * The MEDIAN, not the mean: one enquiry that sat for a year would move a mean
+ * and tell her nothing about a typical week. Zero is a legitimate median — on
+ * the reporting account quotes are decided and invoices settled the same day —
+ * and is reported as measured rather than treated as missing.
+ */
+export interface CycleTime {
+  hop: CycleHop;
+  medianDays: number;
+  /** How many of her own journeys that is. Below `MIN_CYCLE_SAMPLES` is absent. */
+  sampleSize: number;
+}
+
+export interface CyclePart extends PartRead {
+  hops: CycleTime[] | null;
+}
+
+// ── what she acts on, and what she scrolls past ─────────────────────────────
+
+/**
+ * What she did with this detector's cards, across her whole history.
+ *
+ * The ignore signal is the useful one and it is the one nothing recorded:
+ * `was_helpful` is null on all 109 live rows, so the thumbs were never pressed.
+ * What she DID is on the rows regardless — 53 viewed across 24 detectors
+ * against 5 acted across 3, on the reporting account.
+ */
+export interface DetectorAttention {
+  detectorId: string;
+  viewed: number;
+  acted: number;
+  dismissed: number;
+  /** She turned it over to an agent, which is the strongest kind of acting. */
+  automated: number;
+  /**
+   * Seen and never acted on, dismissed or automated.
+   *
+   * Not called "ignored": a card she read and left is not necessarily one she
+   * disagreed with, and the difference matters before anything ranks on it.
+   */
+  seenAndLeft: number;
+}
+
+export interface AttentionPart extends PartRead {
+  byDetector: DetectorAttention[] | null;
+  /** How many cards she has ever been shown, as the denominator for all of it. */
+  everShown: number | null;
+}
+
+// ── what onboarding recorded about what she wants ───────────────────────────
+
+/**
+ * What the ONBOARDING EXTRACTION recorded, which is not the same as what she
+ * said.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ⚠️ NOT CALLED `stated`, AND THAT IS THE POINT
+ *
+ * No question on this platform feeds these fields. The audit recorded in
+ * `OnboardingConversationManager` says so outright: of the eleven facts one
+ * extraction produced, "FOUR had no question feeding them and no consumer
+ * deciding anything. `pain_points`, `goals` and `tools` came back `[]` on every
+ * real account measured." They are a model's inference from a sentence she
+ * typed about her business, under an instruction to "Be GENEROUS in inference"
+ * — and that extraction has since been narrowed.
+ *
+ * So `painPoints` and `goals` are a RECORD, usable for ordering a deck and not
+ * to be quoted back to her as her own words.
+ *
+ * ⚠️ `clients_per_week` IS DELIBERATELY ABSENT. The same audit: it "was guessed
+ * from an adjective ('busy' = 15) or defaulted to 5". Live, every non-null
+ * value on the platform is one of those two — two accounts read 5 and one reads
+ * 15 — and the column records no provenance, so nothing can tell a real answer
+ * from the default. It is shown to her in settings as a plain fact and is NOT
+ * editable there (`BusinessProfileSection` renders it in a `<p>`), so she
+ * cannot correct it either. A field nothing may honestly use does not belong on
+ * this type, because its presence invites the next person to use it.
+ *
+ * ⚠️ NULL MEANS NOT RECORDED, which is not an empty answer. The same
+ * distinction `user_preferences.timezone` carries: NULL means "not asked",
+ * `'UTC'` means "chose UTC". An empty `pain_points` array means the extraction
+ * ran and found none; `null` means it never ran.
+ *
+ * On live data this is nearly empty: one of nine accounts has pain points,
+ * `revenue_tier` is null for every one, and the reporting account has neither.
+ * So anything that ORDERS by these must behave sensibly when they are absent,
+ * which is the normal case and not the edge case.
+ */
+export interface OnboardingPart extends PartRead {
+  painPoints: string[] | null;
+  goals: string[] | null;
+  revenueTier: string | null;
+}
+
+// ── the face ────────────────────────────────────────────────────────────────
+
+export interface LearnedFace extends PartRead {
+  normals: NormalsPart;
+  services: ServicesPart;
+  cycle: CyclePart;
+  attention: AttentionPart;
+  onboarding: OnboardingPart;
+}
+
+/** Every part, for guards that must cover all of them. */
+export const LEARNED_PARTS = [
+  'normals',
+  'services',
+  'cycle',
+  'attention',
+  'onboarding',
+] as const;
+
+export type LearnedPartKey = (typeof LEARNED_PARTS)[number];

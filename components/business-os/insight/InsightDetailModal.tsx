@@ -46,6 +46,8 @@ export interface InsightProjection {
   };
   confidence: 'low' | 'medium' | 'high';
   basis: string;
+  /** Translatable form of `basis`. See INV-4 in ImpactProjector. */
+  basisLine?: ProjectionLine;
 }
 
 export interface InsightProcess {
@@ -157,6 +159,30 @@ export function InsightDetailModal({
   const { t, isRTL, formatCurrency } = useLanguage();
   const [actionLoading, setActionLoading] = useState<string | null>(null);
 
+  /*
+   * INV-4: no owner-facing string reaches an owner in the wrong language.
+   *
+   * This modal declared `summaryLine`, `detailsLine` and their siblings on its
+   * own projection type and then rendered the raw English strings beside them,
+   * so five server-assembled sentences reached a Hebrew owner untranslated
+   * under an otherwise translated card. `InsightAdvisorCard` has had the
+   * correct helper for some time; this file never got it.
+   *
+   * The fallback chain terminates in localised copy where a key resolves, and
+   * in the server's English only where no key was supplied at all, which is
+   * the same order the card uses.
+   */
+  const renderProjectionLine = (
+    line: ProjectionLine | undefined,
+    fallback: string | undefined
+  ): string => {
+    if (line?.key) {
+      const translated = t(line.key, line.params);
+      if (translated && translated !== line.key) return translated;
+    }
+    return line?.text || fallback || '';
+  };
+
   if (!isOpen) return null;
 
   const severityStyle = SEVERITY_STYLES[insight.severity];
@@ -257,7 +283,7 @@ export function InsightDetailModal({
                 >
                   <div className="flex items-center gap-2 mb-1">
                     <AlertTriangle className="w-4 h-4 text-[#F59E0B]" />
-                    <span className="text-xs text-[var(--v2-text-muted)]">Affected Items</span>
+                    <span className="text-xs text-[var(--v2-text-muted)]">{t('myday.insight.affected_items')}</span>
                   </div>
                   <span className="text-lg font-semibold text-[var(--v2-text-primary)]">
                     {insight.affected_count}
@@ -271,7 +297,7 @@ export function InsightDetailModal({
           {projection && (
             <div className="space-y-3">
               <h3 className="text-sm font-semibold text-[var(--v2-text-primary)]">
-                What happens next?
+                {t('myday.insight.what_next')}
               </h3>
 
               {/* Do Nothing */}
@@ -280,30 +306,54 @@ export function InsightDetailModal({
                 style={{ borderRadius: '12px' }}
               >
                 <div className="flex items-center gap-2 mb-1">
-                  <span className="text-xs font-semibold text-[#EF4444]">DO NOTHING</span>
+                  <span className="text-xs font-semibold text-[#EF4444]">
+                    {t('myday.insight.do_nothing')}
+                  </span>
                 </div>
                 <p className="text-sm font-medium text-[var(--v2-text-primary)]">
-                  {projection.doNothing.summary}
+                  {renderProjectionLine(
+                    projection.doNothing.summaryLine,
+                    projection.doNothing.summary
+                  )}
                 </p>
                 <p className="text-xs text-[var(--v2-text-muted)] mt-1">
-                  {projection.doNothing.details}
+                  {renderProjectionLine(
+                    projection.doNothing.detailsLine,
+                    projection.doNothing.details
+                  )}
                 </p>
               </div>
 
-              {/* Let Me Handle It */}
+              {/*
+                * Let Me Handle It -- only where something actually can.
+                *
+                * `eligible_for_automation` is false on 42 of the 50 detectors,
+                * and it is the same flag the Automate button is gated on below.
+                * Shown unconditionally, this offered her a forecast of what the
+                * system would do and then gave her no way to accept it.
+                */}
+              {insight.eligible_for_automation && (
               <div
                 className="bg-[rgba(34,197,139,0.05)] border border-[rgba(34,197,139,0.3)] p-3"
                 style={{ borderRadius: '12px' }}
               >
                 <div className="flex items-center gap-2 mb-1">
                   <Sparkles className="w-3.5 h-3.5 text-[#22C58B]" />
-                  <span className="text-xs font-semibold text-[#22C58B]">LET ME HANDLE IT</span>
+                  <span className="text-xs font-semibold text-[#22C58B]">
+                    {t('myday.insight.let_me_handle')}
+                  </span>
                 </div>
                 <p className="text-sm font-medium text-[var(--v2-text-primary)]">
-                  {projection.letMeHandleIt.summary}
+                  {renderProjectionLine(
+                    projection.letMeHandleIt.summaryLine,
+                    projection.letMeHandleIt.summary
+                  )}
                 </p>
                 <p className="text-xs text-[var(--v2-text-muted)] mt-1">
-                  {projection.letMeHandleIt.details}
+                  {renderProjectionLine(
+                    projection.letMeHandleIt.detailsLine,
+                    projection.letMeHandleIt.details
+                  )}
                 </p>
 
                 {/* Projected Outcome */}
@@ -314,7 +364,12 @@ export function InsightDetailModal({
                       <div className="flex items-center gap-1.5">
                         <TrendingUp className="w-3.5 h-3.5 text-[#22C58B]" />
                         <span className="text-xs text-[#22C58B] font-medium">
-                          ~{formatCurrency(projection.letMeHandleIt.projectedOutcome.cashRecovered, { showFree: false })} recovered
+                          {t('myday.insight.projected_recovery', {
+                            amount: formatCurrency(
+                              projection.letMeHandleIt.projectedOutcome.cashRecovered,
+                              { showFree: false }
+                            ),
+                          })}
                         </span>
                       </div>
                     )}
@@ -322,17 +377,22 @@ export function InsightDetailModal({
                       <div className="flex items-center gap-1.5">
                         <Clock className="w-3.5 h-3.5 text-[#22C58B]" />
                         <span className="text-xs text-[#22C58B] font-medium">
-                          {formatMinutes(projection.letMeHandleIt.projectedOutcome.timeSaved)} saved
+                          {t('insight.projection.time_saved', {
+                            duration: formatMinutes(
+                              projection.letMeHandleIt.projectedOutcome.timeSaved
+                            ),
+                          })}
                         </span>
                       </div>
                     )}
                   </div>
                 )}
               </div>
+              )}
 
               {/* Confidence */}
               <p className="text-xs text-[var(--v2-text-muted)] italic">
-                {projection.basis}
+                {renderProjectionLine(projection.basisLine, projection.basis)}
               </p>
             </div>
           )}
@@ -368,7 +428,7 @@ export function InsightDetailModal({
                 ) : (
                   <>
                     <Zap className="w-4 h-4" />
-                    <span>Run this for me</span>
+                    <span>{t('myday.insight.run_now')}</span>
                   </>
                 )}
               </button>
@@ -383,7 +443,7 @@ export function InsightDetailModal({
                   className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-medium border border-[var(--v2-border)] text-[var(--v2-text-secondary)] hover:bg-[var(--v2-bg)] transition-colors disabled:opacity-50"
                 >
                   <Sparkles className="w-4 h-4" />
-                  <span>Automate</span>
+                  <span>{t('myday.insight.automate')}</span>
                 </button>
               )}
               <button
@@ -392,7 +452,7 @@ export function InsightDetailModal({
                 className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-medium border border-[var(--v2-border)] text-[var(--v2-text-muted)] hover:bg-[var(--v2-bg)] transition-colors disabled:opacity-50"
               >
                 <Clock className="w-4 h-4" />
-                <span>Snooze</span>
+                <span>{t('myday.insight.not_now')}</span>
               </button>
               <button
                 onClick={() => handleAction('dismiss')}
@@ -400,7 +460,7 @@ export function InsightDetailModal({
                 className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-medium border border-[var(--v2-border)] text-[var(--v2-text-muted)] hover:bg-[var(--v2-bg)] transition-colors disabled:opacity-50"
               >
                 <X className="w-4 h-4" />
-                <span>Dismiss</span>
+                <span>{t('myday.insight.dismiss')}</span>
               </button>
             </div>
           </div>

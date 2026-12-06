@@ -3,6 +3,25 @@
  *
  * Uses LLM to generate personalized, confidence-building narrative
  * from business stats. Returns big picture summary and focus items.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ⚠️ NO CALLER IN THIS REPOSITORY. Nothing fetches this route — searched across
+ * `app/`, `components/`, `lib/` and the marketing repo on 2026-12-05 — and it
+ * has one commit, the Business OS phase 1-3 feature. It is kept rather than
+ * deleted because that is a product decision, and the money defect below was
+ * fixed rather than left: an unreachable route is one import away from being
+ * reachable, and the defect is the kind that reads as correct.
+ *
+ * ⚠️ IT TOLD AN ISRAELI BUSINESS ITS SHEKELS WERE DOLLARS. `revenue_30d`
+ * arrived as a bare `z.number()` with no currency anywhere in the schema, and
+ * both the prompt and the fallback formatted it as `$${amount}`. There is no FX
+ * rate on this platform by policy (CLAUDE.md § Currency & Timezone), so a
+ * symbol asserted without a currency is a claim nothing supports.
+ *
+ * `currency` is now optional on the request and the amount carries NO SYMBOL
+ * when it is absent. A bare number is honest about what is known; a dollar sign
+ * is not.
+ * ─────────────────────────────────────────────────────────────────────────────
  */
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -20,7 +39,15 @@ const StoryRequestSchema = z.object({
   stats: z.object({
     payments: z.object({
       revenue_30d: z.number(),
-      pending_invoices: z.number()
+      pending_invoices: z.number(),
+      /*
+       * What `revenue_30d` is denominated in, ISO 4217.
+       *
+       * Optional because no caller sends it yet, and an absent currency
+       * produces a bare number rather than a guessed symbol. Never defaulted
+       * to USD: that default is exactly the bug.
+       */
+      currency: z.string().trim().toUpperCase().length(3).optional()
     }),
     crm: z.object({
       total_contacts: z.number(),
@@ -67,7 +94,8 @@ Given their business stats from the last 30 days, write:
 
 RULES:
 - Speak like a supportive friend over coffee, not a data analyst
-- ALWAYS mention revenue if it's above $0 - this is what makes business owners feel good!
+- ALWAYS mention revenue if it is above zero - this is what makes business owners feel good!
+- The revenue figure above is written exactly as it must appear. Do NOT add a currency symbol to it and do not convert it: repeat it verbatim.
 - Validate what's going well BEFORE mentioning any concerns
 - NEVER use jargon, KPIs, percentages, or business terminology
 - Keep it warm, encouraging, and human
@@ -79,7 +107,7 @@ RULES:
 LANGUAGE: Write everything in ${languageNames[language] || 'English'}
 
 STATS:
-- Revenue collected this month: $${stats.payments.revenue_30d.toLocaleString()}
+- Revenue collected this month: ${revenueFigure(stats)}
 - Pending invoices waiting to be paid: ${stats.payments.pending_invoices} (follow up on these!)
 - Total people in network: ${stats.crm.total_contacts}
 - New contacts this week: ${stats.crm.new_this_week}
@@ -100,9 +128,28 @@ Respond with JSON only (no markdown):
 Action types: "reach_out" (contact quiet people), "collect" (get pending payments), "share_link" (promote booking), "keep_going" (continue what works)`;
 }
 
+/**
+ * The revenue figure, wearing its currency only where one is known.
+ *
+ * NO SYMBOL WITHOUT A CURRENCY. This route rendered a dollar sign for every
+ * business, so an Israeli owner was told their shekels were dollars. There is
+ * no FX rate on this platform by policy, and a symbol asserted without a
+ * currency is a claim nothing supports: INV-2, a number is what it is
+ * labelled.
+ *
+ * The bare number is the honest fallback. The AMOUNT is measured; only the
+ * denomination is unknown.
+ */
+function revenueFigure(stats: BusinessStats): string {
+  const amount = stats.payments.revenue_30d.toLocaleString();
+  const currency = (stats.payments as { currency?: string }).currency;
+
+  return currency ? amount + ' ' + currency : amount;
+}
+
 // Fallback response if LLM fails
 function getFallbackResponse(stats: BusinessStats, language: string): { bigPicture: string; focusItems: FocusItem[] } {
-  const revenueStr = `$${stats.payments.revenue_30d.toLocaleString()}`;
+  const revenueStr = revenueFigure(stats);
 
   const fallbacks: Record<string, { bigPicture: string; focusItems: FocusItem[] }> = {
     en: {

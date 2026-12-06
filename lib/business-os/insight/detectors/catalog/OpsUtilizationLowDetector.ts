@@ -10,6 +10,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { appointmentDetailsBetween, occupiesItsHour } from '@/lib/scheduling/appointmentFacts';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
+import { MEETING_STATUS_HELD } from '@/lib/business-os/bookingStatus';
 import { createLogger } from '@/lib/logger';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
@@ -149,21 +151,21 @@ export class OpsUtilizationLowDetector extends BaseDetector {
    * account, and why both conditions are needed.
    */
   private async calendarHasHistory(userId: string): Promise<boolean> {
-    const { data, error } = await this.supabase
-      .from('scheduling_bookings')
-      .select('created_at')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: true })
-      .limit(MIN_BOOKINGS);
-
-    if (error) {
+    let bookings: Array<{ created_at: string | null }>;
+    try {
+      bookings = await detectorRows<{ created_at: string | null }>(userId, {
+        entity: 'bookings',
+        select: ['created_at'],
+        orderBy: [{ field: 'created_at', dir: 'asc' }],
+        limit: MIN_BOOKINGS,
+      });
+    } catch (err) {
       // Unreadable means we cannot show this is worth saying, so we do not say
       // it. Failing towards silence, as everywhere else in this module.
-      logger.warn({ err: error, userId }, 'Could not read booking history; not reporting utilisation');
+      logger.warn({ err, userId }, 'Could not read booking history; not reporting utilisation');
       return false;
     }
 
-    const bookings = data ?? [];
     if (bookings.length < MIN_BOOKINGS) return false;
 
     const first = Date.parse(String(bookings[0].created_at));
@@ -367,27 +369,41 @@ export class OpsUtilizationLowDetector extends BaseDetector {
      * Until then the answer is in the bookings: what was actually charged, or
      * failing that what the service lists.
      */
-    const { data: avgBooking, error: avgBookingError } = await this.supabase
-      .from('scheduling_bookings')
-      .select('payment_amount, service:scheduling_services(price)')
-      .eq('user_id', userId)
-      /*
-       * Only meetings that HAPPENED carry a real figure, and that is
-       * `meeting_status` now — `complete()` stopped writing `status:
-       * 'completed'`. Against the old filter this average drains towards the
-       * hardcoded fallback the comment above describes as the bug it fixed.
-       */
-      .eq('meeting_status', 'held')
-      .limit(100);
-
-    if (avgBookingError) {
+    let avgBooking: Array<{ payment_amount?: unknown; service?: { price?: unknown } | null }> = [];
+    try {
+      avgBooking = await detectorRows<{
+        payment_amount?: unknown;
+        service?: { price?: unknown } | null;
+      }>(userId, {
+        entity: 'bookings',
+        where: [
+          /*
+           * Only meetings that HAPPENED carry a real figure, and that is
+           * `meeting_status` now — `complete()` stopped writing `status:
+           * 'completed'`. Against the old filter this average drains towards
+           * the hardcoded fallback the comment above describes as the bug it
+           * fixed. `MEETING_STATUS_HELD` is the one definition of that value.
+           */
+          { field: 'meeting_status', op: 'eq', value: MEETING_STATUS_HELD },
+        ],
+        select: ['payment_amount'],
+        /*
+         * The list price arrives nested, exactly as the hand-written
+         * `service:scheduling_services(price)` embed delivered it — and now
+         * with the owner filter on the embedded side too, which that embed
+         * never had.
+         */
+        include: [{ relation: 'service', select: ['price'] }],
+        limit: 100,
+      });
+    } catch (err) {
       logger.warn(
-        { err: avgBookingError, userId },
+        { err, userId },
         'Could not read booking values; falling back to the default estimate'
       );
     }
 
-    const bookingValues = (avgBooking ?? [])
+    const bookingValues = avgBooking
       .map((row) => {
         const charged = parseFloat(String((row as { payment_amount?: unknown }).payment_amount ?? '0'));
         if (Number.isFinite(charged) && charged > 0) return charged;

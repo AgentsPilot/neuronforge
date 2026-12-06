@@ -456,7 +456,7 @@ const quoteUnsent: GapDefinition = {
     safely('quote_unsent', async () => {
       const { data } = await supabaseServer
         .from('proposals')
-        .select('id, contact_id, title, total, currency, created_at, contact:crm_contacts(first_name, last_name, email)')
+        .select('id, contact_id, title, total, currency, created_at, booking_id, package_booking_id, contact:crm_contacts(first_name, last_name, email)')
         .eq('user_id', userId)
         .eq('status', 'draft')
         .order('created_at', { ascending: true })
@@ -470,6 +470,9 @@ const quoteUnsent: GapDefinition = {
           note: str(row.title),
           since: row.created_at as string,
           entityId: row.id as string,
+          /* The booking the quote sits on, so "Open the quote" lands on it in
+             the client's bookings, where the quote is drawn, not on the client. */
+          bookingId: ((row.package_booking_id as string | null) ?? (row.booking_id as string | null)) ?? undefined,
           value: Number(row.total) || undefined,
           currency: str(row.currency) || undefined,
         };
@@ -616,7 +619,7 @@ const quoteAwaitingClient: GapDefinition = {
     safely('quote_awaiting_client', async () => {
       const { data } = await supabaseServer
         .from('proposals')
-        .select('id, contact_id, status, title, total, currency, sent_at, contact:crm_contacts(first_name, last_name, email)')
+        .select('id, contact_id, status, title, total, currency, sent_at, booking_id, package_booking_id, contact:crm_contacts(first_name, last_name, email)')
         .eq('user_id', userId)
         .in('status', ['sent', 'viewed'])
         .lt('sent_at', hoursAgo(now, 72))
@@ -653,6 +656,9 @@ const quoteAwaitingClient: GapDefinition = {
           note: str(row.title),
           since: (row.sent_at as string) || new Date().toISOString(),
           entityId: row.id as string,
+          /* The booking the quote sits on, so "Open the quote" lands on it in
+             the client's bookings, where the quote is drawn, not on the client. */
+          bookingId: ((row.package_booking_id as string | null) ?? (row.booking_id as string | null)) ?? undefined,
           /* Opened or not. The gap already filters on `status in (sent, viewed)`
              and threw the answer away; chasing someone who has not opened it is a
              different message from chasing someone who read it and went quiet. */
@@ -1105,18 +1111,10 @@ const invoiceUnpaid: GapDefinition = {
             const config = (agent.agent_config ?? {}) as Record<string, Record<string, unknown>>;
             return config.business_os_automation?.id === 'chase_overdue_invoices' && agent.status === 'active';
           });
-          /*
-           * Cast, because the shared `Agent` type does not carry this column.
-           *
-           * `next_run` is real (timestamptz on `agents`) and `findScheduled`
-           * selects '*', so the value arrives — the type is simply missing it,
-           * and `automations/install.ts` reads it through this same cast.
-           *
-           * Not `next_run_at`, which the shared type DOES declare and the
-           * database does not have: that field is a phantom, and anything
-           * reading it gets undefined for ever.
-           */
-          const nextRun = (chaser as { next_run?: string | null } | undefined)?.next_run;
+          /* No cast any more: the shared `Agent` type carries `next_run`, which
+             is the real timestamptz column. It used to declare `next_run_at`,
+             which the database has never had. */
+          const nextRun = chaser?.next_run;
           const nextRunMs = nextRun ? Date.parse(String(nextRun)) : NaN;
           if (Number.isFinite(nextRunMs)) {
             const lastToClient = new Map<string, number>();
@@ -3136,7 +3134,7 @@ const quoteExpired: GapDefinition = {
       const { data } = await supabaseServer
         .from('proposals')
         .select(
-          'id, contact_id, title, total, currency, sent_at, viewed_at, valid_until, contact:crm_contacts(first_name, last_name, email)'
+          'id, contact_id, title, total, currency, sent_at, viewed_at, valid_until, booking_id, package_booking_id, contact:crm_contacts(first_name, last_name, email)'
         )
         .eq('user_id', userId)
         /*
@@ -3169,6 +3167,9 @@ const quoteExpired: GapDefinition = {
             : (row.sent_at as string) || new Date().toISOString(),
           eventAt: str(row.valid_until) || undefined,
           entityId: row.id as string,
+          /* The booking the quote sits on, so "Open the quote" lands on it in
+             the client's bookings, where the quote is drawn, not on the client. */
+          bookingId: ((row.package_booking_id as string | null) ?? (row.booking_id as string | null)) ?? undefined,
           /* An expired quote's `status` is always `expired`, so it cannot say
              this — `viewed_at` can. Whether they ever looked decides if an
              extension is worth offering. */
@@ -3198,7 +3199,7 @@ const quoteDeadlineUnanswered: GapDefinition = {
     safely('quote_deadline_unanswered', async () => {
       const { data } = await supabaseServer
         .from('proposals')
-        .select('id, contact_id, status, title, total, currency, sent_at, valid_until, extended_at, extended_from, contact:crm_contacts(first_name, last_name, email)')
+        .select('id, contact_id, status, title, total, currency, sent_at, valid_until, extended_at, extended_from, booking_id, package_booking_id, contact:crm_contacts(first_name, last_name, email)')
         .eq('user_id', userId)
         .in('status', ['sent', 'viewed'])
         .lt('sent_at', hoursAgo(now, 72))
@@ -3251,6 +3252,9 @@ const quoteDeadlineUnanswered: GapDefinition = {
            */
           eventAt: str(row.valid_until) || undefined,
           entityId: row.id as string,
+          /* The booking the quote sits on, so "Open the quote" lands on it in
+             the client's bookings, where the quote is drawn, not on the client. */
+          bookingId: ((row.package_booking_id as string | null) ?? (row.booking_id as string | null)) ?? undefined,
           /* Opened or not. "They read it and said nothing" is a different
              conversation from "it never got looked at", and the deadline row
              offered the same chase for both. */

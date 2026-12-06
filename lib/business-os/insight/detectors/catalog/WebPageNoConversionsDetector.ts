@@ -63,6 +63,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
 const WINDOW_DAYS = 30;
@@ -180,27 +181,33 @@ export class WebPageNoConversionsDetector extends BaseDetector {
 
     const from = new Date(Date.now() - WINDOW_DAYS * 86_400_000).toISOString();
 
-    const { data: pageData, error: pageError } = await this.supabase
-      .from('website_pages')
-      .select('id, slug, title, page_type')
-      .eq('user_id', userId)
-      .eq('published', true);
+    const pages = await detectorRows<PageRow>(userId, {
+      entity: 'pages',
+      where: [{ field: 'published', op: 'eq', value: true }],
+      select: ['id', 'slug', 'title', 'page_type'],
+    });
 
-    if (pageError) throw pageError;
-
-    const pages = (pageData ?? []) as unknown as PageRow[];
     if (pages.length === 0) {
       this.logDetection(userId, null);
       return null;
     }
 
-    const [viewData, contactData] = await Promise.all([
-      this.supabase
-        .from('website_page_views')
-        .select('page_id, session_id')
-        .eq('user_id', userId)
-        .eq('is_owner_view', false)
-        .gte('viewed_at', from),
+    const [views, contactData] = await Promise.all([
+      detectorRows<ViewRow>(userId, {
+        entity: 'page_views',
+        where: [
+          { field: 'is_owner_view', op: 'eq', value: false },
+          { field: 'viewed_at', op: 'gte', value: from },
+        ],
+        select: ['page_id', 'session_id'],
+      }),
+      /*
+       * STILL RAW, and the filter is why: `source_metadata->>capture_page_url`
+       * selects a PATH INTO a jsonb column, which BizQL's field predicates
+       * cannot address — they name declared fields, not keys inside them.
+       * Directly `user_id`-scoped, so nothing about the boundary rests on
+       * convention here. Recorded in the migration doc as a BizQL gap.
+       */
       this.supabase
         .from('crm_contacts')
         .select('source_metadata->>capture_page_url')
@@ -208,10 +215,7 @@ export class WebPageNoConversionsDetector extends BaseDetector {
         .gte('created_at', from),
     ]);
 
-    if (viewData.error) throw viewData.error;
     if (contactData.error) throw contactData.error;
-
-    const views = (viewData.data ?? []) as unknown as ViewRow[];
     /*
      * The query string goes before matching. It carries a `_sid` and whatever
      * UTM tags the link was tagged with, and a home page is identified by its

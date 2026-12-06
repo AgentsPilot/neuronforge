@@ -19,6 +19,7 @@ import {
   schedulingBookingRepository
 } from '@/lib/repositories/SchedulingRepository';
 import { paymentInvoiceRepository, paymentTransactionRepository } from '@/lib/repositories/PaymentRepository';
+import { revenueByCurrency } from '@/lib/payments/revenueMath';
 import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
 import { crmPipelineStagesRepository } from '@/lib/repositories/CRMPipelineStagesRepository';
 import type {
@@ -951,9 +952,23 @@ export class SafeExecutionLayer {
           startDate = new Date(0); // Beginning of time
       }
 
-      // Fetch revenue data
-      const [revenueResult, invoicesResult, transactionsResult] = await Promise.all([
-        paymentTransactionRepository.getTotalRevenue(
+      /*
+       * Revenue per currency, plus a single total only when one exists.
+       *
+       * This read `getTotalRevenue`, which summed `amount` without ever
+       * selecting `currency`, and then printed the result beside a currency
+       * code taken from `business_profiles.currency` — a field that is a
+       * DEFAULT for new services and a LABEL for sums, never the authority for
+       * what a client was charged. On the one live account that bills in two
+       * currencies, that put shekels and dollars in one figure and stamped a
+       * single code on it, inside a `summary` sentence handed straight to a
+       * model to repeat to the owner.
+       *
+       * Both figures are now grouped by the currency on each row, and the
+       * single-value fields are null whenever no single value exists.
+       */
+      const [revenueByCurrencyResult, invoicesResult, transactionsResult] = await Promise.all([
+        paymentTransactionRepository.getRevenueByCurrency(
           this.userId,
           startDate.toISOString(),
           now.toISOString()
@@ -962,8 +977,10 @@ export class SafeExecutionLayer {
         paymentTransactionRepository.list(this.userId, { status: 'succeeded' })
       ]);
 
-      // Calculate stats
-      const totalRevenue = revenueResult.data || 0;
+      const revenueLines = revenueByCurrencyResult.data || [];
+      const totalRevenue = revenueLines.length === 1 ? revenueLines[0].net : null;
+      const revenueCurrency = revenueLines.length === 1 ? revenueLines[0].currency : null;
+
       const paidInvoices = invoicesResult.data?.filter(inv => {
         const paidDate = inv.paid_at ? new Date(inv.paid_at) : null;
         return paidDate && paidDate >= startDate && paidDate <= now;
@@ -982,26 +999,43 @@ export class SafeExecutionLayer {
         ...(sentInvoicesResult.data || []),
         ...(overdueInvoicesResult.data || [])
       ];
-      const pendingAmount = allPendingInvoices.reduce((sum, inv) => sum + inv.amount, 0);
+      /* Owed, per the currency on each invoice. `net` is amount less anything
+         already returned, which is what is still owed on that invoice. */
+      const pendingLines = revenueByCurrency(allPendingInvoices);
+      const pendingAmount = pendingLines.length === 1 ? pendingLines[0].net : null;
+      const pendingCurrency = pendingLines.length === 1 ? pendingLines[0].currency : null;
       const pendingCount = allPendingInvoices.length;
 
-      // Get user's currency from profile
-      const profileResult = await businessProfileRepository.findByUserId(this.userId);
-      const currency = profileResult.data?.currency || 'ILS';
+      const money = (amount: number, code: string) => `${code} ${amount.toLocaleString()}`;
+      const revenueWords =
+        revenueLines.length === 0
+          ? 'no payments recorded'
+          : revenueLines.map(line => money(line.net, line.currency)).join(' and ');
+      const pendingWords =
+        pendingLines.length === 0
+          ? 'nothing outstanding'
+          : pendingLines.map(line => money(line.net, line.currency)).join(' and ');
 
       return {
         success: true,
         data: {
           period,
-          currency,
+          /* Null when the figures span currencies. A caller must read
+             `revenueByCurrency` / `pendingInvoices.byCurrency` in that case and
+             must never add the lines together: this platform holds no rate it
+             is permitted to convert with. */
+          currency: revenueCurrency,
           totalRevenue,
+          revenueByCurrency: revenueLines,
           transactionCount,
           paidInvoicesCount: paidInvoices,
           pendingInvoices: {
             count: pendingCount,
-            totalAmount: pendingAmount
+            totalAmount: pendingAmount,
+            currency: pendingCurrency,
+            byCurrency: pendingLines
           },
-          summary: `Revenue for ${period.replace('_', ' ')}: ${currency} ${totalRevenue.toLocaleString()}. ${transactionCount} transactions, ${paidInvoices} paid invoices. ${pendingCount} pending invoices worth ${currency} ${pendingAmount.toLocaleString()}.`
+          summary: `Revenue for ${period.replace('_', ' ')}: ${revenueWords}. ${transactionCount} transactions, ${paidInvoices} paid invoices. ${pendingCount} pending invoices worth ${pendingWords}.`
         }
       };
     } catch (error) {

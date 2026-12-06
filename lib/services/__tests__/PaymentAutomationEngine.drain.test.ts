@@ -92,6 +92,29 @@ describe('PaymentAutomationEngine.processScheduledExecutions — claim drain', (
   });
 
   it('completes a claimed execution on the SAME row; a second (empty) claim does nothing', async () => {
+    /*
+     * The block executor is STUBBED, because this test is about the drain and
+     * not about what a block does.
+     *
+     * `callBlockExecutor` used to return `{ executed: true }` without doing
+     * anything — a placeholder reporting success. It now throws, because the
+     * payment automation lane started enqueueing real executions once the
+     * `overdueDays` field-name mismatch was fixed, and marking them `completed`
+     * for work nobody performed is a false record of success.
+     *
+     * So the happy path here needs a stub. That is better anyway: the §8.1
+     * claim-and-complete mechanics should hold whatever a block does, and
+     * before this the test could only pass while no executor existed.
+     */
+    jest
+      .spyOn(
+        engine as unknown as {
+          callBlockExecutor: (u: string, b: string, p: Record<string, unknown>) => Promise<unknown>;
+        },
+        'callBlockExecutor'
+      )
+      .mockResolvedValue({ executed: true });
+
     claimSpy
       .mockResolvedValueOnce({ data: [makeExecution()], error: null })
       .mockResolvedValueOnce({ data: [], error: null });
@@ -105,6 +128,26 @@ describe('PaymentAutomationEngine.processScheduledExecutions — claim drain', (
     // Second drain: no pending rows returned → completed row is not re-executed.
     await engine.processScheduledExecutions();
     expect(completeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails an execution rather than reporting success when no block executor is wired', async () => {
+    /*
+     * The behaviour that replaced the placeholder. An operator reading
+     * "15 payment automations ran" for fifteen reminders nobody sent is worse
+     * off than one reading nothing, because silence is at least discoverable.
+     *
+     * The real implementations live in app/api/payments/blocks/execute and have
+     * not been extracted into a service this engine can call. Until they are,
+     * refusing is the accurate description.
+     */
+    claimSpy.mockResolvedValueOnce({ data: [makeExecution()], error: null });
+
+    await engine.processScheduledExecutions();
+
+    expect(completeSpy).not.toHaveBeenCalled();
+    expect(failSpy).toHaveBeenCalledTimes(1);
+    expect(failSpy.mock.calls[0][0]).toBe('exec-1');
+    expect(String(failSpy.mock.calls[0][1])).toMatch(/no executor wired/i);
   });
 
   it('skips at the choke point when countCompletedForEntity (excluding self) >= max', async () => {

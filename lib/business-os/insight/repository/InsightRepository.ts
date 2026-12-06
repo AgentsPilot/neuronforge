@@ -9,7 +9,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { OPEN_STATUSES } from '@/lib/business-os/insight/openStatuses';
+import { OPEN_STATUSES, SAME_FINDING_STATUSES, isOpenStatus } from '@/lib/business-os/insight/openStatuses';
 import { resolveUserLanguage } from '@/lib/business-os/userLanguage';
 import { createLogger } from '@/lib/logger';
 import { cancellationCost, type CancellationCost } from '@/lib/business-os/reports/cancellationCost';
@@ -28,6 +28,7 @@ import { resolveBosLlmSettings } from '@/lib/business-os/llm/modelSettings';
 import { getVerticalConfig, buildTerminologyInstruction, getVerticalDescriptor } from '../vertical-config';
 import { OPERATIONAL_AUTOMATIONS } from '@/lib/business-os/gaps/automations';
 import { resolveBusinessHealth } from '../health/resolveBusinessHealth';
+import { GAP_AT_ACTION_KEY, measureGapAtAction } from '../outcome/gapAtAction';
 import { healthScore, MEASURE_IN_PLAIN_WORDS } from '../health/businessHealth';
 // What a count counts, in words, and the check that keeps it there.
 import { countNoun, describeCount } from '../health/countNouns';
@@ -45,6 +46,88 @@ import { automationApplies } from '@/lib/business-os/gaps/automationApplies';
 import { AUTOMATION_AGENT_TAG } from '@/lib/business-os/automations/types';
 import { INBOX_CHANNEL_TAG } from '@/lib/business-os/leads/inboxProviders';
 
+import { verifyCardText } from '@/lib/business-os/insight/verify/verifyCardText';
+import { correlatedDetectorId } from '../correlation/correlatedDetectorId';
+
+/**
+ * How long one viewing counts as the same viewing, for `surface_count`.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * `surface_count` COUNTED PAGE LOADS, NOT PEOPLE.
+ *
+ * Both counters incremented on every dashboard READ, so a card reached 400 to
+ * 600 within days on the live account — a figure that measures refreshes, tab
+ * switches and React re-renders, not how often an owner was shown something.
+ * Two metrics were built on it and neither could mean anything: "cards shown
+ * per week", and `time_to_action_seconds`, which is derived from
+ * `last_surfaced_at` and therefore measured time since the last page load
+ * rather than time since the owner first saw the card.
+ *
+ * Thirty minutes is not an attempt to detect a session; it is the smallest
+ * window that makes repeated loads of one dashboard count once, which is all
+ * the metric needs in order to stop lying. `last_surfaced_at` is still stamped
+ * every time, because "when did they last see it" is a real question and it no
+ * longer gates anything: both cooldown paths read `detected_at` now.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+const SURFACE_DEBOUNCE_MS = 30 * 60 * 1000;
+
+/**
+ * Only real entity ids reach `affected_entity_ids`, which is `uuid[]`.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ONE BAD VALUE LOSES THE WHOLE ROW, SILENTLY.
+ *
+ * The column is `uuid[]` in the live database. PostgREST rejects an entire
+ * insert containing one non-UUID member with 22P02, and the error is
+ * destructured away here — so a detector could report success while saving
+ * nothing at all.
+ *
+ * Two did. `ops_peak_unutilized` passed `day-hour` strings such as `3-14`, and
+ * `conv_source_underperform` passed lead-source names. Verified 2026-12-03:
+ * both had written ZERO rows since the catalogue began on 2026-09-14. Built,
+ * registered, and dead, with nothing anywhere saying so.
+ *
+ * Dropping the offenders and writing the row turns a total silent loss into a
+ * partial success with a warning that names the detector. The guard lives here
+ * rather than in `BaseDetector` because the constraint belongs to the column,
+ * and because detector tests legitimately use short fixture ids like `c1`.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function usableEntityIds(
+  ids: string[] | null | undefined,
+  context: { detectorId?: string; entityType?: string }
+): string[] | undefined {
+  if (!Array.isArray(ids) || ids.length === 0) return undefined;
+
+  const isUsable = (id: unknown) => typeof id === 'string' && UUID_PATTERN.test(id.trim());
+  const usable = ids.filter(isUsable);
+  if (usable.length === ids.length) return ids;
+
+  logger.warn(
+    {
+      ...context,
+      supplied: ids.length,
+      usable: usable.length,
+      examples: ids.filter(id => !isUsable(id)).slice(0, 3),
+    },
+    'Affected entity ids are not UUIDs and would lose the whole insert; dropping them so the insight is still written'
+  );
+
+  return usable.length > 0 ? usable : undefined;
+}
+
+/** Has long enough passed that this is a new showing rather than the same one? */
+function isNewShowing(lastSurfacedAt: string | null | undefined, now: number): boolean {
+  if (!lastSurfacedAt) return true;
+  const previous = new Date(lastSurfacedAt).getTime();
+  /* An unreadable stamp counts as a new showing: under-counting a real
+     impression is the lesser error, and it is self-correcting. */
+  if (Number.isNaN(previous)) return true;
+  return now - previous >= SURFACE_DEBOUNCE_MS;
+}
 const logger = createLogger({ service: 'InsightRepository' });
 
 // ===========================
@@ -124,21 +207,84 @@ export interface ContributingInsight {
   insight_id?: string;
 }
 
+/**
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THIS ROW HOLDS TWO SCORE MODELS, AND ONLY ONE OF THEM MEASURES THE BUSINESS.
+ *
+ * `health_score` is the live one: `healthScore(health.categories)`, built from
+ * rates `resolveBusinessHealth` reads out of the module tables and compares
+ * with the SAME business's previous 28 days. 50 means nothing changed. It is
+ * null until at least two categories can be compared, which is most of the
+ * time at this volume — 6 of 46 live rows carry a value, measured 2026-12-04.
+ *
+ * The seven `*_score` columns are the RETIRED model and are still written on
+ * every row (46 of 46). They are `calculateCategoryScores(allInsights)`: 80 for
+ * a category with no insights, minus a penalty per detection. That counts OUR
+ * OWN CATALOGUE, not the owner's business — an account with no data scored 81
+ * and was told it was doing well, and shipping a detector lowered every
+ * affected business's figure.
+ *
+ * Nothing reconciles the two, and nothing should: they are not the same
+ * quantity and neither converts into the other.
+ *
+ * WHAT THEY MAY STILL BE USED FOR. Exactly one thing, and it is not a score:
+ * the lowest of them names the category carrying the most open findings, which
+ * `generateHealthNarrativeFallback` uses to say where attention is
+ * concentrated. Its numeric value is never printed. Both narrators once read
+ * them out as marks — "your acquisition score is impressive at 85" — a sentence
+ * about our catalogue in the owner's own language, and the comments at those
+ * two call sites record it.
+ *
+ * So: do not render these, do not average them, do not compare them across
+ * businesses, and do not treat a fall in one as a fall in anything the owner
+ * did. Read `health_measures` instead, which is the measured series.
+ *
+ * NOT DELETED HERE because dropping a column is a migration, and because the
+ * 46 rows are the only history the measured model has to sit beside. Retiring
+ * them is tracked as D15 in BUSINESS_OS_INSIGHT_HEART_PLAN.md.
+ *
+ * `cancellations` HAS NO COLUMN AT ALL, so the eighth measured category cannot
+ * be persisted in this shape. It survives only inside `health_measures`.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
 export interface BusinessHealthSummary {
   id: string;
   user_id: string;
   period_start: string;
   period_end: string;
   period_type: 'daily' | 'weekly' | 'monthly';
-  health_score: number;
-  previous_health_score?: number;
-  score_change?: number;
+  /**
+   * Measured against this business's own previous 28 days, or NULL.
+   *
+   * Typed nullable because it is: the writer passes `healthScore(...)`, which
+   * returns null until two categories are comparable, and `number` here let a
+   * null typecheck as a grade all the way to a renderer. Same class as the
+   * phantom `timezone?: string | null` on `BusinessProfile`.
+   */
+  health_score: number | null;
+  previous_health_score?: number | null;
+  /** Null unless BOTH scores exist; subtracting from null produced a NaN the narrator read out. */
+  score_change?: number | null;
+  /**
+   * The measured series — eight categories with a rate, a comparison and a
+   * reason when either is missing. This is the model to read; see the block
+   * above. Written on 45 of 46 live rows, and absent from this interface until
+   * now, which is why the legacy columns still looked like the only answer.
+   */
+  health_measures?: BusinessHealth | null;
+  /** @deprecated Counts our own detections, not the business. See the block above. */
   acquisition_score: number;
+  /** @deprecated Counts our own detections, not the business. See the block above. */
   conversion_score: number;
+  /** @deprecated Counts our own detections, not the business. See the block above. */
   sales_score: number;
+  /** @deprecated Counts our own detections, not the business. See the block above. */
   cash_flow_score: number;
+  /** @deprecated Counts our own detections, not the business. See the block above. */
   retention_score: number;
+  /** @deprecated Counts our own detections, not the business. See the block above. */
   operations_score: number;
+  /** @deprecated Counts our own detections, not the business. See the block above. */
   pricing_score: number;
   summary_title: string;
   summary_narrative: string;
@@ -503,6 +649,27 @@ export interface CreateInsightParams {
    * Per (run, business) — see `InsightRunIds.groupId`.
    */
   groupId: string;
+  /**
+   * Rewrite the sentence even though the figures have not moved.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * FOR A CHANGE TO THE WORDS, NOT TO THE DATA.
+   *
+   * A card's prose is written once and rewritten only when what it describes
+   * has moved — the right rule, because a rewrite is an LLM call and an
+   * unchanged finding does not need one. It has one consequence nobody wants:
+   * an edit to a PROMPT can never reach a card already on a dashboard. The
+   * owner who reported "צנרת" (the literal translation of pipeline, which means
+   * plumbing) would have gone on reading it until their figures happened to
+   * change.
+   *
+   * So this forces the rewrite, and the detection route only honours it in
+   * development behind an explicit `?renarrate=1`. It is never set by the
+   * nightly run: on a live account it would re-narrate every open card every
+   * night, which is a bill and a churn of wording nobody asked for.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  forceRestate?: boolean;
 }
 
 // ===========================
@@ -746,6 +913,79 @@ function near(stored: number | string | null | undefined, fresh: number | null |
   return Math.abs(a - b) < 0.01;
 }
 
+
+/**
+ * The owner-readable name of a watched series, per language.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * `biz_stopped_together` is the one finding whose whole value is WHICH parts
+ * stopped, and a template reading "2 parts of the business stopped" says
+ * nothing an owner can act on. The model was asked and invented "2 leads who
+ * did not reply", which `verifyCardText` then refused — correctly, and that
+ * left the generic template on screen.
+ *
+ * So the sentence is built from the facts instead of hoped for. Deterministic,
+ * always true, and no LLM call can degrade it.
+ */
+const SERIES_NAME: Record<string, Record<string, string>> = {
+  he: {
+    bookings_taken: 'קבלת הזמנות',
+    payments_received: 'קבלת תשלומים',
+    invoices_issued: 'הנפקת חשבוניות',
+    contacts_added: 'הוספת אנשי קשר',
+  },
+  es: {
+    bookings_taken: 'la toma de reservas',
+    payments_received: 'el cobro de pagos',
+    invoices_issued: 'la emisión de facturas',
+    contacts_added: 'el alta de contactos',
+  },
+  en: {
+    bookings_taken: 'taking bookings',
+    payments_received: 'receiving payments',
+    invoices_issued: 'issuing invoices',
+    contacts_added: 'adding contacts',
+  },
+};
+
+function seriesNames(keys: unknown, language: string): string {
+  const dict = SERIES_NAME[language] ?? SERIES_NAME.en;
+  const list = Array.isArray(keys) ? keys.filter((k): k is string => typeof k === 'string') : [];
+  const joiner = language === 'he' ? ' ו' : language === 'es' ? ' y ' : ' and ';
+
+  return list.map(k => dict[k] ?? k).join(joiner);
+}
+
+/**
+ * The whole finding as one sentence, or null where the facts are missing.
+ *
+ * Null rather than a half-sentence: a card naming no parts is the generic line
+ * this function exists to replace.
+ */
+function stoppedTogetherSentence(
+  detection: { processParameters?: Record<string, unknown> },
+  language: string
+): string | null {
+  const p = detection.processParameters ?? {};
+  const stopped = seriesNames(p.stopped, language);
+  const running = seriesNames(p.still_running, language);
+  const week = typeof p.last_active_week === 'string' ? p.last_active_week : null;
+  const quiet = Number(p.quiet_weeks);
+
+  if (!stopped || !week || !Number.isFinite(quiet)) return null;
+
+  if (language === 'he') {
+    return `${stopped} נעצרו אחרי השבוע של ${week}, לפני ${quiet} שבועות, ולא היה מאז כלום.` +
+      (running ? ` ${running} ממשיכות כרגיל.` : '');
+  }
+  if (language === 'es') {
+    return `${stopped} se detuvieron tras la semana del ${week}, hace ${quiet} semanas, y no ha habido nada desde entonces.` +
+      (running ? ` ${running} continúan con normalidad.` : '');
+  }
+  return `${stopped} stopped after the week of ${week}, ${quiet} weeks ago, and there has been none since.` +
+    (running ? ` ${running} carried on as normal.` : '');
+}
+
 export class InsightRepository {
   private supabase: SupabaseClient;
 
@@ -767,7 +1007,9 @@ export class InsightRepository {
     userId: string,
     // Required: a rewrite is an LLM call, so it must land in this business's
     // group like every other call in the run. `ids.groupId`, never `ids.runId`.
-    ids: InsightRunIds
+    ids: InsightRunIds,
+    /** See `CreateInsightParams.forceRestate`. */
+    force = false
   ): Promise<Partial<Pick<Insight, 'title' | 'description' | 'recommendation' | 'language'>>> {
     /*
      * The three figures a sentence is built from.
@@ -785,7 +1027,7 @@ export class InsightRepository {
       !near(existing.affected_count, detection.affectedCount) ||
       !near(existing.estimated_impact_usd, detection.estimatedImpactUsd);
 
-    if (!moved) return {};
+    if (!moved && !force) return {};
 
     try {
       const businessContext = await this.getUserBusinessContext(userId);
@@ -819,19 +1061,54 @@ export class InsightRepository {
    */
   async create(params: CreateInsightParams): Promise<RepositoryResult<Insight>> {
     try {
-      const { userId, detection, priorityScore, runId, groupId } = params;
+      const { userId, detection, priorityScore, runId, groupId, forceRestate } = params;
 
-      // Check if there's already an active insight for this detector
+      /*
+       * The row for this finding, open OR handed to an agent.
+       *
+       * `SAME_FINDING_STATUSES`, not `OPEN_STATUSES`: identity and openness
+       * are different questions, and matching on the narrower list inserted a
+       * sibling every time a detector fired while its work sat with an agent.
+       * Three such pairs were live, each stale half frozen at whatever the
+       * figures were when the owner pressed the button.
+       *
+       * Status is NOT changed by the update below, so a card handed to an
+       * agent stays handed to it and simply carries current numbers.
+       */
       const { data: existingInsights } = await this.supabase
         .from('insights')
-        .select('id, current_value, affected_count, estimated_impact_usd, language')
+        .select('id, current_value, affected_count, estimated_impact_usd, language, status')
         .eq('user_id', userId)
         .eq('detector_id', detection.detectorId)
-        .in('status', OPEN_STATUSES)
-        .order('created_at', { ascending: false })
-        .limit(1);
+        .in('status', SAME_FINDING_STATUSES)
+        .order('created_at', { ascending: false });
 
-      const existingInsight = existingInsights?.[0];
+      /*
+       * THE OPEN ROW WINS, EVEN IF AN AUTOMATED ONE IS NEWER.
+       *
+       * Widening the lookup to include `automated` stopped new duplicates
+       * being created, but the pairs already in the database stayed — and
+       * `.limit(1)` on `created_at desc` then handed the update to whichever
+       * was newer. On the reporting account that was the automated row, so
+       * `cash_revenue_at_risk` got a corrected title while the card the owner
+       * actually reads kept "שלוש הצעות לא נענו".
+       *
+       * The open row is the one on the deck, so it is the one that must carry
+       * current figures. Its automated twin is dropped from the deck by
+       * `automatedWithoutOpenTwin`, so leaving it stale costs nothing; a card
+       * nobody can see going stale is not a defect worth a second write.
+       *
+       * Sorted in memory because the set is at most a handful of rows for one
+       * detector, and PostgREST cannot express "open first" without a column
+       * that does not exist.
+       */
+      const existingInsight = (existingInsights ?? [])
+        .slice()
+        .sort((a, b) => {
+          const aOpen = isOpenStatus((a as { status?: string | null }).status) ? 0 : 1;
+          const bOpen = isOpenStatus((b as { status?: string | null }).status) ? 0 : 1;
+          return aOpen - bOpen;
+        })[0];
 
       // If an active insight exists, update it instead of creating a new one
       if (existingInsight) {
@@ -871,7 +1148,8 @@ export class InsightRepository {
           existingInsight as StoredInsightFacts,
           detection,
           userId,
-          { runId, groupId }
+          { runId, groupId },
+          forceRestate
         );
 
         const { data: updated, error: updateError } = await this.supabase
@@ -901,7 +1179,10 @@ export class InsightRepository {
              * Writes the same value the insert does, from the same detector.
              */
             affected_entity_type: detection.affectedEntityType,
-            affected_entity_ids: detection.affectedEntityIds,
+            affected_entity_ids: usableEntityIds(detection.affectedEntityIds, {
+              detectorId: detection.detectorId,
+              entityType: detection.affectedEntityType,
+            }),
             affected_count: detection.affectedCount,
             estimated_impact_usd: detection.estimatedImpactUsd,
             process_parameters: detection.processParameters,
@@ -947,7 +1228,10 @@ export class InsightRepository {
           percent_change: detection.percentChange,
           direction: detection.direction,
           affected_entity_type: detection.affectedEntityType,
-          affected_entity_ids: detection.affectedEntityIds,
+          affected_entity_ids: usableEntityIds(detection.affectedEntityIds, {
+            detectorId: detection.detectorId,
+            entityType: detection.affectedEntityType,
+          }),
           affected_count: detection.affectedCount,
           estimated_impact_usd: detection.estimatedImpactUsd,
           impact_direction: detection.impactDirection,
@@ -1137,7 +1421,7 @@ export class InsightRepository {
         conv_followup_overdue: 'overdue follow-up tasks that need attention',
         conv_source_underperform: 'lead sources with below-average conversion rates',
         conv_abandoned_bookings: 'clients who chose a time and reached the card without finishing',
-        crm_engagement_decay: 'clients who have gone quiet and may be at risk of churning',
+        crm_engagement_decay: 'clients who have gone quiet, with how long each has been silent',
         // Phase 3: Booking/Operations
         ret_repeat_booking_low: 'low rate of clients rebooking after their first visit',
         ops_last_minute_cancels: 'last-minute cancellations (within 24 hours of appointment)',
@@ -1154,7 +1438,7 @@ export class InsightRepository {
            customers asked for a refund" on an account with five clients: the
            two numbers were real and the noun was invented, which reads as the
            platform not knowing the business at all. */
-        cash_refund_pattern: 'high refund rate that may signal service issues. The counts are PAYMENTS (individual transactions), never customers or people — one client can account for several',
+        cash_refund_pattern: 'a larger share of money given back than before. The counts are PAYMENTS (individual transactions), never customers or people — one client can account for several',
         cash_payout_blocked: 'Stripe payouts blocked - cannot receive money',
         /* The count is AGENTS, and the model has to be told so. "2" here is two
            pieces of automation that stopped, never two clients and never two
@@ -1167,6 +1451,10 @@ export class InsightRepository {
         // MVP0: the three journey gaps
         cash_booking_unpaid: 'upcoming appointments that were supposed to be paid for in advance and have not been',
         cash_work_unbilled: 'completed appointments that were never invoiced and never paid for',
+        biz_stopped_together:
+          'TWO OR MORE parts of the business went quiet in the SAME week while something else kept running. ' +
+          'The whole point is that they stopped TOGETHER — say which ones, say which week, and say what carried on, ' +
+          'because the contrast is what makes it specific. Do NOT suggest a cause: we know they coincided, not why',
         cash_cancelled_unrefunded: 'cancelled appointments the client paid for where nothing has been given back',
         conv_decline_reason: 'the reason clients gave most often when turning a quote down, and the service it concentrates in',
         ret_cancel_pattern: 'the reason bookings get called off most often, and whether it is the client or the business calling them off',
@@ -1287,10 +1575,67 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
       const jsonStr = content.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
       const parsed = JSON.parse(jsonStr);
 
+      /*
+       * ───────────────────────────────────────────────────────────────────
+       * CHECKED BEFORE IT IS STORED, FIELD BY FIELD.
+       *
+       * Two defects the owner found on their own dashboard, both model
+       * output, so neither could have been prevented by a type:
+       *
+       *   "3 לקוחות שזזו פגישה 3 פעמים או יותר" on a finding whose
+       *   `affected_count` is 1. The 3 is `threshold_value`, the policy
+       *   constant deciding when to fire, printed as a count of people.
+       *
+       *   "2 פגישות לא נ invoiced, ₪450 לא התקבלו" — an English participle
+       *   welded into a Hebrew prefix. INV-4.
+       *
+       * Each field is judged alone so one bad sentence costs only itself:
+       * a good title survives a title-shaped failure in the description.
+       * Rejection falls back to the same translated template an LLM outage
+       * already falls back to, which is duller and true.
+       * ───────────────────────────────────────────────────────────────────
+       */
+      const vetted = (field: 'title' | 'description' | 'recommendation', value: unknown) => {
+        const text = typeof value === 'string' ? value : '';
+        if (text.trim() === '') return null;
+
+        const verdict = verifyCardText({
+          text,
+          language: businessContext.language,
+          insight: {
+            affected_count: detection.affectedCount,
+            current_value: detection.currentValue,
+            estimated_impact_usd: detection.estimatedImpactUsd,
+            percent_change: detection.percentChange,
+            /* So a count of PEOPLE cannot be written as a count of invoices. */
+            affected_entity_type: detection.affectedEntityType,
+          },
+        });
+
+        if (verdict.ok) return text;
+
+        logger.warn(
+          {
+            detectorId: detection.detectorId,
+            language: businessContext.language,
+            field,
+            reason: verdict.reason,
+          },
+          'Generated card text refused; falling back to the template for this field'
+        );
+        return null;
+      };
+
       return {
-        title: parsed.title || this.generateTitle(detection, businessContext.language, businessContext.currency),
-        description: parsed.description || this.generateDescription(detection, businessContext.language, businessContext.currency),
-        recommendation: parsed.recommendation || this.generateRecommendation(detection, businessContext.language, businessContext.currency),
+        title:
+          vetted('title', parsed.title) ??
+          this.generateTitle(detection, businessContext.language, businessContext.currency),
+        description:
+          vetted('description', parsed.description) ??
+          this.generateDescription(detection, businessContext.language, businessContext.currency),
+        recommendation:
+          vetted('recommendation', parsed.recommendation) ??
+          this.generateRecommendation(detection, businessContext.language, businessContext.currency),
       };
     } catch (error) {
       // Logged at error, not warn: this is the difference between an insight
@@ -1324,7 +1669,9 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
   async createBatch(
     userId: string,
     insights: PrioritizedInsight[],
-    ids: InsightRunIds
+    ids: InsightRunIds,
+    /** See `CreateInsightParams.forceRestate`. */
+    forceRestate = false
   ): Promise<RepositoryResult<Insight[]>> {
     try {
       const results: Insight[] = [];
@@ -1336,6 +1683,7 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
           priorityScore: insight.score,
           runId: ids.runId,
           groupId: ids.groupId,
+          forceRestate,
         });
 
         if (result.data) {
@@ -1403,7 +1751,7 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
       const now = new Date().toISOString();
       const resolvedSince = new Date(Date.now() - RESOLVED_VISIBLE_HOURS * 3_600_000).toISOString();
 
-      const [openResult, resolvedResult] = await Promise.all([
+      const [openResult, resolvedResult, automatedResult] = await Promise.all([
         this.supabase
           .from('insights')
           .select('*')
@@ -1419,6 +1767,39 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
           .eq('status', 'resolved')
           .gte('resolved_at', resolvedSince)
           .order('resolved_at', { ascending: false })
+          .limit(limit),
+        /*
+         * ─────────────────────────────────────────────────────────────────
+         * WORK HANDED TO AN AGENT IS STILL WORK, AND THE CARD MUST SURVIVE.
+         *
+         * Reported by the owner: "I activated the chaser or agent and I do
+         * not see it in the list of cards."
+         *
+         * Pressing "handle this for me" installs the agent and moves the
+         * insight to `automated`. That status is in neither `OPEN_STATUSES`
+         * nor the resolved half, so the card simply left the deck — at the
+         * exact moment it finally had something worth saying. On the
+         * reporting account `crm_cold_leads` vanished the second its agent
+         * was installed, which is how this was found.
+         *
+         * It is not resolved: the leads are still cold and the agent has not
+         * finished. It is not pending either: nothing is being asked of the
+         * owner. It is the hand-off, and `gaps/coverage.ts` is explicit that
+         * the hand-off must never be silent in either direction, because
+         * nobody ever discovers a silence.
+         *
+         * No time window, unlike the resolved half. A resolved card is a
+         * closing receipt and fades after a day; an automated one describes
+         * something STILL HAPPENING, and hiding it after a day would put the
+         * owner back to not knowing whether anything is running.
+         * ─────────────────────────────────────────────────────────────────
+         */
+        this.supabase
+          .from('insights')
+          .select('*')
+          .eq('user_id', userId)
+          .eq('status', 'automated')
+          .order('updated_at', { ascending: false })
           .limit(limit),
       ]);
 
@@ -1438,7 +1819,21 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
           { err: resolvedResult.error, userId },
           'Could not read resolved insights; showing open ones only'
         );
-        return { data: this.withoutDuplicates(openResult.data || [], userId), error: null };
+        {
+          const open = this.withoutDuplicates(openResult.data || [], userId);
+          return {
+            data: [...open, ...this.automatedWithoutOpenTwin(automatedResult.data || [], open)],
+            error: null,
+          };
+        }
+      }
+
+      if (automatedResult.error) {
+        /* Same degradation as the resolved half: one bucket must not sink the page. */
+        logger.warn(
+          { err: automatedResult.error, userId },
+          'Could not read insights handed to agents; showing the rest'
+        );
       }
 
       /*
@@ -1449,10 +1844,15 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
        * and hiding it would erase the history the carousel carries it for.
        */
       return {
-        data: [
-          ...this.withoutDuplicates(openResult.data || [], userId),
-          ...(resolvedResult.data || []),
-        ],
+        data: (() => {
+          const open = this.withoutDuplicates(openResult.data || [], userId);
+          return [
+            ...open,
+            /* Being worked on now, before the ones that are finished. */
+            ...this.automatedWithoutOpenTwin(automatedResult.data || [], open),
+            ...(resolvedResult.data || []),
+          ];
+        })(),
         error: null,
       };
     } catch (error) {
@@ -1543,6 +1943,52 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
       // Log to history
       await this.logHistory(userId, id, status as InsightHistoryEntry['action'], data);
 
+      /*
+       * ───────────────────────────────────────────────────────────────────────
+       * HOW BIG THE PROBLEM WAS AT THIS MOMENT — the outcome loop's baseline.
+       *
+       * The sweeps at 30 and 90 days compared against `current_value`, the
+       * figure from the night the card fired. An owner acting four days later
+       * has moved a different number, and the bias has a direction: overdue
+       * sets GROW while they sit, so measuring from the earlier, lower figure
+       * makes acting look less effective than it was. See `gapAtAction`.
+       *
+       * Awaited inside its own try/catch, not fired and forgotten. An
+       * un-awaited promise in a serverless handler that returns immediately is
+       * how payment reactions were silently dropped (D12), and a failure here
+       * must not fail the owner's click either — so it is awaited AND it cannot
+       * throw out of this method.
+       * ───────────────────────────────────────────────────────────────────────
+       */
+      if (status === 'acted' || status === 'dismissed') {
+        try {
+          const reading = await measureGapAtAction(
+            this.supabase,
+            userId,
+            (data as Insight).detector_id,
+            new Date((data as Insight).acted_at ?? (data as Insight).dismissed_at ?? Date.now())
+          );
+
+          if (reading) {
+            const existing =
+              ((data as Insight).process_parameters as Record<string, unknown> | null) ?? {};
+
+            await this.supabase
+              .from('insights')
+              .update({
+                process_parameters: { ...existing, [GAP_AT_ACTION_KEY]: reading },
+              })
+              .eq('id', id)
+              .eq('user_id', userId);
+          }
+        } catch (err) {
+          logger.warn(
+            { err, userId, insightId: id },
+            'Could not record the gap size at action time; the sweep will fall back'
+          );
+        }
+      }
+
       logger.info({ userId, insightId: id, status }, 'Insight status updated');
 
       return { data, error: null };
@@ -1553,7 +1999,9 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
   }
 
   /**
-   * How many of the three operational automations are on AND able to act.
+   * How many of the operational automations (the switch-style chasers) are on
+   * AND able to act. The same set the team card (YourStaffCard) shows as Rule
+   * duties: the gaps route sends only the chasers that apply to the business.
    *
    * Reads the profile once. Only the ones actually switched on are then asked
    * whether they could do anything, so a business that has enabled nothing pays
@@ -1681,18 +2129,23 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
     try {
       const { data: current, error: readError } = await this.supabase
         .from('insights')
-        .select('surface_count')
+        .select('surface_count, last_surfaced_at')
         .eq('id', id)
         .eq('user_id', userId)
         .single();
 
       if (readError) throw readError;
 
+      const now = Date.now();
+      const counts = isNewShowing(current?.last_surfaced_at, now);
+
       const { data, error } = await this.supabase
         .from('insights')
         .update({
-          last_surfaced_at: new Date().toISOString(),
-          surface_count: (current?.surface_count || 0) + 1,
+          /* Always stamped: it answers "when did they last see it". */
+          last_surfaced_at: new Date(now).toISOString(),
+          /* Only incremented when this is a new showing — see SURFACE_DEBOUNCE_MS. */
+          ...(counts ? { surface_count: (current?.surface_count || 0) + 1 } : {}),
         })
         .eq('id', id)
         .eq('user_id', userId)
@@ -1711,30 +2164,56 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
   /**
    * Mark a page of insights as surfaced in one go.
    *
-   * This is what makes detector cooldowns mean anything. `isOnCooldown` reads
-   * `last_surfaced_at`, and until this was called on listing, that column stayed
-   * null for insights nobody had opened — so a detector on a one-week cooldown
-   * re-fired every fifteen minutes forever.
+   * ⚠️ THIS NO LONGER DRIVES COOLDOWNS. The header here used to say it was
+   * "what makes detector cooldowns mean anything", because `isOnCooldown` read
+   * `last_surfaced_at`. It does not: both `BaseDetector.isOnCooldown` and
+   * `InsightPrioritizer.applyCooldowns` now measure from `detected_at`, through
+   * the one shared `mayRaiseAgain` rule. That column had caused the same bug
+   * twice in opposite directions — once null, letting a weekly detector re-fire
+   * every fifteen minutes; once stamped, freezing a card the owner had looked
+   * at — which is the argument for it not deciding anything.
    *
-   * Rows are grouped by their current surface_count so the whole page is written
-   * in one or two statements rather than one per insight. A concurrent view can
-   * lose an increment; last_surfaced_at, the part the cooldown depends on, is
-   * unaffected by that race.
+   * What it does now is record impressions, debounced, so the figure means
+   * something. See SURFACE_DEBOUNCE_MS.
+   *
+   * Rows are grouped so the page is written in one or two statements rather than
+   * one per insight. A concurrent view can lose an increment, which is accepted:
+   * this counts how often one person was shown one card.
    */
   async markManySurfaced(
-    insights: Array<{ id: string; surface_count?: number | null }>,
+    insights: Array<{ id: string; surface_count?: number | null; last_surfaced_at?: string | null }>,
     userId: string
   ): Promise<RepositoryResult<number>> {
     if (insights.length === 0) return { data: 0, error: null };
 
     try {
+      const now = Date.now();
+      const surfacedAt = new Date(now).toISOString();
+
+      /*
+       * Split before grouping: a card shown twice inside the window gets its
+       * stamp refreshed and its count left alone, so the two sets are written
+       * with different update bodies.
+       */
+      const counting = insights.filter(i => isNewShowing(i.last_surfaced_at, now));
+      const stampOnly = insights.filter(i => !isNewShowing(i.last_surfaced_at, now));
+
+      if (stampOnly.length > 0) {
+        const { error } = await this.supabase
+          .from('insights')
+          .update({ last_surfaced_at: surfacedAt })
+          .in('id', stampOnly.map(i => i.id))
+          .eq('user_id', userId);
+
+        if (error) throw error;
+      }
+
       const idsByCount = new Map<number, string[]>();
-      for (const insight of insights) {
+      for (const insight of counting) {
         const count = insight.surface_count ?? 0;
         idsByCount.set(count, [...(idsByCount.get(count) || []), insight.id]);
       }
 
-      const surfacedAt = new Date().toISOString();
       for (const [count, ids] of idsByCount) {
         const { error } = await this.supabase
           .from('insights')
@@ -1819,14 +2298,39 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
     try {
       const { data: open, error: readError } = await this.supabase
         .from('insights')
-        .select('id, detector_id')
+        .select('id, detector_id, status, snoozed_until')
         .eq('user_id', userId)
         .in('status', OPEN_STATUSES);
 
       if (readError) throw readError;
 
       const fired = new Set(firedDetectorIds);
-      const stale = (open ?? []).filter(row => !fired.has(String(row.detector_id)));
+      const now = Date.now();
+
+      /*
+       * A SNOOZE THAT HAS NOT RUN OUT IS A PERSON SAYING "NOT NOW".
+       *
+       * `snoozed` joined OPEN_STATUSES so that `create` updates the row instead
+       * of inserting a sibling beside it, and so the row can eventually close at
+       * all. The cost is that the sweep can now see it, and closing a card the
+       * owner deliberately put off until Friday would answer them on their
+       * behalf.
+       *
+       * So a live snooze is protected and an EXPIRED one is swept like anything
+       * else: the finding came back, the detector did not confirm it, it closes.
+       * An unparseable stamp is treated as protection, because the one thing
+       * worse than a card that lingers is a card dismissed by a parse failure.
+       */
+      const snoozeStillRunning = (row: { status?: string | null; snoozed_until?: string | null }) => {
+        if (row.status !== 'snoozed') return false;
+        if (!row.snoozed_until) return true;
+        const until = new Date(row.snoozed_until).getTime();
+        return Number.isNaN(until) ? true : until > now;
+      };
+
+      const stale = (open ?? []).filter(
+        row => !fired.has(String(row.detector_id)) && !snoozeStillRunning(row)
+      );
 
       if (stale.length === 0) return { data: 0, error: null };
 
@@ -1973,6 +2477,7 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
         cash_ar_overdue: `${count} חשבוניות שלא שולמו - ${formatMoney(value, currency)}`,
         cash_booking_unpaid: `${count} פגישות שטרם שולמו - ${formatMoney(impact, currency)}`,
         cash_work_unbilled: `${count} פגישות שהסתיימו ולא חויבו - ${formatMoney(impact, currency)}`,
+        biz_stopped_together: `${count} חלקים בעסק נעצרו באותו שבוע`,
         cash_cancelled_unrefunded: `${formatMoney(impact, currency)} אצלך על ${count} פגישות שבוטלו`,
         conv_decline_reason: `${count} הצעות מחיר נדחו מאותה סיבה`,
         ret_cancel_pattern: `${count} ביטולים חוזרים על אותה סיבה`,
@@ -1993,7 +2498,7 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
         web_link_not_converting: `${count} קישורים שנלחצים ולא מביאים כלום`,
         web_link_dead_destination: `${count} קישורים ששיתפת לא נפתחים`,
         conv_no_next_step: `${count} אנשים בלי המשך`,
-        cash_revenue_at_risk: `${formatMoney(impact, currency)} ממתינים בצנרת`,
+        cash_revenue_at_risk: `${formatMoney(impact, currency)} ממתינים בפייפליין`,
         conv_stage_dropoff: `${count} אנשים נתקעו באותו שלב`,
         conv_service_rate_drop: `שיעור ההמרה ירד ב-${Math.abs(Number(pctChange))} נקודות`,
         cash_payment_issues: this.getPaymentIssueTitleHe(issueType, detection, currency),
@@ -2005,7 +2510,7 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
         acq_traffic_drop: `ירידה של ${pctChange}% בתנועה לאתר`,
         acq_low_conversion: `שיעור המרה נמוך: ${value.toFixed(1)}%`,
         ret_cancellation_spike: `עלייה של ${pctChange}% בביטולים`,
-        conv_pipeline_stuck: `${count} אנשי קשר תקועים בצנרת`,
+        conv_pipeline_stuck: `${count} אנשי קשר תקועים בפייפליין`,
         conv_followup_overdue: `${count} מעקבים באיחור`,
         conv_source_underperform: `מקור לידים בביצועים נמוכים`,
         conv_abandoned_bookings: `לקוחות שבחרו מועד והגיעו לתשלום בלי להשלים`,
@@ -2065,6 +2570,7 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
       cash_ar_overdue: `${formatMoney(value, currency)} in Overdue Invoices`,
       cash_booking_unpaid: `${count} Appointment${count === 1 ? '' : 's'} Not Paid For`,
       cash_work_unbilled: `${count} Completed Session${count === 1 ? '' : 's'} Never Billed`,
+      biz_stopped_together: `${count} Parts Of The Business Stopped In The Same Week`,
       cash_cancelled_unrefunded: `${formatMoney(impact, currency)} Held On ${count} Cancelled Appointment${count === 1 ? '' : 's'}`,
       conv_decline_reason: `${count} Quote${count === 1 ? '' : 's'} Turned Down For The Same Reason`,
       ret_cancel_pattern: `${count} Cancellation${count === 1 ? '' : 's'} With The Same Cause`,
@@ -2245,6 +2751,16 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
   }
 
   private generateDescription(detection: DetectionResult, language: string = 'en', currency: string = 'USD'): string {
+    /*
+     * The one finding whose value is WHICH parts stopped. Built from the
+     * facts rather than from a count, so it is right even when the model's
+     * version is refused. See `stoppedTogetherSentence`.
+     */
+    if (detection.detectorId === 'biz_stopped_together') {
+      const sentence = stoppedTogetherSentence(detection, language);
+      if (sentence) return sentence;
+    }
+
     const issueType = detection.processParameters?.issue_type as string | undefined;
     const count = detection.affectedCount || 0;
     const value = detection.currentValue || 0;
@@ -2298,6 +2814,7 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
         cash_ar_overdue: `יש לך ${count} חשבוניות בסך ${formatMoney(value, currency)} שנמצאות בפיגור של יותר מ-7 ימים.`,
         cash_booking_unpaid: `${count} פגישות קרובות היו אמורות להיות משולמות מראש והתשלום טרם הגיע. סה\"כ ${formatMoney(impact, currency)}.`,
         cash_work_unbilled: `${count} פגישות הסתיימו ומעולם לא נשלחה עליהן חשבונית. סה\"כ ${formatMoney(impact, currency)}.`,
+        biz_stopped_together: `${count} חלקים בעסק הפסיקו באותו שבוע, בזמן שחלקים אחרים ממשיכים לפעול.`,
         cash_cancelled_unrefunded: `${count} פגישות בוטלו אחרי שהלקוח שילם, ושום סכום לא הוחזר. ${formatMoney(impact, currency)} עדיין אצלך.`,
         conv_decline_reason: `${count} מתוך הצעות המחיר שנדחו ברבעון האחרון ציינו את אותה סיבה.`,
         ret_cancel_pattern: `${count} מתוך הביטולים ברבעון האחרון חוזרים על אותה סיבה.`,
@@ -2327,22 +2844,22 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
         sales_reply_slow: `זמן התגובה הממוצע שלך הוא ${value.toFixed(1)} שעות, איטי ב-${pctChange}% מהבסיס של ${baseline.toFixed(1)} שעות.`,
         ops_utilization_low: `היומן שלך מלא רק ב-${value.toFixed(0)}%, עם כ-${count} שעות פנויות השבוע.`,
         crm_cold_leads: `${count} לידים לא קיבלו קשר במשך 7+ ימים.${money ? ` הזדמנות בסיכון: ${money}.` : ''}`,
-        acq_traffic_drop: `התנועה לאתר ירדה ב-${pctChange}% בהשוואה לשבוע שעבר. ייתכן שפחות לידים נכנסים.`,
-        acq_low_conversion: `רק ${value.toFixed(1)}% מהמבקרים באתר הופכים ללידים, מתחת ליעד של ${baseline.toFixed(1)}%.`,
-        ret_cancellation_spike: `הביטולים עלו ב-${pctChange}% השבוע (${count} ביטולים). בדוק את הסיבות לזהות דפוסים.`,
+        acq_traffic_drop: `הביקורים באתר ירדו ב-${pctChange}% בהשוואה לשבוע שעבר.`,
+        acq_low_conversion: `${value.toFixed(1)}% מהמבקרים באתר יצרו קשר, לעומת ${baseline.toFixed(1)}% בתקופה הקודמת.`,
+        ret_cancellation_spike: `${count} פגישות בוטלו השבוע, ${pctChange}% יותר מהרגיל אצלך.`,
         conv_pipeline_stuck: `${count} אנשי קשר תקועים באותו שלב בממוצע ${avgDaysStuck} ימים.${money ? ` השפעה משוערת: ${money}.` : ''}`,
-        conv_followup_overdue: `${count} משימות מעקב באיחור. מעקב בזמן משפר את שיעורי ההמרה.`,
+        conv_followup_overdue: `${count} משימות מעקב עברו את התאריך שקבעת להן.`,
         conv_source_underperform: `מקור לידים זה ממיר ב-${value.toFixed(1)}%, מתחת לממוצע של ${baseline.toFixed(1)}%.`,
         conv_abandoned_bookings: `${value} לקוחות בחרו מועד והגיעו לתשלום בלי להשלים את ההזמנה. בשבוע שעבר: ${baseline}.`,
-        crm_engagement_decay: `${count} לקוחות פעילים שקטים בממוצע ${avgDaysSilent} ימים. הם בסיכון לנטישה.`,
-        ret_repeat_booking_low: `רק ${(100 - value).toFixed(0)}% מהלקוחות החדשים חוזרים להזמנה נוספת. היעד הוא ${(100 - baseline).toFixed(0)}%+.`,
+        crm_engagement_decay: `${count} לקוחות פעילים שקטים בממוצע ${avgDaysSilent} ימים.`,
+        ret_repeat_booking_low: `${(100 - value).toFixed(0)}% מהלקוחות החדשים הזמינו שוב, לעומת ${(100 - baseline).toFixed(0)}% בתקופה הקודמת.`,
         ops_last_minute_cancels: `${count} הזמנות בוטלו בתוך 24 שעות. הפסד הכנסות: ${formatMoney(impact, currency)}.`,
         ops_service_performance: `${count} שירותים מציגים ביצועים נמוכים משמעותית בהשוואה לשירותים המובילים.`,
         ops_peak_unutilized: `שעות השיא ההיסטוריות שלך ${(100 - value).toFixed(0)}% ריקות.${money ? ` הזדמנות הכנסה: ${money}.` : ''}`,
-        web_missing_cta: `${count} עמודים חסרים קריאה לפעולה ברורה. מבקרים עלולים לעזוב בלי לפעול.`,
-        web_incomplete_content: `${count} אזורים עם תוכן לא שלם. זה עלול לפגוע באמינות.`,
-        cash_ar_aging: `חשבוניות מזדקנות מעבר ל-60 יום, מה שמקשה על הגבייה. סכום בסיכון: ${formatMoney(impact, currency)}.`,
-        cash_refund_pattern: `שיעור ההחזרים שלך הוא ${value.toFixed(1)}%, מעל הסף של ${baseline.toFixed(1)}%. זה עשוי להצביע על בעיות שירות.`,
+        web_missing_cta: `${count} עמודים בלי דרך ברורה להזמין או ליצור קשר.`,
+        web_incomplete_content: `${count} אזורים עם תוכן שלא הושלם.`,
+        cash_ar_aging: `${formatMoney(impact, currency)} חייבים על חשבוניות שעברו 60 יום.`,
+        cash_refund_pattern: `החזרת ${value.toFixed(1)}% ממה שנכנס, לעומת ${baseline.toFixed(1)}% בתקופה הקודמת.`,
         cash_payout_blocked: `חשבון ה-Stripe שלך לא יכול לקבל העברות. זה חוסם ${formatMoney(impact, currency)} בכספים ממתינים.`,
         agents_stopped: (() => {
           const only = this.loneStoppedAgent(detection);
@@ -2401,6 +2918,7 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
       cash_ar_overdue: `You have ${count} invoice${plural ? 's' : ''} totaling ${formatMoney(value, currency)} that ${plural ? 'are' : 'is'} more than 7 days overdue.`,
       cash_booking_unpaid: `${count} upcoming appointment${plural ? 's were' : ' was'} due to be paid for in advance and ${plural ? 'have' : 'has'} not been. ${formatMoney(impact, currency)} outstanding.`,
       cash_work_unbilled: `${count} completed appointment${plural ? 's were' : ' was'} never invoiced and never paid for. ${formatMoney(impact, currency)} never asked for.`,
+      biz_stopped_together: `${count} parts of your business went quiet in the same week, while other parts carried on.`,
       cash_cancelled_unrefunded: `${count} cancelled appointment${plural ? 's were' : ' was'} paid for and nothing has been given back. ${formatMoney(impact, currency)} is still with you.`,
       conv_decline_reason: `${count} of the quotes turned down in the last quarter gave the same reason.`,
       ret_cancel_pattern: `${count} of the cancellations in the last quarter share the same cause.`,
@@ -2430,22 +2948,22 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
       sales_reply_slow: `Your average reply time is ${value.toFixed(1)} hours, which is ${pctChange}% slower than your baseline of ${baseline.toFixed(1)} hours.`,
       ops_utilization_low: `Your calendar is only ${value.toFixed(0)}% utilized, with approximately ${count} hours available this week.`,
       crm_cold_leads: `${count} lead${plural ? 's have' : ' has'} had no contact in 7+ days.${money ? ` Estimated opportunity at risk: ${money}.` : ''}`,
-      acq_traffic_drop: `Website traffic dropped ${pctChange}% compared to last week. This could mean fewer leads coming in.`,
-      acq_low_conversion: `Only ${value.toFixed(1)}% of website visitors are converting to leads, below the ${baseline.toFixed(1)}% benchmark.`,
-      ret_cancellation_spike: `Cancellations increased ${pctChange}% this week (${count} cancellations). Review reasons to identify patterns.`,
+      acq_traffic_drop: `Website visits dropped ${pctChange}% compared with last week.`,
+      acq_low_conversion: `${value.toFixed(1)}% of the people who visited your website got in touch, against ${baseline.toFixed(1)}% before.`,
+      ret_cancellation_spike: `${count} appointment${plural ? 's were' : ' was'} cancelled this week, ${pctChange}% more than your usual week.`,
       conv_pipeline_stuck: `${count} contact${plural ? 's are' : ' is'} stuck in the same pipeline stage for an average of ${avgDaysStuck} days.${money ? ` Estimated impact: ${money}.` : ''}`,
-      conv_followup_overdue: `${count} follow-up task${plural ? 's are' : ' is'} overdue. Staying on top of follow-ups improves conversion rates.`,
+      conv_followup_overdue: `${count} follow-up task${plural ? 's are' : ' is'} past the date you set for ${plural ? 'them' : 'it'}.`,
       conv_source_underperform: `This lead source is converting at ${value.toFixed(1)}%, below your average of ${baseline.toFixed(1)}%.`,
       conv_abandoned_bookings: `${value} clients chose a time and reached the payment step without finishing. Last week: ${baseline}.`,
-      crm_engagement_decay: `${count} active client${plural ? 's have' : ' has'} been silent for an average of ${avgDaysSilent} days. They may be at risk of churning.`,
-      ret_repeat_booking_low: `Only ${(100 - value).toFixed(0)}% of first-time clients are rebooking. Target is ${(100 - baseline).toFixed(0)}%+.`,
+      crm_engagement_decay: `${count} active client${plural ? 's have' : ' has'} been silent for an average of ${avgDaysSilent} days.`,
+      ret_repeat_booking_low: `${(100 - value).toFixed(0)}% of first-time clients booked again, against ${(100 - baseline).toFixed(0)}% before.`,
       ops_last_minute_cancels: `${count} booking${plural ? 's were' : ' was'} cancelled within 24 hours. Lost revenue: ${formatMoney(impact, currency)}.`,
       ops_service_performance: `${count} service${plural ? 's are' : ' is'} significantly underperforming compared to your top services.`,
       ops_peak_unutilized: `Your historically busy time slots are ${(100 - value).toFixed(0)}% empty.${money ? ` Potential revenue opportunity: ${money}.` : ''}`,
-      web_missing_cta: `${count} page${plural ? 's are' : ' is'} missing a clear call-to-action. Visitors may leave without taking action.`,
-      web_incomplete_content: `${count} section${plural ? 's have' : ' has'} incomplete content. This can hurt credibility with visitors.`,
-      cash_ar_aging: `Invoices are aging past 60 days, making them harder to collect. Amount at risk: ${formatMoney(impact, currency)}.`,
-      cash_refund_pattern: `Your refund rate is ${value.toFixed(1)}%, above the ${baseline.toFixed(1)}% threshold. This may signal service issues.`,
+      web_missing_cta: `${count} page${plural ? 's have' : ' has'} no clear way to book or get in touch.`,
+      web_incomplete_content: `${count} section${plural ? 's have' : ' has'} content that was never finished.`,
+      cash_ar_aging: `${formatMoney(impact, currency)} is owed on invoices more than 60 days old.`,
+      cash_refund_pattern: `You gave back ${value.toFixed(1)}% of what came in, against ${baseline.toFixed(1)}% before.`,
       cash_payout_blocked: `Your Stripe account cannot receive payouts. This is blocking ${formatMoney(impact, currency)} in pending funds.`,
       agents_stopped: (() => {
         const only = this.loneStoppedAgent(detection);
@@ -2479,7 +2997,7 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
         desc = `${count} תשלומים בסך ${amount} נכשלו ב-14 הימים האחרונים. יש צורך במעקב עם הלקוחות.`;
         break;
       case 'pending':
-        desc = `${count} תשלומים בסך ${amount} ממתינים יותר מיומיים. שקול לאשר העברות בנקאיות או לעקוב.`;
+        desc = `${count} תשלומים בסך ${amount} ממתינים יותר מיומיים.`;
         break;
       case 'refunded':
         desc = `${count} החזרים בסך ${amount} בוצעו החודש. בדוק כדי להבטיח שביעות רצון לקוחות.`;
@@ -2509,7 +3027,7 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
         desc = `${count} payment${count !== 1 ? 's' : ''} totaling ${amount} failed in the last 14 days. These may need follow-up with clients to retry.`;
         break;
       case 'pending':
-        desc = `${count} payment${count !== 1 ? 's' : ''} totaling ${amount} ${count !== 1 ? 'have' : 'has'} been pending for more than 2 days. Consider confirming bank transfers or following up.`;
+        desc = `${count} payment${count !== 1 ? 's' : ''} totaling ${amount} ${count !== 1 ? 'have' : 'has'} been pending for more than 2 days.`;
         break;
       case 'refunded':
         desc = `${count} refund${count !== 1 ? 's' : ''} totaling ${amount} were processed this month. Review to ensure customer satisfaction.`;
@@ -2552,6 +3070,7 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
         cash_ar_overdue: `שלח תזכורות תשלום ללקוחות עם חשבוניות בפיגור. זה יכול לעזור לגבות עד ${formatMoney(impact, currency)}.`,
         cash_booking_unpaid: `בקש את התשלום לפני הפגישה. מומלץ להתחיל מהפגישה הקרובה ביותר.`,
         cash_work_unbilled: `שלח חשבונית על העבודה שכבר בוצעה, החל מהוותיקה ביותר.`,
+        biz_stopped_together: `בדוק מה השתנה באותו שבוע.`,
         cash_cancelled_unrefunded: `עבור על כל אחת והחלט אם להחזיר את הכסף או להשאיר אותו לפי מדיניות הביטול שלך.`,
         conv_decline_reason: `עבור על ההצעות שנדחו וראה אם משהו בהצגת המחיר או בהיקף העבודה כדאי לבדוק.`,
         ret_cancel_pattern: `בדוק את הביטולים האחרונים וראה אם יש כאן דפוס שאפשר לשנות.`,
@@ -2574,27 +3093,27 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
         conv_stage_dropoff: `פנה לאנשים שנתקעו בשלב הזה ובדוק מה עוצר אותם.`,
         conv_service_rate_drop: `בדוק מה השתנה - המחיר, ההצעה, או מה שקורה אחרי הפגישה הראשונה.`,
         cash_payment_issues: this.getPaymentIssueRecommendationHe(issueType, detection, currency),
-        ret_no_show_spike: `שקול לשלוח תזכורות לפגישות 24 שעות לפני כל הזמנה כדי להפחית אי-הגעות.`,
-        sales_stalled: `עקוב אחר הלידים האלה כדי לשמור על המומנטום. תגובות מהירות משפרות משמעותית את שיעורי ההמרה.`,
-        sales_reply_slow: `בדוק את הגדרות ההתראות שלך ושקול להשתמש בתבניות לתגובות מהירות יותר.`,
-        ops_utilization_low: `שקול לקדם משבצות זמן פנויות או להריץ מבצע מיוחד למילוי היומן.`,
-        crm_cold_leads: `פנה ללידים האלה עם מעקב אישי. אפילו בדיקה קצרה יכולה להחיות הזדמנויות קרות.`,
-        acq_traffic_drop: `בדוק את ערוצי השיווק שלך ושינויים אחרונים. ודא שמודעות רצות ותוכן מתפרסם.`,
+        ret_no_show_spike: `הפעל תזכורת 24 שעות לפני כל פגישה.`,
+        sales_stalled: `ענה קודם לפנייה הוותיקה ביותר, ואז המשך משם.`,
+        sales_reply_slow: `הפעל התראות על פניות חדשות, ושמור תשובה שאפשר לשלוח בלחיצה אחת.`,
+        ops_utilization_low: `הצע את המשבצות הפנויות השבוע ללקוחות קודמים, מהוותיקים שבהם.`,
+        crm_cold_leads: `שלח לכל אחד מהם הודעה אישית קצרה, מהוותיק ביותר.`,
+        acq_traffic_drop: `בדוק אם המודעות עדיין רצות, ואם פורסם משהו השבוע.`,
         acq_low_conversion: `בדוק כמה קל להזמין או לפנות מהאתר: כמה קליקים זה לוקח, ואם הכפתור בולט בעמוד הראשון.`,
-        ret_cancellation_spike: `בדוק את סיבות הביטול ושקול ליישם מדיניות ביטולים או דרישת מקדמה.`,
-        conv_pipeline_stuck: `קדם את אנשי הקשר האלה עם פנייה ממוקדת. בדוק מה חוסם אותם מלהתקדם.`,
-        conv_followup_overdue: `נקה את המעקבים הממתינים היום. מעקבים בזמן יכולים להציל עסקאות.`,
-        conv_source_underperform: `שקול להקצות מחדש תקציב ממקור זה לערוצים עם ביצועים גבוהים יותר.`,
+        ret_cancellation_spike: `בקש מקדמה בעת ההזמנה, כך שביטול יעלה גם ללקוח ולא רק לך.`,
+        conv_pipeline_stuck: `פנה לאנשים ברשימה ושאל מה הם מחכים לו.`,
+        conv_followup_overdue: `נקה היום את המעקבים באיחור, מהוותיק ביותר.`,
+        conv_source_underperform: `הפנה את ההוצאה הבאה למקום שבו פניות כבר הופכות לפגישות, לא לכאן.`,
         conv_abandoned_bookings: `בדקו את עמוד ההזמנה של השירות שחוזר על עצמו ברשימה: מחיר, אורך הטופס או שלב התשלום. כל מי שהשאיר פרטים כבר קיבל הודעה אחת עם קישור חזרה.`,
-        crm_engagement_decay: `שלח הודעת בדיקה אישית ללקוחות האלה. "מה שלומך?" פשוט יכול למנוע נטישה.`,
-        ret_repeat_booking_low: `בקש מלקוחות חדשים להזמין את הפגישה הבאה לפני שהם עוזבים. הצע תמריצים להזמנה חוזרת.`,
-        ops_last_minute_cancels: `שקול ליישם מדיניות ביטול של 24 שעות או לדרוש מקדמות להזמנות.`,
-        ops_service_performance: `בדוק תמחור ושיווק לשירותים בביצועים נמוכים. שקול לאגד או לקדם אותם.`,
+        crm_engagement_decay: `שלח לכל אחד מהלקוחות האלה הודעה אישית קצרה.`,
+        ret_repeat_booking_low: `בקש מלקוחות חדשים להזמין את הפגישה הבאה לפני שהם עוזבים.`,
+        ops_last_minute_cancels: `קבע חלון ביטול של 24 שעות, או בקש מקדמה בעת ההזמנה.`,
+        ops_service_performance: `פתח את השירותים שחוזרים כאן והשווה את המחיר והאורך שלהם לאלה שנמכרים.`,
         ops_peak_unutilized: `שלח אימייל קידום מכירות המדגיש משבצות פנויות בשעות העמוסות שלך.`,
-        web_missing_cta: `הוסף כפתור קריאה לפעולה ברור (הזמן עכשיו, צור קשר, התחל) לעמודים האלה.`,
-        web_incomplete_content: `השלם את חלקי התוכן החסרים כדי לבנות אמון ואמינות עם מבקרים.`,
-        cash_ar_aging: `הסלם את מאמצי הגבייה לחשבוניות מעל 60 יום. שקול להציע תוכניות תשלום.`,
-        cash_refund_pattern: `בדוק את סיבות ההחזרים כדי לזהות בעיות שירות. שקול לפנות להבין חששות.`,
+        web_missing_cta: `הוסף לעמודים האלה כפתור שכתוב בו הזמן עכשיו, או צור קשר.`,
+        web_incomplete_content: `השלם את החלקים שעדיין ריקים.`,
+        cash_ar_aging: `התקשר ללקוחות שהחשבוניות שלהם עברו 60 יום, מהגדולה ביותר.`,
+        cash_refund_pattern: `קרא את הסיבה שנרשמה בכל החזר, והתקשר ללקוחות שנתנו את אותה סיבה.`,
         cash_payout_blocked: `השלם את הגדרת חשבון ה-Stripe מיד כדי לשחרר העברות ולהתחיל לקבל כספים.`,
         /*
          * It points at the agents list rather than repeating the reason.
@@ -2609,7 +3128,7 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
         agents_stopped: `פתח את רשימת הסוכנים בתחתית לוח הבקרה כדי לראות מה נכשל, תקן את מה שכתוב שם והפעל את הסוכן מחדש.`,
         pricing_intro_offer_stuck: `צור רצף מעקב למשתמשי מבצע היכרות. הצע תמריץ מוגבל בזמן להמרה למחיר מלא.`,
       };
-      return hebrewRecommendations[detection.detectorId] || `בדוק את התובנה הזו ונקוט בפעולה לטיפול בבעיה.`;
+      return hebrewRecommendations[detection.detectorId] || `לא נכתב צעד עבור התובנה הזאת.`;
     }
 
     /* Spanish: consulted, then falls through to English. See the title builder. */
@@ -2645,6 +3164,7 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
       cash_ar_overdue: `Send payment reminders to clients with overdue invoices. This could help recover up to ${formatMoney(impact, currency)}.`,
       cash_booking_unpaid: `Request payment before the appointment, starting with the soonest one.`,
       cash_work_unbilled: `Invoice the work you have already done, starting with the oldest.`,
+      biz_stopped_together: `Check what changed that week.`,
       cash_cancelled_unrefunded: `Go through each one and decide whether to refund it or keep it under your cancellation policy.`,
       conv_decline_reason: `Look at the quotes that were turned down and see whether the pricing or the scope is worth revisiting.`,
       ret_cancel_pattern: `Look through the recent cancellations and see whether there is something here you can change.`,
@@ -2669,33 +3189,33 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
       conv_stage_dropoff: `Reach out to the people stuck at this step and find out what is holding them.`,
       conv_service_rate_drop: `Look at what changed — the price, the offer, or what happens after the first session.`,
       cash_payment_issues: this.getPaymentIssueRecommendation(issueType, detection, currency),
-      ret_no_show_spike: `Consider sending appointment reminders 24 hours before each booking to reduce no-shows.`,
-      sales_stalled: `Follow up with these leads to maintain momentum. Quick responses can significantly improve conversion rates.`,
-      sales_reply_slow: `Review your enquiry notification settings and consider using templates for faster responses.`,
-      ops_utilization_low: `Consider promoting available time slots or running a special offer to fill your calendar.`,
-      crm_cold_leads: `Reach out to these leads with a personal follow-up. Even a quick check-in can revive cold opportunities.`,
-      acq_traffic_drop: `Review your marketing channels and recent changes. Check if ads are running and content is being published.`,
+      ret_no_show_spike: `Turn on a reminder 24 hours before each appointment.`,
+      sales_stalled: `Answer the oldest enquiry first, then work forward.`,
+      sales_reply_slow: `Turn on notifications for new enquiries, and save a reply you can send in one tap.`,
+      ops_utilization_low: `Offer this week's free slots to past clients, starting with the ones you have not seen longest.`,
+      crm_cold_leads: `Send each of them a short personal message, starting with the oldest.`,
+      acq_traffic_drop: `Check whether your ads are still running, and whether anything was published this week.`,
       acq_low_conversion: `Check how easily a visitor can book or get in touch: how many clicks it takes, and whether the button is visible without scrolling.`,
-      ret_cancellation_spike: `Review cancellation reasons and consider implementing a cancellation policy or deposit requirement.`,
-      conv_pipeline_stuck: `Move these contacts forward with targeted outreach. Consider what's blocking them from progressing.`,
-      conv_followup_overdue: `Clear your follow-up backlog today. Timely follow-ups can recover deals that would otherwise be lost.`,
-      conv_source_underperform: `Consider reallocating budget from this source to higher-performing channels.`,
+      ret_cancellation_spike: `Ask for a deposit at booking, so a cancelled slot costs the client something too.`,
+      conv_pipeline_stuck: `Contact the people on this list and ask what they are waiting for.`,
+      conv_followup_overdue: `Clear the overdue follow-ups today, oldest first.`,
+      conv_source_underperform: `Put the next spend where enquiries already turn into bookings, not here.`,
       conv_abandoned_bookings: `Look at the booking page for the service that keeps appearing: its price, the length of the form, or the payment step itself. Everyone who left details has already had one message with a link back.`,
-      crm_engagement_decay: `Send a personal check-in message to these clients. A simple "how are things going?" can prevent churn.`,
-      ret_repeat_booking_low: `Ask first-time clients to book their next appointment before they leave. Offer incentives for rebooking.`,
-      ops_last_minute_cancels: `Consider implementing a 24-hour cancellation policy or requiring deposits for bookings.`,
-      ops_service_performance: `Review pricing and marketing for underperforming services. Consider bundling or promoting them.`,
+      crm_engagement_decay: `Send each of these clients a short personal message.`,
+      ret_repeat_booking_low: `Ask first-time clients to book their next appointment before they leave.`,
+      ops_last_minute_cancels: `Set a 24-hour cancellation window, or ask for a deposit at booking.`,
+      ops_service_performance: `Open the services that keep appearing here and compare their price and length with the ones that sell.`,
       ops_peak_unutilized: `Send a promotional email highlighting available slots during your normally busy hours.`,
-      web_missing_cta: `Add a clear call-to-action button (Book Now, Contact Us, Get Started) to these pages.`,
-      web_incomplete_content: `Complete the missing content sections to build trust and credibility with visitors.`,
-      cash_ar_aging: `Escalate collection efforts for invoices over 60 days. Consider offering payment plans.`,
-      cash_refund_pattern: `Review refund reasons to identify service issues. Consider reaching out to understand concerns.`,
+      web_missing_cta: `Add a button that says Book Now, or Contact Us, to these pages.`,
+      web_incomplete_content: `Fill in the sections that are still empty.`,
+      cash_ar_aging: `Call the clients whose invoices are past 60 days, starting with the largest.`,
+      cash_refund_pattern: `Read the reason recorded on each refund, and call the clients who gave the same one.`,
       cash_payout_blocked: `Complete your Stripe account setup immediately to unblock payouts and start receiving funds.`,
       agents_stopped: `Open the agents list at the bottom of your dashboard to see what failed, fix what it names and switch the agent back on.`,
-      pricing_intro_offer_stuck: `Create a follow-up sequence for intro offer users. Offer a limited-time incentive to convert to full price.`,
+      pricing_intro_offer_stuck: `Message the people still on the intro price and offer them a date to start at your full price.`,
     };
 
-    return recommendations[detection.detectorId] || `Review this insight and take action to address the issue.`;
+    return recommendations[detection.detectorId] || `This one has no step written for it yet.`;
   }
 
   /**
@@ -2708,11 +3228,11 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
       case 'failed':
         return `צור קשר עם לקוחות עם תשלומים כושלים כדי לעדכן אמצעי תשלום או לנסות שוב. זה יכול לשחזר עד ${formatMoney(impact, currency)}.`;
       case 'pending':
-        return `בדוק תשלומים ממתינים ואשר קבלת העברות בנקאיות. שקול לעקוב אחרי לקוחות שלא השלימו תשלום.`;
+        return `אשר את ההעברות הבנקאיות שהגיעו, ורדוף אחרי אלה שלא.`;
       case 'refunded':
-        return `בדוק את סיבות ההחזרים כדי לזהות דפוסים. שקול לפנות כדי להבין חששות לקוחות.`;
+        return `קרא את הסיבה שנרשמה בכל החזר, והתקשר ללקוחות שנתנו את אותה סיבה.`;
       default:
-        return `בדוק את עסקאות התשלום ונקוט בפעולה מתאימה.`;
+        return `פתח את רשימת התשלומים כדי לראות באילו מדובר.`;
     }
   }
 
@@ -2724,11 +3244,11 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
       case 'failed':
         return `Contact clients with failed payments to update their payment method or retry the charge. This could recover up to ${formatMoney(detection.estimatedImpactUsd, currency)}.`;
       case 'pending':
-        return `Review pending payments and confirm receipt of bank transfers. Consider following up with clients who haven't completed payment.`;
+        return `Confirm the bank transfers that have arrived, and chase the ones that have not.`;
       case 'refunded':
-        return `Review refund reasons to identify any patterns. Consider reaching out to understand customer concerns.`;
+        return `Read the reason recorded on each refund, and call the clients who gave the same one.`;
       default:
-        return `Review payment transactions and take appropriate action.`;
+        return `Open the payments list to see which ones these are.`;
     }
   }
 
@@ -2745,15 +3265,21 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
     userId: string,
     correlatedInsight: CorrelatedInsight,
     childInsightIds: string[],
-    ids: InsightRunIds
+    ids: InsightRunIds,
+    /** Agents already doing this work — see `saveCorrelationResults`. */
+    coveredBy: readonly string[] = [],
+    /** See `CreateInsightParams.forceRestate`. */
+    forceRestate = false
   ): Promise<RepositoryResult<Insight>> {
     try {
-      const detectorId = `correlated_${correlatedInsight.patternId}`;
+      const detectorId = correlatedDetectorId(correlatedInsight.patternId);
 
       // Check if there's already an active correlated insight for this pattern
       const { data: existingInsights } = await this.supabase
         .from('insights')
-        .select('id')
+        /* The figures too, so the branch below can tell whether the words
+           still describe them — see `restated` there. */
+        .select('id, estimated_impact_usd, severity, contributing_insight_ids')
         .eq('user_id', userId)
         .eq('detector_id', detectorId)
         .eq('is_correlated', true)
@@ -2770,15 +3296,103 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
           'Updating existing correlated insight instead of creating duplicate'
         );
 
+        /*
+         * ───────────────────────────────────────────────────────────────────
+         * THE WORDS FOLLOW THE FIGURES HERE TOO.
+         *
+         * This branch refreshed the numbers and never the sentence. A
+         * correlated card's title, story and recommendation were written ONCE,
+         * when it was first raised, and kept for as long as it stayed open —
+         * so a card could read "7 leads have gone cold" beside an impact
+         * figure recomputed from twelve, and no prompt fix could ever reach a
+         * card already on a dashboard.
+         *
+         * The standalone path has had `restateIfChanged` for exactly this. The
+         * correlated path is the same rule: rewrite when what the sentence
+         * describes has moved, and otherwise leave the words alone, because a
+         * rewrite is an LLM call and an unchanged finding does not need one.
+         *
+         * `contributing_insight_ids` is part of the comparison on purpose: the
+         * pattern can keep its impact while a different detector joins or
+         * leaves it, and the story names the contributors by what they found.
+         * ───────────────────────────────────────────────────────────────────
+         */
+        const storedContributors = ((existingInsight as { contributing_insight_ids?: string[] | null })
+          .contributing_insight_ids ?? []).slice().sort();
+        const freshContributors = [...childInsightIds].sort();
+
+        const moved =
+          forceRestate ||
+          (existingInsight as { severity?: string | null }).severity !== correlatedInsight.severity ||
+          !near(
+            (existingInsight as { estimated_impact_usd?: number | null }).estimated_impact_usd,
+            correlatedInsight.totalImpactUsd
+          ) ||
+          storedContributors.join('|') !== freshContributors.join('|');
+
+        let restated: Partial<Pick<Insight, 'title' | 'description' | 'recommendation'>> = {};
+
+        /*
+         * Hoisted above `moved` because the UPDATE below needs it too, not
+         * only the narrator.
+         *
+         * Correlated rows were created with `affected_count: 0` and no entity
+         * ids, and an existing row takes this update path forever, so fixing
+         * only the insert would have left every card already on a dashboard
+         * reading zero. A zero here is not cosmetic: `riskOfInaction` has
+         * neither money nor a count to speak from, which is exactly why the
+         * top card still said "the problem continues" while four contributing
+         * findings sat underneath it.
+         */
+        const distinct = await this.distinctSubjectsOf(userId, childInsightIds);
+
+        if (moved) {
+          try {
+            const businessContext = await this.getUserBusinessContext(userId);
+            const { title, story, recommendation } = await this.generateCorrelatedContent(
+              correlatedInsight,
+              userId,
+              businessContext,
+              ids,
+              coveredBy,
+              distinct
+            );
+            restated = { title, description: story, recommendation };
+
+            logger.info(
+              { userId, insightId: existingInsight.id, patternId: correlatedInsight.patternId },
+              'Correlated figures moved; sentence rewritten'
+            );
+          } catch (err) {
+            /* Keeping the previous wording beats failing the card. */
+            logger.error(
+              { err, userId, insightId: existingInsight.id },
+              'Could not rewrite the correlated sentence; keeping the previous wording'
+            );
+          }
+        }
+
         const { data: updated, error: updateError } = await this.supabase
           .from('insights')
           .update({
+            ...restated,
             detection_run_id: ids.runId,
             severity: correlatedInsight.severity,
             estimated_impact_usd: correlatedInsight.totalImpactUsd,
             total_correlated_impact_usd: correlatedInsight.totalImpactUsd,
             priority_score: correlatedInsight.priority,
             contributing_insight_ids: childInsightIds,
+            /* The union, recounted every run: contributors come and go. */
+            affected_count: distinct?.count ?? 0,
+            affected_entity_ids: distinct?.ids ?? null,
+            affected_entity_type: distinct?.entityType ?? null,
+            /*
+             * Inherited from the children, so the summary card cannot deny the
+             * agent its own parts are crediting. See `distinctSubjectsOf`.
+             */
+            process_parameters: distinct?.handledBy
+              ? { handled_by: distinct.handledBy }
+              : {},
             detected_at: correlatedInsight.detectedAt.toISOString(),
             updated_at: new Date().toISOString(),
           })
@@ -2814,18 +3428,21 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
       );
 
       // Generate personalized story using LLM with vertical-aware language
+      const distinct = await this.distinctSubjectsOf(userId, childInsightIds);
       const { story, title, recommendation } = await this.generateCorrelatedContent(
         correlatedInsight,
         userId,
         businessContext,
-        ids
+        ids,
+        coveredBy,
+        distinct
       );
 
       const { data, error } = await this.supabase
         .from('insights')
         .insert({
           user_id: userId,
-          detector_id: `correlated_${correlatedInsight.patternId}`,
+          detector_id: correlatedDetectorId(correlatedInsight.patternId),
           detection_run_id: ids.runId,
           category: this.mapCorrelationCategoryToBusinessCategory(correlatedInsight.category),
           severity: correlatedInsight.severity,
@@ -2839,6 +3456,27 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
           priority_score: correlatedInsight.priority,
           status: 'new',
           is_correlated: true,
+          /*
+           * The UNION of the children's subjects, not the sum of their counts.
+           *
+           * These were left unset, so every correlated card stored
+           * `affected_count: 0` and no entity ids. Three consequences, all
+           * live: the card could state no risk at all (`riskOfInaction` has
+           * neither money nor a count to work from, which is why the top card
+           * still read "the problem continues"); the entity partition could
+           * not see it, so it was exempt from the INV-5 overlap check it most
+           * needed; and nothing contradicted a narrator adding 7 + 6 + 2 + 9.
+           */
+          affected_count: distinct?.count ?? 0,
+          affected_entity_ids: distinct?.ids ?? null,
+          affected_entity_type: distinct?.entityType ?? null,
+          /*
+           * Inherited from the children, so the summary card cannot deny the
+           * agent its own parts are crediting. See `distinctSubjectsOf`.
+           */
+          process_parameters: distinct?.handledBy
+            ? { handled_by: distinct.handledBy }
+            : {},
           correlation_pattern_id: correlatedInsight.patternId,
           contributing_insight_ids: childInsightIds,
           // The language the story above was written in. This was a bare
@@ -2895,11 +3533,193 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
   /**
    * Generate localized content for correlated insight using LLM
    */
+
+  /**
+   * Agent-handled rows that no OPEN row already speaks for.
+   *
+   * ─────────────────────────────────────────────────────────────────────────
+   * `automated` is not in `OPEN_STATUSES`, so `create` does not find it when
+   * the detector fires again and inserts a SIBLING beside it — the same
+   * duplicate-generator shape that `snoozed` had before D5. Those duplicates
+   * were invisible while the bucket was hidden, and surfacing the bucket
+   * surfaced them: `cash_ar_overdue` appeared twice in one deck, once viewed
+   * and once automated.
+   *
+   * Dropping the stale half is right rather than merely tidy: the open row is
+   * the one this run refreshed, so it carries the current figures and the
+   * current `handled_by`, and the automated row is a snapshot from whenever
+   * the owner pressed the button.
+   * ─────────────────────────────────────────────────────────────────────────
+   */
+  private automatedWithoutOpenTwin<T extends { detector_id?: string | null }>(
+    automated: T[],
+    open: Array<{ detector_id?: string | null }>
+  ): T[] {
+    const spokenFor = new Set(
+      open.map(row => row.detector_id).filter((id): id is string => typeof id === 'string')
+    );
+    /*
+     * Fails OPEN. A row whose `detector_id` is unreadable cannot be PROVED to
+     * have a twin, and the direction that costs least is showing it: a
+     * duplicate is visible and annoying, a hand-off silently dropped is the
+     * thing nobody ever discovers.
+     */
+    return automated.filter(
+      row => typeof row.detector_id !== 'string' || !spokenFor.has(row.detector_id)
+    );
+  }
+
+  /**
+   * How many DISTINCT subjects a correlated finding is really about.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE CARD THAT COUNTED EIGHT PEOPLE AS TWENTY-FOUR
+   *
+   * Reported by the owner, pointing at the top card on their own dashboard:
+   * "we do not have 9 customers". The card read
+   *
+   *   "7 לידים שהפכו לקרים ו-6 אנשי קשר תקועים בפייפליין. בנוסף, יש 2 עסקאות
+   *    שלא זזו כבר שבועות ו-9 אנשים שאין להם שום צעד הבא"
+   *
+   * 7 + 6 + 2 + 9 = 24 people. The account has EIGHT. Nothing was hallucinated:
+   * the narrator was handed four contributing signals and faithfully reported
+   * each one's own count. The error is that the four overlap almost entirely —
+   * `crm_cold_leads`, `conv_pipeline_stuck`, `sales_stalled` and
+   * `conv_no_next_step` are largely the same people seen four ways, which the
+   * entity partition measured directly: 7 contacts named by more than one card.
+   *
+   * A correlated insight exists to say "these are one problem". Reciting its
+   * parts as if they were separate populations is the opposite of that, and no
+   * prompt rule can fix it, because every individual number it was given is
+   * true. The narrator needs the UNION, as a fact, and an instruction not to
+   * add the parts.
+   *
+   * Returns null when the children carry no entity ids at all — then we do not
+   * know the distinct count, and INV-1 says an unknown may not be rendered as
+   * a number. The prompt simply gets no union line.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  private async distinctSubjectsOf(
+    userId: string,
+    childInsightIds: readonly string[]
+  ): Promise<{
+    count: number;
+    entityType: string | null;
+    ids: string[];
+    /**
+     * The agents covering the CHILDREN, inherited by the parent.
+     *
+     * ─────────────────────────────────────────────────────────────────────
+     * A CORRELATED CARD THAT CALLED ITS OWN AGENT A STRANGER.
+     *
+     * Reported by the owner on card 2. `correlated_cash_flow_warning` showed
+     * "אף אחד לא מטפל בזה. זה דורש אותך." and, four lines below in its own
+     * recommendation, "הסוכן שלך כבר מטפל בגבייה של החשבוניות באיחור".
+     *
+     * Coverage is resolved per DETECTOR, and `correlated_cash_flow_warning`
+     * is not a detector any agent claims — it is a pattern over
+     * `cash_ar_overdue` and `cash_ar_aging`, BOTH of which are covered by the
+     * invoice chaser. The parent inherited none of it, so the one card that
+     * summarises the covered work was the one card that denied it.
+     *
+     * Inherited rather than re-derived: the children's `handled_by` was
+     * written by this same run from `agentCoverage`, so taking the union
+     * cannot disagree with what the child cards say.
+     * ─────────────────────────────────────────────────────────────────────
+     */
+    handledBy: { agents: string[]; covered_to_day: number | null } | null;
+  } | null> {
+    if (childInsightIds.length === 0) return null;
+
+    const { data, error } = await this.supabase
+      .from('insights')
+      .select('affected_entity_ids, affected_entity_type, process_parameters')
+      .in('id', [...childInsightIds])
+      .eq('user_id', userId);
+
+    if (error) {
+      /*
+       * Fails to SILENCE, not to a guess. An unreadable union means the card
+       * states no combined figure, which is worse copy and honest; inventing
+       * one would be the defect this method exists to remove.
+       */
+      logger.warn(
+        { err: error, userId, children: childInsightIds.length },
+        'Could not read contributing insights; correlated card will state no combined count'
+      );
+      return null;
+    }
+
+    const ids = new Set<string>();
+    const types = new Set<string>();
+    const agents = new Set<string>();
+    let coveredToDay: number | null = null;
+
+    for (const row of data ?? []) {
+      const list = (row as { affected_entity_ids?: string[] | null }).affected_entity_ids;
+      const type = (row as { affected_entity_type?: string | null }).affected_entity_type;
+
+      const handled = (
+        (row as { process_parameters?: Record<string, unknown> | null }).process_parameters ?? {}
+      ).handled_by as { agents?: string[]; covered_to_day?: number | null } | undefined;
+      if (Array.isArray(handled?.agents)) {
+        for (const name of handled.agents) {
+          if (typeof name === 'string' && name !== '') agents.add(name);
+        }
+      }
+      /*
+       * The FURTHEST any of them reaches. Two agents on one parent means
+       * either acting is enough, so the longer window is the honest one —
+       * the same rule `agentCoverage` uses when two agents share a gap.
+       */
+      if (typeof handled?.covered_to_day === 'number') {
+        coveredToDay = coveredToDay === null
+          ? handled.covered_to_day
+          : Math.max(coveredToDay, handled.covered_to_day);
+      }
+      if (Array.isArray(list)) {
+        for (const raw of list) {
+          if (typeof raw !== 'string') continue;
+          const id = raw.trim().toLowerCase();
+          if (id !== '') ids.add(id);
+        }
+      }
+      if (typeof type === 'string' && type !== '') types.add(type);
+    }
+
+    const handledBy = agents.size > 0
+      ? { agents: [...agents].sort(), covered_to_day: coveredToDay }
+      : null;
+
+    /*
+     * No subjects but a covered child still matters: the parent must not go
+     * on claiming nobody is handling it just because it could not count the
+     * people. Returning a zero-count record keeps the coverage.
+     */
+    if (ids.size === 0) {
+      return handledBy ? { count: 0, entityType: null, ids: [], handledBy } : null;
+    }
+
+    return {
+      count: ids.size,
+      handledBy,
+      /*
+       * One type or none. Children of mixed types (invoices AND contacts) have
+       * no single noun, and picking one would mislabel the other half — INV-2.
+       */
+      entityType: types.size === 1 ? [...types][0] : null,
+      ids: [...ids],
+    };
+  }
+
   private async generateCorrelatedContent(
     correlatedInsight: CorrelatedInsight,
     userId: string,
     businessContext: BusinessContext,
-    ids: InsightRunIds
+    ids: InsightRunIds,
+    coveredBy: readonly string[] = [],
+    /** The distinct subjects behind the signals. See `distinctSubjectsOf`. */
+    distinct: { count: number; entityType: string | null } | null = null
   ): Promise<{ story: string; title: string; recommendation: string }> {
     try {
       const settings = await resolveBosLlmSettings('insights', 'correlated_insight');
@@ -2945,6 +3765,23 @@ Total financial impact: ${formatMoney(correlatedInsight.totalImpactUsd, business
 
 Individual signals detected:
 ${signals}
+${
+        distinct
+          ? `
+THESE SIGNALS ARE ABOUT THE SAME ${distinct.count} ${distinct.entityType ?? 'records'} SEEN SEVERAL WAYS.
+That is the real number, counted once. The per-signal counts above OVERLAP:
+adding them up gives a total this business does not have. An owner read
+"7 leads, 6 contacts, 2 deals and 9 people" about ${distinct.count} people.
+- State ${distinct.count} as the number affected, or state no total at all.
+- NEVER add the signal counts together, and never present them as separate groups.
+- You may name what is happening to them (gone cold, stuck, no next step) without
+  implying each description is a different set of people.
+`
+          : `
+The per-signal counts above may OVERLAP, so they may not be added together.
+State no combined total: describe what is happening without a number for it.
+`
+      }
 
 Original story template: "${correlatedInsight.story}"
 Original action recommendation: "${correlatedInsight.action}"
@@ -2954,7 +3791,21 @@ ${verticalConfig.toneGuidelines}
 
 ${terminologyInstruction}
 
-WRITING STYLE:
+${
+        coveredBy.length > 0
+          ? `ALREADY BEING HANDLED BY THE OWNER'S OWN AGENTS:
+${coveredBy.map((name) => `- ${name}`).join('\n')}
+
+These agents are running on a schedule this owner set up. DO NOT tell them to do
+this work by hand. Say that the agent is already on it, and recommend only what
+the agent cannot do — a decision, a phone call to somebody it has already
+written to, or switching on something that is off. A recommendation to "reach
+out to each of them" when an agent is reaching out to each of them reads as
+though we have not looked at their business.
+
+`
+          : ''
+      }WRITING STYLE:
 - Use simple, conversational language - like explaining to a friend over coffee
 - Avoid business jargon - use plain everyday terms
 - Tell a UNIFIED STORY that shows how these issues are connected
@@ -2967,8 +3818,9 @@ Requirements:
 - The title should be attention-grabbing and convey what's happening (max 60 chars)
 - The story should explain HOW these issues are connected and WHY it matters in plain language
 - The recommendation should give clear, prioritized next steps a busy owner can act on today
-- Use specific numbers from the data
+- Use specific numbers from the data, and only numbers that appear above
 - ${langName === 'Hebrew' ? 'Use ₪ instead of $ for currency' : 'Use $ for currency'}
+- Never write that the OWNER identified or detected something. We detected it
 
 Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, no code blocks):
 {
@@ -3042,7 +3894,7 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
         funnel_breakdown: `משפך הרכישה שלך שבור - ${formatMoney(impact, currency)} בסיכון`,
         revenue_at_risk: `הכנסה בסיכון מ-${count} בעיות - ${formatMoney(impact, currency)}`,
         retention_crisis: `משבר שימור לקוחות - ${count} סימני אזהרה`,
-        pipeline_stall: `צנרת המכירות תקועה - ${formatMoney(impact, currency)} בסיכון`,
+        pipeline_stall: `הפייפליין תקוע - ${formatMoney(impact, currency)} בסיכון`,
         capacity_mismatch: `יש לך קיבולת אבל אין ביקוש`,
         service_health: `בעיות באיכות השירות זוהו`,
         website_crisis: `האתר שלך לא ממיר מבקרים`,
@@ -3064,7 +3916,7 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
         funnel_breakdown: `מספר בעיות במשפך הרכישה שלך עובדות יחד נגדך. ${count} בעיות מקושרות מונעות מפניות להפוך ללקוחות.`,
         revenue_at_risk: `ההכנסה שלך בסיכון ממספר זוויות. ${count} בעיות מקושרות יוצרות חשיפה כוללת של ${formatMoney(impact, currency)}.`,
         retention_crisis: `הלקוחות שלך מתנתקים. ${count} סימני אזהרה מצביעים על בעיית שימור שדורשת תשומת לב מיידית.`,
-        pipeline_stall: `צנרת המכירות שלך עומדת. לידים קרים ועסקאות תקועות יחד מסכנים ${formatMoney(impact, currency)}.`,
+        pipeline_stall: `הפייפליין שלך עומד. לידים קרים ועסקאות תקועות יחד מסכנים ${formatMoney(impact, currency)}.`,
         capacity_mismatch: `יש לך זמן פנוי אבל אין מספיק הזמנות. התנועה ירדה והיומן שלך לא מלא.`,
         service_health: `מספר סימנים מצביעים על בעיית איכות שירות. בדוק סיבות ביטולים ומשוב לקוחות.`,
         website_crisis: `האתר שלך מקבל תנועה אבל לא ממיר אותה. עמודים חסרים קריאות לפעולה ומבקרים עוזבים.`,
@@ -3436,6 +4288,18 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
        *
        * The same shape `findActive` already carries for `resolved_at`, for the
        * same reason: this repository has shipped ahead of its migrations before.
+       *
+       * ⚠️ THIS BRANCH DOES NOT CURRENTLY FIRE. Verified 2026-12-04:
+       * `business_health_summaries.health_measures` is `jsonb` in the live
+       * database, so the migration has landed and the retry is unreachable.
+       *
+       * Kept rather than deleted, and the distinction matters. A net that never
+       * fires costs nothing; the `business_profiles.timezone` read removed on
+       * the same day was the opposite — a "defensive" read taken 100% of the
+       * time, which is not a fallback but the behaviour, and it printed
+       * `Timezone: UTC` into every chat-v2 prompt on the platform. This one
+       * guards a real hazard in a repo carrying 58 unapplied migrations, where
+       * a reset environment would meet it again.
        */
       if (error && /health_measures/.test(error.message ?? '')) {
         logger.warn(
@@ -3675,7 +4539,48 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
        * and `verifyPriorities` can check the arithmetic afterwards.
        * ───────────────────────────────────────────────────────────────────
        */
-      const criticalInsights = allInsights.filter((i) => i.severity === 'critical').slice(0, 3);
+      /*
+       * ───────────────────────────────────────────────────────────────────────
+       * THE WEEKLY VERDICT MAY NOT ASK FOR WORK AN AGENT IS DOING.
+       *
+       * Reported by the owner as duplication, and it was worse than that. The
+       * verdict's only priority was "שלח הודעה ל-6 לקוחות תקועים בשלב הנוכחי",
+       * pointing at insight cf8ef249 — which is `conv_pipeline_stuck`, the very
+       * card My Advisor shows as handled by קביעת הפגישה הבאה. Two surfaces,
+       * one finding, opposite instructions: one says a robot has it, the other
+       * tells the owner to do it by hand.
+       *
+       * This is the rule C3 states for the narration payload: never tell the
+       * owner to do work the coverage face reports as covered. The advisor card
+       * learned it; the weekly verdict never did, because it picks its
+       * priorities from severity alone.
+       *
+       * FILTERED BEFORE GENERATION, not checked after. A covered finding that
+       * reaches the prompt is a sentence the model has already written and we
+       * then have to drop, and `verifyPriorities` can only check arithmetic —
+       * "do this by hand" is perfectly well-formed and perfectly wrong.
+       *
+       * It is NOT hidden from the verdict's prose, only from its ACTIONS. The
+       * narrative may still say the pipeline is stuck; what it may not do is
+       * hand the owner a job that is already running.
+       * ───────────────────────────────────────────────────────────────────────
+       */
+      const criticalInsights = allInsights
+        .filter((i) => i.severity === 'critical')
+        .filter((i) => {
+          const handled = (i.process_parameters ?? {})['handled_by'] as
+            | { agents?: string[] }
+            | undefined;
+          const covered = Array.isArray(handled?.agents) && handled.agents.length > 0;
+          if (covered) {
+            logger.info(
+              { userId, insightId: i.id, detectorId: i.detector_id, agents: handled?.agents },
+              'Weekly priority withheld: an agent already handles this finding'
+            );
+          }
+          return !covered;
+        })
+        .slice(0, 3);
       const priorityFacts: PriorityFact[] = criticalInsights.map((i) => ({
         insightId: i.id,
         entityType: i.affected_entity_type ?? null,
@@ -4200,9 +5105,17 @@ Generate in ${langName}. Respond with ONLY a JSON object:
     status: InsightStatus[] = [...OPEN_STATUSES]
   ): Promise<RepositoryResult<Insight[]>> {
     try {
+      /*
+       * Open, and not snoozed into the future — the pairing every display read
+       * needs now that `snoozed` is an open status. Without it, adding `snoozed`
+       * to OPEN_STATUSES would have put cards the owner put off back on screen.
+       * `findActive` already had this clause; this read did not.
+       */
+      const now = new Date().toISOString();
       const { data, error } = await this.supabase
         .from('insights')
         .select('*')
+        .or(`snoozed_until.is.null,snoozed_until.lt.${now}`)
         .eq('user_id', userId)
         .eq('is_correlated', true)
         .in('status', status)
@@ -4250,7 +5163,17 @@ Generate in ${langName}. Respond with ONLY a JSON object:
     userId: string,
     correlationSummary: CorrelationSummary,
     standaloneInsightIds: Map<string, string>, // detectorId -> insightId
-    ids: InsightRunIds
+    ids: InsightRunIds,
+    /**
+     * Agents already doing this work, named in the owner's language.
+     *
+     * Passed in rather than read here, because the caller computed coverage
+     * once for the whole run and a second read would be a second answer.
+     * Empty is the normal case and means "nothing is covering this".
+     */
+    coveredBy: readonly string[] = [],
+    /** See `CreateInsightParams.forceRestate`. */
+    forceRestate = false
   ): Promise<RepositoryResult<{ correlatedInsights: Insight[]; healthSummary: BusinessHealthSummary | null }>> {
     try {
       const createdCorrelatedInsights: Insight[] = [];
@@ -4266,7 +5189,9 @@ Generate in ${langName}. Respond with ONLY a JSON object:
           userId,
           correlatedInsight,
           childInsightIds,
-          ids
+          ids,
+          coveredBy,
+          forceRestate
         );
 
         if (result.data) {
@@ -4637,6 +5562,34 @@ Generate in ${langName}. Respond with ONLY a JSON object:
         );
       }
 
+      /*
+       * AND THE FIRST AGENT, which is where standing work actually lives now.
+       *
+       * `insight_automations` above is a retired lane that has never held a row
+       * (see the insight-automations cron), so read alone it left the handover
+       * node unreachable for every owner, however much work they had handed
+       * over. `runningAutomations` already counts the automation and mailbox
+       * agents (`countAgentAutomations`); the date of the first one belongs
+       * beside it.
+       *
+       * Paused and removed agents included, for the reason above: the timeline
+       * records the day it happened. The switch-style chasers carry no date of
+       * being switched on (their columns are booleans), so they cannot date
+       * this node; an agent or a legacy row can.
+       */
+      const { data: firstAgent, error: firstAgentError } = await this.supabase
+        .from('agents')
+        .select('created_at')
+        .eq('user_id', userId)
+        .overlaps('tags', [AUTOMATION_AGENT_TAG, INBOX_CHANNEL_TAG])
+        .order('created_at', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+      if (firstAgentError) {
+        logger.error({ err: firstAgentError, userId }, 'Failed to read first agent for the journey timeline');
+      }
+      const firstHandoverAt = earliestOf([firstAutomation?.created_at, firstAgent?.created_at]);
+
       const daysWithClients = firstClient?.created_at
         ? Math.floor((Date.now() - new Date(firstClient.created_at).getTime()) / (1000 * 60 * 60 * 24))
         : 0;
@@ -4815,7 +5768,7 @@ Generate in ${langName}. Respond with ONLY a JSON object:
             firstBookingAt: firstBooking?.created_at ?? null,
             firstClientAt: firstClient?.created_at ?? null,
             convCrossedAt,
-            firstAutomationAt: firstAutomation?.created_at ?? null,
+            firstAutomationAt: firstHandoverAt,
             /*
              * How many are switched on RIGHT NOW.
              *

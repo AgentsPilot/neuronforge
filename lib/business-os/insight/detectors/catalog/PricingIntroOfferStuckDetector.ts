@@ -9,8 +9,9 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
-import { MEETING_HOLDS_SLOT_FILTER } from '@/lib/business-os/bookingStatus';
+import { MEETING_HOLDS_SLOT_PREDICATE } from '@/lib/business-os/bookingStatusPredicates';
 
 export class PricingIntroOfferStuckDetector extends BaseDetector {
   definition: DetectorDefinition = {
@@ -69,39 +70,50 @@ export class PricingIntroOfferStuckDetector extends BaseDetector {
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
     // Get bookings (intro detection done via service name pattern, not metadata)
-    const { data: allBookings, error: bookingsError } = await this.supabase
-      .from('scheduling_bookings')
-      .select('id, contact_id, service_id, payment_amount, created_at, status')
-      .eq('user_id', userId)
-      .gte('created_at', ninetyDaysAgo.toISOString())
-      .in('status', ['confirmed', 'completed'])
-      /* And the meeting was not missed or called off. The status pair meant
-         that too until `markNoShow()` stopped writing `status`; a client who
-         never turned up has not taken up the intro offer. */
-      .or(MEETING_HOLDS_SLOT_FILTER);
+    const allBookings = await detectorRows<{
+      id: string;
+      contact_id: string | null;
+      service_id: string | null;
+      payment_amount: unknown;
+      created_at: string | null;
+      status: string | null;
+    }>(userId, {
+      entity: 'bookings',
+      where: [
+        { field: 'created_at', op: 'gte', value: ninetyDaysAgo.toISOString() },
+        { field: 'status', op: 'in', value: ['confirmed', 'completed'] },
+        /* And the meeting was not missed or called off. The status pair meant
+           that too until `markNoShow()` stopped writing `status`; a client who
+           never turned up has not taken up the intro offer. Built from the same
+           list as the PostgREST filter it replaces. */
+        MEETING_HOLDS_SLOT_PREDICATE,
+      ],
+      select: ['id', 'contact_id', 'service_id', 'payment_amount', 'created_at', 'status'],
+    });
 
-    if (bookingsError) {
-      throw bookingsError;
-    }
-
-    if (!allBookings || allBookings.length === 0) {
+    if (allBookings.length === 0) {
       this.logDetection(userId, null);
       return null;
     }
 
     // Get services to identify intro-priced ones
     // Note: intro_price and is_intro_offer may be stored in metadata since not all schemas have these columns
-    const { data: services } = await this.supabase
-      .from('scheduling_services')
-      .select('id, service_name, price, currency')
-      .eq('user_id', userId);
+    const services = await detectorRows<{
+      id: string;
+      service_name: string | null;
+      price: unknown;
+      currency: string | null;
+    }>(userId, {
+      entity: 'services',
+      select: ['id', 'service_name', 'price', 'currency'],
+    });
 
     // Build map of intro services and their full-price equivalents
     // Detect intro services by name patterns (e.g., "intro", "trial", "first session")
     const introServices = new Set<string>();
     const serviceInfo: Record<string, { name: string; introPrice: number; fullPrice: number }> = {};
 
-    services?.forEach((service) => {
+    services.forEach((service) => {
       const serviceName = service.service_name?.toLowerCase() || '';
       const isIntroByName = serviceName.includes('intro') ||
                            serviceName.includes('trial') ||
@@ -110,9 +122,16 @@ export class PricingIntroOfferStuckDetector extends BaseDetector {
       if (isIntroByName) {
         introServices.add(service.id);
         serviceInfo[service.id] = {
-          name: service.service_name,
-          introPrice: parseFloat(service.price || '0'),
-          fullPrice: parseFloat(service.price || '0'),
+          // Nullable on the row, as it has always been in the column: a card
+          // shows an empty name rather than the word `null`.
+          name: service.service_name ?? '',
+          /*
+           * `price` is `numeric`, which arrives as a STRING, so it is typed as
+           * `unknown` and stringified before parsing rather than cast to
+           * `number`. The arithmetic here always assumed a parse.
+           */
+          introPrice: parseFloat(String(service.price ?? '0')),
+          fullPrice: parseFloat(String(service.price ?? '0')),
         };
       }
     });
@@ -140,20 +159,20 @@ export class PricingIntroOfferStuckDetector extends BaseDetector {
       }
 
       // Detect intro by service name pattern (no metadata column in scheduling_bookings)
-      const isIntro = introServices.has(booking.service_id);
+      const isIntro = booking.service_id !== null && introServices.has(booking.service_id);
 
-      const price = parseFloat(booking.payment_amount || '0');
+      const price = parseFloat(String(booking.payment_amount ?? '0'));
 
       clientBookingHistory[email].push({
-        date: booking.created_at,
+        date: booking.created_at ?? '',
         price,
         isIntro,
       });
 
-      if (isIntro) {
+      if (isIntro && booking.service_id) {
         introBookings.push({
           email,
-          date: booking.created_at,
+          date: booking.created_at ?? '',
           serviceId: booking.service_id,
           price,
         });
@@ -222,7 +241,7 @@ export class PricingIntroOfferStuckDetector extends BaseDetector {
      * and `currency` is reported so the number can be labelled correctly
      * instead of taking a symbol from the reader's language.
      */
-    const priced = (services ?? []).filter((s) => parseFloat(s.price || '0') > 0);
+    const priced = services.filter((s) => parseFloat(String(s.price ?? '0')) > 0);
     const currencyCounts = new Map<string, number>();
     for (const s of priced) {
       const code = (s.currency || 'ILS').toUpperCase();
@@ -236,7 +255,7 @@ export class PricingIntroOfferStuckDetector extends BaseDetector {
     );
 
     const avgFullPrice = comparable.length
-      ? comparable.reduce((sum, s) => sum + parseFloat(s.price || '0'), 0) / comparable.length
+      ? comparable.reduce((sum, s) => sum + parseFloat(String(s.price ?? '0')), 0) / comparable.length
       : 100;
 
     // The intro bookings are already scoped to services this detector matched;
@@ -261,17 +280,22 @@ export class PricingIntroOfferStuckDetector extends BaseDetector {
     const missedRevenue = stuckCount * priceDiff;
 
     // Get contact details for stuck users
-    const { data: contacts } = await this.supabase
-      .from('crm_contacts')
-      .select('id, email, first_name, last_name')
-      .eq('user_id', userId)
-      .in('email', [...stuckEmails].slice(0, 50));
+    const contacts = await detectorRows<{
+      id: string;
+      email: string | null;
+      first_name: string | null;
+      last_name: string | null;
+    }>(userId, {
+      entity: 'contacts',
+      where: [{ field: 'email', op: 'in', value: [...stuckEmails].slice(0, 50) }],
+      select: ['id', 'email', 'first_name', 'last_name'],
+    });
 
-    const stuckContacts = contacts?.map((c) => ({
+    const stuckContacts = contacts.map((c) => ({
       id: c.id,
       email: c.email,
       name: `${c.first_name || ''} ${c.last_name || ''}`.trim() || c.email,
-    })) || [];
+    }));
 
     const result = this.createDetectionResult({
       severity,

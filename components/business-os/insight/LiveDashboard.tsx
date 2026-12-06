@@ -34,8 +34,11 @@ import { VectorsStrip } from './VectorsStrip';
 import type { HandledEntry } from './HandledSection';
 import { DailyBriefingCard } from './DailyBriefingCard';
 import { NeedsYouCard, type GapView } from './NeedsYouCard';
-import { RunningAgentsCard } from './RunningAgentsCard';
+import { YourStaffCard } from './YourStaffCard';
+import { automationForInsight } from '@/lib/business-os/automations/catalog';
 import type { InstalledAgentRow, OperationalItem } from './InsightAdvisorCard';
+import { isOpenStatus } from '@/lib/business-os/insight/openStatuses';
+import { cardThisBelongsInside } from '@/lib/business-os/insight/visible/rollUp';
 import { briefingLines } from '@/lib/business-os/briefing/briefingLines';
 import { InsightAdvisorCard } from './InsightAdvisorCard';
 import { createLogger } from '@/lib/logger';
@@ -646,6 +649,12 @@ export function LiveDashboard({
     evening: 'Good evening'
   }[greeting];
   const { insights, vectorMaturity, autonomousWork, healthSummary, runAction, markSeen, refresh: refreshInsights, loading: insightsLoading } = useInsights();
+  /* Whether the insights have answered at least once: later re-reads (after a
+     change on the team card) must not look like the first load. */
+  const [insightsLoadedOnce, setInsightsLoadedOnce] = useState(false);
+  useEffect(() => {
+    if (!insightsLoading) setInsightsLoadedOnce(true);
+  }, [insightsLoading]);
 
   // What the detection engine currently has to say. Anything already acted on,
   // snoozed or dismissed is not pending, so it never reaches the card.
@@ -664,22 +673,126 @@ export function LiveDashboard({
     [insights]
   );
 
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * `isOpenStatus`, NOT A SECOND COPY OF THE LIST.
+   *
+   * This read `status === 'new' || status === 'viewed'` — the old two-status
+   * definition of open. `OPEN_STATUSES` gained `'snoozed'` when D5 was fixed,
+   * because a snoozed row that no reader could see was a permanent hide AND a
+   * duplicate generator. That fix landed in the repository and never reached
+   * here, so `findActive` deliberately returned a snoozed insight and this
+   * line dropped it again: invisible in the carousel, uncounted in
+   * `automatableNow`, and present in neither partition.
+   *
+   * Safe to show everything that arrives: the repository already pairs the
+   * status filter with `snoozed_until.is.null,snoozed_until.lt.now`, so a
+   * snooze that has NOT run out never reaches this component. Open is not the
+   * same as visible, and the expiry filter is what separates them.
+   *
+   * Derived from the shared list for the same reason `isOpenStatus` itself is:
+   * two copies of a status list drift the day a status is added, which is
+   * precisely what happened here.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
   const pendingInsights = useMemo(
-    () => insights.filter(insight => insight.status === 'new' || insight.status === 'viewed'),
+    () => insights.filter(insight => isOpenStatus(insight.status)),
     [insights]
   );
 
   /*
-   * What the carousel shows: open first, then the recently settled.
+   * Work an agent took over and is still doing.
+   *
+   * Neither pending (nothing is asked of the owner) nor resolved (it is not
+   * finished). `handleInsightAutomate` moves the insight here, and until now
+   * that removed it from every bucket at once — the owner pressed "handle this
+   * for me" and the card vanished, which reads exactly like losing the work
+   * rather than delegating it.
+   */
+  const automatedInsights = useMemo(
+    () => insights.filter(insight => insight.status === 'automated'),
+    [insights]
+  );
+
+  /*
+   * What the carousel shows: open first, then what an agent is doing, then the
+   * recently settled.
    *
    * Resolved ones go last deliberately. They need no decision, so putting them
    * ahead of something that does would make the owner page past good news to
-   * reach the work.
+   * reach the work. Automated ones sit between: no decision either, but they
+   * describe something still in flight, which is worth seeing before a receipt.
    */
-  const advisorInsights = useMemo(
-    () => [...pendingInsights, ...resolvedInsights],
-    [pendingInsights, resolvedInsights]
+  const carouselOrder = useMemo(
+    () => [...pendingInsights, ...automatedInsights, ...resolvedInsights],
+    [pendingInsights, automatedInsights, resolvedInsights]
   );
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * ONE CARD PER PROBLEM, WITH ITS PARTS INSIDE IT.
+   *
+   * "You keep adding duplicated cards… few cards on the same issue separated."
+   *
+   * Thirteen cards for about seven problems: four were the same unpaid
+   * invoices at four different totals, four were the same nine people. Every
+   * figure was right and every card was a different SLICE, which is unreadable
+   * precisely because each one looks authoritative on its own.
+   *
+   * A part is folded only when its parent is on screen too — see
+   * `foldsIntoVisibleParent`. Nothing is dropped from the data: the row still
+   * exists, still carries its own coverage, and the parent now shows it as a
+   * line, so the owner reads "₪8,246 outstanding, of which ₪4,871 is overdue"
+   * instead of two cards arguing.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const advisorInsights = useMemo(() => {
+    const visible = new Set(
+      carouselOrder.map(i => i.detector_id).filter((id): id is string => typeof id === 'string')
+    );
+
+    const partsByParent = new Map<string, typeof carouselOrder>();
+    const top: typeof carouselOrder = [];
+
+    for (const insight of carouselOrder) {
+      const parent = cardThisBelongsInside(insight, visible);
+
+      if (parent === null) {
+        top.push(insight);
+        continue;
+      }
+      const siblings = partsByParent.get(parent) ?? [];
+      siblings.push(insight);
+      partsByParent.set(parent, siblings);
+    }
+
+    /* Hand each parent its parts, so the card can list them. */
+    return top.map(insight => {
+      const parts = typeof insight.detector_id === 'string'
+        ? partsByParent.get(insight.detector_id)
+        : undefined;
+      return parts && parts.length > 0 ? { ...insight, parts } : insight;
+    });
+  }, [carouselOrder]);
+
+  /*
+   * The agents the OPEN advisor cards are offering, for YourStaffCard's "Your
+   * advisor recommended this". The advisor's own lookup, so the two can never
+   * name different agents for the same card.
+   */
+  const recommendedAgents = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const insight of pendingInsights) {
+      const id = automationForInsight({
+        detector_id: insight.detector_id,
+        paired_process_id: insight.paired_process_id,
+      })?.id;
+      /* The card's own title is the reason: the finding that made the advisor
+         offer this agent, already in the owner's language. */
+      if (id && !out[id]) out[id] = insight.title;
+    }
+    return out;
+  }, [pendingInsights]);
   /**
    * How many pending insights the kernel could take over right now.
    *
@@ -705,8 +818,9 @@ export function LiveDashboard({
    * said yes, the automation left the only screen it was ever shown on, so
    * there was nowhere to see it working and nowhere to turn it off.
    *
-   * Computed here because the advisor slot has to know whether the operational
-   * card would render anything before choosing it.
+   * Handed to the team card (YourStaffCard), which shows and switches them, and
+   * to the advisor, which only reads them to say whether an insight's work is
+   * already being chased. The advisor no longer gives them pages of their own.
    */
   const operationalPending = useMemo(
     () => automations ?? [],
@@ -762,9 +876,12 @@ export function LiveDashboard({
         }
       } finally {
         onGapsChanged?.();
+        /* A chaser switched on or off changes the journey timeline's running
+           count, which comes with the insights. */
+        void refreshInsights();
       }
     },
-    [onGapsChanged]
+    [onGapsChanged, refreshInsights]
   );
 
   /**
@@ -799,16 +916,12 @@ export function LiveDashboard({
   /*
    * Insights come and go as the engine runs; keep the pointer inside the list.
    *
-   * The list is BOTH lists. The advisor card runs one position across insights
-   * and then the automations waiting to be approved — `totalPages` there is
-   * `insights.length + operational.length`, and an operational page is
-   * addressed by the tail of that range. Clamping against the insights alone
-   * meant every one of those positions looked out of bounds the instant it was
-   * selected: the dot set the index, this effect immediately reset it to 0, and
-   * the card snapped back. An account with automations but no insights could
-   * not move off the first page at all, because EVERY page was in the tail.
+   * Insight pages only. The chasers were pages of this carousel, after the
+   * insights; they now live on the team card (YourStaffCard). The advisor still
+   * READS them, through `operational`, to say whether an insight's work is
+   * already being chased, but no position of the carousel belongs to one.
    */
-  const advisorPageCount = advisorInsights.length + operationalPending.length;
+  const advisorPageCount = advisorInsights.length;
 
   useEffect(() => {
     if (currentInsightIndex >= advisorPageCount) {
@@ -911,7 +1024,7 @@ export function LiveDashboard({
        * KEEP THE ROWS, NOT ONLY THEIR IDS.
        *
        * This response already carries what each agent last did and when it
-       * runs next — the same facts the list below the carousel renders — and
+       * runs next — the same facts the team card below renders — and
        * every one of them was being thrown away here.
        *
        * The card needs them to QUOTE the list rather than describe it. An
@@ -936,10 +1049,20 @@ export function LiveDashboard({
   useEffect(() => {
     loadInstalledAutomations();
 
-    const onInstalled = () => loadInstalledAutomations();
+    /*
+     * Also re-read the insights, which carry the journey timeline's
+     * `runningAutomations` and handover date. The team card (YourStaffCard)
+     * adds, pauses and removes duties and announces each change with this
+     * event; without the re-read the timeline kept its old count until the
+     * page was reloaded.
+     */
+    const onInstalled = () => {
+      loadInstalledAutomations();
+      void refreshInsights();
+    };
     window.addEventListener('business-os:automation-installed', onInstalled);
     return () => window.removeEventListener('business-os:automation-installed', onInstalled);
-  }, [loadInstalledAutomations]);
+  }, [loadInstalledAutomations, refreshInsights]);
 
   /*
    * ───────────────────────────────────────────────────────────────────────────
@@ -2865,7 +2988,10 @@ export function LiveDashboard({
      * the briefing should still show. An insights outage is not a reason to
      * hide today's briefing.
      */
-    if (insightsLoading) return undefined;
+    /* The FIRST load only. Insights are re-read after every change on the team
+       card (for the journey timeline's count); hiding the briefing on each of
+       those re-reads would be the very flash described above. */
+    if (insightsLoading && !insightsLoadedOnce) return undefined;
     if (vectorMaturity?.maturityLevel === 'cold_start') return undefined;
 
     const lines = briefingLines(briefing.narrative);
@@ -2890,7 +3016,7 @@ export function LiveDashboard({
       emailEnabled: briefing.emailEnabled,
       timezone: briefing.timezone,
     };
-  }, [briefing, vectorMaturity?.maturityLevel, insightsLoading, language]);
+  }, [briefing, vectorMaturity?.maturityLevel, insightsLoading, insightsLoadedOnce, language]);
 
   // Ghost projection (only in setup mode)
   const ghost: GhostProjection | undefined = useMemo(() => {
@@ -4112,19 +4238,17 @@ export function LiveDashboard({
       {/*
         ONE advisor.
 
-        The engine's pending detections are the advice; undecided automations
-        are carouselled after them, so approving one is a page of the same card
-        rather than a second card stacked above it. When there is neither, the
-        idle card says so in one line rather than narrating the account's age
-        back at the reader — the only scripted copy left is the setup pitch,
-        which exists because its buttons genuinely do something.
+        The engine's pending detections are the advice: trends, and the agents
+        that answer them. The chasers are not advice and are not here; they
+        are duties on the team card below. When there are no insights, the idle
+        card says so in one line rather than narrating the account's age back
+        at the reader — the only scripted copy left is the setup pitch, which
+        exists because its buttons genuinely do something.
       */}
-      {(advisorInsights.length > 0 || operationalPending.length > 0 ? (
+      {(advisorInsights.length > 0 ? (
         <InsightAdvisorCard
           insights={advisorInsights}
           operational={operationalPending}
-          onOperationalDecide={handleOperationalDecide}
-          onOperationalNotify={handleOperationalNotify}
           currentIndex={currentInsightIndex}
           projection={advisorInsights[currentInsightIndex]?.projection}
           automationConfig={automationConfig}
@@ -4153,16 +4277,18 @@ export function LiveDashboard({
 
         The pairing is the point. The advisor offers an agent and the insight
         closes, so without this the owner's last sight of something they
-        switched on was the card disappearing. An install used to surface only
-        in the general agents list, beside hand-built agents and labelled with a
-        raw translation key.
-
-        Renders nothing until something is installed, so an account with no
-        agents sees no change.
+        switched on was the card disappearing. Every chaser and agent, what can
+        be added, and each one's settings and history live here. `onAction` so
+        the mailbox duty can raise `connect_inbox_channel`: the wizard that
+        edits what it watches is mounted by the page.
       */}
-      {/* `onAction` so the mail channel's row can raise `connect_inbox_channel`
-          — the wizard that edits what it watches is mounted by the page. */}
-      <RunningAgentsCard onAction={onAction} />
+      <YourStaffCard
+        automations={automations}
+        recommended={recommendedAgents}
+        onChaserChange={handleOperationalDecide}
+        onChaserNotify={handleOperationalNotify}
+        onAction={onAction}
+      />
 
       {/* One vectors strip, from the server's own reading.
           There used to be two: this one, hand-rolled from dashboard stats, and

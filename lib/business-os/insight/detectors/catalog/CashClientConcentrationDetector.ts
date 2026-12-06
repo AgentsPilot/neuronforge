@@ -27,6 +27,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
 /** Long enough that one large job does not define the picture. */
@@ -103,26 +104,24 @@ export class CashClientConcentrationDetector extends BaseDetector {
 
     const from = new Date(Date.now() - WINDOW_DAYS * 86_400_000).toISOString();
 
-    const [txResult, invResult] = await Promise.all([
-      this.supabase
-        .from('payment_transactions')
-        .select('id, contact_id, amount, refunded_amount, currency, invoice_id')
-        .eq('user_id', userId)
-        .in('status', ['succeeded', 'refunded'])
-        .gte('created_at', from),
-      this.supabase
-        .from('payment_invoices')
-        .select('id, contact_id, amount, refunded_amount, currency')
-        .eq('user_id', userId)
-        .in('status', ['paid', 'refunded', 'partially_refunded'])
-        .gte('paid_at', from),
+    const [transactions, invoices] = await Promise.all([
+      detectorRows<SettledRow>(userId, {
+        entity: 'transactions',
+        where: [
+          { field: 'status', op: 'in', value: ['succeeded', 'refunded'] },
+          { field: 'created_at', op: 'gte', value: from },
+        ],
+        select: ['id', 'contact_id', 'amount', 'refunded_amount', 'currency', 'invoice_id'],
+      }),
+      detectorRows<SettledRow>(userId, {
+        entity: 'invoices',
+        where: [
+          { field: 'status', op: 'in', value: ['paid', 'refunded', 'partially_refunded'] },
+          { field: 'paid_at', op: 'gte', value: from },
+        ],
+        select: ['id', 'contact_id', 'amount', 'refunded_amount', 'currency'],
+      }),
     ]);
-
-    if (txResult.error) throw txResult.error;
-    if (invResult.error) throw invResult.error;
-
-    const transactions = (txResult.data ?? []) as unknown as SettledRow[];
-    const invoices = (invResult.data ?? []) as unknown as SettledRow[];
 
     // Same money in two tables, counted once — see CashIncomeDropDetector.
     const settledByTransaction = new Set(

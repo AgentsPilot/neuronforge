@@ -168,7 +168,33 @@ export class AutonomousWorkFeed {
         return [];
       }
 
-      return (data || []).map((row) => this.mapToPendingInsight(row));
+      /*
+       * ───────────────────────────────────────────────────────────────────────
+       * WORK AN AGENT HANDLES IS NOT PENDING FOR THE OWNER.
+       *
+       * This is the same defect fixed in the weekly verdict and the briefing on
+       * 2026-12-04, surviving in a third surface. These are the same `insights`
+       * rows the advisor card reads, and the card shows `handled_by` as "being
+       * handled by X" — while My Day listed the identical row as something
+       * waiting for her.
+       *
+       * Filtered here rather than in `mapToPendingInsight`, because
+       * `PendingInsightEntry` carries no coverage field at all: the mapper has
+       * nowhere to put the fact, so the only honest option is not to offer the
+       * row as pending.
+       *
+       * Read from `process_parameters.handled_by`, written by the detection run
+       * from `agentCoverage` — the same read that demotes a covered card, so
+       * this surface cannot disagree with the ranking.
+       * ───────────────────────────────────────────────────────────────────────
+       */
+      const mine = (data || []).filter((row) => {
+        const handled = ((row as { process_parameters?: Record<string, unknown> | null })
+          .process_parameters ?? {})['handled_by'] as { agents?: string[] } | undefined;
+        return !(Array.isArray(handled?.agents) && handled.agents.length > 0);
+      });
+
+      return mine.map((row) => this.mapToPendingInsight(row));
 
     } catch (error) {
       logger.error({ err: error }, 'Failed to get pending insights');

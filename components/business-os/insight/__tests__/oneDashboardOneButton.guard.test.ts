@@ -32,7 +32,8 @@ const read = (file: string) =>
   readFileSync(join(root, 'components', 'business-os', 'insight', file), 'utf-8');
 
 const card = read('InsightAdvisorCard.tsx');
-const agents = read('RunningAgentsCard.tsx');
+/* The team card's duty drawer holds the destructive Remove. */
+const agents = read('YourStaffDialogs.tsx');
 
 describe('the advisor card presses like the rest of the dashboard', () => {
   it('has no orange gradient anywhere', () => {
@@ -156,7 +157,7 @@ describe('one button, three places', () => {
     /* A green "already handled" chip is not an invitation. The list applies
        the same rule to its `done` rows. */
     expect(card.replace(/\s+/g, ' ')).toContain(
-      "operationalState === 'on' || agentAlreadyWorking ? '' : ' ap-primary-lift'"
+      "agentAlreadyWorking ? '' : ' ap-primary-lift'"
     );
   });
 });
@@ -169,13 +170,13 @@ describe('both themes', () => {
     expect(card).not.toContain('--v2-danger');
   });
 
-  it('gives the destructive button the status family, which both themes define', () => {
-    for (const token of [
-      '--v2-status-error-bg',
-      '--v2-status-error-text',
-      '--v2-status-error-border',
-    ]) {
-      expect(agents).toContain(token);
-    }
+  it('gives the destructive button an error token that both themes define', () => {
+    const css = readFileSync(join(root, 'app', 'v2', 'globals-v2.css'), 'utf-8');
+    const light = css.slice(css.indexOf(':root {'), css.indexOf('.dark,'));
+    const dark = css.slice(css.indexOf('.dark,'));
+
+    expect(agents).toMatch(/const dangerBtn = \{[^}]*color: 'var\(--v2-error\)'/);
+    expect(light).toContain('--v2-error:');
+    expect(dark).toContain('--v2-error:');
   });
 });

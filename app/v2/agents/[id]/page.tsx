@@ -2260,11 +2260,11 @@ export default function V2AgentDetailPage() {
                       Edit
                     </button>
                   </div>
-                  {agent.mode === 'scheduled' && agent.next_run_at && (
+                  {agent.mode === 'scheduled' && agent.next_run && (
                     <div className="pt-3 border-t border-[var(--v2-border)]">
                       <div className="flex items-center gap-2 text-xs text-[var(--v2-text-muted)]">
                         <Clock className="w-3.5 h-3.5" />
-                        <span>Next run: {formatNextRun(agent.next_run_at, agent.timezone ?? undefined)}</span>
+                        <span>Next run: {formatNextRun(agent.next_run, agent.timezone ?? undefined)}</span>
                       </div>
                     </div>
                   )}

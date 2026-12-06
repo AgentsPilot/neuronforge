@@ -804,6 +804,9 @@ export async function sendInvoiceChase(
           daysOverdue: item.daysOverdue,
           via: 'invoice_chase',
           consolidated: items.length > 1 ? items.length : undefined,
+          /* So a count of what the platform did on its own can leave out what
+             the owner sent by pressing the button. */
+          askedByAPerson: options?.askedByAPerson ? true : undefined,
         },
       } as never);
 

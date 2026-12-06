@@ -46,6 +46,9 @@ const querySchema = z.object({
 /** Three is a list a person reads. More is a search, and this is not one. */
 const OFFERED = 3;
 
+/** Detailed quotes worth starting from: agreed, or written and sent. */
+const REUSABLE_STATUSES = ['accepted', 'sent', 'viewed', 'expired'] as const;
+
 export async function GET(request: NextRequest) {
   const correlationId = request.headers.get('x-correlation-id') || crypto.randomUUID();
   const requestLogger = logger.child({ correlationId });
@@ -72,11 +75,19 @@ export async function GET(request: NextRequest) {
      */
     const { data: rows, error } = await supabaseServer
       .from('proposals')
-      .select('id, title, total, currency, service_id, content, decided_at, created_at')
+      .select('id, title, total, currency, service_id, content, status, decided_at, sent_at, created_at')
       .eq('user_id', user.id)
-      .eq('status', 'accepted')
+      /*
+       * Accepted first, but not only accepted. An owner who has written one
+       * detailed quote and is waiting on it expects the builder to bring it
+       * back for the next client; offering accepted quotes alone left the list
+       * empty on an account whose only detailed quote was still out, and the
+       * builder opened blank. Older versions, withdrawn, stopped and declined
+       * quotes stay out: those are not documents anyone means to reuse.
+       */
+      .in('status', [...REUSABLE_STATUSES])
       .not('content', 'is', null)
-      .order('decided_at', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: false })
       .limit(20);
 
     if (error) throw error;
@@ -89,7 +100,12 @@ export async function GET(request: NextRequest) {
        * `sort` is stable, so the query's ordering survives inside each group
        * and this only has to express the one preference the query could not.
        */
+      /* Accepted before merely sent (a proven document beats an intention),
+         then the same service, then newest, which the query order already is. */
       .sort((a, b) => {
+        const aAccepted = a.status === 'accepted' ? 0 : 1;
+        const bAccepted = b.status === 'accepted' ? 0 : 1;
+        if (aAccepted !== bAccepted) return aAccepted - bAccepted;
         const aMatch = parsed.data.service_id && a.service_id === parsed.data.service_id ? 0 : 1;
         const bMatch = parsed.data.service_id && b.service_id === parsed.data.service_id ? 0 : 1;
         return aMatch - bMatch;
@@ -105,7 +121,9 @@ export async function GET(request: NextRequest) {
           /* So the owner recognises the job by its size as well as its name. */
           itemCount: content.items.length,
           subtotal: subtotalOf(content.items),
-          acceptedAt: row.decided_at ?? row.created_at,
+          acceptedAt: row.status === 'accepted' ? row.decided_at ?? row.created_at : null,
+          /* So the builder can say which ones were accepted and which only sent. */
+          accepted: row.status === 'accepted',
           sameService: Boolean(parsed.data.service_id && row.service_id === parsed.data.service_id),
           content,
         };

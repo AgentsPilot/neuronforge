@@ -41,6 +41,7 @@ import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../ty
 import { createLogger } from '@/lib/logger';
 import { canonicalReason } from '@/lib/business-os/cancellationReasons';
 import { dominantReason, dominantWithin } from '../../patterns/dominantReason';
+import { detectorRows } from '../detectorQuery';
 
 const logger = createLogger({ module: 'ConvDeclineReasonDetector' });
 
@@ -149,17 +150,18 @@ export class ConvDeclineReasonDetector extends BaseDetector {
 
     const since = new Date(Date.now() - LOOKBACK_DAYS * 86_400_000).toISOString();
 
-    const { data, error } = await this.supabase
-      .from('proposals')
-      .select('id, contact_id, service_id, title, total, currency, decline_reason, decided_at, sent_at')
-      .eq('user_id', userId)
-      .eq('status', 'declined')
-      .gte('decided_at', since)
-      .order('decided_at', { ascending: false });
-
-    if (error) throw error;
-
-    const rows = (data ?? []) as unknown as DeclinedRow[];
+    const rows = await detectorRows<DeclinedRow>(userId, {
+      entity: 'proposals',
+      where: [
+        { field: 'status', op: 'eq', value: 'declined' },
+        { field: 'decided_at', op: 'gte', value: since },
+      ],
+      select: [
+        'id', 'contact_id', 'service_id', 'title',
+        'total', 'currency', 'decline_reason', 'decided_at', 'sent_at',
+      ],
+      orderBy: [{ field: 'decided_at', dir: 'desc' }],
+    });
     if (rows.length === 0) {
       this.logDetection(userId, null);
       return null;

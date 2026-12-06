@@ -12,6 +12,9 @@
 import { GAP_DEFINITIONS } from './definitions';
 import type { GapId, GapResult } from './types';
 import { agentCoverage, NO_COVERAGE } from './coverage';
+import { createLogger } from '@/lib/logger';
+
+const logger = createLogger({ module: 'BusinessOS', service: 'findGaps' });
 
 /** How many of each are named. The count is always the truth about how many. */
 const NAMED = 3;
@@ -118,6 +121,46 @@ export async function findGaps(
         const basis = Date.parse(item.staleFrom ?? item.since);
         return Number.isNaN(basis) ? true : basis <= cutoff;
       });
+
+      /*
+       * ───────────────────────────────────────────────────────────────────────
+       * COVERAGE APPLIED ONCE, HERE, FOR EVERY GAP.
+       *
+       * `hideWhatAgentsHandle` was nearly a no-op. This function paid for
+       * `agentCoverage` and threaded it to all fourteen definitions, and
+       * exactly ONE of them — `invoice_unpaid` — declared the third parameter.
+       * The other thirteen take `(userId, now)` and ignore it, so the option
+       * hid almost nothing and `quote_awaiting_client` kept appearing on the
+       * owner's list while `follow_up_stalled_deals` chased those very quotes.
+       *
+       * Leaving it to each definition means fourteen chances to forget, and
+       * thirteen of them had been forgotten. The gap id and the coverage map
+       * are both in hand here, so the rule lives in one place where a new gap
+       * inherits it without doing anything.
+       *
+       * A definition that DOES read `coverage` keeps its own, finer answer:
+       * `invoice_unpaid` annotates each row `handledBy: 'chaser' | 'agent'`
+       * rather than dropping it, which is better than hiding and must not be
+       * overridden. So this only drops a gap no definition has already
+       * reasoned about — detected by the definition's own arity.
+       * ───────────────────────────────────────────────────────────────────────
+       */
+      const definitionReadsCoverage = definition.find.length >= 3;
+      const agentHasThisGap = coverage.has(definition.id as never);
+
+      if (agentHasThisGap && !definitionReadsCoverage) {
+        logger.debug(
+          { userId, gap: definition.id, found: stale.length },
+          'Gap withheld: an agent covers it and the definition does not say otherwise'
+        );
+        return {
+          id: definition.id,
+          blocksOn: definition.blocksOn,
+          action: definition.action,
+          count: 0,
+          items: [],
+        } satisfies GapResult;
+      }
 
       return {
         id: definition.id,

@@ -9,7 +9,11 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorCount, detectorRows } from '../detectorQuery';
+import { createLogger } from '@/lib/logger';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
+
+const logger = createLogger({ module: 'AcqTrafficDropDetector' });
 
 export class AcqTrafficDropDetector extends BaseDetector {
   definition: DetectorDefinition = {
@@ -63,47 +67,76 @@ export class AcqTrafficDropDetector extends BaseDetector {
     const twoWeeksAgo = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
 
     // Get user's subdomain
-    const { data: pages } = await this.supabase
-      .from('website_pages')
-      .select('subdomain')
-      .eq('user_id', userId)
-      .limit(1)
-      .single();
+    const pages = await detectorRows<{ subdomain: string | null }>(userId, {
+      entity: 'pages',
+      select: ['subdomain'],
+      limit: 1,
+    });
 
-    if (!pages?.subdomain) {
+    const subdomain = pages[0]?.subdomain;
+    if (!subdomain) {
       this.logDetection(userId, null);
       return null;
     }
 
-    const subdomain = pages.subdomain;
-
     // Get current week unique visitors (last 7 days)
-    const { data: currentWeek, error: currentError } = await this.supabase
-      .from('website_page_views')
-      .select('ip_hash')
-      .eq('subdomain', subdomain)
-      .gte('viewed_at', weekAgo.toISOString())
-      .lt('viewed_at', now.toISOString());
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * COUNTED DISTINCT BY THE DATABASE, where this read every row and sized a
+     * Set.
+     *
+     * `page_views` caps at 1,000 rows by catalog, so on a week with more views
+     * than that the Set was a page size and both halves of the comparison were
+     * capped — which makes a busy week look identical to a quiet one and the
+     * percent change read zero. `compute` with `distinct` asks the question
+     * directly, and reports when even IT was capped.
+     *
+     * The scope also stops being the subdomain's job. These two reads carried
+     * no `user_id` at all: the exemption list called them "the business's own
+     * subdomain, which is globally unique by construction" — true, and a
+     * property of the data rather than a filter. The compiler adds the owner
+     * now, and the subdomain narrows within it.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    const [current, previous] = await Promise.all([
+      detectorCount(userId, {
+        entity: 'page_views',
+        where: [
+          { field: 'subdomain', op: 'eq', value: subdomain },
+          { field: 'viewed_at', op: 'gte', value: weekAgo.toISOString() },
+          { field: 'viewed_at', op: 'lt', value: now.toISOString() },
+        ],
+        field: 'ip_hash',
+        distinct: true,
+      }),
+      detectorCount(userId, {
+        entity: 'page_views',
+        where: [
+          { field: 'subdomain', op: 'eq', value: subdomain },
+          { field: 'viewed_at', op: 'gte', value: twoWeeksAgo.toISOString() },
+          { field: 'viewed_at', op: 'lt', value: weekAgo.toISOString() },
+        ],
+        field: 'ip_hash',
+        distinct: true,
+      }),
+    ]);
 
-    if (currentError) {
-      throw currentError;
+    /*
+     * Either half approximate means the comparison cannot be made. A drop
+     * measured between two capped figures is not a drop in traffic, and this
+     * detector's whole output is that comparison.
+     */
+    if (current.approximate || previous.approximate || current.value === null || previous.value === null) {
+      logger.warn(
+        { userId, current: current.value, previous: previous.value },
+        'Visitor counts hit the aggregate cap; not reporting a traffic change'
+      );
+      this.logDetection(userId, null);
+      return null;
     }
 
-    // Get previous week unique visitors (7-14 days ago)
-    const { data: previousWeek, error: previousError } = await this.supabase
-      .from('website_page_views')
-      .select('ip_hash')
-      .eq('subdomain', subdomain)
-      .gte('viewed_at', twoWeeksAgo.toISOString())
-      .lt('viewed_at', weekAgo.toISOString());
-
-    if (previousError) {
-      throw previousError;
-    }
-
-    // Calculate unique visitors
-    const currentUnique = new Set(currentWeek?.map((v) => v.ip_hash) || []).size;
-    const previousUnique = new Set(previousWeek?.map((v) => v.ip_hash) || []).size;
+    const currentUnique = current.value;
+    const previousUnique = previous.value;
 
     /*
      * A percentage needs a denominator somebody would recognise as traffic.

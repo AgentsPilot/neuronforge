@@ -300,10 +300,18 @@ export class InsightCorrelationEngine {
     });
 
     // Handle optional context
+    /*
+     * Empty summaries are dropped, not joined. A detector with no entry in
+     * `getResultSummary` now returns '', and joining those produced a clause
+     * of stacked blanks — or, before that returned '', a clause of stacked
+     * "N issues detected". Either way the owner read a sentence with no
+     * subject in it.
+     */
     const optionalContext = results
       .filter((r) => pattern.optionalDetectors?.includes(r.detectorId))
       .map((r) => this.getResultSummary(r))
-      .join(' ');
+      .filter((summary) => summary.trim().length > 0)
+      .join('. ');
 
     replacements.optional_context = optionalContext ? `Additionally, ${optionalContext} ` : '';
 
@@ -375,15 +383,58 @@ export class InsightCorrelationEngine {
         es: `solo ${100 - value}% de clientes vuelven a reservar${impact}`,
         he: `רק ${100 - value}% מהלקוחות חוזרים להזמין${impact}`,
       },
+      /*
+       * `פייפליין`, not `צנרת`.
+       *
+       * `צנרת` is the literal translation and it means PLUMBING. An owner read
+       * "6 אנשי קשר תקועים בצנרת" on their own dashboard and it is not what
+       * anyone in Hebrew calls a sales pipeline; the borrowed word is.
+       */
       conv_pipeline_stuck: {
         en: `${count} contacts stuck in pipeline${impact}`,
         es: `${count} contactos atascados en el embudo${impact}`,
-        he: `${count} אנשי קשר תקועים בצנרת${impact}`,
+        he: `${count} אנשי קשר תקועים בפייפליין${impact}`,
       },
       conv_followup_overdue: {
         en: `${count} overdue follow-up tasks${impact}`,
         es: `${count} tareas de seguimiento vencidas${impact}`,
         he: `${count} משימות מעקב באיחור${impact}`,
+      },
+      /*
+       * ───────────────────────────────────────────────────────────────────────
+       * THE OPTIONAL DETECTORS OF `pipeline_stall`, WHICH HAD NO ENTRY AT ALL.
+       *
+       * Every detector missing from this map falls to the default below, which
+       * says "N issues detected" and nothing else. `optional_context` joins the
+       * summaries of EVERY optional detector that fired, so two unlisted ones
+       * became "Additionally, 2 issues detected 9 issues detected" — and the
+       * narrator turned that into a live Hebrew sentence reading "you
+       * identified 2 issues and 9 more issues requiring immediate attention".
+       *
+       * Two true counts, fused into a sentence that says nothing and blames the
+       * owner for the finding. The same shape as the "29 clients" fault that
+       * `verifyClaim` exists for.
+       * ───────────────────────────────────────────────────────────────────────
+       */
+      sales_stalled: {
+        en: `${count} deals have not moved in weeks${impact}`,
+        es: `${count} negociaciones llevan semanas sin avanzar${impact}`,
+        he: `${count} עסקאות לא זזו כבר שבועות${impact}`,
+      },
+      conv_no_next_step: {
+        en: `${count} people have nothing scheduled with them${impact}`,
+        es: `${count} personas no tienen ningún próximo paso agendado${impact}`,
+        he: `${count} אנשים בלי שום צעד הבא שנקבע איתם${impact}`,
+      },
+      sales_reply_slow: {
+        en: `replies are taking ${value} days on average${impact}`,
+        es: `las respuestas tardan ${value} días en promedio${impact}`,
+        he: `התגובות לוקחות ${value} ימים בממוצע${impact}`,
+      },
+      conv_stage_dropoff: {
+        en: `${count} people dropped out at one stage${impact}`,
+        es: `${count} personas abandonaron en una misma etapa${impact}`,
+        he: `${count} אנשים נשרו באותו שלב${impact}`,
       },
       ops_utilization_low: {
         en: `calendar utilization is only ${value}%${impact}`,
@@ -450,13 +501,33 @@ export class InsightCorrelationEngine {
       return summary[lang];
     }
 
-    // Default fallback
-    const defaults: Record<SupportedLanguage, string> = {
-      en: `${count} issues detected${impact}`,
-      es: `${count} problemas detectados${impact}`,
-      he: `${count} בעיות זוהו${impact}`,
-    };
-    return defaults[lang];
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * NO SUMMARY MEANS NO SENTENCE. An empty string, not "N issues detected".
+     *
+     * That default said nothing about what was found and the count made it look
+     * as though it did. Two unlisted detectors on one pattern produced
+     * "Additionally, 2 issues detected 9 issues detected", which the narrator
+     * rendered to a live Hebrew dashboard as "you identified 2 issues and 9
+     * more issues requiring immediate attention" — a sentence that names no
+     * problem, contradicts itself, and tells the owner they found it.
+     *
+     * Returning nothing is the honest answer and it degrades correctly:
+     * `optional_context` drops the clause entirely, and a REQUIRED detector's
+     * placeholder is already cleaned up by the `{...}` sweep in `buildStory`.
+     * The pattern still fires; it simply does not pad its story with a count
+     * whose subject it cannot name.
+     *
+     * The fix for a missing detector is an entry above, not a better default.
+     * A default that reads as information is how this one survived.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    logger.debug(
+      { detectorId: result.detectorId, lang },
+      'No correlation summary for this detector; leaving it out of the story'
+    );
+
+    return '';
   }
 
   /**

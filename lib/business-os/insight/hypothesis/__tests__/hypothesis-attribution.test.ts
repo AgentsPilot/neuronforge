@@ -43,6 +43,8 @@ jest.mock('@/lib/logger', () => ({
 jest.mock('../buildProfile', () => ({
   buildProfile: async () => ({
     counts: { scheduling_bookings: 40 },
+    /* The weekly shape the profile now carries; see BusinessProfile.weekly. */
+    weekly: [{ table: 'scheduling_bookings', perWeek: [4, 5, 4, 6, 3, 5, 4, 4, 3, 2] }],
     metrics: [
       { key: 'retention.rebooking_rate', periodType: 'monthly', values: [0, 0, 0, 100, 100] },
       { key: 'retention.no_show_rate', periodType: 'monthly', values: [0, 10, 12] },

@@ -1,6 +1,12 @@
 import { SupabaseClient, type PostgrestError } from '@supabase/supabase-js';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { createLogger } from '@/lib/logger';
+import {
+  netRevenueInOneCurrency,
+  revenueByCurrency,
+  type CurrencyRevenue,
+  type SingleCurrencyRevenue,
+} from '@/lib/payments/revenueMath';
 
 const logger = createLogger({ service: 'PaymentRepository' });
 
@@ -535,30 +541,110 @@ export class PaymentTransactionRepository {
    * reconciled data — that is the correction, not a regression.
    */
   async getTotalRevenue(userId: string, startDate?: string, endDate?: string): Promise<PaymentRepositoryResult<number>> {
+    const { data, error } = await this.getRevenueBreakdown(userId, startDate, endDate);
+    if (error) return { data: null, error };
+    return { data: data?.total ?? null, error: null };
+  }
+
+  /**
+   * Revenue as one figure, or a refusal naming the currencies it found.
+   *
+   * ─────────────────────────────────────────────────────────────────────────────
+   * WHY THIS REPLACED A PLAIN SUM
+   *
+   * The old `getTotalRevenue` selected `amount, refunded_amount` and summed
+   * them. It did not select `currency` at all, so on a business billing in two
+   * currencies it added shekels to dollars and returned the result as one
+   * number. Its three callers all hand that number to a person or a model: the
+   * `get_revenue` plugin action an agent can call, and two paths that write it
+   * into a chat prompt. A wrong figure stated confidently to an owner is the
+   * worst shape this mistake can take.
+   *
+   * It now refuses instead, which is the answer this codebase already reaches
+   * for: `MetricsComputeService` returns null for `cashflow.ar_overdue_usd`
+   * when the rows span currencies, and `metrics/snapshots.ts` does the same for
+   * `cashflow.ar_total`. There is no rate this platform is permitted to convert
+   * with, so there is no single number to give — and `currencies` lets the
+   * caller say so instead of printing one anyway.
+   *
+   * `getRevenueByCurrency` is the figure to show when there is room for more
+   * than one line. This one is for the places that have room for exactly one.
+   * ─────────────────────────────────────────────────────────────────────────────
+   */
+  async getRevenueBreakdown(
+    userId: string,
+    startDate?: string,
+    endDate?: string
+  ): Promise<PaymentRepositoryResult<SingleCurrencyRevenue>> {
     try {
-      let query = this.supabase
-        .from('payment_transactions')
-        .select('amount, refunded_amount')
-        .eq('user_id', userId)
-        .in('status', ['succeeded', 'refunded']);
-
-      if (startDate) query = query.gte('created_at', startDate);
-      if (endDate) query = query.lte('created_at', endDate);
-
-      const { data, error } = await query;
+      const { data, error } = await this.revenueRows(userId, startDate, endDate);
       if (error) throw error;
 
-      const total =
-        data?.reduce(
-          (sum, t) => sum + (Number(t.amount) - Number(t.refunded_amount ?? 0)),
-          0
-        ) || 0;
+      const result = netRevenueInOneCurrency(data || []);
 
-      return { data: total, error: null };
+      if (result.total === null && result.currencies.length > 1) {
+        logger.debug(
+          { userId, currencies: result.currencies, unreadable: result.unreadable },
+          'Revenue spans more than one currency; refusing a single total'
+        );
+      }
+
+      return { data: result, error: null };
     } catch (error) {
-      logger.error({ err: error }, 'Failed to get total revenue');
+      logger.error({ err: error, userId }, 'Failed to get revenue breakdown');
       return { data: null, error: error as Error };
     }
+  }
+
+  /**
+   * Revenue kept apart by currency: gross, refunds and net per code.
+   *
+   * The honest shape wherever a surface can render a line each. Returns an
+   * empty array when there were no payments, which is a fact; it never returns
+   * a zero total standing in for one.
+   */
+  async getRevenueByCurrency(
+    userId: string,
+    startDate?: string,
+    endDate?: string
+  ): Promise<PaymentRepositoryResult<CurrencyRevenue[]>> {
+    try {
+      const { data, error } = await this.revenueRows(userId, startDate, endDate);
+      if (error) throw error;
+
+      return { data: revenueByCurrency(data || []), error: null };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to get revenue by currency');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The rows both revenue readers work from.
+   *
+   * `refunded` is included alongside `succeeded` because a fully refunded
+   * payment flips to `refunded`, and filtering it out made the sale vanish from
+   * revenue entirely rather than netting to nothing. `currency` is selected
+   * here and nowhere else, so neither reader can forget it.
+   */
+  private async revenueRows(
+    userId: string,
+    startDate?: string,
+    endDate?: string
+  ): Promise<PaymentRepositoryResult<Array<{ amount: number; refunded_amount: number | null; currency: string | null }>>> {
+    let query = this.supabase
+      .from('payment_transactions')
+      .select('amount, refunded_amount, currency')
+      .eq('user_id', userId)
+      .in('status', ['succeeded', 'refunded']);
+
+    if (startDate) query = query.gte('created_at', startDate);
+    if (endDate) query = query.lte('created_at', endDate);
+
+    const { data, error } = await query;
+    if (error) return { data: null, error: error as unknown as Error };
+
+    return { data: (data || []) as Array<{ amount: number; refunded_amount: number | null; currency: string | null }>, error: null };
   }
 
   /**
@@ -2080,7 +2166,60 @@ export class PaymentInvoiceRepository {
     }
   }
 
+  /**
+   * Invoices this business was paid since `since`: still paid, or only partly
+   * refunded. A fully refunded invoice is money that went back, so it is not
+   * counted as collected. Read by YourStaffCard's "paid after a reminder".
+   *
+   * ⚠️ DELIBERATELY ABOVE THE WEBHOOK SECTION. This is an ordinary scoped
+   * read: it filters `user_id`, it catches, it logs, and it must keep doing all
+   * three. The section below is the opposite by design, and its guard runs
+   * from that header to the END OF THIS CLASS.
+   */
+  async listPaidSince(
+    userId: string,
+    since: Date
+  ): Promise<PaymentRepositoryResult<{ id: string; amount: number; currency: string | null; paid_at: string }[]>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('payment_invoices')
+        .select('id, amount, currency, paid_at')
+        .eq('user_id', userId)
+        .in('status', ['paid', 'partially_refunded'])
+        .gte('paid_at', since.toISOString())
+        .limit(1000);
+
+      if (error) throw error;
+      return {
+        data: (data ?? []).map(row => ({
+          id: row.id as string,
+          amount: Number(row.amount) || 0,
+          currency: (row.currency as string | null) ?? null,
+          paid_at: row.paid_at as string,
+        })),
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to list invoices paid since');
+      return { data: null, error: error as Error };
+    }
+  }
+
   // Stripe webhook: keyed by Stripe ids or rows the route has already proved owned (⟨unscoped-by-design⟩)
+  //
+  // ⚠️ THIS SECTION RUNS TO THE END OF THE CLASS, and its guard
+  // (`PaymentInvoiceRepository.webhook.test.ts`) reads exactly that span: from
+  // this header to the comment that opens the next repository. An ordinary
+  // method appended below therefore lands INSIDE a section documented as
+  // unscoped-by-design, and fails the guard on its own `user_id`, try/catch and
+  // logging, all three of which are correct for an ordinary read and forbidden
+  // here. `listPaidSince` arrived that way and the guard caught it. A scoped
+  // read goes ABOVE this header.
+  //
+  // Do not quote that closing sentinel anywhere inside this section: the guard
+  // finds the section's end by searching for it, so a copy of it in a comment
+  // truncates the section and every assertion below then reads a few lines of
+  // prose instead of the methods. That happened while this note was written.
   //
   // Moved out of `app/api/stripe/webhook/route.ts` with no behaviour change
   // (CF-5 PR 2, CLAUDE.md rule 1). Each method issues exactly the query the
@@ -2234,6 +2373,7 @@ export class PaymentInvoiceRepository {
       .maybeSingle<WebhookInvoiceFields[C]>();
     return { data, error };
   }
+
 }
 
 // Stripe Connect Repository

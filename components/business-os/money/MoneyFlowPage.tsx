@@ -200,8 +200,15 @@ function windowFor(period: PeriodKey): { from?: string; to?: string } {
 export function MoneyFlowPage({
   /** `?action=create` — open the invoice composer on arrival. */
   openCreate = false,
+  /**
+   * `?invoice=<id>&contact=<id>` — open the order that holds this invoice in
+   * the drawer on arrival. How the Needs-you card's "Open the invoice" lands
+   * here instead of on the old orders page.
+   */
+  openInvoice,
 }: {
   openCreate?: boolean;
+  openInvoice?: { invoiceId: string; contactId?: string | null };
 } = {}) {
   const { t, language, isRTL, timeZoneOptions } = useLanguage();
   const router = useRouter();
@@ -437,6 +444,43 @@ export function MoneyFlowPage({
   useEffect(() => {
     if (openCreate) setShowInvoice(true);
   }, [openCreate]);
+
+  /*
+   * `?invoice=` — OPEN THE ORDER THAT HOLDS IT.
+   *
+   * The list is paged and windowed by period, so the invoice may not be on the
+   * page that loaded. One read for that client's orders (all of them: no
+   * period, so an old invoice is found too), the order whose own invoice or any
+   * of whose payments is this one, and the drawer opens on it. Not found reads
+   * as the page, unopened, which is what the link did before it was answered.
+   */
+  const openedInvoice = useRef<string | null>(null);
+  useEffect(() => {
+    const invoiceId = openInvoice?.invoiceId;
+    if (!invoiceId || openedInvoice.current === invoiceId) return;
+    openedInvoice.current = invoiceId;
+    const params = new URLSearchParams({ limit: '500' });
+    if (openInvoice?.contactId) params.set('contact_id', openInvoice.contactId);
+    void (async () => {
+      try {
+        const response = await fetch(`/api/payments/money?${params}`, { cache: 'no-store' });
+        const body = await response.json();
+        /*
+         * The ENTRIES carry the invoice id, and a `MoneyItem` has no
+         * `invoiceId` of its own. Every invoice becomes an entry with
+         * `invoiceId: invoice.id` (see `moneyItems.ts`), whether the row is a
+         * booking or a standalone invoice, so matching on entries finds both.
+         * The item-level half of this test could never match anything.
+         */
+        const found = ((body?.data?.items ?? []) as MoneyItem[]).find(item =>
+          item.entries.some(entry => entry.invoiceId === invoiceId)
+        );
+        if (found) setDetail(found);
+      } catch {
+        /* The page still works; the drawer simply does not open. */
+      }
+    })();
+  }, [openInvoice?.invoiceId, openInvoice?.contactId]);
 
   /* A pick made under one filter cannot be exported from another: carrying it
      across silently is how a reader exports rows they can no longer see. */

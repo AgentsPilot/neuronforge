@@ -56,7 +56,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 500,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       first_name: {
         column: 'first_name',
         type: 'string',
@@ -204,6 +204,41 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
         type: 'datetime',
         format: 'date',
         labels: { en: 'created', he: 'נוצר', es: 'creado' },
+      },
+      /**
+       * When this contact ENTERED its current stage.
+       *
+       * The field that makes "stuck" answerable. `created_at` says when they
+       * arrived and `updated_at` moves on any edit, so neither can tell a lead
+       * that has sat in one stage for five weeks from one that moved yesterday
+       * — which is the whole of what `conv_pipeline_stuck` reports.
+       *
+       * Null on a contact whose stage has never changed since it was created;
+       * a reader falls back to `created_at` there, and `findGaps` does exactly
+       * that with its `staleFrom ?? since` rule.
+       */
+      stage_entered_at: {
+        column: 'stage_entered_at',
+        type: 'datetime',
+        format: 'date',
+        labels: {
+          en: 'entered stage at',
+          he: 'מועד הכניסה לשלב',
+          es: 'fecha de entrada en la etapa',
+        },
+      },
+      /**
+       * When the row last changed — ANY change, which is what limits it.
+       *
+       * A note typed on a long-dormant lead moves this, so it is not a measure
+       * of engagement and must not be read as one. `stage_entered_at` above is
+       * the pipeline fact, and `activities.activity_date` is the contact fact.
+       */
+      updated_at: {
+        column: 'updated_at',
+        type: 'datetime',
+        format: 'date',
+        labels: { en: 'updated at', he: 'תאריך עדכון', es: 'fecha de actualización' },
       },
     },
 
@@ -613,7 +648,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 500,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       invoice_number: {
         column: 'invoice_number',
         type: 'string',
@@ -808,8 +843,29 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
       internal_notes: {
         column: 'internal_notes',
         type: 'string',
-        labels: { en: 'internal notes' },
+        labels: { en: 'internal notes', he: 'הערות פנימיות', es: 'notas internas' },
         readable: false,
+      },
+      /**
+       * How much of this invoice has been given back.
+       *
+       * Declared because `invoices.status`'s `unpaid` term rests on it: that
+       * term excludes `refunded` AND `partially_refunded`, on the reasoning
+       * that "money that was paid and returned is not money still owed, and the
+       * part of it that was kept is not owed either". A reader asking how much
+       * is outstanding on a partly refunded invoice needs this figure to answer
+       * at all.
+       *
+       * In the invoice's OWN `currency`, unlike a transaction's processor fee —
+       * see the warning on `transactions.processor_fee`. NULL means nothing was
+       * refunded or nothing was recorded; `transactions.refund_status` is the
+       * field that tells those apart for a payment.
+       */
+      refunded_amount: {
+        column: 'refunded_amount',
+        type: 'number',
+        format: 'money',
+        labels: { en: 'refunded amount', he: 'סכום שהוחזר', es: 'importe reembolsado' },
       },
     },
 
@@ -1011,7 +1067,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     labelField: 'reason',
     displayFields: ['amount_requested', 'reason', 'status', 'created_at'],
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       contact_id: {
         column: 'contact_id',
         type: 'uuid',
@@ -1201,7 +1257,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     displayFields: ['first_name', 'email', 'start_time', 'status'],
     defaultLimit: 50,
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       first_name: {
         column: 'first_name',
         type: 'string',
@@ -1388,7 +1444,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 500,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       title: {
         column: 'title',
         type: 'string',
@@ -2017,7 +2073,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 500,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       contact_id: {
         column: 'contact_id',
         type: 'uuid',
@@ -2132,6 +2188,51 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
         labels: { en: 'quote', he: 'הצעת מחיר', es: 'presupuesto' },
         references: 'proposals',
       },
+      /**
+       * When the instalment row was created — not when it falls due.
+       *
+       * `due_date` is the date that matters to the client and to every chaser.
+       * This one exists for windowing "plans started recently", which is what
+       * `cash_revenue_at_risk` compares across periods, and confusing the two
+       * dates would report a plan written in March against the month its first
+       * period happens to land in.
+       */
+      created_at: {
+        column: 'created_at',
+        type: 'datetime',
+        format: 'date',
+        labels: { en: 'created', he: 'נוצר', es: 'creado' },
+      },
+      /**
+       * The invoice raised for this period, where one was.
+       *
+       * Often absent and that is not a fault: Stripe raises its own
+       * subscription invoice and charges the saved card, so a plan period
+       * frequently has NO `payment_invoices` row at all. The `owes_money`
+       * derived field on contacts exists for exactly this — "a client paying a
+       * course in three instalments has no invoice", and asking only through
+       * invoices answered "0 contacts" for a business whose client was two ₪333
+       * periods behind.
+       *
+       * So null here means "no invoice of its own", never "nothing owed".
+       */
+      invoice_id: {
+        column: 'invoice_id',
+        type: 'uuid',
+        labels: { en: 'invoice', he: 'חשבונית', es: 'factura' },
+      },
+      /**
+       * The plan this period belongs to — the key that turns a list of periods
+       * into a client's schedule.
+       *
+       * `ret_package_ending` needs it to see that the LAST period of a plan is
+       * coming up, which is a fact about the plan and not about any one row.
+       */
+      payment_plan_id: {
+        column: 'payment_plan_id',
+        type: 'uuid',
+        labels: { en: 'payment plan', he: 'תוכנית תשלום', es: 'plan de pago' },
+      },
     },
 
     relations: {
@@ -2216,7 +2317,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 500,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       // Writable so a booking can be made from the chat, and both declare what
       // they reference so every write is checked against rows this user owns —
       // a booking pointing at a stranger's contact would be a tenant leak
@@ -2283,6 +2384,71 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
          */
         semanticTerms: {
           upcoming: ['confirmed'],
+        },
+      },
+      /**
+       * DID IT HAPPEN -- which `status` above no longer answers.
+       *
+       * ───────────────────────────────────────────────────────────────────────
+       * THE DRIFT THIS SETTLES
+       *
+       * `status` holds the JOB: booked, called off, and -- historically --
+       * `completed`. Outcomes moved to this column, and the writers moved with
+       * them: `complete()` stopped writing `status: 'completed'` and
+       * `markNoShow()` stopped writing `status` at all. So `status` still
+       * CARRIES `completed` and `no_show` in its enum, 'completed' is still a
+       * live value on old rows, and nothing writes either any more.
+       *
+       * Counting meetings that took place off `status = 'completed'` therefore
+       * returns only history, and the figure quietly drains towards zero as the
+       * old rows age out. Two detectors were measuring exactly that. The
+       * question "how many appointments actually happened" is this column's.
+       *
+       * NO semantic term for it, deliberately. `happened -> held` is a lexical
+       * restatement of a value the enum already publishes, which is the exact
+       * shape `catalog-drift`'s synonym guard refuses -- and it is right to:
+       * the planner can read `held` off `enumValues`. Code that needs the value
+       * imports `MEETING_STATUS_HELD` from `bookingStatus.ts`, which is the one
+       * definition.
+       *
+       * ───────────────────────────────────────────────────────────────────────
+       * NULL IS A REAL VALUE AND IT IS THE COMMON ONE
+       *
+       * 70 of 176 live rows are unmarked, against 82 held. It means "nobody has
+       * said yet", NOT "it did not happen" -- owners quote from the van and
+       * rarely tick an appointment afterwards. A filter that treats absence as
+       * a no reports most of a working diary as missed.
+       *
+       * Unmarked is deliberately NOT a semantic term: a term expands to a list
+       * of values and null is not one, so it would have to be written
+       * `is_null`, which is what it is.
+       *
+       * ───────────────────────────────────────────────────────────────────────
+       * `moved` IS NOT HERE, AND THAT IS THE COLUMN'S OWN RULE
+       *
+       * `MEETING_STATUSES` has a fourth value, `moved`, for a superseded
+       * attempt. It lives on `scheduling_meetings` only -- this table's check
+       * constraint is verified live as `NULL OR held | no_show | cancelled` --
+       * because a booking shows its CURRENT appointment and that is never a
+       * superseded one. Declaring it here would publish a value the database
+       * refuses.
+       *
+       * Read-only: `held` and `no_show` are written by `complete()` and
+       * `markNoShow()`, which do the rest of the work the outcome implies
+       * (replacement charges, make-up sessions). A bare write from the chat
+       * would record the outcome and skip all of it.
+       * ───────────────────────────────────────────────────────────────────────
+       */
+      meeting_status: {
+        column: 'meeting_status',
+        type: 'enum',
+        format: 'enum',
+        labels: { en: 'outcome', he: 'תוצאת הפגישה', es: 'resultado' },
+        enumValues: ['held', 'no_show', 'cancelled'],
+        enumLabels: {
+          held: { en: 'took place', he: 'התקיימה', es: 'se realizó' },
+          no_show: { en: 'did not turn up', he: 'לא הגיע', es: 'no se presentó' },
+          cancelled: { en: 'called off', he: 'בוטלה', es: 'cancelada' },
         },
       },
       payment_status: {
@@ -2385,8 +2551,172 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
       internal_notes: {
         column: 'internal_notes',
         type: 'string',
-        labels: { en: 'internal notes' },
+        labels: { en: 'internal notes', he: 'הערות פנימיות', es: 'notas internas' },
         readable: false,
+      },
+      /**
+       * HOW THE BOOKING GOT HERE.
+       *
+       * Live spread, measured 2026-12-04: manual 96, website 48, proposal 17,
+       * quote_request 14, chat 1. `manual` is the one that matters most — it is
+       * the owner typing a booking in themselves, which is the work the platform
+       * exists to remove, and `toil_manual_booking_entry` measures it.
+       *
+       * No semantic term for "came in by itself", deliberately: the catalog is
+       * at its declared term budget and `enumValues` below already lets a
+       * reader name the four that are not `manual`. A term would also hide the
+       * distinction between a quote request and a straight website booking,
+       * which are different funnels.
+       */
+      booking_source: {
+        column: 'booking_source',
+        type: 'enum',
+        format: 'enum',
+        labels: { en: 'booking source', he: 'מקור ההזמנה', es: 'origen de la reserva' },
+        enumValues: ['manual', 'website', 'proposal', 'quote_request', 'chat'],
+        enumLabels: {
+          manual: { en: 'entered by hand', he: 'הוזן ידנית', es: 'introducida a mano' },
+          website: { en: 'the website', he: 'האתר', es: 'el sitio web' },
+          proposal: { en: 'an accepted quote', he: 'הצעת מחיר שאושרה', es: 'un presupuesto aceptado' },
+          quote_request: { en: 'a quote request', he: 'בקשת הצעת מחיר', es: 'una solicitud de presupuesto' },
+          chat: { en: 'the assistant', he: 'העוזר', es: 'el asistente' },
+        },
+      },
+      /**
+       * WHY IT WAS CALLED OFF, AS A CODE.
+       *
+       * ─────────────────────────────────────────────────────────────────────
+       * NO `enumValues`, AND THAT IS THE DOMAIN'S OWN DECISION, NOT AN OMISSION.
+       *
+       * `cancellationReasons.ts` says it outright: "There is deliberately no
+       * ALL_CANCEL_REASONS. One was written and nothing used it. Each surface
+       * validates against the list it OFFERS — the client page against
+       * `CLIENT_CANCEL_REASONS`, the owner dialog against
+       * `OWNER_CANCEL_REASONS` — which is strictly better: a union would have
+       * let the client page accept `owner_double_booked`, a code it never
+       * showed."
+       *
+       * Publishing a union here would recreate exactly that union, and the
+       * catalog is not the place to overrule a module's own reasoning. A reader
+       * filters on a code it was given; it does not enumerate them.
+       *
+       * There is a second reason. `equivalentReason` folds codes that mean the
+       * same thing, and a flat list of values would invite counting them apart
+       * — which is the bug `conv_decline_reason` had to fix for its own field:
+       * two spellings of one objection split a real pattern in half and the
+       * detector reported neither.
+       *
+       * 17 distinct codes are in live use across 49 of 176 bookings.
+       * ─────────────────────────────────────────────────────────────────────
+       */
+      cancel_reason: {
+        column: 'cancel_reason',
+        type: 'string',
+        labels: {
+          en: 'cancellation reason (code)',
+          he: 'סיבת ביטול (קוד)',
+          es: 'motivo de cancelación (código)',
+        },
+      },
+      /**
+       * WHY IT WAS CALLED OFF, IN THE OWNER'S OWN WORDS. A different column and
+       * a different thing from `cancel_reason` above — not a duplicate of it.
+       *
+       * Free prose, often Hebrew, sometimes two words: live values include
+       * "Cancelled by client", a full sentence about a client who cancels a lot,
+       * and "gg". 12 of 176 rows have one, and 10 of those also carry a code.
+       *
+       * So: quotable, never groupable. Counting these would produce one group
+       * per sentence, and averaging or ranking them is meaningless. The code
+       * above is the field to reason over; this is the field to show.
+       */
+      cancellation_reason: {
+        column: 'cancellation_reason',
+        type: 'string',
+        labels: {
+          en: 'cancellation reason (text)',
+          he: 'סיבת ביטול (טקסט)',
+          es: 'motivo de cancelación (texto)',
+        },
+      },
+      /**
+       * WHOSE DOING IT WAS — and not inferable from the reason code.
+       *
+       * `CANCELLED_BY` in `cancellationReasons.ts` is the canonical list, and
+       * `system` is not decoration: a booking called off by an automated rule is
+       * neither the client's choice nor the owner's. Live: owner 44, client 5,
+       * system 0.
+       *
+       * The reason codes carry `client_` and `owner_` prefixes and they answer a
+       * DIFFERENT question — `client_no_show` with `cancelled_by: 'owner'` is
+       * the ordinary case, because the owner is the one who marked it. Reading
+       * whose doing it was off the prefix is the mistake this column exists to
+       * prevent.
+       */
+      cancelled_by: {
+        column: 'cancelled_by',
+        type: 'enum',
+        format: 'enum',
+        labels: { en: 'cancelled by', he: 'בוטל על ידי', es: 'cancelado por' },
+        enumValues: ['client', 'owner', 'system'],
+        enumLabels: {
+          client: { en: 'the client', he: 'הלקוח', es: 'el cliente' },
+          owner: { en: 'you', he: 'אתה', es: 'tú' },
+          system: { en: 'an automation', he: 'אוטומציה', es: 'una automatización' },
+        },
+      },
+      /**
+       * ⚠️ WHAT CURRENCY `payment_amount` IS IN — AND IT IS EMPTY EVERYWHERE.
+       *
+       * 0 of 176 rows populated, measured 2026-12-04. Declared because the
+       * money detectors read it and MUST read it: a figure that does not carry
+       * its currency is the INV-8 defect, and asking for it is how they
+       * discover they cannot label the number.
+       *
+       * So null here means "not recorded", never "the default currency". A
+       * reader with a null falls back to labelling the sum with
+       * `business_profiles.currency`, which CLAUDE.md calls a LABEL and not a
+       * constraint — and must never sum two bookings whose currencies are both
+       * unknown as though they matched.
+       */
+      payment_currency: {
+        column: 'payment_currency',
+        type: 'string',
+        labels: { en: 'payment currency', he: 'מטבע התשלום', es: 'moneda del pago' },
+      },
+      /**
+       * The instalment plan this booking is paid through, where it is.
+       *
+       * 36 of 176 rows. It matters to "is this work billed": a booking on a plan
+       * has no invoice of its own and is NOT unbilled — which is the hop
+       * `cash_work_unbilled` has to make, and the shape of the bug
+       * `refundableBookings.ts` records, where money reached a booking by the
+       * invoice rather than the booking id and a read of one route reported
+       * "no payment".
+       *
+       * Not writable, so no `references`: that field is what makes a WRITABLE
+       * foreign key safe, and declaring it on a read-only column would suggest
+       * a write path that does not exist.
+       */
+      payment_plan_id: {
+        column: 'payment_plan_id',
+        type: 'uuid',
+        labels: { en: 'payment plan', he: 'תוכנית תשלום', es: 'plan de pago' },
+      },
+      /**
+       * When the row last changed — which is the only date a cancellation has.
+       *
+       * Nothing stamps a `cancelled_at`, so every detector that windows
+       * cancellations windows on this. It is a weaker fact than it looks: any
+       * edit moves it, so a booking cancelled in March and annotated in
+       * November reads as a November cancellation. The detectors that use it
+       * say so at their call sites, and that is the honest state of it.
+       */
+      updated_at: {
+        column: 'updated_at',
+        type: 'datetime',
+        format: 'date',
+        labels: { en: 'updated at', he: 'תאריך עדכון', es: 'fecha de actualización' },
       },
     },
 
@@ -2627,7 +2957,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 500,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       // Writable so a task can be attached to a person. Ownership of the
       // referenced row is verified before the write — see MutateExecutor.
       contact_id: {
@@ -2769,7 +3099,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 200,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       service_name: {
         column: 'service_name',
         type: 'string',
@@ -2830,6 +3160,33 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
         type: 'datetime',
         format: 'date',
         labels: { en: 'created', he: 'נוצר', es: 'creado' },
+      },
+      /**
+       * HOW THIS SERVICE IS PAID FOR — at the point of booking, or on an
+       * invoice afterwards.
+       *
+       * The distinction that decides whether an unpaid booking is a problem.
+       * An `invoice` service with nothing collected yet is the ordinary case
+       * and must never be chased; an `online` one that was not paid is a
+       * booking that got past the checkout, which is a real finding and what
+       * `cash_booking_unpaid` is for.
+       *
+       * Live: online 15, invoice 15, NULL 14 — so a third of services have
+       * never been told, and null means "not configured", not "invoice". A
+       * reader must not infer the safer-sounding branch from an absence; the
+       * detector pairs it with whether a charge was actually raised, so that
+       * neither fact alone decides.
+       */
+      collection: {
+        column: 'collection',
+        type: 'enum',
+        format: 'enum',
+        labels: { en: 'how it is paid for', he: 'אופן התשלום', es: 'forma de pago' },
+        enumValues: ['online', 'invoice'],
+        enumLabels: {
+          online: { en: 'paid when booking', he: 'שולם בהזמנה', es: 'pagado al reservar' },
+          invoice: { en: 'invoiced afterwards', he: 'חשבונית בהמשך', es: 'facturado después' },
+        },
       },
     },
 
@@ -2946,7 +3303,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 200,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       name: { column: 'name', type: 'string', labels: { en: 'name', he: 'שם', es: 'nombre' } },
       description: {
         column: 'description',
@@ -3046,7 +3403,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 200,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       contact_id: {
         column: 'contact_id',
         type: 'uuid',
@@ -3213,7 +3570,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 500,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       transaction_id: {
         column: 'transaction_id',
         type: 'uuid',
@@ -3336,7 +3693,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 500,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       contact_id: {
         column: 'contact_id',
         type: 'uuid',
@@ -3344,7 +3701,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
         writable: true,
         references: 'contacts',
       },
-      invoice_id: { column: 'invoice_id', type: 'uuid', labels: { en: 'invoice' } },
+      invoice_id: { column: 'invoice_id', type: 'uuid', labels: { en: 'invoice', he: 'חשבונית', es: 'factura' } },
       /**
        * What THIS payment was charged. Correct on a row; ambiguous in a total.
        *
@@ -3472,6 +3829,91 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
         type: 'datetime',
         format: 'date',
         labels: { en: 'created', he: 'נוצר', es: 'creado' },
+      },
+      /**
+       * ⚠️ WHAT THE PROCESSOR TOOK — AND IT IS NOT NECESSARILY IN `currency`.
+       *
+       * ─────────────────────────────────────────────────────────────────────
+       * DO NOT SUBTRACT THIS FROM `amount`. It is the obvious thing to do and
+       * it is wrong on a third of the live rows.
+       *
+       * The fee carries its OWN currency, `fee_currency` below, and measured
+       * 2026-12-04: of 141 transactions with a fee, 56 are in the same currency
+       * as the transaction and 45 are a USD FEE AGAINST AN ILS AMOUNT. Stripe
+       * charges in its own settlement currency. `amount - processor_fee` on
+       * those 45 rows subtracts dollars from shekels and reports the result as
+       * money — the INV-8 defect, with live data behind it rather than a
+       * hypothesis.
+       *
+       * `net_amount` is already declared on this entity and is what Stripe
+       * itself reports as having reached the balance. Use it. There is no case
+       * where this field needs subtracting by hand.
+       *
+       * For totals, group by `fee_currency` and never by `currency`. Both
+       * places that do this today get it right and are worth copying:
+       * `finance/takings.ts` keys its fee lines on the fee currency, and
+       * `cash_refund_pattern` groups by it and counts an unreadable fee
+       * separately rather than as zero.
+       *
+       * NULL means the fee is not yet known, never that it was nothing. 40 of
+       * 181 rows. Treating null as 0 overstates what the business kept.
+       * ─────────────────────────────────────────────────────────────────────
+       */
+      processor_fee: {
+        column: 'processor_fee',
+        type: 'number',
+        format: 'money',
+        labels: { en: 'processor fee', he: 'עמלת סליקה', es: 'comisión del procesador' },
+      },
+      /**
+       * The currency `processor_fee` is in — which is a different question from
+       * the currency the client paid in. See the warning above; 101 of 181 rows
+       * carry one, and on 45 of those it disagrees with `currency`.
+       */
+      fee_currency: {
+        column: 'fee_currency',
+        type: 'string',
+        labels: { en: 'fee currency', he: 'מטבע העמלה', es: 'moneda de la comisión' },
+      },
+      /**
+       * HOW MUCH OF IT CAME BACK, as a state rather than a sum.
+       *
+       * Live: none 100, full 32, partial 9. `refunded_amount` carries how much,
+       * and the two must agree — a `partial` with a null amount is a row
+       * nothing can report, so a reader checks this and then reads the figure.
+       *
+       * Note what `partial` means for "money still owed": `invoices.status`'s
+       * own `unpaid` term deliberately excludes both refunded states, because
+       * "money that was paid and returned is not money still owed, and the part
+       * of it that was kept is not owed either".
+       */
+      refund_status: {
+        column: 'refund_status',
+        type: 'enum',
+        format: 'enum',
+        labels: { en: 'refund status', he: 'סטטוס ההחזר', es: 'estado del reembolso' },
+        enumValues: ['none', 'full', 'partial'],
+        enumLabels: {
+          none: { en: 'nothing refunded', he: 'לא הוחזר דבר', es: 'sin reembolso' },
+          full: { en: 'fully refunded', he: 'הוחזר במלואו', es: 'reembolsado por completo' },
+          partial: { en: 'partly refunded', he: 'הוחזר חלקית', es: 'reembolsado en parte' },
+        },
+      },
+      /**
+       * What the processor and our own writers attached to the payment.
+       *
+       * Shapeless by nature, so it is quotable and never groupable: there is no
+       * guarantee any two rows carry the same keys. `pricing_discount_abuse`
+       * reads a discount out of it, which is the one established use.
+       *
+       * A reader must not treat a missing key as a zero or a no — an absent
+       * `discount` means nobody recorded one, which is not the same as a
+       * payment that was charged at full price.
+       */
+      metadata: {
+        column: 'metadata',
+        type: 'json',
+        labels: { en: 'metadata', he: 'מטא־דאטה', es: 'metadatos' },
       },
     },
 
@@ -3619,7 +4061,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 500,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       contact_id: {
         column: 'contact_id',
         type: 'uuid',
@@ -3830,7 +4272,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 200,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       // The stable identity of a finding, across detection runs.
       detector_id: {
         column: 'detector_id',
@@ -3936,7 +4378,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 200,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       title: {
         column: 'title',
         type: 'string',
@@ -3974,6 +4416,22 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
         type: 'datetime',
         format: 'date',
         labels: { en: 'published', he: 'פורסם ב', es: 'publicada el' },
+      },
+      /**
+       * Which site this page belongs to. See `page_views.subdomain`: a business
+       * may publish more than one, and a figure that ignores it adds two sites
+       * together.
+       *
+       * `status` is deliberately NOT declared. `website_pages` stores whether a
+       * page is live TWICE — `status` text and `published` boolean — and on
+       * every live row they agree (7 draft/false, 7 live/true, measured
+       * 2026-12-04). `published` is the one this catalog publishes, so a reader
+       * has one way to ask and not two that could drift.
+       */
+      subdomain: {
+        column: 'subdomain',
+        type: 'string',
+        labels: { en: 'subdomain', he: 'תת־דומיין', es: 'subdominio' },
       },
     },
 
@@ -4098,8 +4556,8 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 1000,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
-      page_id: { column: 'page_id', type: 'uuid', labels: { en: 'page' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
+      page_id: { column: 'page_id', type: 'uuid', labels: { en: 'page', he: 'עמוד', es: 'página' } },
       viewed_at: {
         column: 'viewed_at',
         type: 'datetime',
@@ -4123,6 +4581,72 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
       },
       // ip_hash and user_agent are deliberately NOT exposed: they identify a
       // visitor, and nothing an owner asks needs them.
+      /**
+       * ⚠️ WAS IT THE OWNER LOOKING AT THEIR OWN SITE?
+       *
+       * The single most important field here, and the easiest to forget. An
+       * owner checking their page all week is not traffic, and a visitor count
+       * that includes them tells a business its site is working when nobody
+       * else has been.
+       *
+       * EXCLUDE `true` from every count of people. `BaseDetector`'s
+       * `resolveUniqueVisitors` is the one implementation that gets this right,
+       * and its own comment is the reason to use it rather than re-deriving a
+       * count here: "Two implementations of 'how many people visited' drift,
+       * and the drift shows up as two insights disagreeing about the same
+       * traffic."
+       */
+      is_owner_view: {
+        column: 'is_owner_view',
+        type: 'boolean',
+        labels: { en: 'the owner viewing', he: 'צפייה של הבעלים', es: 'visita del propietario' },
+      },
+      /**
+       * WHO the view was, as far as the site could tell — not a person.
+       *
+       * One PERSON is `session_id` where there is one and `ip_hash` otherwise,
+       * and a view with neither counts as its own anonymous visitor rather than
+       * being dropped. That three-way rule is what `resolveUniqueVisitors`
+       * implements; counting distinct `session_id` alone silently discards
+       * every view that has none.
+       */
+      session_id: {
+        column: 'session_id',
+        type: 'string',
+        labels: { en: 'session', he: 'מפגש', es: 'sesión' },
+      },
+      /** The fallback identity: a HASH, never an address. See `session_id`. */
+      ip_hash: {
+        column: 'ip_hash',
+        type: 'string',
+        labels: { en: 'visitor key', he: 'מזהה מבקר', es: 'clave de visitante' },
+      },
+      /**
+       * Which site the view was of.
+       *
+       * A business can have more than one published subdomain, and a traffic
+       * comparison that ignores this adds two sites together. `acq_traffic_drop`
+       * windows on it for that reason.
+       */
+      subdomain: {
+        column: 'subdomain',
+        type: 'string',
+        labels: { en: 'subdomain', he: 'תת־דומיין', es: 'subdominio' },
+      },
+      /**
+       * When the ROW was written, which is not quite when the page was seen.
+       *
+       * `viewed_at` is the event and is the field to window on. This exists
+       * because two detectors range on it, and they are the ones to correct
+       * rather than this field to hide — a view recorded late would be counted
+       * into the wrong day.
+       */
+      created_at: {
+        column: 'created_at',
+        type: 'datetime',
+        format: 'date',
+        labels: { en: 'created', he: 'נוצר', es: 'creado' },
+      },
     },
   },
 
@@ -4147,7 +4671,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 200,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       name: {
         column: 'name',
         type: 'string',
@@ -4195,6 +4719,19 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
         type: 'datetime',
         format: 'date',
         labels: { en: 'created', he: 'נוצר', es: 'creado' },
+      },
+      /**
+       * What the link points AT, as a kind rather than a URL.
+       *
+       * `web_link_dead_destination` needs it because what counts as broken
+       * depends on the kind: an internal destination that no longer exists is
+       * dead, while an external one can only be reported as unreachable.
+       * `destination_url` carries the address itself.
+       */
+      destination_type: {
+        column: 'destination_type',
+        type: 'string',
+        labels: { en: 'destination type', he: 'סוג היעד', es: 'tipo de destino' },
       },
     },
     actions: {
@@ -4264,8 +4801,8 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 500,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
-      link_id: { column: 'smart_link_id', type: 'uuid', labels: { en: 'link' }, references: 'links' },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
+      link_id: { column: 'smart_link_id', type: 'uuid', labels: { en: 'link', he: 'קישור', es: 'enlace' }, references: 'links' },
       clicked_at: {
         column: 'clicked_at',
         type: 'datetime',
@@ -4302,7 +4839,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     },
 
     relations: {
-      link: { target: 'links', cardinality: 'one', via: { column: 'smart_link_id', side: 'local' }, labels: { en: 'link' } },
+      link: { target: 'links', cardinality: 'one', via: { column: 'smart_link_id', side: 'local' }, labels: { en: 'link', he: 'קישור', es: 'enlace' } },
     },
   },
 
@@ -4363,7 +4900,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 1,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       company_name: {
         column: 'company_name',
         type: 'string',
@@ -4374,6 +4911,46 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
         type: 'string',
         labels: { en: 'trade', he: 'תחום', es: 'sector' },
       },
+      /*
+       * ─────────────────────────────────────────────────────────────────────
+       * NO SETTINGS FIELDS HERE, BECAUSE THIS ENTITY CANNOT BE READ.
+       *
+       * Nine were added on 2026-12-04 — the six operational permissions,
+       * `payment_reminder_enabled`, `automations_declined` and
+       * `payment_overdue_reminder_days` — so two detectors could read them
+       * through BizQL. They are gone, and the reason is narrower than it first
+       * looked.
+       *
+       * `business_profile` is declared `queryable: false`, and `validatePlan`
+       * refuses a `find` or `compute` on it outright: "holds one row of
+       * configuration and cannot be read with find. Everything it knows is
+       * exposed as an action." So a declared field here is a field the query
+       * layer has promised never to serve.
+       *
+       * THE DETECTORS NONETHELESS WORKED, and that is the part worth noticing.
+       * `validatePlan` is the PLANNER's gate; the compiler does not enforce
+       * `queryable`, so `detectorRows({ entity: 'business_profile' })` compiled
+       * and ran, and the insight dry run was identical. It worked by relying on
+       * two layers disagreeing about whether this entity may be read — which is
+       * a latent inconsistency, not a permission.
+       *
+       * What it did NOT do is reach the planner's prompt: `catalogPrompt` prints
+       * `f: (not queryable — one configuration row; use the actions below)` for
+       * such an entity and lists no fields at all. That suppression is
+       * deliberate and its own comment explains it. So these nine were
+       * invisible to the model and bought the chat nothing.
+       *
+       * Both detectors read the profile through
+       * `businessProfileRepository.findByUserId` now, which selects `*` scoped
+       * to the owner: a repository read of configuration, CLAUDE.md rule 1, and
+       * better than the raw `.from('business_profiles')` either of them started
+       * with.
+       *
+       * THE RULE: before declaring a field, check the entity's `queryable`. If
+       * it is false, nothing can legitimately read the field, and the only
+       * thing a declaration adds is a read path that two layers disagree about.
+       * ─────────────────────────────────────────────────────────────────────
+       */
     },
 
     actions: {
@@ -4564,8 +5141,8 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 100,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
-      page_id: { column: 'page_id', type: 'uuid', labels: { en: 'page' }, references: 'pages' },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
+      page_id: { column: 'page_id', type: 'uuid', labels: { en: 'page', he: 'עמוד', es: 'página' }, references: 'pages' },
       block_type: {
         column: 'block_type',
         type: 'enum',
@@ -4618,6 +5195,20 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
         type: 'boolean',
         format: 'boolean',
         labels: { en: 'shown', he: 'מוצג', es: 'visible' },
+      },
+      /**
+       * What the block actually holds — the text, the fields, the button.
+       *
+       * Shapeless by block type, so quotable and never groupable: a heading's
+       * content and a booking widget's share no keys. `web_incomplete_content`
+       * reads it to tell a block that EXISTS from one that has been filled in,
+       * which is a distinction `enabled` cannot make — an empty enabled block
+       * is a live page with a gap in it.
+       */
+      content: {
+        column: 'content',
+        type: 'json',
+        labels: { en: 'content', he: 'תוכן', es: 'contenido' },
       },
     },
 
@@ -4764,7 +5355,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 100,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       stage_key: {
         column: 'stage_key',
         type: 'string',
@@ -4837,7 +5428,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 500,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       platform: {
         column: 'platform',
         type: 'string',
@@ -4916,7 +5507,7 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 100,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
       account_name: {
         column: 'account_name',
         type: 'string',
@@ -5019,8 +5610,8 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
     maxLimit: 500,
 
     fields: {
-      id: { column: 'id', type: 'uuid', labels: { en: 'ID' } },
-      contact_id: { column: 'contact_id', type: 'uuid', labels: { en: 'contact' } },
+      id: { column: 'id', type: 'uuid', labels: { en: 'ID', he: 'מזהה', es: 'ID' } },
+      contact_id: { column: 'contact_id', type: 'uuid', labels: { en: 'contact', he: 'איש קשר', es: 'contacto' } },
       subject: {
         column: 'subject',
         type: 'string',

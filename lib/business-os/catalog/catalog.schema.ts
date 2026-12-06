@@ -119,6 +119,15 @@ export type FieldType =
   | 'uuid'
   | 'enum'
   | 'string[]'
+  /*
+   * A numeric array. `business_profiles.payment_overdue_reminder_days` is
+   * `integer[]` — the day offsets an owner picked for their reminders — and
+   * arrays were already a supported shape, so this completes the pair rather
+   * than introducing one. Declaring it `string[]` would have typechecked and
+   * then lied: a reader comparing a day offset would be comparing strings, and
+   * '10' < '9'.
+   */
+  | 'number[]'
   | 'json';
 
 export interface FieldDef {
@@ -358,8 +367,37 @@ export interface DerivedFieldDef {
   expand: DerivedExpansion | DerivedExpansion[];
 }
 
-/** Risk tier. Drives confirmation, and whether bulk fan-out is permitted at all. */
-export type RiskLevel = 'read' | 'create' | 'update' | 'delete' | 'send';
+/**
+ * Risk tier. Drives confirmation, and whether bulk fan-out is permitted at all.
+ *
+ * ───────────────────────────────────────────────────────────────────────────
+ * `write` MEANS "CHANGES DATA, REACHES NOBODY".
+ *
+ * Two actions had already declared it, each with its reasoning written out —
+ * `contacts.capture_enquiry` ("it files a contact and an activity and sends
+ * nobody anything") and `refund_requests.update` ("not `send` and emphatically
+ * not anything that moves money"). The union simply did not list it, so both
+ * were type errors that `next.config.js` ignored.
+ *
+ * Adding it changes no behaviour, because every consumer of this field already
+ * handled the value correctly by not matching it:
+ *
+ *   · `requiresConfirmation()` asks for `delete` or `send`, so a `write` skips
+ *     the dialog — which is what both declarations say they want, and why:
+ *     an agent runs on a schedule with nobody there to answer a prompt.
+ *   · chat-v4 asks `risk === 'read'`, so a `write` is treated as a change:
+ *     claimed against its plan id so a double tap cannot apply it twice, and
+ *     never rendered as a read-only answer. Failing toward "this changed
+ *     something" is the safe direction.
+ *   · the insert-completeness guard asks for `create`, and neither action
+ *     inserts a bare row, so skipping it is correct rather than lucky.
+ *
+ * It is NOT a synonym for `create` or `update`. Those two say what shape of
+ * row change happened; this one says the change was invisible to the client.
+ * Keep it for actions a scheduled agent may take unattended.
+ * ───────────────────────────────────────────────────────────────────────────
+ */
+export type RiskLevel = 'read' | 'write' | 'create' | 'update' | 'delete' | 'send';
 
 export interface ActionDef {
   labels: Labels;

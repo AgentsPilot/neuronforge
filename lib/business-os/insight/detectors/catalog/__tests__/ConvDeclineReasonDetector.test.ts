@@ -15,31 +15,38 @@ jest.mock('@/lib/logger', () => ({
 }));
 
 import { ConvDeclineReasonDetector } from '../ConvDeclineReasonDetector';
+import * as detectorQuery from '../../detectorQuery';
+
+/*
+ * The detector reads through BizQL now, so the seam is the detector read
+ * helper. The stub applies the clauses the detector declares -- which is why
+ * every fixture row below carries `status: 'declined'`: that filter is part of
+ * the production query, and a fixture without it was only ever reaching this
+ * detector because the old chainable mock ignored `.eq`.
+ */
+jest.mock('../../detectorQuery');
+
+/*
+ * One import of the MOCKED specifier, typed from the stub.
+ *
+ * `jest.mock(…)` replaces `../../detectorQuery` with the manual mock, so this
+ * namespace is the same instance the detector reads through -- seeding here is
+ * seeding what it sees. Importing `../../__mocks__/detectorQuery` directly
+ * would be type-correct and WRONG: a second module instance with its own empty
+ * store. TypeScript only knows the real module's exports, hence the cast.
+ */
+const stub = detectorQuery as unknown as typeof import('../../__mocks__/detectorQuery');
+const { __reset, __setRows } = stub;
+
+beforeEach(__reset);
 
 interface Fixture {
   proposals?: Record<string, unknown>[];
-  proposalsError?: Error;
-}
-
-function client(fixture: Fixture) {
-  const table = (rows: Record<string, unknown>[], error?: Error) => {
-    const chain: Record<string, unknown> = {};
-    for (const method of ['select', 'eq', 'in', 'gte', 'lt', 'order', 'not', 'limit']) {
-      chain[method] = () => chain;
-    }
-    chain.then = (resolve: (r: unknown) => unknown) =>
-      resolve(error ? { data: null, error } : { data: rows, error: null });
-    return chain;
-  };
-
-  return {
-    from: (name: string) =>
-      name === 'proposals' ? table(fixture.proposals ?? [], fixture.proposalsError) : table([]),
-  } as never;
 }
 
 const detectorFor = (fixture: Fixture) => {
-  const detector = new ConvDeclineReasonDetector(client(fixture));
+  __setRows('proposals', fixture.proposals ?? []);
+  const detector = new ConvDeclineReasonDetector({} as never);
   jest
     .spyOn(detector as never as { isOnCooldown: () => Promise<boolean> }, 'isOnCooldown')
     .mockResolvedValue(false);
@@ -48,6 +55,7 @@ const detectorFor = (fixture: Fixture) => {
 
 const declined = (over: Record<string, unknown> = {}) => ({
   id: 'p1',
+  status: 'declined',
   contact_id: 'c1',
   service_id: 'svc-package',
   title: 'הצעת מחיר לשיפוץ',

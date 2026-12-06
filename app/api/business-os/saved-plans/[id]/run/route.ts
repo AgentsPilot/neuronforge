@@ -22,6 +22,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getUser } from '@/lib/auth';
 import { createLogger } from '@/lib/logger';
 import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
+import { userPreferencesRepository } from '@/lib/repositories/UserPreferencesRepository';
+import { resolveBusinessTimezone } from '@/lib/business-os/businessDay';
 import { runBusinessQuery } from '@/lib/business-os/bizql';
 import { executeMutate } from '@/lib/business-os/bizql/mutate/MutateExecutor';
 import { recipientSummary } from '@/lib/business-os/bizql/mutate/previewSummary';
@@ -67,9 +69,24 @@ export async function POST(
       );
     }
 
-    const profile = (await businessProfileRepository.findByUserId(user.id)).data;
+    /*
+     * The zone comes from `user_preferences`, which is the authority.
+     *
+     * This read was `profile?.timezone ?? 'UTC'`, and `business_profiles` has
+     * no `timezone` column: the field was `undefined` on every call, so the
+     * fallback was taken 100% of the time and every saved plan ran on UTC. It
+     * typechecked only because the type declared the field as an optional
+     * extra; removing that declaration is what surfaced this.
+     */
+    const [profileResult, timezoneResult] = await Promise.all([
+      businessProfileRepository.findByUserId(user.id),
+      userPreferencesRepository.findTimezone(user.id),
+    ]);
+    const profile = profileResult.data;
     const language = (profile?.language as 'en' | 'he' | 'es') ?? 'en';
-    const timezone = profile?.timezone ?? 'UTC';
+    const { timezone } = resolveBusinessTimezone({
+      preferencesTimezone: timezoneResult.data,
+    });
 
     // 1. Re-validate against the LIVE catalog. A version match would not prove
     //    this — CATALOG_VERSION does not hash maxFanout or requiredFields.

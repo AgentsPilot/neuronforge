@@ -11,6 +11,14 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 import { PaymentInvoiceRepository } from '@/lib/repositories/PaymentRepository';
+import {
+  OVERDUE_AFTER_DAYS,
+  overdueSelector,
+  totalOverdue,
+} from '@/lib/payments/overdueReceivables';
+import { createLogger } from '@/lib/logger';
+
+const logger = createLogger({ module: 'CashArOverdueDetector' });
 
 export class CashArOverdueDetector extends BaseDetector {
   definition: DetectorDefinition = {
@@ -72,47 +80,79 @@ export class CashArOverdueDetector extends BaseDetector {
       return null;
     }
 
-    // Get overdue invoices via the repository (routed off the direct `.from()` read).
-    const daysThreshold = 7;
-    const overdueDate = new Date();
-    overdueDate.setDate(overdueDate.getDate() - daysThreshold);
-
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * THE POPULATION IS DECLARED ONCE, IN `payments/overdueReceivables.ts`.
+     *
+     * This card's figure and the `cashflow.ar_overdue_usd` series that the
+     * outcome loop re-reads to judge whether her action helped came from two
+     * different selections under one metric key — 2 invoices and 222.04 here
+     * against 4 and 514.04 there, on a live account. The selector, the
+     * already-settled filter and the currency rule now all come from one
+     * place, so the two cannot drift again.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    const now = new Date();
     const invoiceRepo = new PaymentInvoiceRepository(this.supabase);
-    const { data: overdueInvoices, error } = await invoiceRepo.getOverdueInvoices(userId, {
-      asOfDate: overdueDate.toISOString(), // M6: opt is typed `string`, we hold a `Date`
-      statuses: ['pending', 'sent', 'overdue'], // Unpaid statuses
-      minAmount: 0,
-    });
+    const { data: fetched, error } = await invoiceRepo.getOverdueInvoices(
+      userId,
+      overdueSelector(now)
+    );
 
     if (error) {
       throw error;
     }
 
-    // No overdue invoices
-    if (!overdueInvoices || overdueInvoices.length === 0) {
+    const owed = totalOverdue(fetched ?? []);
+
+    /*
+     * Nothing counted: no invoices at all, or every amount unreadable or
+     * non-positive, or the money has already moved. No finding either way.
+     */
+    if (owed.counted.length === 0) {
       this.logDetection(userId, null);
       return null;
     }
 
-    // Calculate total AR (amount is a numeric column on payment_invoices)
-    const totalArOverdue = overdueInvoices.reduce(
-      (sum, inv) => sum + (Number(inv.amount) || 0),
-      0
-    );
-
-    // No significant AR
-    if (totalArOverdue <= 0) {
-      this.logDetection(userId, null);
-      return null;
+    if (owed.singleCurrency === null) {
+      logger.info(
+        { userId, currencies: owed.byCurrency.map(c => c.currency), invoices: owed.counted.length },
+        'Overdue invoices span more than one currency; reporting the count without a combined total'
+      );
     }
 
-    // Calculate severity
-    const severity = this.definition.severityFn(totalArOverdue, 0);
+    /*
+     * Graded on the LARGEST SINGLE-CURRENCY total, which is always a real
+     * figure in a real currency — never on the sum across currencies.
+     *
+     * Grading on the count instead would have put every multi-currency account
+     * in the lowest band, since `severityFn` reads an amount and nothing else.
+     *
+     * The second argument is the baseline the interface requires and this
+     * detector's own `severityFn` ignores: it is an absolute threshold, so
+     * there is nothing to have moved from. Zero, matching `baselineValue`
+     * below.
+     */
+    const severity = this.definition.severityFn(owed.largest, 0);
 
     const result = this.createDetectionResult({
       severity,
       metricKey: 'cashflow.ar_overdue_usd',
-      currentValue: totalArOverdue,
+      /*
+       * The money where one currency makes it honest, otherwise the COUNT.
+       *
+       * `currentValue` feeds `metricKey` `cashflow.ar_overdue_usd`, and a key
+       * naming a currency may only ever carry a single-currency figure. Where
+       * several are in play there is no honest total, and the count is the one
+       * true thing left to say.
+       *
+       * ⚠️ So this field holds two different units depending on the account.
+       * `affectedCount` is the only field that is always a count, and the
+       * outcome loop's gap fallback reads THAT — see `gapAsMeasure.ts`, whose
+       * allow-list was built on the belief that this field held 16 invoices
+       * when every live row held money.
+       */
+      currentValue: owed.total ?? owed.counted.length,
       baselineValue: 0, // No baseline for absolute threshold
       thresholdValue: this.definition.threshold,
       /*
@@ -131,15 +171,19 @@ export class CashArOverdueDetector extends BaseDetector {
       percentChange: 0,
       direction: 'above',
       affectedEntityType: 'invoice',
-      affectedEntityIds: overdueInvoices.map((inv) => inv.id),
-      affectedCount: overdueInvoices.length,
-      estimatedImpactUsd: totalArOverdue,
+      affectedEntityIds: owed.counted.map((inv) => inv.id),
+      affectedCount: owed.counted.length,
+      /* Undefined where currencies span: no money claim rather than a wrong one. */
+      estimatedImpactUsd: owed.total ?? undefined,
       impactDirection: 'loss',
       impactPeriod: 'monthly',
       processParameters: {
-        days_threshold: daysThreshold,
+        days_threshold: OVERDUE_AFTER_DAYS,
         tone: 'professional',
-        invoice_ids: overdueInvoices.map((inv) => inv.id),
+        invoice_ids: owed.counted.map((inv) => inv.id),
+        /* Always the split, so a reader can see what the total is made of. */
+        currency: owed.singleCurrency ?? undefined,
+        owed_by_currency: owed.byCurrency,
       },
     });
 

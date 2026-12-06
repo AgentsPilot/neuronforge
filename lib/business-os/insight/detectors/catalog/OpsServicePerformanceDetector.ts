@@ -9,10 +9,11 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 import { MIN_PER_SEGMENT } from '../../patterns/segmentRate';
 import { createLogger } from '@/lib/logger';
-import { MEETING_HOLDS_SLOT_FILTER } from '@/lib/business-os/bookingStatus';
+import { MEETING_HOLDS_SLOT_PREDICATE } from '@/lib/business-os/bookingStatusPredicates';
 
 const logger = createLogger({ module: 'OpsServicePerformanceDetector' });
 
@@ -88,44 +89,50 @@ export class OpsServicePerformanceDetector extends BaseDetector {
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
     // Get all services for user
-    const { data: services, error: servicesError } = await this.supabase
-      .from('scheduling_services')
-      .select('id, service_name, price, duration_minutes')
-      .eq('user_id', userId)
-      .eq('is_active', true);
+    const services = await detectorRows<{
+      id: string;
+      service_name: string | null;
+      price: unknown;
+      duration_minutes: number | null;
+    }>(userId, {
+      entity: 'services',
+      where: [{ field: 'is_active', op: 'eq', value: true }],
+      select: ['id', 'service_name', 'price', 'duration_minutes'],
+    });
 
-    if (servicesError) {
-      throw servicesError;
-    }
-
-    if (!services || services.length < 2) {
+    if (services.length < 2) {
       // Need at least 2 services to compare
       this.logDetection(userId, null);
       return null;
     }
 
     // Get bookings by service in last 30 days (use payment_amount since price is on service)
-    const { data: bookings, error: bookingsError } = await this.supabase
-      .from('scheduling_bookings')
-      .select('service_id, payment_amount, status')
-      .eq('user_id', userId)
-      .gte('created_at', thirtyDaysAgo.toISOString())
-      .in('status', ['confirmed', 'completed'])
-      /*
-       * And the meeting was not missed or called off.
-       *
-       * The status pair means "not cancelled", and it excluded a no-show too
-       * until `markNoShow()` stopped writing `status`. Without this a missed
-       * appointment counts towards a service's performance, which would make a
-       * service look better the more clients fail to turn up for it.
-       */
-      .or(MEETING_HOLDS_SLOT_FILTER);
+    const bookings = await detectorRows<{
+      service_id: string | null;
+      payment_amount: unknown;
+      status: string | null;
+    }>(userId, {
+      entity: 'bookings',
+      where: [
+        { field: 'created_at', op: 'gte', value: thirtyDaysAgo.toISOString() },
+        { field: 'status', op: 'in', value: ['confirmed', 'completed'] },
+        /*
+         * And the meeting was not missed or called off.
+         *
+         * The status pair means "not cancelled", and it excluded a no-show too
+         * until `markNoShow()` stopped writing `status`. Without this a missed
+         * appointment counts towards a service's performance, which would make
+         * a service look better the more clients fail to turn up for it.
+         *
+         * The same rule as the PostgREST `.or(…)` this replaces, built from the
+         * same list in `bookingStatus.ts` so the two cannot disagree.
+         */
+        MEETING_HOLDS_SLOT_PREDICATE,
+      ],
+      select: ['service_id', 'payment_amount', 'status'],
+    });
 
-    if (bookingsError) {
-      throw bookingsError;
-    }
-
-    if (!bookings || bookings.length < this.definition.minSamples) {
+    if (bookings.length < this.definition.minSamples) {
       this.logDetection(userId, null);
       return null;
     }
@@ -143,7 +150,10 @@ export class OpsServicePerformanceDetector extends BaseDetector {
     services.forEach((service) => {
       servicePerformance[service.id] = {
         id: service.id,
-        name: service.service_name,
+        // A service with no name on file shows as empty rather than as `null`
+        // in a card's text. Typed honestly now that the row comes from the
+        // catalog, where it has always been nullable.
+        name: service.service_name ?? '',
         bookings: 0,
         revenue: 0,
         hours: 0,
@@ -153,7 +163,9 @@ export class OpsServicePerformanceDetector extends BaseDetector {
     bookings.forEach((booking) => {
       if (booking.service_id && servicePerformance[booking.service_id]) {
         servicePerformance[booking.service_id].bookings++;
-        servicePerformance[booking.service_id].revenue += parseFloat(booking.payment_amount || '0');
+        servicePerformance[booking.service_id].revenue += parseFloat(
+          String(booking.payment_amount ?? '0')
+        );
 
         /*
          * Hours sold, from the service's own duration.

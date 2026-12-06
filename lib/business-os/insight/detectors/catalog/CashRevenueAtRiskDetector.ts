@@ -24,6 +24,8 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
+import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
 import { ISSUED_INVOICE_STATUSES } from '@/lib/repositories/PaymentRepository';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 /* Shared with the `invoice_unpaid` gap and the booking-unpaid card: one
@@ -66,6 +68,42 @@ const MIN_ITEMS = 3;
 
 /** Below this the total is not worth a card of its own. */
 const MIN_REPORTABLE = 1;
+
+/*
+ * The three row shapes, typed as they ARRIVE rather than as they are used.
+ *
+ * Money is `numeric` in Postgres and PostgREST returns it as a STRING, which is
+ * why `toNumber` below accepts `number | string | null | undefined` and has
+ * always needed to. Narrowing these to `number` would compile and quietly feed
+ * it something else.
+ */
+interface InvoiceRow {
+  id: string;
+  amount: number | string | null;
+  refunded_amount: number | string | null;
+  currency: string | null;
+  contact_id: string | null;
+  due_date: string | null;
+}
+
+interface InstalmentRow {
+  id: string;
+  amount: number | string | null;
+  currency: string | null;
+  status: string | null;
+  contact_id: string | null;
+  /** With `invoice_id`, decides whether this period is a debt at all. */
+  trigger: string | null;
+  invoice_id: string | null;
+}
+
+interface ProposalRow {
+  id: string;
+  total: number | string | null;
+  currency: string | null;
+  status: string | null;
+  contact_id: string | null;
+}
 
 export class CashRevenueAtRiskDetector extends BaseDetector {
   definition: DetectorDefinition = {
@@ -119,42 +157,57 @@ export class CashRevenueAtRiskDetector extends BaseDetector {
 
     const agedBefore = new Date(Date.now() - AT_RISK_AFTER_DAYS * 86_400_000).toISOString();
 
-    const [invoicesResult, instalmentsResult, proposalsResult] = await Promise.all([
-      this.supabase
-        .from('payment_invoices')
-        .select('id, amount, refunded_amount, currency, contact_id, due_date')
-        .eq('user_id', userId)
-        .in('status', [...ISSUED_INVOICE_STATUSES])
-        // Raised long enough ago to be a concern rather than a recent bill.
-        .lt('created_at', agedBefore),
-
-      this.supabase
-        .from('payment_plan_installments')
-        // `trigger` and `invoice_id` decide whether this is a debt at all — see
-        // the filter where the total is summed.
-        .select('id, amount, currency, status, contact_id, trigger, invoice_id')
-        .eq('user_id', userId)
-        .lt('created_at', agedBefore),
-
-      this.supabase
-        .from('proposals')
-        .select('id, total, currency, status, contact_id')
-        .eq('user_id', userId)
-        .lt('created_at', agedBefore),
-    ]);
-
     /*
      * A failed read here would understate the total, and an understated total
      * is worse than none: the owner would be told a smaller, confident-looking
      * figure and act on it. Nothing is reported unless every source answered.
+     *
+     * `named` keeps that guarantee through the move: `detectorRows` throws
+     * where the old chain returned an `{ error }` this loop inspected, and a
+     * bare `Promise.all` rejects with whichever read lost the race and no idea
+     * which source it was. Same message, same refusal.
      */
-    for (const [source, error] of [
-      ['payment_invoices', invoicesResult.error],
-      ['payment_plan_installments', instalmentsResult.error],
-      ['proposals', proposalsResult.error],
-    ] as const) {
-      if (error) throw new Error(`revenue_at_risk: ${source} unreadable — ${error.message}`);
-    }
+    const named = <T>(source: string, read: Promise<T[]>): Promise<T[]> =>
+      read.catch((err: unknown) => {
+        throw new Error(
+          `revenue_at_risk: ${source} unreadable — ${err instanceof Error ? err.message : String(err)}`
+        );
+      });
+
+    const [invoices, instalments, proposals] = await Promise.all([
+      named(
+        'payment_invoices',
+        detectorRows<InvoiceRow>(userId, {
+          entity: 'invoices',
+          where: [
+            { field: 'status', op: 'in', value: [...ISSUED_INVOICE_STATUSES] },
+            // Raised long enough ago to be a concern rather than a recent bill.
+            { field: 'created_at', op: 'lt', value: agedBefore },
+          ],
+          select: ['id', 'amount', 'refunded_amount', 'currency', 'contact_id', 'due_date'],
+        })
+      ),
+
+      named(
+        'payment_plan_installments',
+        detectorRows<InstalmentRow>(userId, {
+          entity: 'installments',
+          where: [{ field: 'created_at', op: 'lt', value: agedBefore }],
+          // `trigger` and `invoice_id` decide whether this is a debt at all — see
+          // the filter where the total is summed.
+          select: ['id', 'amount', 'currency', 'status', 'contact_id', 'trigger', 'invoice_id'],
+        })
+      ),
+
+      named(
+        'proposals',
+        detectorRows<ProposalRow>(userId, {
+          entity: 'proposals',
+          where: [{ field: 'created_at', op: 'lt', value: agedBefore }],
+          select: ['id', 'total', 'currency', 'status', 'contact_id'],
+        })
+      ),
+    ]);
 
     const contacts = new Set<string>();
     const entityIds: string[] = [];
@@ -199,18 +252,23 @@ export class CashRevenueAtRiskDetector extends BaseDetector {
     /* This business's milestone days, so "past the chaser's reach" is measured
        against what IT is set to rather than the module default.
        `overdueMilestones` owns that default; this must not be a third copy. */
-    const { data: reminderProfile } = await this.supabase
-      .from('business_profiles')
-      .select('payment_overdue_reminder_days')
-      .eq('user_id', userId)
-      .maybeSingle();
+    /*
+     * The owner's reminder schedule, through the repository.
+     *
+     * NOT through BizQL: `business_profile` is declared `queryable: false` and
+     * `validatePlan` refuses a find on it. Configuration is a repository read —
+     * CLAUDE.md rule 1 — and the same choice as `cash_booking_unpaid` and
+     * `sys_automation_unadopted`.
+     */
+    const profile = await businessProfileRepository.findByUserId(userId);
+    if (profile.error) throw profile.error;
 
     const chaserMilestones = ((
-      reminderProfile as { payment_overdue_reminder_days?: number[] } | null
+      profile.data as { payment_overdue_reminder_days?: number[] } | null
     )?.payment_overdue_reminder_days ?? null) as number[] | null;
 
     let invoiceOwed = 0;
-    for (const row of invoicesResult.data ?? []) {
+    for (const row of invoices) {
       const outstanding = toNumber(row.amount) - toNumber(row.refunded_amount);
       if (outstanding <= 0) continue;
       invoiceOwed += outstanding;
@@ -242,7 +300,7 @@ export class CashRevenueAtRiskDetector extends BaseDetector {
     }
 
     let instalmentOwed = 0;
-    for (const row of instalmentsResult.data ?? []) {
+    for (const row of instalments) {
       if (!INSTALMENT_OUTSTANDING.has(String(row.status ?? '').toLowerCase())) continue;
       /*
        * A phase nobody has billed is not at risk — it has not been asked for.
@@ -268,7 +326,7 @@ export class CashRevenueAtRiskDetector extends BaseDetector {
 
     let quoted = 0;
     let openProposals = 0;
-    for (const row of proposalsResult.data ?? []) {
+    for (const row of proposals) {
       if (!PROPOSAL_OPEN.has(String(row.status ?? '').toLowerCase())) continue;
       const amount = toNumber(row.total);
       if (amount <= 0) continue;
@@ -294,9 +352,9 @@ export class CashRevenueAtRiskDetector extends BaseDetector {
     }
 
     const currency =
-      (invoicesResult.data ?? [])[0]?.currency ??
-      (instalmentsResult.data ?? [])[0]?.currency ??
-      (proposalsResult.data ?? [])[0]?.currency ??
+      invoices[0]?.currency ??
+      instalments[0]?.currency ??
+      proposals[0]?.currency ??
       undefined;
 
     const severity = this.definition.severityFn(total, owed);
@@ -336,7 +394,22 @@ export class CashRevenueAtRiskDetector extends BaseDetector {
        * showing; only the action is withheld.
        */
       pairedProcessId: invoiceIds.length > 0 ? this.definition.pairedProcessId : undefined,
-      affectedEntityType: 'invoice',
+      /*
+       * ─────────────────────────────────────────────────────────────────────
+       * THE TYPE HAS TO MATCH THE COUNT, NOT THE IDS.
+       *
+       * This said `'invoice'` while `affectedCount` below counts PEOPLE, and
+       * the narrator is handed both. On the reporting account it produced
+       * "3 חשבוניות לא התקבלו, ₪8,246.69" — three invoices — when the truth
+       * is three PEOPLE owing across sixteen invoices. INV-2: a number is the
+       * thing it is labelled as.
+       *
+       * `affectedEntityIds` stays as the invoices, because that is what the
+       * chase acts on and what the coverage split needs. The two fields
+       * answer different questions and only the count has a label.
+       * ─────────────────────────────────────────────────────────────────────
+       */
+      affectedEntityType: 'contact',
       affectedEntityIds: invoiceIds,
       // The number the owner acts on is how many PEOPLE to chase, not how many
       // documents exist — one client with three unpaid instalments is one call.

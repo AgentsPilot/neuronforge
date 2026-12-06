@@ -9,8 +9,14 @@
  * `{ $date: 'today' }` re-resolves correctly on every run instead of freezing a
  * date at authoring time.
  *
- * Timezone comes from the user's `business_profiles.timezone`. Getting this
- * wrong shifts "today's bookings" by up to a day for anyone outside UTC.
+ * Timezone is PASSED IN, and its authority is `user_preferences.timezone` via
+ * `resolveBusinessTimezone`. This comment used to name
+ * `business_profiles.timezone`, which does not exist — the code here was always
+ * right, but the comment would have argued the next reader into the bug that
+ * printed `Timezone: UTC` into every chat-v2 prompt on the platform.
+ *
+ * Getting it wrong shifts "today's bookings" by up to a day for anyone outside
+ * UTC.
  *
  * @module lib/business-os/bizql
  */

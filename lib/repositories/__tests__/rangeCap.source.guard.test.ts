@@ -41,7 +41,7 @@ const ROOTS = ['lib', 'app/api'];
 const CAP = 1000;
 
 interface Offence {
-  rule: 'R1' | 'R2' | 'R3';
+  rule: 'R1' | 'R2' | 'R3' | 'R4';
   file: string;
   /** The call or declaration text, whitespace removed. */
   text: string;
@@ -56,14 +56,27 @@ interface Offence {
 const BASELINE: ReadonlyArray<{ file: string; text: string; count: number }> = [
   // FF-3: chat budget telemetry reads 20,000 rows in one call; page it or aggregate in SQL.
   { file: 'lib/business-os/bizql/telemetry/ChatBudget.ts', text: '.limit(20000)', count: 1 },
-  // FF-3: insight detector reads 5,000 rows in one call; page it.
-  { file: 'lib/business-os/insight/detectors/catalog/AcqLowConversionDetector.ts', text: '.limit(5000)', count: 1 },
+  /*
+   * FF-3: insight detector reads 5,000 rows in one call; page it.
+   *
+   * The SPELLING moved and the read did not. This was `.limit(5000)` on a
+   * PostgREST chain; the detector now reads through BizQL, where the same cap
+   * is the `limit: 5000` option. Updating the text rather than retiring the
+   * entry is the point — the list "may only shrink" when a cap is genuinely
+   * REMOVED, and a migration that keeps the 5,000-row read must not look like
+   * one that fixed it.
+   */
+  { file: 'lib/business-os/insight/detectors/catalog/AcqLowConversionDetector.ts', text: 'limit:5000', count: 1 },
   // FF-3: shared insight detector base reads 2,000 rows in one call; page it.
   { file: 'lib/business-os/insight/detectors/catalog/BaseDetector.ts', text: '.limit(2000)', count: 1 },
   // FF-3: shared insight detector base reads 5,000 rows in one call; page it.
   { file: 'lib/business-os/insight/detectors/catalog/BaseDetector.ts', text: '.limit(5000)', count: 1 },
-  // FF-3: insight detector reads 2,000 rows in each of two calls; page them.
-  { file: 'lib/business-os/insight/detectors/catalog/ConvServiceRateDropDetector.ts', text: '.limit(2000)', count: 2 },
+  /*
+   * `ConvServiceRateDropDetector.ts .limit(2000)` × 2 RETIRED — genuinely
+   * fixed rather than re-spelled. Both reads moved to BizQL and the ceiling
+   * came down to 1,000, under the cap, so there is nothing left to list. Two
+   * windows of a quarter each on one small business sit far below it.
+   */
   // Constant form (D-2): found only once same-file constants are resolved.
   // FF-3: payments money route, GROUPING_CAP = 2000, three calls; page them or lower the cap.
   { file: 'app/api/payments/money/route.ts', text: '.limit(GROUPING_CAP)', count: 3 },
@@ -89,8 +102,10 @@ const BASELINE: ReadonlyArray<{ file: string; text: string; count: number }> = [
  */
 // FF-3 tranche A (SA-WP-FU, ruled): 14 → 11 entries, 20 → 17 call sites.
 // Stage history paged (stats route, ConvStageDropoffDetector): 11 → 9 entries, 17 → 15 call sites.
-const BASELINE_ENTRIES = 9;
-const BASELINE_CALL_SITES = 15;
+// ConvServiceRateDropDetector's two 2,000-row reads lowered to 1,000 under the
+// cap during the BizQL migration: 9 → 8 entries, 15 → 13 call sites.
+const BASELINE_ENTRIES = 8;
+const BASELINE_CALL_SITES = 13;
 
 const toNumber = (s: string): number => Number(s.replace(/_/g, ''));
 
@@ -154,6 +169,45 @@ export function offencesIn(file: string, source: string): Offence[] {
   for (const m of code.matchAll(/\b((?:[A-Za-z_$][\w$]*_)?PAGE_SIZE)\s*(?::\s*number\s*)?[:=]\s*([^,;}\r\n]+)/g)) {
     const n = evaluate(m[2], table);
     if (n !== undefined && n > CAP) found.push({ rule: 'R3', file, text: squash(m[0]) });
+  }
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * R4: `limit:` AS AN OBJECT PROPERTY, which is how a BizQL read states it.
+   *
+   * R2 above matches `.limit(5000)` — a PostgREST method call — and that was
+   * the only way to ask for rows when this guard was written. It is not any
+   * more: a read through the catalog says `{ op: 'find', …, limit: 5000 }`, and
+   * on 2026-12-04 thirty-eight detector files moved to exactly that form. Every
+   * one of their reads left this guard's view in a single commit, which is the
+   * worst possible outcome for a cap: still there, no longer watched.
+   *
+   * Most are well under the cap — `DETECTOR_ROW_CEILING` is 500 — so this adds
+   * no noise. What it catches is the one that is not, and the next one.
+   *
+   * Lowercase `limit` with a word boundary, so `maxLimit` and `defaultLimit`
+   * (the catalog's own per-entity bounds, which are declarations rather than
+   * reads) do not match.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  /*
+   * ONLY IN A FILE THAT READS THROUGH BizQL, and the first draft of this rule
+   * showed why.
+   *
+   * `limit:` as a bare object property is not distinctive: unscoped, the rule
+   * flagged `lib/server/google-analytics-plugin-executor.ts`, whose
+   * `limit: 10000` is a field in a GOOGLE ANALYTICS request body. That is not a
+   * database read and no amount of paging applies to it. A guard that reports
+   * it is a guard somebody switches off.
+   *
+   * A file that names `runBusinessQuery`, `detectorRows` or `detectorFind` is
+   * reading rows out of this database, and its `limit:` is a row cap. That is
+   * the population this rule was added for.
+   */
+  if (/\b(runBusinessQuery|detectorRows|detectorFind)\b/.test(code)) {
+    for (const m of code.matchAll(/\blimit\s*:\s*([^,;}\r\n]+)/g)) {
+      const n = evaluate(m[1], table);
+      if (n !== undefined && n > CAP) found.push({ rule: 'R4', file, text: squash(m[0]) });
+    }
   }
   return found;
 }

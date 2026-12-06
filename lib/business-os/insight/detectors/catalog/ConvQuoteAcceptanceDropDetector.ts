@@ -36,6 +36,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
+import { detectorRows } from '../detectorQuery';
 
 /** The window, and the one it is compared against. */
 const WINDOW_DAYS = 90;
@@ -132,16 +133,14 @@ export class ConvQuoteAcceptanceDropDetector extends BaseDetector {
      * a slow January decision into December and leaves the newest window
      * permanently short of its own answers.
      */
-    const { data, error } = await this.supabase
-      .from('proposals')
-      .select('id, status, total, currency, decided_at')
-      .eq('user_id', userId)
-      .in('status', [...DECIDED])
-      .gte('decided_at', baselineFrom);
-
-    if (error) throw error;
-
-    const rows = (data ?? []) as unknown as ProposalRow[];
+    const rows = await detectorRows<ProposalRow>(userId, {
+      entity: 'proposals',
+      where: [
+        { field: 'status', op: 'in', value: [...DECIDED] },
+        { field: 'decided_at', op: 'gte', value: baselineFrom },
+      ],
+      select: ['id', 'status', 'total', 'currency', 'decided_at'],
+    });
 
     const recent = summarise(rows.filter(r => (r.decided_at ?? '') >= recentFrom));
     const baseline = summarise(

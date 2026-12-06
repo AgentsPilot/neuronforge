@@ -7,6 +7,10 @@
 
 import { createLogger } from '@/lib/logger';
 import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
+import { userPreferencesRepository } from '@/lib/repositories/UserPreferencesRepository';
+import { resolveBusinessTimezone } from '@/lib/business-os/businessDay';
+import { resolveUserCurrency } from '@/lib/business-os/userCurrency';
+import { supabaseServer } from '@/lib/supabaseServer';
 import { crmContactRepository } from '@/lib/repositories/CRMContactRepository';
 import { crmTaskRepository } from '@/lib/repositories/CRMTaskRepository';
 import {
@@ -73,24 +77,63 @@ export class ContextBuilder {
     return { userId, profile };
   }
 
+  /**
+   * The profile facts that go into the system prompt.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * TWO PHANTOM READS FIXED HERE.
+   *
+   * 1. TIMEZONE. This read `result.data.timezone` from `business_profiles`,
+   *    which HAS NO SUCH COLUMN. `findByUserId` uses `select('*')`, so
+   *    PostgREST does not reject the query — the field is simply `undefined`
+   *    every time, and `AIDataLayerService` then printed `Timezone: UTC` into
+   *    every chat-v2 system prompt, for every business on the platform. The
+   *    authority is `user_preferences.timezone` through
+   *    `resolveBusinessTimezone`, which is the one resolver every correct
+   *    caller already uses.
+   *
+   *    The `BusinessProfile` interface still declares `timezone?: string | null`
+   *    with a comment saying no migration defines it, "to preserve
+   *    defensive-read behavior" — which is precisely what let this typecheck.
+   *
+   * 2. CURRENCY. `business_profiles.currency` does exist, but it is a DEFAULT
+   *    for new services and a LABEL for sums, never the authority for what a
+   *    client is charged — and on live data it disagrees with the invoice for
+   *    37 of 171 rows. The `|| 'ILS'` fallback then invented a currency for an
+   *    account that had never set one. `resolveUserCurrency` derives it from
+   *    what the business actually charges.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
   private async fetchProfile(userId: string): Promise<UserContext['profile']> {
     try {
-      const result = await businessProfileRepository.findByUserId(userId);
+      const [result, timezoneResult, currency] = await Promise.all([
+        businessProfileRepository.findByUserId(userId),
+        userPreferencesRepository.findTimezone(userId),
+        resolveUserCurrency(supabaseServer, userId),
+      ]);
+
+      /* 'UTC' only when the owner has genuinely not been asked, and said so. */
+      const { timezone } = resolveBusinessTimezone({
+        preferencesTimezone: timezoneResult.data,
+      });
+
       if (result.data) {
         return {
           businessName: result.data.company_name || undefined,
           vertical: result.data.vertical || undefined,
-          timezone: result.data.timezone || undefined,
-          currency: result.data.currency || 'ILS',
+          timezone,
+          currency,
           language: result.data.language || 'en'
         };
       }
+
+      /* No profile row, but the clock and the currency are still knowable. */
+      return { timezone, currency, language: 'en' };
     } catch (error) {
       logger.error({ err: error, userId }, 'Failed to fetch profile for context');
     }
 
     return {
-      currency: 'ILS',
       language: 'en'
     };
   }
@@ -121,7 +164,7 @@ export class ContextBuilder {
 
   private async fetchServices(
     userId: string
-  ): Promise<Array<{ id: string; name: string; price: number; duration_minutes: number }>> {
+  ): Promise<Array<{ id: string; name: string; price: number; duration_minutes: number | null }>> {
     try {
       const result = await schedulingServiceRepository.listAll(userId, true);
 
@@ -146,7 +189,7 @@ export class ContextBuilder {
       todayBookings: 0,
       pendingTasks: 0,
       pendingInvoices: 0,
-      thisWeekRevenue: 0
+      thisWeekRevenue: null
     };
 
     try {
@@ -217,21 +260,30 @@ export class ContextBuilder {
     }
   }
 
-  private async getThisWeekRevenue(userId: string): Promise<number> {
+  /**
+   * This week's revenue, or null when there is no single figure to give.
+   *
+   * `getRevenueBreakdown` refuses a total when the week's payments span more
+   * than one currency, because no rate may be applied to combine them. That
+   * refusal is passed through as null rather than coalesced to 0: a zero here
+   * would say the business earned nothing, which is a different claim and a
+   * false one.
+   */
+  private async getThisWeekRevenue(userId: string): Promise<number | null> {
     try {
       const now = new Date();
       const dayOfWeek = now.getDay();
       const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayOfWeek);
 
-      const result = await paymentTransactionRepository.getTotalRevenue(
+      const result = await paymentTransactionRepository.getRevenueBreakdown(
         userId,
         startOfWeek.toISOString(),
         now.toISOString()
       );
 
-      return result.data || 0;
+      return result.data?.total ?? null;
     } catch {
-      return 0;
+      return null;
     }
   }
 

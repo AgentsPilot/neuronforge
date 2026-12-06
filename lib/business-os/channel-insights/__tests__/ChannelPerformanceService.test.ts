@@ -630,6 +630,19 @@ describe('contactChannel: where one contact came from', () => {
     expect(contactChannel({ ...bare, tags: ['email-enquiry'] }, OWN).channel).toBe('inbox');
   });
 
+  it('files a contact the owner marked Facebook under Facebook, not unknown', () => {
+    /* The drawer's "How did they find you?" picker writes these sources. */
+    expect(contactChannel({ ...bare, source: 'facebook' }, OWN).channel).toBe('facebook');
+    expect(contactChannel({ ...bare, source: 'instagram' }, OWN).channel).toBe('instagram');
+    expect(contactChannel({ ...bare, source: 'google' }, OWN).channel).toBe('google');
+    expect(contactChannel({ ...bare, source: 'referral' }, OWN).channel).toBe('referral');
+  });
+
+  it('files "they called" and "I met them" as added by the owner', () => {
+    expect(contactChannel({ ...bare, source: 'phone_call' }, OWN).channel).toBe('manual');
+    expect(contactChannel({ ...bare, source: 'in_person' }, OWN).channel).toBe('manual');
+  });
+
   it('files the add-contact form (source manual) as added by the owner', () => {
     /* The form writes `manual`; unlisted, it fell through to direct / unknown. */
     expect(contactChannel({ ...bare, source: 'manual' }, OWN).channel).toBe('manual');

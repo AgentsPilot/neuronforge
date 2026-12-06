@@ -42,8 +42,9 @@ const read = (file: string) => fs.readFileSync(path.join(ROOT, file), 'utf8');
 const code = (source: string) =>
   source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
+import { intervalLabel } from '@/components/business-os/insight/YourStaffDialogs';
+
 const INSTALL = code(read('lib/business-os/automations/install.ts'));
-const CARD = code(read('components/business-os/insight/RunningAgentsCard.tsx'));
 
 describe('a schedule the platform wrote is a schedule it can describe', () => {
   it('the interval reader is asked before giving up', () => {
@@ -79,34 +80,34 @@ describe('a schedule the platform wrote is a schedule it can describe', () => {
 });
 
 describe('the stop rule counts properly', () => {
+  /* The duty drawer's choices, read through the real label function. */
+  const he = read('lib/business-os/translations/he.ts');
+  const en = read('lib/business-os/translations/en.ts');
+  const dict = (source: string) => (k: string) => {
+    const m = source.match(new RegExp(`'${k.replace(/\./g, '\\.')}':\\s*'([^']*)'`));
+    return m ? m[1] : k;
+  };
+
   it('one day is not "1 days"', () => {
-    expect(CARD).toContain('stopAfterWords(');
-    expect(CARD).toContain("automation.stop_after_day_one");
+    expect(intervalLabel({ every: 1, unit: 'days' }, dict(en))).not.toMatch(/1 days/);
+    expect(intervalLabel({ every: 1, unit: 'minutes' }, dict(en))).toBe('1 minute');
   });
 
-  it('and Hebrew gets its dual, for both units', () => {
-    /* `2 ימים` is understandable and wrong; the word is `יומיים`. Same for
-       months, whose branch starts at exactly two. */
-    expect(CARD).toContain('automation.stop_after_days_two');
-    expect(CARD).toContain('automation.stop_after_months_two');
-
-    const he = read('lib/business-os/translations/he.ts');
-    expect(he).toContain("'automation.stop_after_days_two': 'יומיים'");
-    expect(he).toContain("'automation.stop_after_months_two': 'חודשיים'");
+  it('and Hebrew gets its dual, for days, months and hours', () => {
+    /* `2 ימים` is understandable and wrong; the word is `יומיים`. */
+    expect(intervalLabel({ every: 2, unit: 'days' }, dict(he))).toBe('יומיים');
+    expect(intervalLabel({ every: 60, unit: 'days' }, dict(he))).toBe('חודשיים');
+    expect(intervalLabel({ every: 2, unit: 'hours' }, dict(he))).toBe('שעתיים');
   });
 
   it('a missing form falls back to the plural rather than a key', () => {
-    /* en and es have no dual, and must not render
-       "automation.stop_after_days_two" at anybody. */
-    expect(CARD).toMatch(/dual !== 'automation\.stop_after_days_two'/);
-    expect(CARD).toMatch(/one !== 'automation\.stop_after_day_one'/);
+    /* A dictionary without the dual must not render the key at anybody. */
+    const noDual = (k: string) => (k.endsWith('_two') ? k : dict(en)(k));
+    expect(intervalLabel({ every: 2, unit: 'hours' }, noDual)).toBe('2 hours');
+    expect(intervalLabel({ every: 2, unit: 'days' }, noDual)).toBe('2 days');
   });
 
-  it('and the singular exists in the languages that need one', () => {
-    for (const lang of ['en', 'es']) {
-      expect(read(`lib/business-os/translations/${lang}.ts`)).toContain(
-        "'automation.stop_after_day_one':"
-      );
-    }
+  it('and whole months read as months', () => {
+    expect(intervalLabel({ every: 90, unit: 'days' }, dict(en))).toBe('3 months');
   });
 });

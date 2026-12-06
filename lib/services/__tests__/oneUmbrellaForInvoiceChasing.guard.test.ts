@@ -232,8 +232,27 @@ describe('the agent is offered only where there is a tail', () => {
 
     expect(source).toContain("from '@/lib/payments/overdueMilestones'");
     expect(source).toMatch(/!chaserCanStillReach\(/);
-    /* Measured against what the business is actually set to, not the default. */
-    expect(source).toContain("select('payment_overdue_reminder_days')");
+    /*
+     * Measured against what the business is actually SET TO, not the default —
+     * under any of the three carriers this has had.
+     *
+     * A PostgREST read names the column: `select('payment_overdue_reminder_days')`.
+     * It now reads the profile through `businessProfileRepository`, which
+     * selects `*`, so no column name appears at all — and that is the right
+     * path rather than a workaround: `business_profile` is declared
+     * `queryable: false` in the catalog precisely because a find on it "answers
+     * nothing, and reads like an answer", and configuration belongs to its
+     * repository under CLAUDE.md rule 1.
+     *
+     * What has to hold is that the owner's OWN schedule is fetched, and that
+     * the milestone list is read from it rather than from a default — which the
+     * `chaserCanStillReach` assertion above pins.
+     */
+    expect(source).toMatch(
+      /select\('payment_overdue_reminder_days'\)|select: \['payment_overdue_reminder_days'\]|businessProfileRepository\.findByUserId\(/
+    );
+    /* And the value really comes off that read, not from a constant. */
+    expect(source).toMatch(/payment_overdue_reminder_days/);
   });
 
   it('and the day arithmetic lives in one place', () => {

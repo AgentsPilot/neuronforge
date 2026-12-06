@@ -1,4 +1,11 @@
 import { WebPageNoConversionsDetector, pageHasContact } from '../WebPageNoConversionsDetector';
+import * as detectorQuery from '../../detectorQuery';
+
+jest.mock('../../detectorQuery');
+
+const stub = detectorQuery as unknown as typeof import('../../__mocks__/detectorQuery');
+
+beforeEach(stub.__reset);
 
 jest.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() }),
@@ -7,24 +14,16 @@ jest.mock('@/lib/logger', () => ({
 interface Page { id: string; slug: string | null; title: string; page_type: string }
 interface View { page_id: string; session_id: string | null }
 
-function mockSupabase(pages: Page[], views: View[], contactUrls: string[]) {
+/**
+ * The pages and views come through the catalog; the contacts do NOT.
+ *
+ * That read selects `source_metadata->>capture_page_url`, a path into a jsonb
+ * column, which BizQL's field predicates cannot address — so it stays raw and
+ * keeps its chainable stand-in here.
+ */
+function contactClient(contactUrls: string[]) {
   return {
-    from(table: string) {
-      if (table === 'website_pages') {
-        const chain: Record<string, unknown> = {
-          then: (r: (v: { data: unknown; error: null }) => unknown) => r({ data: pages, error: null }),
-        };
-        for (const m of ['select', 'eq', 'gte', 'in', 'order', 'limit']) chain[m] = () => chain;
-        return chain;
-      }
-      if (table === 'website_page_views') {
-        const chain: Record<string, unknown> = {
-          then: (r: (v: { data: unknown; error: null }) => unknown) => r({ data: views, error: null }),
-        };
-        for (const m of ['select', 'eq', 'gte', 'in', 'order', 'limit']) chain[m] = () => chain;
-        return chain;
-      }
-      // crm_contacts, returning the `source_metadata->>capture_page_url` alias.
+    from() {
       const chain: Record<string, unknown> = {
         then: (r: (v: { data: unknown; error: null }) => unknown) =>
           r({ data: contactUrls.map(capture_page_url => ({ capture_page_url })), error: null }),
@@ -36,11 +35,20 @@ function mockSupabase(pages: Page[], views: View[], contactUrls: string[]) {
 }
 
 function views(pageId: string, n: number): View[] {
-  return Array.from({ length: n }, (_, i) => ({ page_id: pageId, session_id: `${pageId}-s${i}` }));
+  return Array.from({ length: n }, (_, i) => ({
+    page_id: pageId,
+    session_id: `${pageId}-s${i}`,
+    /* Both filtered on by the real query. */
+    is_owner_view: false,
+    viewed_at: new Date().toISOString(),
+  })) as View[];
 }
 
-function detector(client: unknown) {
-  const d = new WebPageNoConversionsDetector(client as never);
+function detector(pages: Page[], viewRows: View[], contactUrls: string[]) {
+  stub.__setRows('pages', pages.map(page => ({ ...page, published: true })));
+  stub.__setRows('page_views', viewRows);
+
+  const d = new WebPageNoConversionsDetector(contactClient(contactUrls) as never);
   (d as unknown as { isOnCooldown: () => Promise<boolean> }).isOnCooldown = async () => false;
   (d as unknown as { logDetection: () => void }).logDetection = () => {};
   return d;
@@ -79,7 +87,7 @@ describe('WebPageNoConversionsDetector', () => {
      * of 20, because getting in touch is the only thing a landing page is for.
      */
     const page: Page = { id: 'p1', slug: 'adhd-2026', title: 'ADHD', page_type: 'landing' };
-    const d = detector(mockSupabase([page], views('p1', 25), []));
+    const d = detector([page], views('p1', 25), []);
 
     const result = await d.evaluate('user-1');
     expect(result).not.toBeNull();
@@ -93,18 +101,18 @@ describe('WebPageNoConversionsDetector', () => {
      * which is recorded against that page instead.
      */
     const page: Page = { id: 'p1', slug: 'home', title: 'Home', page_type: 'homepage' };
-    const d = detector(mockSupabase([page], views('p1', 25), []));
+    const d = detector([page], views('p1', 25), []);
 
     expect(await d.evaluate('user-1')).toBeNull();
   });
 
   it('stays silent about a home page whose visitors did get in touch', async () => {
     const page: Page = { id: 'p1', slug: 'home', title: 'Home', page_type: 'homepage' };
-    const d = detector(mockSupabase(
+    const d = detector(
       [page],
       views('p1', 200),
       ['https://site.com/c/fny614?utm_source=whatsapp&_sid=abc']
-    ));
+    );
 
     expect(await d.evaluate('user-1')).toBeNull();
   });
@@ -113,22 +121,27 @@ describe('WebPageNoConversionsDetector', () => {
     const ordinary: Page = { id: 'p1', slug: 'about', title: 'About', page_type: 'other' };
     const landing: Page = { id: 'p2', slug: 'adhd-2026', title: 'ADHD', page_type: 'landing' };
 
-    const without = detector(mockSupabase([ordinary], views('p1', 50), []));
-    const with_ = detector(mockSupabase([landing], views('p2', 50), []));
+    /*
+     * Seeded and read one at a time. The stub is SHARED state, so building both
+     * detectors first let the second seed overwrite the first and both cases
+     * measured the landing page.
+     */
+    const without = await detector([ordinary], views('p1', 50), []).evaluate('user-1');
+    const with_ = await detector([landing], views('p2', 50), []).evaluate('user-1');
 
-    expect((await without.evaluate('user-1'))!.severity).toBe('low');
-    expect((await with_.evaluate('user-1'))!.severity).toBe('medium');
+    expect(without!.severity).toBe('low');
+    expect(with_!.severity).toBe('medium');
   });
 
   it('calls a mixed set mixed rather than picking one', async () => {
-    const d = detector(mockSupabase(
+    const d = detector(
       [
         { id: 'p1', slug: 'about', title: 'About', page_type: 'other' },
         { id: 'p2', slug: 'adhd-2026', title: 'ADHD', page_type: 'landing' },
       ],
       [...views('p1', 50), ...views('p2', 50)],
       []
-    ));
+    );
 
     const result = await d.evaluate('user-1');
     expect(result!.processParameters!.page_kind).toBe('mixed');

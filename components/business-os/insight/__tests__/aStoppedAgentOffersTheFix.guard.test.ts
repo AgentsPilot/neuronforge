@@ -42,7 +42,8 @@ const read = (file: string) => fs.readFileSync(path.join(ROOT, file), 'utf8');
 const code = (source: string) =>
   source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
-const CARD = 'components/business-os/insight/RunningAgentsCard.tsx';
+/* The duty drawer on the team card, where an agent's repair now lives. */
+const CARD = 'components/business-os/insight/YourStaffDialogs.tsx';
 const card = code(read(CARD));
 
 describe('the plugin key survives every hop', () => {
@@ -76,7 +77,7 @@ describe('the button', () => {
     /* Not a new pattern: `CalendarSyncSettings` already connects a plugin from
        inside Business OS with this exact client. */
     expect(card).toContain("from '@/lib/client/plugin-api-client'");
-    expect(card).toMatch(/getPluginAPIClient\(\)\.connectPlugin\(user\.id, pluginKey\)/);
+    expect(card).toMatch(/getPluginAPIClient\(\)\.connectPlugin\(userId, plugin\)/);
   });
 
   it('does not require the failure to have named the plugin', () => {
@@ -90,7 +91,8 @@ describe('the button', () => {
      * So the key is used when present and the agent's own plugin list fills in
      * when it is not. `plugins` is on every row and always populated.
      */
-    expect(card).toContain('reconnectable(agent).map(');
+    expect(card).toContain('const fixPlugins = reconnectablePlugins(agent)');
+    expect(card).toContain('fixPlugins.map(');
     expect(card).toMatch(/candidates = unconnected \? agent\.missingPlugins : \(agent\.plugins \?\? \[\]\)/);
   });
 
@@ -130,12 +132,13 @@ describe('the button', () => {
   it('says what went wrong when it cannot connect', () => {
     /* A blocked popup is the common case and the owner fixes it in a second —
        but only if told. Swallowing it leaves a button that does nothing. */
-    expect(card).toContain('setReconnectError');
-    expect(card).toContain('{reconnectError}');
+    expect(card).toContain("setMessage(result.error || t('automation.reconnect_failed'))");
+    expect(card).toMatch(/message=\{message\}/);
   });
 
   it('and the row stops reading as stopped once it works', () => {
-    expect(card).toMatch(/refreshPlugins\?\.\(\)[\s\S]{0,80}load\(\)/);
+    /* `announce` makes the team card re-read, so the duty stops reading as stopped. */
+    expect(card).toMatch(/refreshPlugins\?\.\(\)[\s\S]{0,80}announce\(\)/);
   });
 
   it('in every language', () => {

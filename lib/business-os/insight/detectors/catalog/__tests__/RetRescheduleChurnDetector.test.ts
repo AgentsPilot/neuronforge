@@ -8,38 +8,24 @@
  * repetition itself, which no chaser can see.
  */
 
+import fs from 'fs';
+import path from 'path';
+
 import { RetRescheduleChurnDetector } from '../RetRescheduleChurnDetector';
+import * as detectorQuery from '../../detectorQuery';
 
 jest.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 
+jest.mock('../../detectorQuery');
+
+const stub = detectorQuery as unknown as typeof import('../../__mocks__/detectorQuery');
+const { __reset, __setRows, __queries } = stub;
+
+beforeEach(__reset);
+
 interface Activity { contact_id: string | null; activity_date: string }
-
-function mockSupabase(activities: Activity[], captured: { scopedByUser: boolean } = { scopedByUser: false }) {
-  return {
-    from(table: string) {
-      if (table === 'crm_contacts') {
-        const chain: Record<string, unknown> = {
-          then: (r: (v: { data: unknown; error: null }) => unknown) =>
-            r({ data: [{ id: 'c1', first_name: 'Dana', last_name: 'Levi' }], error: null }),
-        };
-        for (const m of ['select', 'in', 'order', 'limit', 'gte']) chain[m] = () => chain;
-        chain.eq = (col: string) => {
-          if (col === 'user_id') captured.scopedByUser = true;
-          return chain;
-        };
-        return chain;
-      }
-
-      const chain: Record<string, unknown> = {
-        then: (r: (v: { data: unknown; error: null }) => unknown) => r({ data: activities, error: null }),
-      };
-      for (const m of ['select', 'eq', 'gte', 'in', 'order', 'limit']) chain[m] = () => chain;
-      return chain;
-    },
-  };
-}
 
 /** `n` reschedules by one contact, `daysAgo` and counting forward. */
 function moves(contactId: string | null, n: number, daysAgo = 30): Activity[] {
@@ -49,8 +35,21 @@ function moves(contactId: string | null, n: number, daysAgo = 30): Activity[] {
   }));
 }
 
-function detector(activities: Activity[], captured?: { scopedByUser: boolean }) {
-  const d = new RetRescheduleChurnDetector(mockSupabase(activities, captured) as never);
+/**
+ * Seed the reschedule activities, and one contact to name.
+ *
+ * `activity_type` is on every fixture row because the detector's own `where`
+ * filters on it and the stub applies that filter -- where the chainable mock
+ * this replaces ignored `.eq` entirely and handed back whatever it was given.
+ */
+function detector(activities: Activity[]) {
+  __setRows(
+    'activities',
+    activities.map(a => ({ ...a, activity_type: 'booking_rescheduled' }))
+  );
+  __setRows('contacts', [{ id: 'c1', first_name: 'Dana', last_name: 'Levi' }]);
+
+  const d = new RetRescheduleChurnDetector({} as never);
   (d as unknown as { isOnCooldown: () => Promise<boolean> }).isOnCooldown = async () => false;
   (d as unknown as { logDetection: () => void }).logDetection = () => {};
   return d;
@@ -118,12 +117,31 @@ describe('RetRescheduleChurnDetector', () => {
     expect(result!.percentChange).toBe(0);
   });
 
-  it('scopes the contact lookup to the user', async () => {
-    // `.in('id', …)` alone is a cross-tenant read under the service role.
-    const captured = { scopedByUser: false };
-    await detector(moves('c1', 4), captured).evaluate('user-1');
+  it('does not scope the contact lookup itself, because it cannot', async () => {
+    /*
+     * THIS TEST USED TO ASSERT THE OPPOSITE MECHANISM, and the change is the
+     * point.
+     *
+     * It watched for `.eq('user_id', …)` on the contact lookup, because
+     * `.in('id', …)` alone IS a cross-tenant read under the service role and
+     * the filter was this file's job to remember. It is not any more: the read
+     * goes through the catalog, and the compiler puts `user_id` on the query
+     * and every sub-query from the CONTEXT -- a value the query cannot name,
+     * let alone get wrong.
+     *
+     * So what is worth pinning is that the lookup goes through that seam at
+     * all. A reintroduced raw query would be scoped by whoever remembered, and
+     * the guard against that is structural: no `.from(` left in the file.
+     */
+    await detector(moves('c1', 4)).evaluate('user-1');
 
-    expect(captured.scopedByUser).toBe(true);
+    expect(__queries().map(q => q.entity)).toContain('contacts');
+
+    const src = fs.readFileSync(
+      path.join(process.cwd(), 'lib/business-os/insight/detectors/catalog/RetRescheduleChurnDetector.ts'),
+      'utf8'
+    );
+    expect(src).not.toMatch(/\.from\(/);
   });
 
   it('offers no button, because the action is a conversation', async () => {

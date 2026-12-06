@@ -429,3 +429,61 @@ export function automationAgentTag(id: AutomationAgentId): string {
  * "which one" for an install check.
  */
 export const AUTOMATION_AGENT_TAG = 'business-os-automation';
+
+
+/**
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THESE TWO LIVE HERE SO A CLIENT COMPONENT CAN HOLD THEM.
+ *
+ * They were declared in `install.ts`, which imports `supabaseServer`. A
+ * `'use client'` card may not import that file — CLAUDE.md rule 1 — so
+ * the old agents card hand-copied the parts of the shape it rendered and
+ * omitted the rest: `lastOutcome` was absent from its mirror while four
+ * functions read it, and `AgentOutcome` was used as a type that was never in
+ * scope. It worked only because the server really does send the field, and a
+ * rename on the server would have broken the card with no compile error.
+ *
+ * Same discipline as `BusinessState.ts`, `vectorTypes.ts` and
+ * `journeyGapKinds.ts`: the shape lives in a module with no runtime imports, so
+ * the server and the browser can agree about it. `install.ts` re-exports both,
+ * so every existing importer is untouched.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+
+/** Which of the four things an owner can do about a failure. */
+export type FailureCategory = 'reconnect' | 'busy' | 'data' | 'unknown';
+
+/**
+ * What an agent actually DID on its last settled run.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The list could say when an agent ran and whether it was stopped, and nothing
+ * about what the run was FOR. "Checked yesterday" is not news an owner can use;
+ * "found 4 overdue invoices and wrote to 1 client" is.
+ *
+ * The pilot already records it. `workflow_executions.execution_results.items[]`
+ * carries one entry per step with its `action` and `itemCount`, so the counts
+ * exist for every run ever made — nothing new has to be captured and no
+ * backfill is needed.
+ *
+ * TWO NUMBERS, NOT A TRANSCRIPT. A plan is a find followed by something done
+ * per item, so the honest summary is what it found and what it acted on. Steps
+ * are not listed one by one: an owner is being told whether the agent earned
+ * its morning, not debugged.
+ *
+ * `friendlyMessage` on those items is deliberately NOT used. It is written for
+ * a developer, in English only, and carries bugs an owner should never meet —
+ * a live account has "Found 4 invoicess" stored on it. The noun is resolved
+ * from the action in the owner's own language instead.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export interface AgentOutcome {
+  /** `never` is its own state: an agent that has not run is not a success. */
+  state: 'ok' | 'failed' | 'never';
+  at: string | null;
+  /** What the finding step saw, and which action did the finding. */
+  found: number | null;
+  foundAction: string | null;
+  /** How many of those it then acted on. Null when the plan never scatters. */
+  actedOn: number | null;
+}
