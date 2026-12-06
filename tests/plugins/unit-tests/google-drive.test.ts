@@ -945,16 +945,10 @@ describe('GoogleDrivePluginExecutor — PROD-1b.3 share guard', () => {
       expect(refusalLine()?.args[0]).toEqual(expect.objectContaining({ isProduction: true }));
     });
 
-    it('S-13 anyone, with an unlisted address in email_addresses: unchanged, carries no address', async () => {
-      mockFetchSequence([{ body: { id: 'perm-any' } }, { body: fileMetadata }]);
-      const result = await share({ permission_type: 'anyone', email_addresses: [UNLISTED] });
-
-      expectSuccessResult(result);
-      expect(methods()).toEqual(['POST', 'GET']);
-      expect(bodyText(calls()[0])).toBe('{"type":"anyone","role":"reader"}');
-      expect(result.data.permission_id).toBe('perm-any');
-      expect(result.data.allowlist_suppressed).toBeUndefined();
-    });
+    /*
+     * S-13 pinned `anyone` with an address in email_addresses as a link share.
+     * D-O1 refuses that request before any call; D-O1 T-6 replaces it.
+     */
 
     it('S-14 domain: one POST carrying no address', async () => {
       mockFetchSequence([{ body: { id: 'perm-dom' } }, { body: fileMetadata }]);
@@ -970,9 +964,11 @@ describe('GoogleDrivePluginExecutor — PROD-1b.3 share guard', () => {
       expect(bodyText(calls()[0])).toBe('{"type":"user","role":"reader"}');
     });
 
-    it('S-16 specific_users with an unlisted address: no request carries the address (O-1 pinned, not fixed)', async () => {
+    it('S-16 specific_users with an unlisted address: refused with zero calls, no request carries the address', async () => {
       mockFetchSequence([{ body: { id: 'perm-legacy' } }, { body: fileMetadata }]);
-      await share({ permission_type: 'specific_users', email_addresses: [UNLISTED] });
+      const result = await share({ permission_type: 'specific_users', email_addresses: [UNLISTED] });
+      // D-O1: the legacy name now reaches the person-share branch, so the check refuses it.
+      expectRefused(result);
       for (const call of calls()) {
         expect(bodyText(call)).not.toContain('emailAddress');
         expect(bodyText(call)).not.toContain(UNLISTED);
@@ -1089,6 +1085,210 @@ describe('GoogleDrivePluginExecutor — PROD-1b.3 share guard', () => {
       expect(failureLine()?.args[0]).toEqual(expect.objectContaining({ position: 1, createdCount: 0 }));
       expect(result.message).not.toContain('keep their access');
       expectNothingPersonalLogged();
+    });
+  });
+
+  // ─── D-O1: a share that names people never becomes a public link (workplan 10.1) ───
+  describe('D-O1 share type', () => {
+    /*
+     * The two thrown sentences, word for word. The result message must contain
+     * them whole, which proves no error mapper reclassified them (SA B-3).
+     */
+    const UNKNOWN_TYPE_SENTENCE =
+      'share_file needs permission_type anyone, user, group or domain; the value given is not one of them.';
+    const LINK_WITH_ADDRESSES_SENTENCE =
+      'share_file was given email_addresses with a link-type permission. Use permission_type user or group to share with named people, or remove email_addresses for a link share.';
+
+    type ShareResult = Awaited<ReturnType<GoogleDrivePluginExecutor['executeAction']>>;
+
+    /* A request that should never reach Google still gets replies, so a regression shows as calls. */
+    const mockAnyShare = () => mockFetchSequence([{ body: { id: 'perm-x' } }, { body: fileMetadata }]);
+
+    const expectNoAnyoneBody = () => {
+      for (const call of calls()) expect(bodyText(call)).not.toContain('"anyone"');
+    };
+
+    const expectThrownBeforeAnyRequest = (result: ShareResult, sentence: string) => {
+      expectErrorResult(result);
+      expect(calls()).toHaveLength(0);
+      expect(result.message).toContain(sentence);
+    };
+
+    const expectLinkShare = (result: ShareResult) => {
+      expectSuccessResult(result);
+      expect(calls().map((c) => c.url)).toEqual([PERMISSIONS_URL, METADATA_URL]);
+      expect(methods()).toEqual(['POST', 'GET']);
+      expect(bodyText(calls()[0])).toBe('{"type":"anyone","role":"reader"}');
+      expect(result.data.permission_id).toBe('perm-link');
+      expect(result.data.permission_type).toBe('anyone');
+    };
+
+    it('T-1 specific_users with two listed addresses: one user share each (happy path)', async () => {
+      mockFetchSequence([{ body: { id: 'perm-a' } }, { body: { id: 'perm-b' } }, { body: fileMetadata }]);
+      const result = await share({ permission_type: 'specific_users', email_addresses: [LISTED_A, LISTED_B] });
+
+      expectSuccessResult(result);
+      expect(calls().map((c) => c.url)).toEqual([PERMISSIONS_URL, PERMISSIONS_URL, METADATA_URL]);
+      expect(methods()).toEqual(['POST', 'POST', 'GET']);
+      expect(bodyText(calls()[0])).toBe(`{"type":"user","role":"reader","emailAddress":"${LISTED_A}"}`);
+      expect(bodyText(calls()[1])).toBe(`{"type":"user","role":"reader","emailAddress":"${LISTED_B}"}`);
+      expectNoAnyoneBody();
+      expect(result.data.permission_ids).toEqual(['perm-a', 'perm-b']);
+      expect(refusalLine()).toBeUndefined();
+      expectNothingPersonalLogged();
+    });
+
+    it('T-2 specific_users with one unlisted address: refused whole, zero calls (the refused-address case)', async () => {
+      mockAnyShare();
+      const result = await share({ permission_type: 'specific_users', email_addresses: [LISTED_A, UNLISTED] });
+
+      expectRefused(result);
+      expect(refusalLine()?.args[0]).toEqual({
+        action: 'share_file',
+        permissionType: 'user',
+        reason: 'recipient_not_allowed',
+        isProduction: false,
+        recipientCount: 2,
+        refusedCount: 1,
+      });
+      expect(logsAt('warn').filter((l) => l.args[1] === SHARE_REFUSED_MESSAGE)).toHaveLength(1);
+      expectNothingPersonalLogged();
+    });
+
+    it('T-3 no type with one listed address: shared as user', async () => {
+      mockFetchSequence([{ body: { id: 'perm-a' } }, { body: fileMetadata }]);
+      const result = await share({ email_addresses: [LISTED_A] });
+
+      expectSuccessResult(result);
+      expect(calls().map((c) => c.url)).toEqual([PERMISSIONS_URL, METADATA_URL]);
+      expect(bodyText(calls()[0])).toBe(`{"type":"user","role":"reader","emailAddress":"${LISTED_A}"}`);
+      expectNoAnyoneBody();
+      expectNothingPersonalLogged();
+    });
+
+    it('T-4 no type with one unlisted address: refused as user, zero calls', async () => {
+      mockAnyShare();
+      expectRefused(await share({ email_addresses: [UNLISTED] }));
+      expect(refusalLine()?.args[0]).toEqual(expect.objectContaining({ permissionType: 'user', refusedCount: 1 }));
+      expectNothingPersonalLogged();
+    });
+
+    it('T-5 no type with an empty list: only the metadata read, no permission', async () => {
+      mockFetchSuccess(fileMetadata);
+      const result = await share({ email_addresses: [] });
+
+      expectSuccessResult(result);
+      expect(methods()).toEqual(['GET']);
+      expect(result.data.permission_ids).toEqual([]);
+      expectNoAnyoneBody();
+      expect(refusalLine()).toBeUndefined();
+    });
+
+    it('T-6 anyone with an address: thrown before any request, the sentence shown whole (replaces S-13)', async () => {
+      mockAnyShare();
+      const result = await share({ permission_type: 'anyone', email_addresses: [LISTED_A] });
+
+      expectThrownBeforeAnyRequest(result, LINK_WITH_ADDRESSES_SENTENCE);
+      for (const needle of [LISTED_A, 'example.com']) expect(`${result.error ?? ''} ${result.message ?? ''}`).not.toContain(needle);
+      expectNothingPersonalLogged();
+    });
+
+    it('T-7 domain with an address: thrown before any request', async () => {
+      mockAnyShare();
+      expectThrownBeforeAnyRequest(
+        await share({ permission_type: 'domain', email_addresses: [LISTED_A] }),
+        LINK_WITH_ADDRESSES_SENTENCE
+      );
+      expectNothingPersonalLogged();
+    });
+
+    it('T-8 anyone with an empty list: thrown before any request (an empty list still counts)', async () => {
+      mockAnyShare();
+      expectThrownBeforeAnyRequest(await share({ permission_type: 'anyone', email_addresses: [] }), LINK_WITH_ADDRESSES_SENTENCE);
+    });
+
+    it('T-9 an unknown type (private): thrown before any request, not a public link', async () => {
+      mockAnyShare();
+      const result = await share({ permission_type: 'private' });
+
+      expectThrownBeforeAnyRequest(result, UNKNOWN_TYPE_SENTENCE);
+      expect(result.message).not.toContain('private');
+    });
+
+    it('T-10 anyone with no addresses: the plain link share still works', async () => {
+      mockFetchSequence([{ body: { id: 'perm-link' } }, { body: fileMetadata }]);
+      expectLinkShare(await share({ permission_type: 'anyone' }));
+    });
+
+    it('T-11 no type and no addresses: a link share, as documented', async () => {
+      mockFetchSequence([{ body: { id: 'perm-link' } }, { body: fileMetadata }]);
+      expectLinkShare(await share({}));
+    });
+
+    it('T-12 the legacy anyone_with_link with no addresses: a link share', async () => {
+      mockFetchSequence([{ body: { id: 'perm-link' } }, { body: fileMetadata }]);
+      expectLinkShare(await share({ permission_type: 'anyone_with_link' }));
+    });
+
+    it('T-13 production with the list unset, specific_users: the named people, not a link', async () => {
+      asProduction();
+      mockFetchSequence([{ body: { id: 'perm-a' } }, { body: { id: 'perm-b' } }, { body: fileMetadata }]);
+      const result = await share({ permission_type: 'specific_users', email_addresses: [LISTED_A, UNLISTED] });
+
+      expectSuccessResult(result);
+      expect(calls().map((c) => c.url)).toEqual([PERMISSIONS_URL, PERMISSIONS_URL, METADATA_URL]);
+      expect(methods()).toEqual(['POST', 'POST', 'GET']);
+      expect(bodyText(calls()[0])).toBe(`{"type":"user","role":"reader","emailAddress":"${LISTED_A}"}`);
+      expect(bodyText(calls()[1])).toBe(`{"type":"user","role":"reader","emailAddress":"${UNLISTED}"}`);
+      expectNoAnyoneBody();
+      expect(result.data.allowlist_suppressed).toBeUndefined();
+      // The generic guard still warns that the legacy name is outside the enum (R-6); the check does not.
+      expect(refusalLine()).toBeUndefined();
+    });
+
+    it('T-14 an inherited name (constructor) as the type: thrown before any request', async () => {
+      mockAnyShare();
+      expectThrownBeforeAnyRequest(await share({ permission_type: 'constructor' }), UNKNOWN_TYPE_SENTENCE);
+    });
+
+    it('T-15 the definition: no default to swap in, a fixed enum, descriptions the model reads whole', () => {
+      type Prop = { default?: unknown; enum?: string[]; description?: string };
+      const shareFile = (
+        JSON.parse(
+          fs.readFileSync(path.join(process.cwd(), 'lib', 'plugins', 'definitions', 'google-drive-plugin-v2.json'), 'utf8')
+        ) as {
+          actions: {
+            share_file: {
+              parameters: { properties: { permission_type: Prop; email_addresses: Prop } };
+              output_guidance: { sample_output: { permission_type: string } };
+            };
+          };
+        }
+      ).actions.share_file;
+      const { permission_type: typeProp, email_addresses: addressesProp } = shareFile.parameters.properties;
+
+      expect('default' in typeProp).toBe(false);
+      expect(typeProp.enum).toEqual(['anyone', 'user', 'group', 'domain']);
+      expect(typeProp.enum).toContain(shareFile.output_guidance.sample_output.permission_type);
+      for (const prop of [typeProp, addressesProp]) {
+        expect(typeof prop.description).toBe('string');
+        expect(prop.description).not.toContain('specific_users');
+        // PluginVocabularyExtractor cuts anything longer before the model reads it (SA B-1).
+        expect((prop.description ?? '').length).toBeLessThanOrEqual(120);
+      }
+    });
+
+    it('T-16 an address in the type field: thrown before any request, the address not echoed', async () => {
+      /*
+       * expectNothingPersonalLogged is deliberately not asserted: the generic
+       * param guard's passthrough warn logs the offending value, as its default
+       * branch already did. That is finding F-1, outside this slice.
+       */
+      mockAnyShare();
+      const result = await share({ permission_type: UNLISTED });
+
+      expectThrownBeforeAnyRequest(result, UNKNOWN_TYPE_SENTENCE);
+      for (const needle of [UNLISTED, 'example.com']) expect(`${result.error ?? ''} ${result.message ?? ''}`).not.toContain(needle);
     });
   });
 });
