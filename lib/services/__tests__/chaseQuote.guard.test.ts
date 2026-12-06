@@ -66,7 +66,7 @@ describe('chaseQuote', () => {
   it('goes through the shared send function, not its own email', () => {
     /* Marked `automated`: nobody pressed a button for this one, so it is held
        back for a week after the owner extends the quote. See `sendQuoteReminder`. */
-    expect(fn).toContain('sendQuoteReminder(row.entity_id, row.user_id, { automated: true })');
+    expect(fn).toContain('sendQuoteReminder(row.entity_id, row.user_id, { automated: true, variant })');
     expect(fn).not.toMatch(/sendEmail|generateProposalEmail/);
   });
 
@@ -162,21 +162,40 @@ describe('the registry entry', () => {
     expect(entry).toMatch(/sweepQueues: 'quote_chase',/);
     expect(read('supabase/migrations/20261048_chase_quotes.sql')).toContain("'quote_chase'");
   });
+
+  /* The day-before note: its own kind, accepted by the queue, sent through the
+     same function with its own words, and never on the deadline day itself. */
+  it('sends the last call the day before, under the same consent', () => {
+    expect(entry).toMatch(/covers: \['quote_chase', 'quote_last_call'\],/);
+    expect(entry).toMatch(/lastCall: \{ kind: 'quote_last_call', gapId: 'quote_deadline_unanswered'/);
+    expect(read('supabase/migrations/20261143_quote_last_call.sql')).toContain("'quote_last_call'");
+
+    const dispatch = read('lib/services/LeadResponseDispatchService.ts');
+    expect(dispatch).toContain("if (row.kind === 'quote_last_call') return chaseQuote(row, log, 'last_call');");
+    expect(dispatch).toContain("reason: 'too_late'");
+  });
 });
 
 describe('what the owner is shown', () => {
   const definitions = read('lib/business-os/gaps/definitions.ts');
 
   /*
-   * The owner sees the DATED ones only. An undated quote is the client's move;
-   * one with a deadline is an offer the business made that expires, and the
-   * thing that expires is the owner's.
+   * A quote waiting on an answer is the client's move, dated or not, and the
+   * quote chaser works both. The owner sees it only when the chaser is off, or
+   * once it has lapsed (`quote_expired`), when extending is theirs alone.
    */
-  it('puts only a quote with a deadline on the card', () => {
+  it('leaves a quote with a deadline to the chaser, not the card', () => {
     const gap = definitions.slice(definitions.indexOf("id: 'quote_deadline_unanswered'"));
 
-    expect(gap).toMatch(/blocksOn: 'owner',/);
+    expect(gap).toMatch(/blocksOn: 'client',/);
     expect(gap).toContain(".not('valid_until', 'is', null)");
+  });
+
+  it('the quote chaser works the deadline gap too', () => {
+    const automations = read('lib/business-os/gaps/automations.ts');
+    const chaser = automations.slice(automations.indexOf("id: 'chase_quotes'"));
+
+    expect(chaser).toMatch(/alsoGapIds: \['quote_deadline_unanswered'\]/);
   });
 
   it('leaves an undated quote where it was, as the client’s move', () => {

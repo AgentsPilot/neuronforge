@@ -194,6 +194,7 @@ async function dispatchOne(row: LeadResponse): Promise<DispatchOutcome> {
   if (row.kind === 'meeting_reminder') return remindAboutMeeting(row, log);
   if (row.kind === 'meeting_complete') return completeMeeting(row, log);
   if (row.kind === 'quote_chase') return chaseQuote(row, log);
+  if (row.kind === 'quote_last_call') return chaseQuote(row, log, 'last_call');
   return inviteOrChaseLead(row, log);
 }
 
@@ -239,7 +240,10 @@ async function dispatchOne(row: LeadResponse): Promise<DispatchOutcome> {
  */
 async function chaseQuote(
   row: LeadResponse,
-  log: Logger
+  log: Logger,
+  /* `last_call`: the day-before note. Same checks, its own words, and one
+     more: it must still be the day before. */
+  variant: 'reminder' | 'last_call' = 'reminder'
 ): Promise<DispatchOutcome> {
   if (!row.entity_id) return { sent: false, reason: 'no_proposal' };
 
@@ -277,7 +281,19 @@ async function chaseQuote(
     }
   }
 
-  const outcome = await sendQuoteReminder(row.entity_id, row.user_id, { automated: true });
+  /*
+   * A last call drained on the deadline day itself would say "runs out
+   * tomorrow" about a quote that runs out tonight. The queue can sit for a
+   * while (a stalled drain, a retry), so the day is checked at send.
+   */
+  if (variant === 'last_call' && proposal.valid_until) {
+    const lastDay = Date.parse(`${proposal.valid_until}T00:00:00Z`);
+    if (Number.isFinite(lastDay) && Date.now() >= lastDay) {
+      return { sent: false, reason: 'too_late' };
+    }
+  }
+
+  const outcome = await sendQuoteReminder(row.entity_id, row.user_id, { automated: true, variant });
 
   if (!outcome.ok) {
     /* Two different things. The guards above are reasons NOT to send and are
@@ -286,7 +302,10 @@ async function chaseQuote(
     if (
       outcome.reason === 'already_answered' ||
       outcome.reason === 'no_email' ||
-      outcome.reason === 'recently_extended'
+      outcome.reason === 'recently_extended' ||
+      /* Somebody already reminded this quote this week (the owner, or the
+         "open again" note on an extension). The job is done, not failed. */
+      outcome.reason === 'already_reminded'
     ) {
       return { sent: false, reason: outcome.reason };
     }
@@ -816,7 +835,10 @@ async function enqueueApprovedChases(): Promise<number> {
          */
         if (!(await automationApplies(userId, automation))) continue;
 
-        const gaps = await findGaps(userId, { only: [automation.gapId], named: SWEEP_PER_BUSINESS });
+        const gaps = await findGaps(userId, {
+          only: [automation.gapId, ...(automation.alsoGapIds ?? [])],
+          named: SWEEP_PER_BUSINESS,
+        });
         const items = gaps.flatMap(gap => gap.items);
 
         for (const item of items) {
@@ -897,6 +919,39 @@ async function enqueueApprovedChases(): Promise<number> {
           });
 
           if (data) queued += 1;
+        }
+
+        /*
+         * THE LAST CALL, where the automation has one (today: the quote
+         * chaser's "runs out tomorrow").
+         *
+         * Due `hoursBefore` the start of the deadline day, so on the day
+         * before. Queued only while it is still the day before: once the last
+         * day has begun, "tomorrow" is false, and a last call is never sent
+         * late. One row per item for its own kind, so it can never repeat, and
+         * the dispatcher re-checks the quote and the weekly limit at send.
+         */
+        if (automation.lastCall) {
+          const call = automation.lastCall;
+          const due = await findGaps(userId, { only: [call.gapId], named: SWEEP_PER_BUSINESS });
+          for (const item of due.flatMap(gap => gap.items)) {
+            const day = item.eventAt ? Date.parse(`${item.eventAt.slice(0, 10)}T00:00:00Z`) : NaN;
+            if (Number.isNaN(day)) continue;
+            const dueAt = new Date(day - call.hoursBefore * 60 * 60 * 1000);
+            if (dueAt.getTime() > Date.now() || Date.now() >= day) continue;
+
+            if (await leadResponseRepository.hasRowFor(userId, call.kind, item.contactId, item.entityId ?? null)) {
+              continue;
+            }
+            const { data } = await leadResponseRepository.enqueue({
+              userId,
+              contactId: item.contactId,
+              kind: call.kind,
+              dueAt,
+              entityId: item.entityId ?? null,
+            });
+            if (data) queued += 1;
+          }
         }
       } catch (err) {
         // One business failing must not stop the sweep for the rest.

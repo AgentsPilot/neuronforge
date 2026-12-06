@@ -43,16 +43,27 @@ const read = (file: string) => fs.readFileSync(path.join(process.cwd(), file), '
 
 const mw = read('middleware.ts');
 const verdict = read('lib/security/onboardingVerdict.ts');
+/*
+ * The customer-surface entries and the static-file regex moved out of
+ * `middleware.ts` into one predicate shared with the maintenance gate
+ * (maintenance mode MM-1, SA D-7). Read as its OWN string, never concatenated
+ * into `mw`: every assertion about `middleware.ts` itself (the
+ * `createClient` one included) must keep reading that file alone.
+ */
+const surfaces = read('lib/routing/customerSurfacePaths.ts');
 
 describe('requests that cannot act on the answer never ask for it', () => {
   it('skips the files browsers and tools fetch on their own', () => {
     // `.json` was the one missing, and it is the one Chrome asks for.
-    const at = mw.indexOf('pathname.match(');
-    const allowlist = mw.slice(at, at + 300);
+    const at = surfaces.indexOf('export const STATIC_FILE_EXTENSION_RE');
+    expect(at).toBeGreaterThanOrEqual(0);
+    const allowlist = surfaces.slice(at, at + 300);
 
     for (const ext of ['json', 'txt', 'xml', 'map', 'webmanifest']) {
       expect(allowlist).toContain(ext);
     }
+    // And the skip list actually uses it.
+    expect(mw).toMatch(/STATIC_FILE_EXTENSION_RE\.test\(pathname\) \|\|/);
     expect(mw).toMatch(/startsWith\('\/\.well-known\/'\)/);
   });
 
@@ -73,8 +84,11 @@ describe('requests that cannot act on the answer never ask for it', () => {
      * work. They were ruled out as a cause of the crash and must stay that way.
      */
     for (const prefix of ["'/book/'", "'/invoice/'", "'/proposal/'", "'/consent/'"]) {
-      expect(mw).toContain(prefix);
+      expect(surfaces).toContain(prefix);
     }
+    // And the skip list calls the shared predicate.
+    const skipList = mw.slice(mw.indexOf('const skipOnboardingCheck'));
+    expect(skipList.slice(0, 600)).toMatch(/isCustomerSurfacePath\(pathname\) \|\|/);
   });
 });
 

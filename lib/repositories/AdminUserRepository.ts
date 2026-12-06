@@ -11,7 +11,7 @@
 //   this is an intentional RLS bypass for an admin-only, cross-tenant surface.
 //
 // This repository is read-mostly. The only writes are bootstrap/management operations
-// (seeding from the ADMIN_EMAILS env allow-list, binding a user_id once an admin signs
+// (seeding by email via SQL, binding a user_id once an admin signs
 // up, and soft-revoking). It never accepts client-supplied data on the hot path.
 //
 // THE ONE READ THAT INCLUDES DEACTIVATED ADMINS (AI model price review slice 9,

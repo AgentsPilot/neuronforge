@@ -53,7 +53,18 @@ export type LeadResponseKind =
    * queues a second. A sequence would be a sales cadence, which is a different
    * product and a different consent.
    */
-  | 'quote_chase';
+  | 'quote_chase'
+  /**
+   * The quote's last call: one short note the day before a dated quote runs
+   * out, if the client still has not answered. Its own kind so it dedupes on
+   * its own (one per quote, ever) and never collides with `quote_chase`.
+   *
+   * The second and final message about a quote, asked for by the owner: one
+   * reminder after three days, then this, then the quote lapses and comes to
+   * the owner as `quote_expired`. `sendQuoteReminder`'s weekly limit still
+   * holds, so it is skipped when the client heard from us in the last week.
+   */
+  | 'quote_last_call';
 export type LeadResponseStatus = 'pending' | 'processing' | 'sent' | 'skipped' | 'failed';
 
 export interface LeadResponse {

@@ -1,8 +1,17 @@
 /**
  * GET/POST /api/website/booking/intake - Public intake form endpoint for booking flow
- * GET: Get intake template for a user (public, no auth required for clients)
+ * GET: Whether the booking flow has an in-flow intake step (public, no auth
+ *      required for clients). It answers `hasIntake: false` for every business.
  * POST: Retired in-flow intake submission. A well-formed body is refused (410)
  *       before any database read; intake is answered from the emailed link.
+ *
+ * Reachable without a session on purpose: a client on a public booking page has
+ * no account. `subdomain` / `user_code` (resolved server-side by
+ * `resolvePublicOwner`) or `userId` name the business being viewed, never the
+ * caller, and no caller identity is trusted. Neither method returns owner data:
+ * GET gives the same no-intake answer to everyone, POST refuses with 410.
+ * Identity sweep § D: reviewed public route. Changing how identity is derived
+ * here needs a new review.
  */
 
 import { NextRequest, NextResponse } from 'next/server';

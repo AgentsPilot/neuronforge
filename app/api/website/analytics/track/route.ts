@@ -9,6 +9,15 @@
  * From the browser we get `document.referrer` (which survives cases the Referer
  * header drops), the landing URL's UTM parameters, a real device and a real IP —
  * everything needed to resolve which channel sent the visitor.
+ *
+ * Reachable without a session on purpose: anonymous visitors report views.
+ * With `page_id` (owner preview) a session is required (401 otherwise) and the
+ * page is looked up scoped to that session's user. With `subdomain` (visitor)
+ * the owner id is derived server-side from the page. No caller-supplied
+ * identity is trusted. It only records a view against that page's owner and
+ * answers `{ tracked: true }`; nothing is read back to the caller.
+ * Identity sweep § D: reviewed public route. Changing how identity is derived
+ * here needs a new review.
  */
 
 import { NextRequest, NextResponse } from 'next/server';

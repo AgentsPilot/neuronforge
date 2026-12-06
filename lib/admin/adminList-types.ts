@@ -21,21 +21,11 @@ export interface AdminListTableEntry {
   /** The row's `created_at`, ISO string. */
   addedAt: string;
   notes: string | null;
-  /**
-   * The address is also in `ADMIN_EMAILS`, so deactivating the row alone does
-   * not revoke access: the environment setting grants it on its own.
-   */
-  alsoInEnv: boolean;
 }
 
-/** An address granted only by the `ADMIN_EMAILS` environment setting. */
-export interface AdminListEnvEntry {
-  email: string;
-}
-
+/** The table is the only source of admin access, so it is the whole list. */
 export interface AdminListData {
   tableAdmins: AdminListTableEntry[];
-  envOnlyAdmins: AdminListEnvEntry[];
 }
 
 export type AdminListResponse =

@@ -41,7 +41,7 @@ export type EnvConfigShape = 'url' | 'host' | 'integer' | 'enum' | 'gitSha' | 'r
 export type EnvFlagParser = 'lenient' | 'strict-true';
 
 /** OQ-10: how a `personal` value is summarised. */
-export type EnvPersonalKind = 'single' | 'list-admin-emails' | 'list-boost-accounts' | 'list-email-allowlist';
+export type EnvPersonalKind = 'single' | 'list-boost-accounts' | 'list-email-allowlist';
 
 /** SA-C13: why an entry may be read by no code in the scanned roots. */
 export interface EnvConsumedBy {
@@ -241,8 +241,11 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
   config('SUPABASE_REQUEST_TIMEOUT_MS', 'database', 'How long a database request may take before it is abandoned, in milliseconds; unset uses the built-in timeout.', 'integer'),
 
   // 3. Admin & sign-in
-  personal('ADMIN_EMAILS', 'admin', 'Addresses granted admin access by configuration, in addition to the admin users table; changing it needs a redeploy.', 'list-admin-emails', OPTIONAL, {
-    seeAlsoPath: '/admin/settings',
+  // ADMIN_EMAILS_ENV_REMOVAL (SA R-3, R-4): kept as a retired entry so a leftover
+  // value on any deployment shows as Set with the should-not-be-set warning. The
+  // consumedBy marker also makes the drift guard (G3-1c) fail if code reads it again.
+  personal('ADMIN_EMAILS', 'admin', 'Retired: admin access now comes only from the admin users table and no code reads this setting; it must not be set on any deployment.', 'single', exp('X', 'X', 'X'), {
+    consumedBy: { by: 'environment-page', note: 'Retired; read only by the admin Environment page, which reports a leftover value as Set with a should-not-be-set warning.' },
   }),
   config('NEXT_PUBLIC_GOOGLE_SIGNIN_CLIENT_ID', 'admin', 'Google client ID for "Continue with Google" on a signup invite; unset means the button is off.', 'identifier'),
   personal('SYSTEM_ADMIN_USER_ID', 'admin', "The platform's own account; activity recorded against it counts as the platform's, not a customer's.", 'single'),
@@ -303,6 +306,8 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
   secret('PEXELS_API_KEY', 'external', 'Key for Pexels stock images.'),
   secret('EXCHANGE_RATE_API_KEY', 'external', 'Key for one exchange-rate provider used by the currency service.'),
   secret('FIXER_API_KEY', 'external', 'Key for the Fixer exchange-rate provider used by the currency service.'),
+  // Maintenance mode (MM-1, SA R-1): one Global Config store per environment.
+  secret('GLOBAL_CONFIG', 'external', 'Connection to this environment\'s Vercel Global Config store, which holds the maintenance switch; unset means maintenance mode can never be switched on here.', exp('R', 'R', 'O'), { docLink: FLAGS_DOC }),
 
   // 7. Payments (Stripe)
   secret('STRIPE_SECRET_KEY', 'payments', 'The platform\'s Stripe key: plan and boost checkouts, price lookups, Connect calls.', exp('R', 'R', 'O')),
@@ -359,6 +364,8 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
   // PROD-1 P1: required where real visitors arrive; the code has no fallback salt.
   secret('IP_HASH_SALT', 'tokens', 'Salt for hashing visitor IP addresses, so analytics never stores a raw IP. When unset no visitor hash is stored and an error is logged.', exp('R', 'R', 'O')),
   secret('DELETION_RECEIPT_FINGERPRINT_KEY', 'tokens', 'Keys the email fingerprint stored in deletion receipts; without it admin deletions are refused.'),
+  // Maintenance mode (MM-1, SA R-2, D-4).
+  secret('MAINTENANCE_BYPASS_SECRET', 'tokens', 'Signs the cookie that lets an admin past the maintenance page; unset or shorter than 32 characters means no bypass can be issued.', exp('R', 'R', 'O'), { docLink: FLAGS_DOC }),
 
   // 11. Feature switches
   flag('NEXT_PUBLIC_USE_V6_AGENT_GENERATION', 'features', 'Uses the V6 agent generation pipeline in agent creation.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),

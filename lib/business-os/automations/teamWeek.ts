@@ -102,6 +102,7 @@ const QUEUE_KIND: Record<string, { source: string; event: string }> = {
   meeting_reminder: { source: 'remind_about_meeting', event: 'meeting_reminder' },
   meeting_complete: { source: 'auto_complete_meetings', event: 'meeting_done' },
   quote_chase: { source: 'chase_quotes', event: 'quote_chase' },
+  quote_last_call: { source: 'chase_quotes', event: 'quote_last_call' },
 };
 
 /**

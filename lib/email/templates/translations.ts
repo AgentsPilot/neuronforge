@@ -1539,6 +1539,25 @@ export const emailTranslations = {
       es: 'El presupuesto que te enviamos para {title} había vencido. Lo hemos ampliado, así que la misma oferta vuelve a estar disponible para ti.',
       he: 'הצעת המחיר ששלחנו לך עבור {title} פג תוקפה. הארכנו אותה, כך שאותה הצעה פתוחה בפניך שוב.',
     },
+    /*
+     * THE LAST CALL, the day before a dated quote runs out. Says the date
+     * plainly and nothing more: no discount, no pressure beyond the fact.
+     */
+    lastCallSubject: {
+      en: 'Your quote for {title} runs out tomorrow',
+      es: 'Tu presupuesto para {title} vence mañana',
+      he: 'הצעת המחיר עבור {title} מסתיימת מחר',
+    },
+    lastCallIntro: {
+      en: 'A quick note: the quote we sent you for {title} is open until tomorrow.',
+      es: 'Una nota rápida: el presupuesto que te enviamos para {title} es válido hasta mañana.',
+      he: 'רק תזכורת קצרה: הצעת המחיר ששלחנו עבור {title} בתוקף עד מחר.',
+    },
+    lastCallAsk: {
+      en: 'If you would like to go ahead, you can accept it from the link below. If you need more time or have a question, just reply to this email.',
+      es: 'Si quieres seguir adelante, puedes aceptarlo desde el enlace de abajo. Si necesitas más tiempo o tienes alguna pregunta, responde a este correo.',
+      he: 'אפשר לאשר את ההצעה בקישור למטה. אם צריך עוד זמן או שיש שאלה, אפשר פשוט להשיב למייל הזה.',
+    },
     extendedAsk: {
       en: 'If you have any questions or would like anything changed, just reply to this email.',
       es: 'Si tienes alguna pregunta o quieres cambiar algo, responde a este correo.',

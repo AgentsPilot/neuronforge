@@ -1,6 +1,6 @@
 # Workplan: API Identity-Hardening Sweep
 
-> **Last Updated**: 2026-12-04
+> **Last Updated**: 2026-12-06
 
 ## Overview
 
@@ -30,7 +30,8 @@ under a local full `npm test`).
 **Requirement:** none — this is SA's recorded architectural recommendation, carried as F15/F16 follow-on work
 **Status:** In progress — see the slice lines below
 **Slice B1/B2 (the `/api/agents` family), 2026-11-30:** **MERGED (PR #725).** See [identity-sweep-slice-b1-agents-session-identity-workplan.md](/docs/workplans/identity-sweep-slice-b1-agents-session-identity-workplan.md). The six surviving routes now take the caller from the session only; all seven `getUserIdFromRequest` copies are deleted (B2's included). Rows 6, 8 and 9 were already deleted by RLS slice 2c-1. `agents/[id]/execution-status`, which had no session check, was gated in the same slice by the user's decision. A per-family source guard pins the result until A1 lands.
-**Slice B rest (rows 16–19, tasks B4/B5), 2026-12-04:** code complete on `fix/identity-sweep-b-rest`, awaiting SA code review and QA, see [identity-sweep-slice-b-rest-workplan.md](/docs/workplans/identity-sweep-slice-b-rest-workplan.md). `generate/input-schema`, `v6/compile-workflow` and `v6/generate-semantic-grounded` now require a session and take identity from it only; the intake POST refuses before any database read; the intake GET is unchanged.
+**Slice B rest (rows 16–19, tasks B4/B5), 2026-12-05:** **MERGED (PR #736)** and live-verified: signed-out requests to the three AI routes return 401, and the intake POST returns 410. See [identity-sweep-slice-b-rest-workplan.md](/docs/workplans/identity-sweep-slice-b-rest-workplan.md). `generate/input-schema`, `v6/compile-workflow` and `v6/generate-semantic-grounded` now require a session and take identity from it only; the intake POST refuses before any database read; the intake GET is unchanged.
+**Slice A (guard + CI), 2026-12-06:** implemented, SA + QA reviewed, awaiting user diff approval — see [identity-sweep-slice-a-guard-workplan.md](/docs/workplans/identity-sweep-slice-a-guard-workplan.md).
 
 ---
 
@@ -225,6 +226,20 @@ and what is provably unreachable, plus an entry in the guard's reviewed allow-li
 | `website/analytics/track` (22) | Two branches, both already correct: `page_id` (preview) 401s without a session and scopes the lookup to `user.id`; `subdomain` (visitor) derives the owner from the page. Already has `getUser()`. |
 | `stripe/webhook` (23) | `userId` comes from Stripe event metadata on a payload verified by `stripe.webhooks.constructEvent` against `STRIPE_WEBHOOK_SECRET` (`:2288-2305`). The signature *is* the authentication. |
 | `cron/process-queue` (24) | `user_id` comes from a QStash job body wrapped in `verifySignatureAppRouter` in production (`:429-431`). Machine-to-machine. **Note:** unsigned in non-production by design — worth a one-line comment saying so. |
+
+#### D as built (2026-12-06)
+
+Task B6 re-read all five routes on `main` a570e63f before writing their header comments. Every route
+is still safely public; the comments describe the code as it is now. Where the 2026-09 table above no
+longer matches:
+
+| Route | What changed since the table |
+|---|---|
+| `website/booking/intake` GET (20) | **Returns no template at all.** In-flow intake was retired: every business gets `hasIntake: false, template: null`. A `user_code` (smart link) is now accepted beside `subdomain` and `userId`, resolved server-side by `resolvePublicOwner`. With a subdomain it reads the page's process block only to choose between two identical answers. No owner data is returned. |
+| `website/public/[subdomain]` (21) | Still derives the owner from the live page (`:129`); a `slug` selects a live landing page. The response also carries contact and footer details from the business profile, injected only into contact and footer blocks the owner placed on the page, and a payment-collection readiness flag (`processorReady`). With no live page it returns a coming-soon status plus the **draft** page's theme (`findBySubdomainAny`), styling only. |
+| `website/analytics/track` (22) | As described. The visitor branch resolves the page with `findBySubdomainAny`, so a page of any status can receive views. Nothing is returned beyond `{ tracked: true }`. |
+| `stripe/webhook` (23) | Two secrets now verify (`STRIPE_WEBHOOK_SECRET` or `STRIPE_CONNECT_WEBHOOK_SECRET`), through `StripeService.constructWebhookEvent`, which wraps `stripe.webhooks.constructEvent` (`:2708-2738`). `userId` is no longer the only source: the four `metadata.user_id` handlers run only for the platform's own events; on connected-account events the owner is resolved from the sending account (`resolveAccountOwner`), or an owner taken from metadata or a stored row is checked against it (`accountOwns`). Disputes (either event kind) are matched to the stored payment by the Stripe charge / payment-intent id in the signed event. |
+| `cron/process-queue` (24) | As described; the conditional export is now at `:438-440`. Next.js builds with NODE_ENV 'production', so every deployed build applies the signature check; only the local `next dev` server runs the handler unwrapped. The file still logs via `console.*` (16 calls); converting it is outside this PR. |
 
 ### E. Already safe — 18 routes, do not churn
 
@@ -490,12 +505,12 @@ it is not silently assumed.
 
 - [x] B1. Gate rows 1–9 (the `agents` family ×7 and `shared-agents` ×2); delete all nine local `getUserIdFromRequest` copies + 9 auth tests. *MERGED (PR #725): six routes; rows 6, 8, 9 were already deleted. See the B1 workplan.*
 - [x] B2. Delete the dead helper in `agents/[id]/route.ts` (row 40) — verify no behaviour change. *MERGED (PR #725).*
-- [ ] B3. Gate `test/analyze-prompt` (14), or delete the route per Q3
-- [ ] B4. `analyze-workflow` (15) + `generate/input-schema` (16) — session-id attribution, plus gate per Q1. *In progress: row 15 was done in Slice 0; row 16 is code complete in the [Slice B rest workplan](/docs/workplans/identity-sweep-slice-b-rest-workplan.md), not yet merged.*
-- [ ] B5. Resolve rows 17–19 per Q2/Q4. *In progress: code complete in the [Slice B rest workplan](/docs/workplans/identity-sweep-slice-b-rest-workplan.md), not yet merged.*
-- [ ] B6. Add the route-header comments to the five documented-public routes (D)
+- [x] B3. Gate `test/analyze-prompt` (14), or delete the route per Q3. *Already on `main`: gated in Slice 0 (PR #86, deviation D1 — `getUser()` + 401 before the body is read; the body `userId` is not read), then put behind the admin-only test-surface gate by PROD-1c F-2 (PR #703).*
+- [x] B4. `analyze-workflow` (15) + `generate/input-schema` (16) — session-id attribution, plus gate per Q1. *MERGED: row 15 in Slice 0 (PR #86), row 16 in the [Slice B rest workplan](/docs/workplans/identity-sweep-slice-b-rest-workplan.md) (PR #736).*
+- [x] B5. Resolve rows 17–19 per Q2/Q4. *MERGED (PR #736); see the [Slice B rest workplan](/docs/workplans/identity-sweep-slice-b-rest-workplan.md).*
+- [x] B6. Add the route-header comments to the five documented-public routes (D). *This PR: comment lines only; see [§ D as built](#d-as-built-2026-12-06).*
 - [ ] B7. Delete the remaining exemptions; lower the caps in the same commits
-- [ ] B8. Mark **F16** resolved in `security-followups-workplan.md`, cross-link this sweep
+- [x] B8. Mark **F16** resolved in `security-followups-workplan.md`, cross-link this sweep. *This PR.*
 - [ ] B9. Re-run the full verification matrix from A12
 
 ---
@@ -1691,6 +1706,17 @@ _(RM)_
 
 ---
 
+## SA Review Notes — B6 + B8 code review
+**Reviewed by SA — 2026-12-06** · **Status:** ✅ Code Approved (after wording edits a–f)
+1. All five route diffs are comment-only (`git diff -U0`).
+2. Facts re-checked against the code: intake, analytics and process-queue as stated. Webhook comment corrected for disputes (matched by Stripe id). Public-site comment corrected (`processorReady` is payment-collection readiness; page metadata listed).
+3. Process-queue wording limited to the documented `next dev` behaviour.
+4. The `publicEndpointsAreThrottled` and `oneDefinitionOfATakenHour` guard failures were reproduced on a base extract of a570e63f: same 4 tests, pre-existing.
+5. B3/B4/B5/F16 claims match `git log` (PR #86, #703, #725, #736).
+### Code Approved for QA: Yes
+
+---
+
 ## Change History
 
 | Date | Change | Details |
@@ -1704,3 +1730,5 @@ _(RM)_
 | 2026-09-21 | QA of Slice 0 | Verdict **PASS for the diff; no bug found in Slice 0**. Live cookie-less on :3007: all 8 gated handlers 401 with a victim id in BOTH the body and `x-user-id`, all 6 POST routes 401 on a malformed body (gate precedes the parse), all 3 deletions 404 on GET and POST. Regression proved against a **QA-built** `cddc1916` baseline (`git archive` outside every worktree, no stash): failing-suite SET identical by `diff` on sorted lists (both hash `6551bc65…`), delta = exactly the 7 new suites. Two independent mutation controls (stats 3/4 red, approvals POST 4/7 red with the 3 GET tests staying green) restored byte-exactly; worktree md5s and `git status` unchanged. **QA-1 (new, High, pre-existing, NOT this diff): `POST /api/sentinel/webhook/{agentId}` still executes a workflow anonymously with the owner's credentials — same capability as the deleted `fetch-plugin-data`, keyed on an agent id; file on the Q8 ticket by name.** QA-2 (Low): the approvals existence oracle moved from GET to POST. QA-3 (Low): `plugins/fetch-options` 400s before it authenticates. The `EXECUTION_COLUMNS` note corrected — it keeps `user_id` by design and drops the six model/cost columns. 10 items PENDING the user (every signed-in path, the DB write check, the plugin-connect proof, and the still-unmeasured `workflow_approval_requests` RLS — explicitly NOT claimed closed). |
 | 2026-12-04 | B1/B2 merged; Slice B rest started | B1/B2 marked MERGED (PR #725) and ticked. Rows 16–19 (B4 remainder, B5) implemented per SA Q1/Q2/Q4 in [identity-sweep-slice-b-rest-workplan.md](/docs/workplans/identity-sweep-slice-b-rest-workplan.md); code complete, awaiting SA code review and QA. |
 | 2026-12-04 | Erratum (Slice B rest SA review) | Added under *Decisions on the open questions*: Q2's reasoning corrected (row 17 is deterministic; gated so no request-supplied id reaches `CompilerContext`; the `execute-test` argument withdrawn); the "embedded in / stamped into the emitted workflow" wording for row 17 corrected (the id is never emitted); Q4's "no behaviour change" corrected (an unknown site or a non-matching booking now gets the same 410 instead of a 404). Rulings unchanged. |
+| 2026-12-06 | Slice B rest merged; B3–B5 ticked | Status line updated: rows 16–19 **MERGED (PR #736, 2026-12-05)**, live-verified (signed-out requests to the three AI routes return 401; the intake POST returns 410). B4 and B5 ticked. B3 ticked as already done: checked on `main` a570e63f that `app/api/test/analyze-prompt/route.ts` runs the admin-only test-surface gate first and then `getUser()` + 401 before the body is read, and never reads the body `userId`; `git log` shows it was gated in Slice 0 (PR #86) and put behind the admin gate by PROD-1c F-2 (PR #703). B7 and B9 stay open: they depend on Slice A. |
+| 2026-12-06 | B6 + B8 | **B6:** header comments added to the five § D routes, comment lines only (checked with `git diff -U0`: every added or removed line is a comment or blank). Each route was re-read on `main` a570e63f first; all five are still safely public, and the differences from the 2026-09 table are recorded under [§ D as built](#d-as-built-2026-12-06) (the intake GET returns no template at all; the webhook verifies against two secrets and resolves or checks Connect owners against the sending account, and matches disputes by Stripe id; the queue worker's signature check applies in every deployed build and is skipped only under local `next dev`). **B8:** F16 marked resolved in [security-followups-workplan.md](/docs/workplans/security-followups-workplan.md), after checking that `app/api/analyze-workflow/route.ts` calls `getUser()` and returns 401 before the body is read and reads no body or header user id. |

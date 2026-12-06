@@ -1,6 +1,6 @@
 # Business OS Test Page — Scope & Functionality
 
-> **Last Updated**: 2026-11-27
+> **Last Updated**: 2026-12-06
 
 **Location:** `app/test-business-os/page.tsx`
 **Route:** `/test-business-os`
@@ -49,7 +49,7 @@ This document describes the page as it exists today: the shared chrome, the Acco
 
 > **Rendered for admins only, everywhere (PROD-1c A-1 and F-2).** The harness is rendered for admins only on production, Vercel previews, `next dev` and a local `next start` alike; the API routes are the boundary (`lib/security/testSurfaceGate.ts`, see [Admin Identification & Access](/docs/admin/ADMIN_IDENTIFICATION_AND_ACCESS.md) § The test and debug surface). Anyone else, signed out included, gets the not-found screen. So:
 > - **Sign in through the app first** (`/login`), as an admin, then open this page. The page's own sign-in panel is never reachable.
-> - **You must be an admin in the database your deployment uses**: an `admin_users` row, or your address in that deployment's `ADMIN_EMAILS`. That includes your own `next dev`.
+> - **You must be an admin in the database your deployment uses**: an active `admin_users` row there (no environment setting grants admin). That includes your own `next dev`.
 > - **Every session-scoped tab acts on the signed-in admin's own account**: Account setup, Modules, Billing (which changes the account's plan), and the Danger Zone's reset and purge preview. Running them changes your own data.
 > - **A flow that needs a separate test account** (a trial, a Founding Partner, a fresh account for a first grant or a first checkout) **runs through the product itself** while signed in as that account: Settings → Plan for plans and checkout, onboarding for a new account. It cannot run through this harness.
 > - **A test account is never added to `admin_users`** to get past this. An admin can see across tenants, and a test account's password is shared.
@@ -471,3 +471,4 @@ Could not run a live session/DB. The following need a manual pass on `/test-busi
 | 2026-10-12 | `stripe listen` command updated for Stripe CLI 1.53 | Stripe CLI 1.53 refuses a bare `stripe listen --forward-to …`. Every command now passes an explicit `--events` list (the events the webhook route and its Business OS plan and boost handlers handle), with `--all-snapshot` noted as the alternative and the `whsec_` → `STRIPE_WEBHOOK_SECRET` step spelled out. |
 | 2026-10-20 | Upgrade modal tab (UM-2, TEST ONLY) | Added the **Tab: Upgrade modal** section: instructions and a plain link to `/business-os/upgrade-modal-demo`, a test page inside the Business OS layout (this harness is outside it) that opens the real plan comparison window with each context through `useUpgradeModal()`. Behind the server switch `BUSINESS_OS_UPGRADE_MODAL_DEMO_ENABLED` (404 when off, developer `.env.local` only). Not admin-gated, reason recorded. Use cases per account state. |
 | 2026-11-27 | Admins only on every deployment (PROD-1c F-2) | § Account Model rewritten: the harness is rendered for admins only on production, previews, `next dev` and a local `next start`, with the API routes as the boundary. Sign in through the app first; you must be an admin in the database your deployment uses; every session-scoped tab acts on the signed-in admin's own account; a flow that needs a separate test account runs through the product (Settings → Plan, onboarding); a test account is never added to `admin_users`. The payment-hold note and the Billing tab's test-account line corrected to match. No code change in the harness itself ([F-2 workplan](/docs/workplans/prod-1c-f2-admin-only-test-surfaces-workplan.md)) |
+| 2026-12-06 | `ADMIN_EMAILS` no longer grants admin | § Account Model: being an admin now means an active `admin_users` row in the database your deployment uses; the `ADMIN_EMAILS` alternative is removed ([requirement](/docs/requirements/ADMIN_EMAILS_ENV_REMOVAL_REQUIREMENT.md)) |

@@ -614,7 +614,7 @@ export interface QuoteReminderEmailData {
    * `extended`: the owner just gave a lapsed quote a new date and chose to
    * tell the client. Same layout, different words. Defaults to the reminder.
    */
-  variant?: 'reminder' | 'extended';
+  variant?: 'reminder' | 'extended' | 'last_call';
 }
 
 /**
@@ -673,9 +673,10 @@ export function generateQuoteReminderEmail(
   }
 
   const extended = data.variant === 'extended';
-  const intro = extended ? t.extendedIntro : t.intro;
-  const ask = extended ? t.extendedAsk : t.ask;
-  const subject = extended ? t.extendedSubject : t.subject;
+  const lastCall = data.variant === 'last_call';
+  const intro = extended ? t.extendedIntro : lastCall ? t.lastCallIntro : t.intro;
+  const ask = extended ? t.extendedAsk : lastCall ? t.lastCallAsk : t.ask;
+  const subject = extended ? t.extendedSubject : lastCall ? t.lastCallSubject : t.subject;
 
   const content = `
     <p style="margin: 0 0 16px;">${greeting}</p>
