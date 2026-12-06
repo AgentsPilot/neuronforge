@@ -5311,6 +5311,8 @@ export function CRMContactDrawerV2({
         fetchTasks(contact.id);
         // Notify parent to refresh task list
         onTasksUpdated?.();
+        /* The advisor may have had a card about this task; see LiveDashboard. */
+        if (completed) window.dispatchEvent(new Event('business-os:insights-changed'));
       }
     } catch (error) {
       logger.error({ err: error }, 'Failed to toggle task');

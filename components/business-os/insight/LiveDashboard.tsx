@@ -1061,7 +1061,14 @@ export function LiveDashboard({
       void refreshInsights();
     };
     window.addEventListener('business-os:automation-installed', onInstalled);
-    return () => window.removeEventListener('business-os:automation-installed', onInstalled);
+    /* A record a card is about changed (a task completed): the server has
+       re-asked that card's detector, so read the cards again. */
+    const onInsightsChanged = () => void refreshInsights();
+    window.addEventListener('business-os:insights-changed', onInsightsChanged);
+    return () => {
+      window.removeEventListener('business-os:automation-installed', onInstalled);
+      window.removeEventListener('business-os:insights-changed', onInsightsChanged);
+    };
   }, [loadInstalledAutomations, refreshInsights]);
 
   /*

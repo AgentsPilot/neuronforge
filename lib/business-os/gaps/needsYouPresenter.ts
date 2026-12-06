@@ -147,6 +147,8 @@ export interface PresentableItem {
   paymentTerms?: string | null;
   remindersSent?: number | null;
   reminderDates?: string[] | null;
+  ownerReminders?: number | null;
+  lastOwnerReminderAt?: string | null;
   nextReminderAt?: string | null;
   chaseDays?: number[] | null;
   offerAgent?: string | null;
@@ -1044,6 +1046,23 @@ function describeGap(
        * ───────────────────────────────────────────────────────────────────────
        */
       const sent = item.remindersSent ?? 0;
+      /*
+       * WHO SENT THEM. The owner's own presses ("send a reminder" on the
+       * invoice) are counted apart, so the card does not credit the platform
+       * with the owner's work, and can say "you reminded them today" right
+       * after they did. Reported: the drawer said "Reminder sent" while this
+       * card went on recommending "Chase payment".
+       */
+      const ownerSent = Math.min(item.ownerReminders ?? 0, sent);
+      const platformSent = sent - ownerSent;
+      const ownerWhen = item.lastOwnerReminderAt
+        ? relativeDay(item.lastOwnerReminderAt) === 'today'
+          ? say('gaps.card.today_word', 'today')
+          : day(item.lastOwnerReminderAt)
+        : null;
+      const ownerLine = ownerWhen
+        ? say('gaps.card.you_reminded', 'You reminded them {when}').replace('{when}', ownerWhen)
+        : null;
       const nextOn = item.nextReminderAt ? day(item.nextReminderAt) : null;
 
       /*
@@ -1064,15 +1083,15 @@ function describeGap(
       const byPlatform = item.handledBy !== 'agent';
       const remindedKey = (base: string) => (byPlatform ? `${base}_platform` : base);
       const remindedTail =
-        sent === 0
+        platformSent === 0
           ? null
-          : sent === 1
+          : platformSent === 1
             ? say(remindedKey('gaps.card.reminded_once'), 'has reminded them once')
-            : sent === 2
+            : platformSent === 2
               ? say(remindedKey('gaps.card.reminded_twice'), 'has reminded them twice')
               : say(remindedKey('gaps.card.reminded_n'), 'has reminded them {n} times').replace(
                   '{n}',
-                  String(sent)
+                  String(platformSent)
                 );
       /*
        * The same fact as a sentence of its own, for the line under the figure.
@@ -1083,9 +1102,11 @@ function describeGap(
        * situation. Reported as INV-00022 "not showing well" beside INV-00023,
        * whose only difference is one reminder.
        */
-      const sentInWords = remindedTail
-        ? `${whoDid} ${remindedTail}`
-        : say('gaps.card.nobody_reminded', 'Nobody has reminded them yet');
+      const sentInWords = remindedTail && ownerLine
+        ? `${whoDid} ${remindedTail}. ${ownerLine}`
+        : remindedTail
+          ? `${whoDid} ${remindedTail}`
+          : ownerLine ?? say('gaps.card.nobody_reminded', 'Nobody has reminded them yet');
 
       const facts: PresentedCard['facts'] = [];
       if (item.subject) {
@@ -1199,9 +1220,13 @@ function describeGap(
         );
       } else if (whoChases) {
         reasoning.push(whoChases);
-      } else if (sentInWords) {
+      } else if (remindedTail) {
+        reasoning.push(`${whoDid} ${remindedTail}.`);
+      } else if (!ownerLine) {
         reasoning.push(`${sentInWords}.`);
       }
+      /* The owner's own reminder, said once, whoever else is chasing. */
+      if (ownerLine) reasoning.push(`${ownerLine}.`);
       if (nextOn) {
         reasoning.push(
           say('gaps.card.because.next_goes', 'The next reminder goes on {day}.').replace(
