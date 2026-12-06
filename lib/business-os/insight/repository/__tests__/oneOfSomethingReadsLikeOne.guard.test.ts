@@ -23,7 +23,22 @@
  * word: '1 ימים' is as wrong as '1 days'". The cards did not follow it.
  *
  * ─────────────────────────────────────────────────────────────────────────────
- * WHY A PINNED LIST AND NOT ONE SWEEP
+ * THE LIST IS NOW EMPTY, AND THIS IS WHAT HOLDS IT THERE.
+ *
+ * 34 detectors were wrong when this was written. All 34 now read correctly at
+ * one, in both languages, and the pinned list below is empty with a ceiling of
+ * zero — so a NEW detector fails here until its copy reads correctly at one,
+ * and nothing can be added to buy green.
+ *
+ * It took two passes on purpose. The first fixed the 12 that fire at one on
+ * real data, because those were reaching owners that day. The second cleared
+ * the remaining 22 once the shape was proven and the guard could prove each
+ * fix. Keeping the list in between is what made the second pass safe: every
+ * entry was asserted to be STILL wrong, so a fix could not land without taking
+ * its name off, and the list could not quietly go stale.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY IT WAS A PINNED LIST AND NOT ONE SWEEP
  *
  * Same reasoning as `sampleSizeDeclared.guard.test.ts`, which this copies on
  * purpose. 34 detectors were wrong; the 12 that fire at one on real data today
@@ -31,8 +46,8 @@
  * somebody has to write in two languages, and a wrong Hebrew singular is worse
  * than a visibly wrong plural because it looks deliberate.
  *
- * ⚠️ THIS LIST MAY ONLY SHRINK. A new detector fails here until its copy reads
- * correctly at one. Do not add a name to get green.
+ * ⚠️ THE LIST IS EMPTY AND MUST STAY EMPTY. A new detector fails here until its
+ * copy reads correctly at one. Do not add a name to get green.
  *
  * @module lib/business-os/insight/repository/__tests__/oneOfSomethingReadsLikeOne.guard
  */
@@ -51,31 +66,12 @@ const CATALOG = join(process.cwd(), 'lib/business-os/insight/detectors/catalog')
 /**
  * Detectors whose copy still reads "1 <plural>" somewhere.
  *
- * Every one of these is a sentence to write, not a bug to find.
+ * EMPTY, and the ceiling below keeps it that way. Each entry was a sentence
+ * somebody had to write in two languages, and Hebrew is the half that could
+ * not be patched after the fact: it does not form a plural by suffix, so the
+ * singular is a different phrase and sometimes a different verb.
  */
 const NOT_YET_SINGULAR = new Set([
-  'biz_stopped_together',
-  'cash_cancelled_unrefunded',
-  'cash_cards_expiring',
-  'conv_abandoned_bookings',
-  'conv_decline_reason',
-  'conv_no_next_step',
-  'conv_quote_acceptance_drop',
-  'conv_stage_dropoff',
-  'ops_last_minute_cancels',
-  'ops_service_performance',
-  'ops_utilization_low',
-  'ret_cancel_pattern',
-  'ret_cancellation_spike',
-  'ret_client_base_drift',
-  'ret_package_ending',
-  'sales_stalled',
-  'toil_manual_booking_entry',
-  'web_link_dead_destination',
-  'web_link_not_converting',
-  'web_missing_cta',
-  'web_mobile_conversion_gap',
-  'web_page_no_conversions',
 ]);
 
 /** "1 words" in English. */
@@ -158,8 +154,8 @@ describe('a count of one reads as one', () => {
     expect(found).toEqual([]);
   });
 
-  it('the debt may only shrink', () => {
-    expect(NOT_YET_SINGULAR.size).toBeLessThanOrEqual(22);
+  it('the debt is cleared and cannot come back', () => {
+    expect(NOT_YET_SINGULAR.size).toBe(0);
   });
 
   it('names no detector that does not exist', () => {
