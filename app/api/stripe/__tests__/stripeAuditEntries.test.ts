@@ -55,6 +55,11 @@ jest.mock('@supabase/supabase-js', () => ({
   createClient: () => ({ from: (table: string) => mockBuilder(table) }),
 }));
 
+// The cancel and reactivate routes take their client from the lazy getter,
+// which refuses before it constructs anything when the key is unset (B-1). The
+// SDK is mocked below, so this placeholder never reaches Stripe.
+process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_jest-not-a-real-key';
+
 const mockSubscriptionUpdate = jest.fn();
 jest.mock('stripe', () =>
   jest.fn().mockImplementation(() => ({ subscriptions: { update: (...a: unknown[]) => mockSubscriptionUpdate(...a) } }))

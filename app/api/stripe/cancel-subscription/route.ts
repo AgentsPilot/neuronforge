@@ -7,14 +7,11 @@ import { createLogger } from '@/lib/logger';
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 import { createClient } from '@supabase/supabase-js';
-import Stripe from 'stripe';
+import type Stripe from 'stripe';
+import { getBusinessOsStripeClient } from '@/lib/business-os/billing/stripeClient';
 import { subscriptionPeriodEnd } from '@/lib/stripe/subscriptionPeriod';
 
 const logger = createLogger({ module: 'StripeCancelSubscriptionAPI' });
-
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
-  apiVersion: '2025-10-29.clover'
-});
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -66,6 +63,24 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: 'No active subscription found' },
         { status: 404 }
+      );
+    }
+
+    // Created here, not at module load: the SDK throws without a key, and
+    // `next build` loads this module while production runs with no Stripe
+    // settings (B-1). A missing key is a handled 503, never a crash.
+    let stripe: Stripe;
+    try {
+      stripe = getBusinessOsStripeClient();
+    } catch (err) {
+      logger.error({ err, userId: user.id }, 'Subscription cancel: Stripe is not configured');
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Billing is not available right now. Please try again later.',
+          details: process.env.NODE_ENV === 'development' ? String(err) : undefined
+        },
+        { status: 503 }
       );
     }
 
@@ -121,10 +136,17 @@ export async function POST(request: NextRequest) {
       current_period_end: currentPeriodEnd
     });
 
-  } catch (error: any) {
+  } catch (error: unknown) {
     logger.error({ err: error }, 'Cancel subscription failed');
+    // The thrown message can carry Stripe or database internals, and the
+    // billing page shows `error` to the user: development only (C-1).
+    const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json(
-      { error: error.message || 'Failed to cancel subscription' },
+      {
+        success: false,
+        error: 'Failed to cancel subscription',
+        details: process.env.NODE_ENV === 'development' ? message : undefined
+      },
       { status: 500 }
     );
   }
