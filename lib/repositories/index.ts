@@ -12,6 +12,8 @@ export { ConfigRepository, configRepository } from './ConfigRepository';
 export { MemoryRepository, memoryRepository } from './MemoryRepository';
 export { PluginConnectionRepository, pluginConnectionRepository } from './PluginConnectionRepository';
 export { SystemConfigRepository, systemConfigRepository } from './SystemConfigRepository';
+// Readiness probe ping (R7). Service role, no tenant rows: see the header of the file.
+export { SystemHealthRepository, systemHealthRepository } from './SystemHealthRepository';
 export { AiModelPricingRepository, aiModelPricingRepository } from './AiModelPricingRepository';
 export { AiModelImagePricingRepository, aiModelImagePricingRepository } from './AiModelImagePricingRepository';
 export { AiPriceProposalRepository, aiPriceProposalRepository } from './AiPriceProposalRepository';
