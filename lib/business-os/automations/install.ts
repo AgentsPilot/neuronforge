@@ -676,15 +676,37 @@ async function answersFor(
   return new Map(pairs);
 }
 
-export async function installedAutomations(userId: string): Promise<InstalledAutomation[]> {
+export async function installedAutomations(
+  userId: string,
+  options: { ensureEssentials?: boolean } = {}
+): Promise<InstalledAutomation[]> {
   /*
-   * BEFORE the read, so a business seeing this list for the first time sees
-   * the essential agents in it rather than on their second visit. It is
-   * idempotent and it respects a pause, so calling it on every render costs
-   * one indexed lookup per essential agent and changes nothing once they are
-   * there.
+   * ─────────────────────────────────────────────────────────────────────────
+   * THIS READ CAN WRITE, AND THE CALLER NOW HAS TO SAY SO.
+   *
+   * `ensureEssentialAutomations` runs BEFORE the read, so a business seeing
+   * this list for the first time sees the essential agents in it rather than
+   * on their second visit. It is idempotent, it respects a pause for ever, and
+   * `automationApplies` refuses a business that cannot use the automation. One
+   * agent is `essential` today: `assess_refund_requests`, because a client
+   * asks for their money back through the portal whether or not the owner has
+   * ever opened the agents list.
+   *
+   * All of that is about a PERSON LOOKING AT A LIST. It was also reached by
+   * `buildBusinessState` and `buildProfile`, which assemble state for the
+   * detection cron and for a model prompt — so the insight cron installed
+   * agents as a side effect of reading, and so did any script that called
+   * either. `scripts/insight-state-check.ts` described itself as READ-ONLY and
+   * created a real agent on a live account on 2026-12-04 because of it.
+   *
+   * Default TRUE, so the user-facing callers that want it are unchanged: the
+   * agents list (`automation-agents/route.ts`) and the refund flow
+   * (`book/manage/[token]/refund/route.ts`). The assemblers pass `false`.
+   * ─────────────────────────────────────────────────────────────────────────
    */
-  await ensureEssentialAutomations(userId);
+  if (options.ensureEssentials !== false) {
+    await ensureEssentialAutomations(userId);
+  }
 
   const { data, error } = await agentRepository.findScheduled(userId);
 

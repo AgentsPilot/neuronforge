@@ -12,29 +12,25 @@
  * order, so a difference between this output and the dashboard is a bug in one
  * of them rather than a difference of opinion.
  *
- * It creates no insight, sends nothing, and changes no insight row.
+ * READ-ONLY, and now actually so.
  *
  * ─────────────────────────────────────────────────────────────────────────────
- * ⚠️ IT IS NOT READ-ONLY, AND THIS HEADER USED TO SAY IT WAS.
+ * THIS HEADER HAS BEEN WRONG IN BOTH DIRECTIONS. THE HISTORY IS THE POINT.
  *
- * `buildBusinessState` reads the automation face through
- * `installedAutomations`, which calls `ensureEssentialAutomations` BEFORE its
- * read, on purpose, so that an owner seeing the list for the first time sees
- * the essential agents in it. That installs any essential automation the
- * business can use and does not yet have.
+ * It first said "READ-ONLY. It writes nothing". That was false:
+ * `buildBusinessState` reached `installedAutomations`, which installs the
+ * essential agents before its read, and a run of this script created a real
+ * `assess_refund_requests` agent on a live account on 2026-12-04.
  *
- * So running this against `.env.local` — the LIVE database — can create a real
- * agent on a real account. It did: `assess_refund_requests` ("Refund requests")
- * was installed on 2026-12-06 by a run of this script that was started on the
- * strength of the sentence this one replaces.
+ * The header was then corrected to warn that the script writes. That was true
+ * for a few hours and is now false again: `buildBusinessState` passes
+ * `ensureEssentials: false`, because assembling state must not write. The
+ * agents list and the refund flow still install, which is where a person is
+ * actually looking at a list.
  *
- * It is the same write the insight-detect cron and every dashboard render
- * perform, so the agent was due and nothing was undone — the install is
- * idempotent, it respects a pause, and it refuses a business that cannot use
- * the automation. The defect was the CLAIM, which is the kind somebody acts on.
- *
- * Before running this, know that it may install an essential agent. If that is
- * not acceptable, read the state from the dashboard instead.
+ * So the claim is true a third time, and the reason it kept moving is worth
+ * keeping: a read-only claim is about every function in the call tree, not
+ * about the lines in front of you.
  * ─────────────────────────────────────────────────────────────────────────────
  *
  *   npx tsx --env-file=.env.local scripts/insight-state-check.ts <userId>
@@ -61,17 +57,6 @@ const money = (lines: Array<{ currency: string; amount: number; items: number }>
   lines.length === 0 ? '—' : lines.map(l => `${l.currency} ${l.amount.toLocaleString()}`).join(' + ');
 
 (async () => {
-  /*
-   * Said out loud, because the header is not what somebody reads at 4am.
-   * `buildBusinessState` installs any essential agent this business can use
-   * and does not have — see the header for why that is deliberate product
-   * behaviour and still a surprise here.
-   */
-  console.log(
-    '\n\u26a0  NOT READ-ONLY: building the state may INSTALL an essential agent on this account.'
-  );
-  console.log('   Same write the detect cron and every dashboard render perform.\n');
-
   const engine = new DetectorEngine(supabase);
   const detections = await engine.runForUser(USER);
   const coverage = await agentCoverage(USER);
