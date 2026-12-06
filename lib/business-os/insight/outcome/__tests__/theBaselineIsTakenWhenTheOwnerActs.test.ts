@@ -142,8 +142,19 @@ describe('the sweep prefers it, and only when it matches', () => {
      * its `affected_count`. A gap size is a count of rows, so the baseline
      * must be one too.
      */
-    expect(service).toMatch(/: insight\.affectedCount;/);
-    expect(service).not.toMatch(/: insight\.currentValue;/);
+    /*
+     * ⚠️ SCOPED TO THE BASELINE STATEMENT, not to the whole file.
+     *
+     * This asserted that `insight.currentValue` appeared NOWHERE in the sweep,
+     * which was a fair proxy while the field had no honest use there. The
+     * detector re-run gave it one: for a RATE or TREND claim the comparable
+     * figure IS `currentValue`, and `affectedCount` would be the wrong field.
+     * The invariant was always narrower than the proxy, so it is now stated
+     * directly against the `baseline` declaration the gap fallback uses.
+     */
+    const baseline = service.match(/const baseline =[\s\S]*?;/)?.[0] ?? '';
+    expect(baseline).toContain('insight.affectedCount');
+    expect(baseline).not.toContain('insight.currentValue');
   });
 
   it('reads it only for a detector whose pairing was verified', () => {

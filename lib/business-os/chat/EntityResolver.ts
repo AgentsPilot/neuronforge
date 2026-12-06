@@ -13,6 +13,7 @@ import {
 } from '@/lib/repositories/SchedulingRepository';
 import { paymentInvoiceRepository } from '@/lib/repositories/PaymentRepository';
 import { createLogger } from '@/lib/logger';
+import { moneySaid } from '@/lib/business-os/moneySaid';
 
 const logger = createLogger({ service: 'EntityResolver' });
 
@@ -366,7 +367,10 @@ export class EntityResolver {
         const duration = entity.duration_minutes as number;
         const parts = [];
         if (duration) parts.push(`${duration} min`);
-        if (price) parts.push(`₪${price}`);
+        /* The service's OWN currency decides the symbol: `scheduling_services.currency`
+           is the authority for what a client is charged. This said `₪` outright. */
+        const said = moneySaid(price, entity.currency as string | null | undefined);
+        if (said) parts.push(said);
         return parts.join(' • ') || undefined;
       }
       case 'bookings': {
@@ -379,7 +383,10 @@ export class EntityResolver {
       case 'invoices': {
         const amount = entity.amount as number;
         const status = entity.status as string;
-        return `₪${amount} • ${status}`;
+        /* The invoice carries its own currency. A hardcoded `₪` here was a
+           claim about what the client was billed. */
+        const money = moneySaid(amount, entity.currency as string | null | undefined);
+        return money ? `${money} • ${status}` : status;
       }
       default:
         return undefined;

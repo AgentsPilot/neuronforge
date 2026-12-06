@@ -1,6 +1,6 @@
 # My Advisor — what is left to finish
 
-> **Last Updated**: 2026-12-05
+> **Last Updated**: 2026-12-06
 
 ## Overview
 
@@ -26,6 +26,8 @@ to a pipeline change.
 - [Where the plan stands](#where-the-plan-stands)
 - [F. Feature work not built](#f-feature-work-not-built)
 - [V. Verification never run](#v-verification-never-run)
+- [V5, answered](#v5-answered)
+- [V1, answered](#v1-answered)
 - [D. Decisions that are the owner's, not ours](#d-decisions-that-are-the-owners-not-ours)
 - [N. Deliberately not doing, with the reason](#n-deliberately-not-doing-with-the-reason)
 - [Change History](#change-history)
@@ -48,7 +50,55 @@ to a pipeline change.
 
 ### F1. The denominator
 
-🔴 **Hard, and bigger than the plan thought.**
+🟢 **Shipped for the flagship card, 2026-12-06.** The pipeline, the copy and the
+guards are in; what remains is per-detector classification, below.
+
+**What the owner reads now**, on the card she sees most:
+
+> That is 2 of the 6 invoices you are waiting on.
+> Every one of the 5 invoices you are waiting on is overdue.
+
+The second is not an edge case: live on 2026-12-06, **two of four accounts had
+every unpaid invoice overdue**, so the whole-share wording is the common one. It
+exists because "5 of the 5" reads like a bug, the same way "paid 0 days after
+you raise them" did before the same-day wording was written for it.
+
+**How it travels.** `BaseDetector.createDetectionResult` no longer throws
+`sampleSize` away: it puts the figure and its unit on
+`process_parameters.sample_size` / `.sample_unit`, beside `learned` and
+`handled_by`. **No migration** — `insights` has no `sample_size` column and
+needs none, because the figure feeds one sentence and nothing aggregates it.
+
+**The unit names the POPULATION** (`unpaid_invoice`), not the entity. The share
+is only true of the set it was counted over, and a generic noun would let the
+same sentence quietly start meaning something else. A unit with no authored
+sentence renders NOTHING: `t()` returns the key when a key is missing, so an
+unknown unit would print `insight.denominator.unpaid_invoice` at an owner.
+
+**The denominator reuses step 0's declaration.** `UNPAID_INVOICE_STATUSES` from
+`lib/payments/overdueReceivables.ts`, so numerator and denominator are selected
+by one list and cannot drift. Deliberately NOT a far-future `asOfDate` on the
+existing read: that is exactly how `MetricsComputeService` came to disagree with
+this detector, and step 0 existed to remove it.
+
+#### What is left: 36 classification decisions, not a sweep
+
+`sampleSizeDeclared.guard.test.ts` already holds the list and argues the case
+better than this doc can: *"The fix is not 'add `sampleSize` to 42 files'. It is
+42 CLASSIFICATION decisions"*, because `effectiveClaimType` defaults an
+undeclared detector to `rate` and many are not rates at all. The dangerous
+direction is explicit: declaring `instance` makes a detector LOUDER, since an
+instance claim may run on a `learn` vector, which is the day-52 class of bug.
+
+So the list may only shrink, one file at a time, each removal a decision with a
+test run behind it. **Only 4 of 51 detectors declare a sample size today.** Any
+detector that starts declaring one now gets the sentence for free.
+
+---
+
+### F1 (historical). Why the plan called this hard
+
+🔴 **Bigger than the plan thought, and the reason is worth keeping.**
 
 The plan wanted every card to carry the denominator she already owns:
 
@@ -100,12 +150,12 @@ be described as verified.
 
 | # | Check | Why it matters | Needs |
 |---|---|---|---|
-| **V1** | Did insights with a real baseline rise from **4 of 141**? | The plan's own headline number, and the measure of whether step 1 achieved anything. Never re-counted after the learning layer landed | A query against live `insights` |
-| **V2** | Open all ~10 cards on the reporting account and read each as teaching | Twice this week, reading the live output caught a defect every test passed over: three cards with the identical sentence, and "paid 0 days after you raise them" on an overdue card | localhost |
-| **V3** | Hebrew render with the LLM area disabled: no Latin-script prose, no untranslated key | `INV-4`. The teaching copy is new in all three languages and has only been checked by template enumeration | localhost, Hebrew |
-| **V4** | `verifyCardText` warn log empty across a full detection run | The guard against a figure that is not the finding's own. Built, never read in anger | A full cron run |
-| **V5** | Two profiles, same findings, different `pain_points` → different order, same figures | The plan's test for step 3. Unit-tested; never run end to end | Two accounts |
-| **V6** | Scoped typecheck with `NODE_OPTIONS=--max-old-space-size=8192`, confirming the command **exited** rather than crashed | A bare `tsc` OOMs on this repo and the crash reads as "clean" to a grep | — |
+| **V1** | ~~Did insights with a real baseline rise from 4 of 141?~~ **Measured 2026-12-06: 3 of 145. It did not rise, and it could not have.** See [V1, answered](#v1-answered) | — | Done |
+| **V2** | ~~Open all ~10 cards and read each as teaching~~ **Done 2026-12-06 for the templated copy: 12 cards rendered across 2 accounts in both languages, which found the plural defect below. The LLM-written lines still want a cron run** | Twice this week, reading the live output caught a defect every test passed over: three cards with the identical sentence, and "paid 0 days after you raise them" on an overdue card | localhost |
+| **V3** | ~~Hebrew render: no Latin prose, no untranslated key~~ **Done 2026-12-06: 0 leaks and 0 untranslated keys across every live detection, checked by script rather than by eye** | `INV-4`. The teaching copy is new in all three languages and has only been checked by template enumeration | localhost, Hebrew |
+| **V4** | ~~`verifyCardText` warn log empty across a full detection run~~ **Advanced 2026-12-06: `insight-dry-run` reports "Nothing suspicious" across 9 accounts and 59 detections, after fixing the one thing it found.** The LLM-side warn log still wants a real cron run | Partly done |
+| **V5** | ~~Same findings, different `pain_points` → different order~~ **Run live 2026-12-06: the lift applies and the figures are untouched, but the ORDER did not move and the reason matters.** See [V5, answered](#v5-answered) | — | Done |
+| **V6** | ~~Scoped typecheck confirming the command exited~~ **Done 2026-12-06: full `tsc --noEmit` at 8 GB, exit code captured as 2 rather than a crash, 1,811 errors repo-wide, none on a line this work touched** | — | Done |
 
 ---
 
@@ -133,8 +183,128 @@ Recorded so these are not re-opened as oversights.
 
 ---
 
+## V5, answered
+
+Run live on `5f63adbd`, the only account on the platform with recorded concerns
+(pain points `no_shows`, `payment_collection`, `manual_reminders`; goals
+`save_time`, `grow_clients`). The same four findings ranked twice: once with her
+concerns, once as if she had never been asked.
+
+| Finding | With | Without | Lift | Category |
+|---|---|---|---|---|
+| `cash_ar_aging` | 86.25 | 75.00 | ×1.150 | cash_flow |
+| `cash_revenue_at_risk` | 69.00 | 60.00 | ×1.150 | cash_flow |
+| `cash_ar_overdue` | 67.27 | 58.50 | ×1.150 | cash_flow |
+| `sys_automation_unadopted` | 60.56 | 48.45 | ×1.250 | operations |
+
+**The lift is real and correctly calibrated.** `cash_flow` takes ×1.15 from
+`payment_collection`; `operations` takes ×1.25 because it matches both a pain
+point (`manual_reminders`) and a goal (`save_time`), which is what
+`CONCERN_LIFT_BOTH` exists for.
+
+**The figures are untouched**, which is the half of V5 that mattered most: the
+multiplier changes rank and never a number.
+
+### ⚠️ But the order did not move, and that is a property of the design
+
+Three of the four findings are `cash_flow`, so they receive the SAME
+multiplier, and a uniform multiplier cannot reorder items that share it. The
+only cross-category pair sits 6.7 points apart, while the differential between
+×1.15 and ×1.25 near a score of 60 is worth about 6. It came one point short.
+
+So **a concern lift can only reorder findings of DIFFERENT categories that are
+already close.** On an account whose findings are dominated by one category, and
+`cash_*` dominates nearly every account here, it does nothing at all.
+
+That follows from keying on category rather than detector id, which
+`whatSheCaresAbout.ts` chose deliberately so that 50 detectors do not become 50
+map entries that go stale silently. Recorded rather than changed: a finer key
+would reorder more and rot faster.
+
+**What it means for the plan:** step 3 works, and it is close to inert on real
+data. If ordering by what she cares about is meant to be visible to her, the
+levers are the size of the lift and the granularity of the key, and both are
+product decisions rather than bugs.
+
+---
+
+## V1, answered
+
+Measured against live data on 2026-12-06, after the advisor work merged.
+
+| | |
+|---|---|
+| Insights in the last 60 days | **145** across 7 accounts |
+| With a real baseline (`hasRealBaseline`) | **3** |
+| Carrying the `learned` teaching facts | **0** |
+
+### The verification's premise was wrong, the same way F1's was
+
+V1 asked whether steps 1 to 3 would raise `hasRealBaseline`. They cannot.
+`hasRealBaseline` reads the DETECTION's own `percentChange` and `baselineValue`;
+the learned face is a separate payload on `process_parameters`, and nothing in
+it writes either field. The count was never going to move.
+
+That exposes two readings of step 1 that the plan did not separate:
+
+1. **Give the detectors real baselines** by wiring `BaselineCalculator` to the
+   `derived_metrics` series that exist, so a detection carries a `baselineValue`
+   and a card may honestly say "up from". **Not built.**
+2. **Hold a learned record** of how the business runs, for the teaching copy.
+   **Built.**
+
+The plan's Files table names only the second, and its verification measures only
+the first. Both are worth having and they are different jobs.
+
+### Why this makes F1 the next thing, not an alternative to it
+
+**142 of 145 live insights have no baseline at all** — zero on every one of the
+four accounts measured today. So for almost every card the honest options are
+the denominator (F1) or silence. That is exactly F1's argument, now with a
+figure behind it.
+
+### Why `learned` is 0, which is not a defect
+
+The last detection run was **2026-12-06 03:00 UTC**; the deploy landed at
+**03:44:51 UTC**. No run has executed the new code. The next scheduled run is
+the first that can carry teaching facts, so V2 and V4 cannot be judged before
+then.
+
+### ⚠️ `buildBusinessState` WRITES, and the detect cron calls it
+
+Found while trying to verify this without waiting for the cron.
+`buildBusinessState` reads its automation face through `installedAutomations`,
+which calls `ensureEssentialAutomations` **before** its read — deliberately, so
+an owner's first view of the list already contains the essential agents. That
+installs any essential automation the business can use and lacks.
+
+So the state assembler installs agents, and `app/api/cron/insight-detect` runs
+it for every business, as does every dashboard render.
+
+It is defensible behaviour: idempotent, it respects a pause, and
+`automationApplies` refuses a business that cannot use the automation. What was
+not defensible was `scripts/insight-state-check.ts` claiming "READ-ONLY. It
+writes nothing". Running it against `.env.local`, which is the LIVE database,
+installed `assess_refund_requests` ("Refund requests") on account `5f63adbd` at
+04:01:22Z. The account had never had it and nothing was undone; it was due on
+that owner's next dashboard load. The header is corrected and the script now
+says so at runtime.
+
+**Open for a decision:** whether a function named `buildBusinessState` should be
+able to install an agent, or whether the write belongs behind an explicit
+opt-in so read-only callers can assemble state without changing it.
+
+---
+
 ## Change History
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-06 | She can be asked what she wants help with, and the DDL is applied | V5's answer was that the lever is the INPUT, not the multiplier: `pain_points` and `goals` are extraction output, one of nine accounts carries any, and nobody had ever asked her. So `user_preferences.help_priorities` and `help_priorities_confirmed_at` were added and **APPLIED to the live project on 2026-12-06** — verified 0 of 2 columns before and 2 of 2 after, 23 to 25 columns, 14 rows unchanged, both nullable with NO default so every existing row still reads NULL for "never asked" rather than `{}` for "chose none". The real risk was never the DDL but PostgREST refusing a whole select for an unknown column, so the app's own client selected both columns afterwards: no error, both null, the reader live rather than degrading. `STATED_LIFT = 1.35` sits above the 1.25 for two inferred lists because being asked is a bigger difference than being guessed about twice, and her answer does not stack on the guess. Still lift-only and still under half a severity band. Rollback is in the migration header. **The question itself is not built**: a control she can answer that then fails to write is worse than none, and it is the next slice now the column exists |
+| 2026-12-06 | The plural debt is cleared: 0 of 50 detectors say "1 things" | The 22 pinned in the morning are done, so all 34 that were wrong now read correctly at one in both languages and the guard's ceiling is 0 rather than "may only shrink". Two passes on purpose: the first took the 12 that fire at one on real data because those were reaching owners that day, the second cleared the rest once the shape was proven. Keeping the list in between is what made the second pass safe — every entry was asserted to be STILL wrong, so a fix could not land without delisting it, which is also how the second pass found its own errors. Six cases survived the first sweep and only the guard caught them, including three ENGLISH descriptions ("1 parts of your business", "approximately 1 hours", "Across 1 clients") that the earlier regex pass had missed because the English titles were fixed and the descriptions were not. One self-inflicted break too: a ternary whose false branch swallowed the sentence's shared tail and left the template unclosed |
+| 2026-12-06 | V5 and V6 answered; the concern lift is real and nearly inert | V5 run live on the only account with recorded concerns. The lift applies exactly as designed (`cash_flow` ×1.15 from `payment_collection`, `operations` ×1.25 for matching both a pain point and a goal) and the figures are untouched, which is the half that mattered. But the ORDER did not move: three of four findings share `cash_flow`, and a uniform multiplier cannot reorder items that share it. The one cross-category pair sat 6.7 points apart against a differential worth about 6, so it came a point short. A concern lift can therefore only reorder findings of DIFFERENT categories already close together, and on an account dominated by one category it does nothing — a consequence of keying on category rather than detector id, chosen deliberately so 50 detectors do not become 50 entries that rot. Recorded rather than changed. V6 done: full `tsc` at 8 GB with the exit code captured as 2 rather than a crash, which is the distinction the ship drill asks for because an OOM prints a V8 trace and no diagnostics; 1,811 errors repo-wide, none on a line this work touched |
+| 2026-12-06 | Every card that found one thing said "1 things" (V2, V3) | Rendering all 12 live cards in English and Hebrew found that **11 of 11 detectors firing with a count of one showed broken grammar**: "1 חשבוניות שלא שולמו", "יש 1 אנשים לפנות אליהם", "1 Agents Have Stopped Working". Hebrew is the worse half structurally: the English copy mostly carries a `plural ? 's' : ''` ternary while the Hebrew interpolates a count straight into a plural noun, and Hebrew does not form a plural by suffix, so the singular is a different phrase and sometimes a different verb. The module already knew the rule — `LanguageContext`'s interval copy says "'1 ימים' is as wrong as '1 days'" — and the cards did not follow it. 28 strings fixed across 12 detectors: everything that fires at one on live data, plus `cash_ar_overdue`, the most-fired card of all, which happened not to hit one that day. Also fixed by reading rather than by regex: "לקוח אחד דחה את הפגישה **שלהם**", a singular subject with a plural possessive. The remaining 22 are pinned in `oneOfSomethingReadsLikeOne.guard.test.ts`, which asserts each is STILL wrong so a fix cannot be made without delisting, and which a new detector fails until its copy reads correctly at one. V3 came free and clean: 0 Latin-in-Hebrew leaks and 0 untranslated keys across every live detection, checked by script |
+| 2026-12-06 | A chase button that queued nothing, found by the dry run | `insight-dry-run` flagged `cash_revenue_at_risk` offering `chase_overdue_invoices` while reporting `contact`. Not a false positive: `InsightActionEnqueuer` routes on `affectedEntityType`, and `chase_overdue_invoices` accepts only `invoice`, so every press returned `skipped` with nothing queued and one `warn` line as the only trace. The cause is one field doing two jobs — `affectedEntityType` labels the COUNT (three PEOPLE owing across sixteen invoices, and "3 invoices" there was itself a fixed defect) while the enqueuer used it to route and to pick the column the ids are written into. `actionEntityType` now states what `affectedEntityIds` ARE, defaulting to `affectedEntityType` for every detector whose count and ids are one kind. The harness was one step behind the dispatcher it exists to mirror and now resolves the type the same way, because a warning that is always present is a warning nobody reads. Dry run across 9 accounts: 59 detections, nothing threw, "Nothing suspicious" |
+| 2026-12-06 | F1 shipped for the flagship card | `sampleSize` stopped being discarded by `createDetectionResult` and now travels on `process_parameters` with a unit naming its POPULATION, so no migration was needed. `cash_ar_overdue` declares its denominator from `UNPAID_INVOICE_STATUSES`, the same list step 0 declared, so the two cannot drift. Live on four accounts: 2 of 6, 4 of 5, and twice every-unpaid-invoice-overdue — which is why the whole-share case got its own wording, after reading the output showed "5 of the 5" and, before that, a partial line that was a fragment rather than a sentence. 33 tests: 5 on the detector, 16 on reachability including both variants in three dictionaries, and the card's refusal to print a key. What remains is the 36 classification decisions `sampleSizeDeclared.guard.test.ts` already catalogues and argues against sweeping |
+| 2026-12-06 | V1 answered, and it answered something else | 3 of 145 insights carry a real baseline, so the count did not rise and could not: `hasRealBaseline` reads the detection's own fields and the learned face writes neither. That splits step 1 into two jobs the plan ran together — wiring real baselines (not built) and holding a learned record (built) — and puts a figure behind F1, since 142 of 145 cards have no baseline to compare against. `learned` is 0 because the last detection run preceded the deploy by 45 minutes. Also found: `buildBusinessState` installs essential agents through `installedAutomations`, so the state assembler writes and the detect cron writes with it; `scripts/insight-state-check.ts` claimed to be read-only, and a run of it installed a real agent on a live account |
 | 2026-12-05 | Created | Recorded what the My Advisor plan has not finished, after steps 0 through 3 landed. F1 corrects the plan's premise that `sampleSize` already reached `DetectionResult`; N1 and N5 record two prescriptions measured and declined with their reasons |

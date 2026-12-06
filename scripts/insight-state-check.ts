@@ -12,8 +12,26 @@
  * order, so a difference between this output and the dashboard is a bug in one
  * of them rather than a difference of opinion.
  *
- * READ-ONLY. It evaluates, reads and prints. It writes nothing, creates no
- * insights and sends nothing.
+ * READ-ONLY, and now actually so.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THIS HEADER HAS BEEN WRONG IN BOTH DIRECTIONS. THE HISTORY IS THE POINT.
+ *
+ * It first said "READ-ONLY. It writes nothing". That was false:
+ * `buildBusinessState` reached `installedAutomations`, which installs the
+ * essential agents before its read, and a run of this script created a real
+ * `assess_refund_requests` agent on a live account on 2026-12-04.
+ *
+ * The header was then corrected to warn that the script writes. That was true
+ * for a few hours and is now false again: `buildBusinessState` passes
+ * `ensureEssentials: false`, because assembling state must not write. The
+ * agents list and the refund flow still install, which is where a person is
+ * actually looking at a list.
+ *
+ * So the claim is true a third time, and the reason it kept moving is worth
+ * keeping: a read-only claim is about every function in the call tree, not
+ * about the lines in front of you.
+ * ─────────────────────────────────────────────────────────────────────────────
  *
  *   npx tsx --env-file=.env.local scripts/insight-state-check.ts <userId>
  * ─────────────────────────────────────────────────────────────────────────────

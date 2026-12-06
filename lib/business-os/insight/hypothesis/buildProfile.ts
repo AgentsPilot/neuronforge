@@ -301,7 +301,9 @@ async function readAutomationContext(
 ): Promise<BusinessProfile['automation']> {
   try {
     const [installed, coverage] = await Promise.all([
-      installedAutomations(userId),
+      /* Reading, for a model prompt. Not a person opening a list, so it does
+         not install anything — see `installedAutomations`. */
+      installedAutomations(userId, { ensureEssentials: false }),
       agentCoverage(userId),
     ]);
 

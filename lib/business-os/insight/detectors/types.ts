@@ -372,6 +372,32 @@ export interface DetectionResult {
   /** Type of affected entities */
   affectedEntityType?: string;
 
+  /**
+   * What `affectedEntityIds` ARE, when that differs from what
+   * `affectedEntityType` labels.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * ONE FIELD WAS DOING TWO JOBS, AND A BUTTON PAID FOR IT.
+   *
+   * `affectedEntityType` labels the COUNT, because INV-2 says a number is the
+   * thing it is labelled as: `cash_revenue_at_risk` reports `contact` since
+   * `affectedCount` is three PEOPLE owing across sixteen invoices, and saying
+   * "3 invoices" there was a live defect.
+   *
+   * But `InsightActionEnqueuer` routes on the same field — it both checks the
+   * process can accept the type AND picks the column the ids are written into.
+   * So that correct narration decision silently broke the action: the chase
+   * requires `invoice`, the detection said `contact`, and every press was
+   * skipped with nothing queued. Found by `insight-dry-run`, which is the only
+   * place it can be caught, because the type is decided inside `evaluate`.
+   *
+   * Set this where the ids are not the thing being counted. Omitted, it falls
+   * back to `affectedEntityType`, which is right for every detector whose
+   * count and ids are the same kind.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  actionEntityType?: string;
+
   /** IDs of affected entities */
   affectedEntityIds?: string[];
 

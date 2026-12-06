@@ -224,7 +224,24 @@ export async function buildBusinessState(
       })
     ),
     settle('coverage', userId, () => agentCoverage(userId)),
-    settle('installedAutomations', userId, () => installedAutomations(userId)),
+    /*
+     * `ensureEssentials: false`, because ASSEMBLING STATE MUST NOT WRITE.
+     *
+     * `installedAutomations` installs the essential agents before its read, on
+     * purpose, for an owner opening the agents list. This function is called by
+     * `app/api/cron/insight-detect` for every business and by two read-only
+     * scripts, none of which is a person looking at a list — so the cron was
+     * creating agents as a side effect of reading, and a script that announced
+     * itself READ-ONLY created one on a live account.
+     *
+     * Nothing is lost by declining here: the agents list and the refund flow
+     * both still install, and a refund request reaches the refund route, so an
+     * owner who never opens the list still gets the assessor the moment a
+     * client asks for money back.
+     */
+    settle('installedAutomations', userId, () =>
+      installedAutomations(userId, { ensureEssentials: false })
+    ),
     settle('availableAutomations', userId, () => availableAutomations(userId)),
     settle('profile', userId, () => businessProfileRepository.findByUserId(userId)),
     settle('health', userId, () => resolveBusinessHealth(supabase, userId, now.getTime())),

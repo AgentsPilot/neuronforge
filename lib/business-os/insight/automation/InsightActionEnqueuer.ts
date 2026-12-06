@@ -117,7 +117,13 @@ export async function enqueueInsightActions(input: EnqueueInput): Promise<Enqueu
     return { queued: 0, duplicates: 0, skipped: `no send effect for ${processId}` };
   }
 
-  const entityType = detection.affectedEntityType ?? '';
+  /*
+   * The kind of the IDS, which is what this function sends and what
+   * `TARGET_COLUMN` below writes them into. `affectedEntityType` labels the
+   * COUNT and the two legitimately differ — see `actionEntityType` on
+   * `DetectionResult` for the button this distinction repaired.
+   */
+  const entityType = detection.actionEntityType ?? detection.affectedEntityType ?? '';
   if (!effect.entityTypes.includes(entityType)) {
     /*
      * Loud, because this is a wiring mistake rather than a quiet day.

@@ -175,6 +175,17 @@ RULES
   Grouping bookings by service leaves that service out of the result entirely,
   so "which service sells least" is only answerable with "over". Any "where"
   then applies to the RELATED rows (the bookings), not the parents.
+- A COUNT WITH NO "where" IS REFUSED. Counting unfiltered rows per group
+  always varies: five services will always have five different booking counts,
+  and that is what five numbers look like, not a discovery. The difference is
+  volume against outcome --
+
+    count bookings per service              refused, bigger things are bigger
+    count CANCELLED bookings per service    a finding, one service loses people
+
+  So a "count" needs a "where" that makes it a question about WHICH rows. A
+  "sum" or an "avg" needs none, because averaging a value per group can
+  legitimately come out flat, so an uneven result means something.
 - The claim must describe EXACTLY what the query measures. If the claim says
   "completed bookings", the query needs a filter for completed. A claim that
   describes a narrower thing than the query counted is wrong even when the

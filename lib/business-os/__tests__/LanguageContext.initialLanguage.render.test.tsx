@@ -370,15 +370,77 @@ describe.each(WITH_AND_WITHOUT)('currency, %s', (_label, initial) => {
 });
 
 describe('timezone (T-1)', () => {
-  it('stays UTC until the preferences row arrives, then takes its zone', async () => {
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE BROWSER'S ZONE IS PINNED, BECAUSE THE CONTRACT DEPENDS ON IT.
+   *
+   * This described itself as "stays UTC until the preferences row arrives" and
+   * asserted every pre-arrival reading was 'UTC'. That stopped being the
+   * behaviour: the provider now OPENS on the browser's own zone on purpose,
+   * because opening on UTC made every surface that buckets an instant into a
+   * calendar day do it twice under two different rules a few hundred
+   * milliseconds apart — the scheduling grid put an evening appointment in the
+   * wrong day column on first paint and then moved it.
+   *
+   * The assertion survived only because CI runs with TZ=UTC, where the
+   * browser's zone and the old expectation are the same string. On a developer
+   * machine in any other zone the suite went red on a file nobody had touched,
+   * which is how this was found.
+   *
+   * So the zone is pinned to something that is NOT UTC. The test now fails if
+   * the provider opens on UTC, which is the regression worth catching, and it
+   * gives the same answer on every machine.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const BROWSER_ZONE = 'America/New_York';
+  let zoneSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    /*
+     * Only `resolvedOptions` is stubbed, never the constructor: `safeTimezone`
+     * decides whether a zone is usable by CONSTRUCTING a formatter with it, and
+     * a wholesale mock would make every zone look unusable.
+     */
+    zoneSpy = jest
+      .spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockReturnValue({ timeZone: BROWSER_ZONE, locale: 'en-US' } as Intl.ResolvedDateTimeFormatOptions);
+  });
+
+  afterEach(() => {
+    zoneSpy.mockRestore();
+  });
+
+  it('opens on the browser zone rather than UTC, then takes the stored one', async () => {
     mockNetwork({ preferredLanguage: 'he', timezone: 'Asia/Jerusalem' }, { hold: true });
     mount(SAVED_HE);
     await flush();
 
-    expect(seen.every((s) => s.timezone === 'UTC')).toBe(true);
+    /* There is something to assert about: an empty `seen` passes `every`. */
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((s) => s.timezone === BROWSER_ZONE)).toBe(true);
 
     await act(async () => { releaseGet(); });
     await flush();
+
+    /* The stored row is the authority and overwrites the guess. */
     expect(last().timezone).toBe('Asia/Jerusalem');
+  });
+
+  it('falls back to UTC when the browser reports a zone Intl cannot use', async () => {
+    /*
+     * `safeTimezone`'s job, and the reason the opening guess is safe to take:
+     * a browser reporting something unusable must not poison the value.
+     */
+    zoneSpy.mockReturnValue({
+      timeZone: 'Mars/Olympus_Mons',
+      locale: 'en-US',
+    } as Intl.ResolvedDateTimeFormatOptions);
+
+    mockNetwork({ preferredLanguage: 'he', timezone: 'Asia/Jerusalem' }, { hold: true });
+    mount(SAVED_HE);
+    await flush();
+
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((s) => s.timezone === 'UTC')).toBe(true);
   });
 });

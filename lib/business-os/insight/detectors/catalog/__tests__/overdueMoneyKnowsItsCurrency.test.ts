@@ -35,10 +35,25 @@ type Invoice = { id: string; amount: number | string; currency: string | null };
 
 const invoices = jest.fn<Promise<{ data: Invoice[] | null; error: unknown }>, []>();
 
+/*
+ * The DENOMINATOR read, which the detector added so the card can say "16 of the
+ * 24 invoices you are waiting on" — a share, on a card that has no baseline to
+ * compare against and nearly never will.
+ *
+ * Stubbed separately from the overdue rows because the two answer different
+ * questions and the test needs to fail them independently: a count that is
+ * missing, or smaller than the overdue set, must produce NO denominator rather
+ * than a wrong one.
+ */
+const unpaidCount = jest.fn<Promise<{ data: number | null; error: unknown }>, []>();
+
 jest.mock('@/lib/repositories/PaymentRepository', () => ({
   PaymentInvoiceRepository: class {
     getOverdueInvoices() {
       return invoices();
+    }
+    count() {
+      return unpaidCount();
     }
   },
 }));
@@ -51,8 +66,9 @@ function detector() {
   return d;
 }
 
-const run = (rows: Invoice[]) => {
+const run = (rows: Invoice[], unpaid: number | null = 24) => {
   invoices.mockResolvedValue({ data: rows, error: null });
+  unpaidCount.mockResolvedValue({ data: unpaid, error: null });
   return detector().evaluate('u1');
 };
 
@@ -155,5 +171,74 @@ describe('nothing to report', () => {
 
   it('is silent with no invoices at all', async () => {
     expect(await run([])).toBeNull();
+  });
+});
+
+describe('the denominator, so the card can say where she stands', () => {
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHY A DENOMINATOR AT ALL
+   *
+   * `hasRealBaseline` is false on 142 of 145 live insights, measured
+   * 2026-12-06, and on every account checked that day. There is no "up from"
+   * to be had, so the population the finding was drawn from is the only honest
+   * way to say how big it is: 2 overdue out of the 24 she is waiting on.
+   *
+   * It travels on `process_parameters` rather than a new column: the figure
+   * feeds one sentence, `insights` has no `sample_size`, and a column would
+   * buy aggregation nobody performs at the price of a migration.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const two: Invoice[] = [
+    { id: 'a', amount: 100, currency: 'ILS' },
+    { id: 'b', amount: 250, currency: 'ILS' },
+  ];
+
+  it('carries her unpaid total and what it counts', async () => {
+    const result = await run(two, 24);
+
+    expect(result!.processParameters?.sample_size).toBe(24);
+    expect(result!.processParameters?.sample_unit).toBe('unpaid_invoice');
+    /* The numerator stays the count of overdue invoices, not the money. */
+    expect(result!.affectedCount).toBe(2);
+  });
+
+  it('still reports the finding when the count cannot be read', async () => {
+    /*
+     * The finding is true whether or not we can size it. Losing the card
+     * because a second query failed would be the worse trade, so the
+     * denominator is absent and the card simply says less.
+     */
+    const result = await run(two, null);
+
+    expect(result).not.toBeNull();
+    expect(result!.affectedCount).toBe(2);
+    expect(result!.processParameters?.sample_size).toBeUndefined();
+  });
+
+  it('refuses a denominator smaller than the overdue set', async () => {
+    /*
+     * "2 of your 1 invoices" would read as a bug, and would be one. A count
+     * below the rows already in hand means the two reads disagree, so the
+     * share is withheld rather than printed.
+     */
+    const result = await run(two, 1);
+
+    expect(result).not.toBeNull();
+    expect(result!.processParameters?.sample_size).toBeUndefined();
+  });
+
+  it('refuses a zero denominator, which cannot be a population', async () => {
+    const result = await run(two, 0);
+
+    expect(result!.processParameters?.sample_size).toBeUndefined();
+  });
+
+  it('keeps the currency split beside the denominator, not instead of it', async () => {
+    /* The two facts are independent and the card uses both. */
+    const result = await run(two, 24);
+
+    expect(result!.processParameters?.currency).toBe('ILS');
+    expect(result!.processParameters?.sample_size).toBe(24);
   });
 });

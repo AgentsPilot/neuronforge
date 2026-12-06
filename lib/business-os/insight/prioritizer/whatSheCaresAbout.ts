@@ -73,7 +73,66 @@ export const CATEGORIES_FOR_CONCERN: Readonly<Record<string, readonly DetectorCa
   get_paid_faster: ['cash_flow'],
   keep_clients: ['retention'],
   raise_prices: ['pricing'],
+
+  /*
+   * ⚠️ ADDED BECAUSE `sales` WAS UNREACHABLE.
+   *
+   * The seven detector categories include `sales`, and no recorded concern
+   * mapped to it — so `sales_stalled` and `sales_reply_slow` could never be
+   * lifted whatever she said, and `sales_stalled` fires on live accounts. A
+   * preference that cannot reach a third of what the module detects is not a
+   * preference, it is a subset nobody declared.
+   *
+   * `conversion` comes with it: an enquiry answered late and an enquiry that
+   * never became a booking are the same complaint from her side.
+   */
+  reply_faster: ['sales', 'conversion'],
 };
+
+/**
+ * The options she is actually offered, and why there are six rather than
+ * fourteen.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE KEYS ABOVE COLLAPSE, SO THE QUESTION MUST TOO.
+ *
+ * Fourteen keys map onto seven categories, and the lift is applied BY
+ * CATEGORY. `payment_collection`, `late_payments` and `get_paid_faster` all
+ * mean `cash_flow`, so offering all three would ask her to choose between
+ * synonyms and change nothing whichever she picked. Asking a question whose
+ * answers are indistinguishable is worse than not asking.
+ *
+ * So one option per category, six covering all seven (`grow_clients` carries
+ * `acquisition` and `conversion`), each stored as a key the map above already
+ * understands. The extra keys stay, because an EXTRACTION may still produce
+ * them and they must keep resolving.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE WORDS ARE THE PLATFORM'S OWN, NOT NEW ONES.
+ *
+ * The weekly-note prompt already bans these concepts and gives the plain
+ * replacement for each: "acquisition" to people finding you, "conversion" to
+ * enquiries turning into bookings, "retention" to clients coming back, "cash
+ * flow" to getting paid. The labels reuse that vocabulary, because a question
+ * phrased in business-school terms is the same defect as a card phrased in
+ * them.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export const HELP_PRIORITY_OPTIONS = [
+  'get_paid_faster',
+  'reply_faster',
+  'grow_clients',
+  'keep_clients',
+  'save_time',
+  'raise_prices',
+] as const;
+
+export type HelpPriority = (typeof HELP_PRIORITY_OPTIONS)[number];
+
+/** Is this one of the keys the question offers? Anything else is refused. */
+export function isHelpPriority(value: unknown): value is HelpPriority {
+  return typeof value === 'string' && (HELP_PRIORITY_OPTIONS as readonly string[]).includes(value);
+}
 
 /**
  * How much a matching finding is lifted.
@@ -90,10 +149,47 @@ export const CONCERN_LIFT = 1.15;
 /** Both lists matching lifts a little more, and not twice as much. */
 export const CONCERN_LIFT_BOTH = 1.25;
 
-/** What onboarding recorded, as much of it as this reads. */
+/**
+ * What she SAID, as opposed to what a model guessed, lifts further.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * TWO SOURCES, AND ONLY ONE OF THEM IS EVIDENCE.
+ *
+ * `business_profiles.pain_points` and `goals` are model output. The onboarding
+ * audit found four of eleven extracted facts had no question feeding them, and
+ * all three list fields came back `[]` on every real account measured, under an
+ * instruction to "Be GENEROUS in inference". Live, one of nine accounts carries
+ * any pain points at all.
+ *
+ * `user_preferences.help_priorities` is the answer to a question she was
+ * actually asked, stamped with `help_priorities_confirmed_at`. That timestamp
+ * is the only proof on this platform that a preference came from HER.
+ *
+ * So a stated priority is worth more than an inferred one, and the gap is
+ * deliberately larger than the gap between one list and two: being asked is a
+ * bigger difference than being guessed about twice.
+ *
+ * ⚠️ STILL LIFT-ONLY, AND STILL BELOW A SEVERITY BAND. 1.35 of a 100-point
+ * score is about half of one severity step, so a subject she named cannot
+ * outrank money going missing. The reason has not changed: eight of nine
+ * accounts have said nothing, and a penalty for silence would demote nearly
+ * every finding on nearly every account.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export const STATED_LIFT = 1.35;
+
+/** What onboarding recorded, and what she said herself. */
 export interface RecordedConcerns {
   painPoints: string[] | null;
   goals: string[] | null;
+  /**
+   * What she chose when asked, from the keys above.
+   *
+   * `null` means never asked, `[]` means asked and she chose none. The two must
+   * stay distinguishable, exactly as `user_preferences.timezone` keeps "not
+   * asked" apart from "chose UTC".
+   */
+  stated?: string[] | null;
 }
 
 /**
@@ -124,6 +220,18 @@ export function concernMultiplier(
   concerns: RecordedConcerns
 ): number {
   if (!category) return 1;
+
+  /*
+   * HER OWN ANSWER FIRST, and it is not combined with the extraction.
+   *
+   * Where she has told us, the guess is irrelevant: adding an inferred lift on
+   * top would let a model's reading of one sentence she typed at signup move
+   * her cards further than her own answer does.
+   */
+  /* `stated` is OPTIONAL on the type, so it may be undefined as well as null,
+     and `categoriesFor` takes only the latter. */
+  const statedCategories = categoriesFor(concerns.stated ?? null);
+  if (statedCategories.has(category as DetectorCategory)) return STATED_LIFT;
 
   const painCategories = categoriesFor(concerns.painPoints);
   const goalCategories = categoriesFor(concerns.goals);

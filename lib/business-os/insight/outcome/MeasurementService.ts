@@ -34,6 +34,7 @@ import { findGaps } from '@/lib/business-os/gaps/findGaps';
 import { agentCoverage, NO_COVERAGE, type AgentCoverage } from '@/lib/business-os/gaps/coverage';
 import { attributableToOwner, gapMeasureFor, gapSize } from './gapAsMeasure';
 import { comparableAcross } from './definitionChanges';
+import { rerunForReading } from './detectorRerun';
 import { MeasurementRepository, type DueInsight } from './MeasurementRepository';
 
 const logger = createLogger({ module: 'InsightMeasurementService' });
@@ -123,7 +124,8 @@ export async function measureDueInsights(
           repo,
           insight,
           horizonDays,
-          await coverageFor(insight.userId)
+          await coverageFor(insight.userId),
+          supabase
         );
 
         if (outcome === 'already') {
@@ -158,7 +160,9 @@ async function measureOne(
   repo: MeasurementRepository,
   insight: DueInsight,
   horizonDays: number,
-  coverage: AgentCoverage
+  coverage: AgentCoverage,
+  /* For the detector re-run, which needs a client of its own. */
+  supabase: SupabaseClient
 ): Promise<'improved' | 'worsened' | 'unchanged' | 'unmeasurable' | 'already'> {
   /*
    * One series for both readings. Resolved once, here, rather than
@@ -275,6 +279,66 @@ async function measureOne(
           { err: error, insightId: insight.id, detectorId: insight.detectorId },
           'Could not read gaps for the outcome fallback; leaving it unmeasurable'
         );
+      }
+    }
+
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * LAST RESORT: ASK THE DETECTOR AGAIN.
+     *
+     * Reached only when neither earlier reading produced a pair, which is the
+     * common case: `derived_metrics` has a series for 2 of the 11 metric keys
+     * live insights name, and the gap pairing covers three allow-listed
+     * detectors. Everything else was recorded as `unmeasurable` and the loop
+     * learned nothing.
+     *
+     * This needs no series and no allow-list, because there is only ONE
+     * population: the selection the detector itself makes, at both ends. That
+     * is the property the other two readings lack and the reason the allow-list
+     * had to exist at all.
+     *
+     * The BEFORE is the detection's own stored figure in the same field, so the
+     * two ends are the same measurement of the same thing. `affectedCount` for
+     * an instance claim, `currentValue` for a rate or a trend, decided by
+     * `effectiveClaimType` inside `rerunForReading`.
+     *
+     * ⚠️ Still gated on attribution. A chaser working the same queue makes a
+     * fall unattributable whichever reading measures it.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    /*
+     * Attribution for the re-run, which is a different question from the gap's.
+     *
+     * The gap check asks whether an agent works THAT GAP. Here there may be no
+     * gap pairing at all, and the honest rule is the same one underneath: if
+     * this detector's work is covered by an agent, a fall cannot be credited to
+     * her. Where nothing is paired, nothing else is working it, so it is hers.
+     */
+    const pairedGap = gapMeasureFor(insight.detectorId);
+    const attributableForRerun = !pairedGap || attributableToOwner(coverage, pairedGap.gapId);
+
+    if (before === null && after === null && attributableForRerun) {
+      const reading = await rerunForReading(supabase, insight.userId, insight.detectorId);
+
+      if (reading) {
+        const storedBefore =
+          reading.field === 'affectedCount' ? insight.affectedCount : insight.currentValue;
+
+        if (typeof storedBefore === 'number' && Number.isFinite(storedBefore)) {
+          before = storedBefore;
+          after = reading.value;
+          logger.debug(
+            {
+              insightId: insight.id,
+              detectorId: insight.detectorId,
+              field: reading.field,
+              resolved: reading.resolved,
+              before,
+              after,
+            },
+            'Measured by re-running the detector'
+          );
+        }
       }
     }
   }

@@ -227,10 +227,13 @@ export function LanguageProvider({
   const [businessCurrency, setBusinessCurrency] = useState<CurrencyCode | undefined>(undefined);
   const [currencyInitialized, setCurrencyInitialized] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
-  // Deliberately not the browser's zone as the initial value. See `timezone`
-  // on LanguageContextType.
   /*
    * ── THE FIRST GUESS IS THE BROWSER'S, NOT UTC ─────────────────────────────
+   *
+   * ⚠️ Two lines here used to read "Deliberately not the browser's zone as the
+   * initial value", left behind when the opening value changed from UTC to the
+   * browser's zone. It said the opposite of the code directly beneath it.
+   * ──────────────────────────────────────────────────────────────────────────
    *
    * This opened at 'UTC' and became the business's real zone only once the
    * locale request came back, so every surface that buckets an instant into a
