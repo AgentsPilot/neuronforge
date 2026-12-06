@@ -238,7 +238,12 @@ Code approved for QA.
 
 ## Commit Info
 
-_RM to populate._
+| Item | Value |
+|---|---|
+| Branch | `fix/r7-health-endpoint` (off `main` a570e63f) |
+| Commit 1 | `f26479be` feat(api): /api/health readiness probe with a database ping (R7) |
+| Commit 2 | this commit: docs(workplans): record the R7 commit and PR (fills `PR #744` in `DEVELOPMENT_LIFECYCLE.md`) |
+| PR | [#744](https://github.com/AgentsPilot/neuronforge/pull/744), opened without auto-merge; merges only after Barak has seen it |
 
 ## Change History
 
@@ -249,3 +254,4 @@ _RM to populate._
 | 2026-12-06 | SA re-check | APPROVED: C-1..C-3 and O-1..O-3 done; 4 suites, 146 tests pass; code approved for QA |
 | 2026-12-06 | SA fixes | Dev: C-1..C-3 fixed and O-1..O-3 taken. Added H-9 and H-10, and checked that each goes red when the logic is broken. The 4 suites pass with 146 tests |
 | 2026-12-06 | QA | PASS WITH NOTES: 146/146 in the named suites; 22/22 in the in-memory harness; guards green apart from 4 unrelated, pre-existing local failures; no bugs; notes N-1..N-6; `next build` left to CI |
+| 2026-12-06 | RM | Committed f26479be, opened PR #744 (no auto-merge), filled the PR number in DEVELOPMENT_LIFECYCLE.md |

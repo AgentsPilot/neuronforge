@@ -326,7 +326,7 @@ Each needs to exist before the process can run. "ClickUp" says whether it maps o
 | **R4** | `main` ruleset: 1 required approval, Barak + Offir as bypass actors (keeps the agent flow unblocked, gates outside contributors); **replace the merge queue** with *require branches to be up to date* — switch the queue off before going private (L16) | PROD-3 | New |
 | **R5** | GitHub Issues setup: `bug.yml` + `incident.yml` issue forms, the §8.3 labels, the Project board with the §8.4 columns and automations | PROD-4 | New |
 | **R6** | `support@agentspilot.ai` mailbox, shared by the three, + the on-duty rotation calendar | PROD-EXT | Extends **S1.5** (G5) |
-| **R7** | Health endpoint (`/api/health`: app up, database reachable): readiness at `/api/health` (200 when the database answers, 503 when it does not); liveness remains at `/api/system/health` ([workplan](/docs/workplans/r7-health-endpoint-workplan.md)) | PROD-4 | ✅ Done — PR #TBD, 2026-12-06 (feeds **S8.3**) |
+| **R7** | Health endpoint (`/api/health`: app up, database reachable): readiness at `/api/health` (200 when the database answers, 503 when it does not); liveness remains at `/api/system/health` ([workplan](/docs/workplans/r7-health-endpoint-workplan.md)) | PROD-4 | ✅ Done — PR #744, 2026-12-06 (feeds **S8.3**) |
 | **R8** | Uptime monitor on `app.agentspilot.ai/api/health`, alerting admin@ | PROD-4 | New (with S8) |
 | **R9** | Error tracking installed with alerts routed to admin@ → Barak/Offir | PROD-4 | **S8.1 / S8.2** + **S0.18** |
 | **R10** | Scripted smoke test runnable by the QA agent against any base URL (Staging and Production) | PROD-4 | **S10.2** |
@@ -349,7 +349,7 @@ Each needs to exist before the process can run. "ClickUp" says whether it maps o
 | Date | Change | Details |
 |---|---|---|
 | 2026-11-25 | Created | First version, from the ALM scoping session with the user: decisions L1–L12, preparations R1–R18 |
-| 2026-12-06 | R7 done | Readiness endpoint `GET /api/health` (PR #TBD): public, 200 when a service-role HEAD ping of the database answers within 3 s, else 503 with a fixed body; the verdict is cached ~10 s per instance. Liveness stays at `/api/system/health`. R8's monitor is to point at it |
+| 2026-12-06 | R7 done | Readiness endpoint `GET /api/health` (PR #744): public, 200 when a service-role HEAD ping of the database answers within 3 s, else 503 with a fixed body; the verdict is cached ~10 s per instance. Liveness stays at `/api/system/health`. R8's monitor is to point at it |
 | 2026-12-06 | R3 Part 1 | Every workflow also triggers on `pull_request` into `production`; `push` unchanged, `merge_group` reviewed. R3 row records Part 2 (Barak, after R2) and two R2 prerequisites; §5 notes the expected Jest-gate red on a release PR |
 | 2026-11-27 | Release branch | Decision L17: release step 1 cuts `release/vYYYY.MM.DD` at the Staging SHA and the release PR comes from it (§3, §5 steps 1 and 4); merges to `main` held during steps 2–3 only; L8 and R11 updated |
 | 2026-11-27 | GitHub Team, no merge queue | Decision L16: GitHub Team for the private repo; merge queue (Enterprise-only) replaced by *require branches up to date* in §3, §4 step 6 and §6.1; R1 and R4 extended |
