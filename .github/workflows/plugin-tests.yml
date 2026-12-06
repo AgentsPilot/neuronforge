@@ -1,7 +1,7 @@
 # Plugin Test Suite CI/CD
 #
 # Three modes:
-# 1. On push/PR to main: run unit tests + smoke tests (fast, no credentials needed)
+# 1. On push to main / PR to main or production: run unit tests + smoke tests (fast, no credentials needed)
 # 2. Nightly schedule: run full suite including integration tests (with secrets)
 # 3. Manual dispatch: run full suite on demand
 
@@ -14,8 +14,9 @@ on:
       - 'lib/server/**'
       - 'lib/plugins/**'
       - 'tests/plugins/**'
+  # production: release and hotfix PRs. Not on push - see docs/workplans/r3-ci-on-production-prs-workplan.md (DEVELOPMENT_LIFECYCLE.md R3).
   pull_request:
-    branches: [main]
+    branches: [main, production]
     paths:
       - 'lib/server/**'
       - 'lib/plugins/**'
