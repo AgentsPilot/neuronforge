@@ -236,23 +236,76 @@ export function getVerticalConfig(vertical: string | null | undefined): Vertical
  * Build terminology instruction for LLM prompt
  * Creates a string explaining what terms to replace for the given vertical
  */
+/**
+ * Two words an owner told us never to use, in every prompt that narrates.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY THESE LIVE HERE AND NOT IN A PROMPT
+ *
+ * `InsightRepository` has THREE prompt blocks. The pipeline rule was added to
+ * one of them, the correlated-insight prompt, and the per-card titles are
+ * written by a different one — so after a forced re-narration the correlated
+ * card correctly read "הפייפליין שלך תקוע" while five per-card titles still
+ * said "לקוחות" about people who have never bought anything. One rule, one
+ * prompt, four cards unchanged.
+ *
+ * `buildTerminologyInstruction` is already interpolated into both prompts, so
+ * it is the one place a vocabulary rule reaches every narration path.
+ *
+ * AND IT MUST NOT BE CONDITIONAL. This function used to return '' whenever the
+ * vertical carried no `terminologyMap`, which is most of them — so a rule
+ * placed after that early return would have been dropped for exactly the
+ * accounts that have no vertical configured. The jargon replacements are
+ * optional; these two rules are not.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function vocabularyRules(language: string): string[] {
+  if (language === 'he') {
+    return [
+      /*
+       * `צנרת` is the literal translation of "pipeline" and it means PLUMBING.
+       * The owner read "6 אנשי קשר תקועים בצנרת" on their own dashboard.
+       */
+      'For a sales pipeline write "פייפליין". NEVER "צנרת", which means plumbing: an owner read "6 אנשי קשר תקועים בצנרת" on their own dashboard.',
+      /*
+       * Not a blanket ban: somebody who HAS booked and paid is a לקוח, and
+       * `ret_reschedule_churn` is correctly about them. The rule is that the
+       * word has to match what the data says about the person, and that one
+       * card may not use both words for one person.
+       */
+      'Somebody who has not bought yet is a "ליד" or "איש קשר", never a "לקוח". Somebody who has booked and paid is a "לקוח". Never use both words for the same person in one card: one title read "הלקוחות הפוטנציאליים האלה" and then "להציל את הלידים האלה".',
+    ];
+  }
+
+  return [
+    'Call a sales pipeline a pipeline.',
+    'Somebody who has not bought yet is a lead, not a client. Somebody who has booked and paid is a client. Never use both words for the same person in one card.',
+  ];
+}
+
 export function buildTerminologyInstruction(vertical: string | null | undefined, language: string): string {
   const config = getVerticalConfig(vertical);
-
-  if (Object.keys(config.terminologyMap).length === 0) {
-    return '';
-  }
+  const parts: string[] = [...vocabularyRules(language)];
 
   const replacements = Object.entries(config.terminologyMap)
     .slice(0, 8) // Limit to most important replacements to keep prompt concise
     .map(([generic, specific]) => `"${generic}" → "${specific}"`)
     .join(', ');
 
-  if (language === 'he') {
-    return `CRITICAL: NO business jargon. Use everyday Hebrew like talking to a friend over coffee. Replace technical terms with simple language: ${replacements}. Speak conversationally, not formally.`;
+  /*
+   * The jargon half stays optional, and only this half depends on the vertical
+   * having a map. Previously its absence returned '' and took everything with
+   * it.
+   */
+  if (replacements.length > 0) {
+    parts.push(
+      language === 'he'
+        ? `CRITICAL: NO business jargon. Use everyday Hebrew like talking to a friend over coffee. Replace technical terms with simple language: ${replacements}. Speak conversationally, not formally.`
+        : `IMPORTANT: Use plain language for solo business owners. Replace technical terms: ${replacements}.`
+    );
   }
 
-  return `IMPORTANT: Use plain language for solo business owners. Replace technical terms: ${replacements}.`;
+  return parts.map(rule => `- ${rule}`).join('\n');
 }
 
 /**

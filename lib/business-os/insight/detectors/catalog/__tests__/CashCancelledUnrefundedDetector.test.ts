@@ -19,7 +19,18 @@ jest.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 
+jest.mock('../../detectorQuery');
+
+
 import { CashCancelledUnrefundedDetector } from '../CashCancelledUnrefundedDetector';
+import * as detectorQuery from '../../detectorQuery';
+
+const stub = detectorQuery as unknown as typeof import('../../__mocks__/detectorQuery');
+
+beforeEach(() => {
+  jest.restoreAllMocks();
+  stub.__reset();
+});
 
 const DAY = 86_400_000;
 const daysAgo = (n: number) => new Date(Date.now() - n * DAY).toISOString();
@@ -33,37 +44,37 @@ interface Fixture {
 }
 
 /**
- * The smallest Supabase stand-in the detector actually exercises.
+ * The rows each entity holds, through the detector read seam.
  *
- * Each `.from()` returns a thenable chain, because the detector filters through
- * `.eq`/`.in`/`.gte`/`.lt`/`.order` in varying orders and awaits the result.
+ * The stub applies the clauses the detector declares — `status = 'cancelled'`,
+ * the `updated_at` window, the booking and invoice id lists — where the
+ * chainable client this replaces returned its rows whatever was asked. So the
+ * booking fixture carries a `status` and an `updated_at`, which a real
+ * cancelled booking does.
+ *
+ * An ERROR is a rejected read, not an `{ error }` result: `detectorRows`
+ * throws, which is what the "unreadable money stays silent" case needs to
+ * exercise.
  */
-function client(fixture: Fixture) {
-  const table = (rows: Record<string, unknown>[], error?: Error) => {
-    const chain: Record<string, unknown> = {};
-    for (const method of ['select', 'eq', 'in', 'gte', 'lt', 'order', 'not', 'limit']) {
-      chain[method] = () => chain;
-    }
-    chain.then = (resolve: (r: unknown) => unknown) =>
-      resolve(error ? { data: null, error } : { data: rows, error: null });
-    return chain;
-  };
-
-  return {
-    from: (name: string) => {
-      if (name === 'scheduling_bookings') return table(fixture.bookings ?? [], fixture.bookingsError);
-      if (name === 'payment_invoices') return table(fixture.invoices ?? []);
-      if (name === 'payment_transactions') {
-        return table(fixture.transactions ?? [], fixture.transactionsError);
-      }
-      // `isOnCooldown` and `logDetection` read the insights table.
-      return table([]);
-    },
-  } as never;
-}
-
 const detectorFor = (fixture: Fixture) => {
-  const detector = new CashCancelledUnrefundedDetector(client(fixture));
+  stub.__setRows('bookings', fixture.bookings ?? []);
+  stub.__setRows('invoices', fixture.invoices ?? []);
+  stub.__setRows('transactions', fixture.transactions ?? []);
+
+  if (fixture.bookingsError || fixture.transactionsError) {
+    const failing = fixture.bookingsError ? 'bookings' : 'transactions';
+    const err = fixture.bookingsError ?? fixture.transactionsError;
+    const real = stub.detectorRows;
+
+    jest
+      .spyOn(stub, 'detectorRows')
+      .mockImplementation(((userId: string, options: { entity: string }) =>
+        options.entity === failing
+          ? Promise.reject(err)
+          : real(userId, options as never)) as typeof stub.detectorRows);
+  }
+
+  const detector = new CashCancelledUnrefundedDetector({} as never);
   // The base class reads recent insights to decide this; no fixture models it.
   jest.spyOn(detector as never as { isOnCooldown: () => Promise<boolean> }, 'isOnCooldown')
     .mockResolvedValue(false);
@@ -72,6 +83,12 @@ const detectorFor = (fixture: Fixture) => {
 
 const booking = (over: Record<string, unknown> = {}) => ({
   id: 'b1',
+  /*
+   * `cancelled`, which the detector really filters on now. The chainable
+   * client this replaces ignored `.eq('status', …)`, so the fixture never
+   * needed to say what every row it stands for actually carries.
+   */
+  status: 'cancelled',
   start_time: daysAgo(9),
   updated_at: daysAgo(10),
   created_at: daysAgo(30),
@@ -92,6 +109,8 @@ const booking = (over: Record<string, unknown> = {}) => ({
 
 const paid = (over: Record<string, unknown> = {}) => ({
   id: 't1',
+  /* The detector asks for `succeeded` payments; a real one carries it. */
+  status: 'succeeded',
   booking_id: 'b1',
   invoice_id: null,
   amount: 300,
@@ -228,9 +247,23 @@ describe('what it deliberately leaves alone', () => {
       transactions: [paid()],
     }).evaluate(U);
 
-    // The grace window is applied in the query, which the fixture cannot model
-    // — so this asserts the constant is still doing its job at the boundary.
-    expect(result).not.toBeNull();
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * THIS CASE USED TO ASSERT `not.toBeNull()` — the OPPOSITE of its own name.
+     *
+     * Its comment said why: "the grace window is applied in the query, which
+     * the fixture cannot model", because the chainable client returned its rows
+     * whatever was asked. So the one thing the test is named for was the one
+     * thing it could not check, and it settled for proving the detector still
+     * ran.
+     *
+     * The read goes through the catalog now and the stub applies the `lt`
+     * bound, so a cancellation from this morning really is outside the window
+     * and the detector really does say nothing. The assertion finally matches
+     * the sentence at the top.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    expect(result).toBeNull();
   });
 
   it('covers a cancellation the OWNER made, not only the client\'s', async () => {

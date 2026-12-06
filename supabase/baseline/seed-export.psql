@@ -53,8 +53,13 @@
 --      auth.users or at the unseeded price-proposal tables are nulled AT THE
 --      SOURCE, so no staging user id reaches a file (SA R-2). The admin_users
 --      settings key is written as an empty JSON array (SA R-3). Those five
---      tables go through jsonb_populate_record, which keeps every other column
---      as it is; the other fourteen are copied as they are.
+--      tables go through jsonb_populate_record with the source row as its
+--      base: only the nulled columns, and the admin_users value, are set from
+--      JSON. Every other column keeps the source value and never passes
+--      through JSON, so a JSON null in a jsonb column stays a JSON null. A
+--      NULL base would rebuild the whole row from JSON and make that value
+--      SQL NULL (SA ruling 2026-12-05). The other fourteen are copied as they
+--      are.
 --   5. Runs scripts/check-baseline-seed.sql in the same snapshot and writes
 --      its summary rows to seed-check-export.csv. seed-import.psql refuses
 --      unless production then gives the same rows. The rows are also printed
@@ -231,19 +236,19 @@ $guard$;
 -- capability_building_blocks, reward_config before reward_settings), each
 -- ordered by its primary key. Each \copy must stay on one line: psql reads a
 -- \copy command to the end of its line.
-\copy (SELECT rec.* FROM public.ai_model_pricing AS src CROSS JOIN LATERAL jsonb_populate_record(NULL::public.ai_model_pricing, to_jsonb(src) - ARRAY['proposal_id', 'proposal_line_id']::text[]) AS rec ORDER BY src.id::text COLLATE "C") TO 'seed-ai_model_pricing.csv' WITH (FORMAT csv, HEADER)
-\copy (SELECT rec.* FROM public.ais_system_config AS src CROSS JOIN LATERAL jsonb_populate_record(NULL::public.ais_system_config, to_jsonb(src) - ARRAY['updated_by']::text[]) AS rec ORDER BY src.config_key::text COLLATE "C") TO 'seed-ais_system_config.csv' WITH (FORMAT csv, HEADER)
-\copy (SELECT rec.* FROM public.ais_scoring_weights AS src CROSS JOIN LATERAL jsonb_populate_record(NULL::public.ais_scoring_weights, to_jsonb(src) - ARRAY['updated_by']::text[]) AS rec ORDER BY src.id::text COLLATE "C") TO 'seed-ais_scoring_weights.csv' WITH (FORMAT csv, HEADER)
+\copy (SELECT rec.* FROM public.ai_model_pricing AS src CROSS JOIN LATERAL jsonb_populate_record(src, '{"proposal_id": null, "proposal_line_id": null}'::jsonb) AS rec ORDER BY src.id::text COLLATE "C") TO 'seed-ai_model_pricing.csv' WITH (FORMAT csv, HEADER)
+\copy (SELECT rec.* FROM public.ais_system_config AS src CROSS JOIN LATERAL jsonb_populate_record(src, '{"updated_by": null}'::jsonb) AS rec ORDER BY src.config_key::text COLLATE "C") TO 'seed-ais_system_config.csv' WITH (FORMAT csv, HEADER)
+\copy (SELECT rec.* FROM public.ais_scoring_weights AS src CROSS JOIN LATERAL jsonb_populate_record(src, '{"updated_by": null}'::jsonb) AS rec ORDER BY src.id::text COLLATE "C") TO 'seed-ais_scoring_weights.csv' WITH (FORMAT csv, HEADER)
 \copy (SELECT src.* FROM public.ais_normalization_ranges AS src ORDER BY src.id::text COLLATE "C") TO 'seed-ais_normalization_ranges.csv' WITH (FORMAT csv, HEADER)
 \copy (SELECT src.* FROM public.pricing_config AS src ORDER BY src.id::text COLLATE "C") TO 'seed-pricing_config.csv' WITH (FORMAT csv, HEADER)
-\copy (SELECT rec.* FROM public.system_settings_config AS src CROSS JOIN LATERAL jsonb_populate_record(NULL::public.system_settings_config, (CASE WHEN src.key = 'admin_users' THEN jsonb_set(to_jsonb(src), ARRAY['value'], '[]'::jsonb) ELSE to_jsonb(src) END) - ARRAY['updated_by']::text[]) AS rec ORDER BY src.id::text COLLATE "C") TO 'seed-system_settings_config.csv' WITH (FORMAT csv, HEADER)
+\copy (SELECT rec.* FROM public.system_settings_config AS src CROSS JOIN LATERAL jsonb_populate_record(src, CASE WHEN src.key = 'admin_users' THEN '{"updated_by": null, "value": []}'::jsonb ELSE '{"updated_by": null}'::jsonb END) AS rec ORDER BY src.id::text COLLATE "C") TO 'seed-system_settings_config.csv' WITH (FORMAT csv, HEADER)
 \copy (SELECT src.* FROM public.memory_config AS src ORDER BY src.id::text COLLATE "C") TO 'seed-memory_config.csv' WITH (FORMAT csv, HEADER)
 \copy (SELECT src.* FROM public.model_routing_config AS src ORDER BY src.id::text COLLATE "C") TO 'seed-model_routing_config.csv' WITH (FORMAT csv, HEADER)
 \copy (SELECT src.* FROM public.boost_packs AS src ORDER BY src.id::text COLLATE "C") TO 'seed-boost_packs.csv' WITH (FORMAT csv, HEADER)
 \copy (SELECT src.* FROM public.storage_plans AS src ORDER BY src.id::text COLLATE "C") TO 'seed-storage_plans.csv' WITH (FORMAT csv, HEADER)
 \copy (SELECT src.* FROM public.reward_config AS src ORDER BY src.id::text COLLATE "C") TO 'seed-reward_config.csv' WITH (FORMAT csv, HEADER)
 \copy (SELECT src.* FROM public.reward_settings AS src ORDER BY src.id::text COLLATE "C") TO 'seed-reward_settings.csv' WITH (FORMAT csv, HEADER)
-\copy (SELECT rec.* FROM public.exchange_rates AS src CROSS JOIN LATERAL jsonb_populate_record(NULL::public.exchange_rates, to_jsonb(src) - ARRAY['updated_by']::text[]) AS rec ORDER BY src.id::text COLLATE "C") TO 'seed-exchange_rates.csv' WITH (FORMAT csv, HEADER)
+\copy (SELECT rec.* FROM public.exchange_rates AS src CROSS JOIN LATERAL jsonb_populate_record(src, '{"updated_by": null}'::jsonb) AS rec ORDER BY src.id::text COLLATE "C") TO 'seed-exchange_rates.csv' WITH (FORMAT csv, HEADER)
 \copy (SELECT src.* FROM public.capabilities AS src ORDER BY src.id::text COLLATE "C") TO 'seed-capabilities.csv' WITH (FORMAT csv, HEADER)
 \copy (SELECT src.* FROM public.capability_building_blocks AS src ORDER BY src.id::text COLLATE "C") TO 'seed-capability_building_blocks.csv' WITH (FORMAT csv, HEADER)
 \copy (SELECT src.* FROM public.help_articles AS src ORDER BY src.id::text COLLATE "C") TO 'seed-help_articles.csv' WITH (FORMAT csv, HEADER)

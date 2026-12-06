@@ -159,9 +159,19 @@ export class PaymentEventService {
 
       if (error) throw error;
 
-      // Durably enqueue automation reactions (non-blocking, best-effort). Replaces
-      // the retired in-process subscribe() bus (§8.2). Never throws into emit().
-      enqueuePaymentReactions(data!).catch(err => {
+      /*
+       * AWAITED. It was fire-and-forget, and that is not survivable here.
+       *
+       * Every caller of `emit` is a cron handler that returns as soon as its
+       * work is done. On a serverless platform the function freezes at that
+       * point, so an un-awaited promise is simply dropped — the enqueue had no
+       * guarantee of ever running, and when it did not, nothing recorded it.
+       *
+       * Still never throws into `emit`: the catch stays, so a failed enqueue
+       * cannot lose the event row itself. The only change is that the work
+       * finishes before the handler is allowed to return.
+       */
+      await enqueuePaymentReactions(data!).catch(err => {
         logger.warn({ err, eventId: data!.id }, 'reaction enqueue failed (non-blocking)');
       });
 

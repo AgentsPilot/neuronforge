@@ -1,4 +1,18 @@
 import { CashRevenueAtRiskDetector } from '../CashRevenueAtRiskDetector';
+import * as detectorQuery from '../../detectorQuery';
+
+jest.mock('../../detectorQuery');
+
+const stub = detectorQuery as unknown as typeof import('../../__mocks__/detectorQuery');
+
+beforeEach(stub.__reset);
+
+/* The fixtures stay keyed by TABLE; the catalog keys are mapped once here. */
+const ENTITY_FOR_TABLE: Record<string, string> = {
+  payment_invoices: 'invoices',
+  payment_plan_installments: 'installments',
+  proposals: 'proposals',
+};
 
 jest.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() }),
@@ -14,31 +28,23 @@ interface Row { id: string; created_at: string; [k: string]: unknown }
  * whole subject: a mock that returned every row regardless would make the
  * "stays silent for a fresh invoice" test pass for the wrong reason.
  */
-function mockSupabase(tables: Record<string, Row[]>) {
-  return {
-    from(table: string) {
-      const rows = tables[table] ?? [];
-      let before: string | null = null;
-      const chain: Record<string, unknown> = {
-        then: (resolve: (v: { data: unknown; error: null }) => unknown) =>
-          resolve({ data: rows.filter(r => !before || r.created_at < before), error: null }),
-      };
-      for (const m of ['select', 'eq', 'in', 'gte', 'order', 'limit', 'neq']) chain[m] = () => chain;
-      chain.lt = (_c: string, v: string) => { before = v; return chain; };
-      /*
-       * The business's own milestone days, which the detector reads to decide
-       * whether the deterministic chaser can still reach an invoice — only the
-       * ones it cannot are offered to the agent.
-       *
-       * `null` on purpose: `overdueMilestones` owns the default, so a profile
-       * that has never been asked behaves exactly as the platform default, and
-       * this mock does not become a second copy of `[1,3,7]`.
-       */
-      chain.maybeSingle = async () => ({ data: null, error: null });
-      return chain;
-    },
-  };
-}
+/*
+ * No hand-rolled client. The stub applies the clauses the detector declares —
+ * the `created_at < agedBefore` bound and the status filters — where the mock
+ * this replaces honoured only the `lt` and ignored `.in('status', …)`.
+ *
+ * The owner's milestone days come from `businessProfileRepository` now, not
+ * from a query: `business_profile` is declared `queryable: false`, so
+ * configuration is a repository read. Mocked to return no profile, on purpose
+ * and for the reason the old `maybeSingle` stub gave — `overdueMilestones` owns
+ * the default, so a business that has never been asked behaves exactly as the
+ * platform default and this fixture does not become a second copy of [1,3,7].
+ */
+jest.mock('@/lib/repositories/BusinessProfileRepository', () => ({
+  businessProfileRepository: {
+    findByUserId: jest.fn().mockResolvedValue({ data: null, error: null }),
+  },
+}));
 
 /*
  * `dueDays` is part of the fixture now, and it was absent.
@@ -64,13 +70,23 @@ function mockSupabase(tables: Record<string, Row[]>) {
 function invoices(n: number, days: number, amount = 500, dueDays = 20): Row[] {
   return Array.from({ length: n }, (_, i) => ({
     id: `inv-${days}-${i}`, created_at: ago(days),
+    /*
+     * `sent` is on every row now, and it has to be: the detector filters
+     * `status in ISSUED_INVOICE_STATUSES` (`sent | pending | overdue`), which
+     * the chainable mock this replaces ignored. A raised invoice carries one.
+     */
+    status: 'sent',
     due_date: ago(dueDays).slice(0, 10),
     amount, refunded_amount: 0, currency: 'USD', contact_id: `c${i}`,
   }));
 }
 
-function detector(client: unknown) {
-  const d = new CashRevenueAtRiskDetector(client as never);
+function detector(tables: Record<string, Row[]>) {
+  for (const [table, entity] of Object.entries(ENTITY_FOR_TABLE)) {
+    stub.__setRows(entity, tables[table] ?? []);
+  }
+
+  const d = new CashRevenueAtRiskDetector({} as never);
   (d as unknown as { isOnCooldown: () => Promise<boolean> }).isOnCooldown = async () => false;
   (d as unknown as { logDetection: () => void }).logDetection = () => {};
   return d;
@@ -84,22 +100,22 @@ describe('CashRevenueAtRiskDetector', () => {
      * moment it is raised, and `chase_overdue_invoices` already chases late
      * invoices.
      */
-    const d = detector(mockSupabase({ payment_invoices: invoices(1, 0) }));
+    const d = detector({ payment_invoices: invoices(1, 0) });
     expect(await d.evaluate('user-1')).toBeNull();
   });
 
   it('stays silent for one aged invoice — that is a row, not a pattern', async () => {
-    const d = detector(mockSupabase({ payment_invoices: invoices(1, 30) }));
+    const d = detector({ payment_invoices: invoices(1, 30) });
     expect(await d.evaluate('user-1')).toBeNull();
   });
 
   it('stays silent for three invoices that are all too recent', async () => {
-    const d = detector(mockSupabase({ payment_invoices: invoices(3, 2) }));
+    const d = detector({ payment_invoices: invoices(3, 2) });
     expect(await d.evaluate('user-1')).toBeNull();
   });
 
   it('reports three aged items as a pattern', async () => {
-    const d = detector(mockSupabase({ payment_invoices: invoices(3, 30) }));
+    const d = detector({ payment_invoices: invoices(3, 30) });
     const result = await d.evaluate('user-1');
 
     expect(result).not.toBeNull();
@@ -128,7 +144,7 @@ describe('CashRevenueAtRiskDetector', () => {
      * it for the same question since it was written.
      * ─────────────────────────────────────────────────────────────────────────
      */
-    const d = detector(mockSupabase({ payment_invoices: invoices(3, 30, 500, 10) }));
+    const d = detector({ payment_invoices: invoices(3, 30, 500, 10) });
     const result = await d.evaluate('user-1');
 
     expect(result).not.toBeNull();
@@ -157,7 +173,7 @@ describe('CashRevenueAtRiskDetector', () => {
      * what the due date says is late.
      * ─────────────────────────────────────────────────────────────────────────
      */
-    const d = detector(mockSupabase({ payment_invoices: invoices(3, 30, 500, -15) }));
+    const d = detector({ payment_invoices: invoices(3, 30, 500, -15) });
     const result = await d.evaluate('user-1');
 
     expect(result).not.toBeNull();
@@ -168,9 +184,9 @@ describe('CashRevenueAtRiskDetector', () => {
   });
 
   it('counts only the aged ones when a business has both', async () => {
-    const d = detector(mockSupabase({
+    const d = detector({
       payment_invoices: [...invoices(3, 30), ...invoices(5, 1, 900)],
-    }));
+    });
 
     const result = await d.evaluate('user-1');
     // £4,500 of fresh invoices is not at risk and must not inflate the total.

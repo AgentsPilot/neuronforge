@@ -1,8 +1,21 @@
 import { WebLinkDeadDestinationDetector, deadReason } from '../WebLinkDeadDestinationDetector';
+import * as detectorQuery from '../../detectorQuery';
 
 jest.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
+
+/*
+ * The read goes through the catalog now, and the stub applies the
+ * `is_active eq true` clause the detector declares — where the chainable mock
+ * this replaces had to watch for `.eq('is_active', true)` by hand to do the
+ * same thing.
+ */
+jest.mock('../../detectorQuery');
+
+const stub = detectorQuery as unknown as typeof import('../../__mocks__/detectorQuery');
+
+beforeEach(stub.__reset);
 
 interface Link {
   id: string;
@@ -12,24 +25,6 @@ interface Link {
   destination_type: string;
   click_count: number;
   is_active: boolean;
-}
-
-function mockSupabase(links: Link[]) {
-  return {
-    from() {
-      let activeOnly = false;
-      const chain: Record<string, unknown> = {
-        then: (resolve: (v: { data: unknown; error: null }) => unknown) =>
-          resolve({ data: activeOnly ? links.filter(l => l.is_active) : links, error: null }),
-      };
-      for (const m of ['select', 'gte', 'in', 'order', 'limit']) chain[m] = () => chain;
-      chain.eq = (col: string, val: unknown) => {
-        if (col === 'is_active' && val === true) activeOnly = true;
-        return chain;
-      };
-      return chain;
-    },
-  };
 }
 
 function link(id: string, url: string | null, overrides: Partial<Link> = {}): Link {
@@ -45,8 +40,9 @@ function link(id: string, url: string | null, overrides: Partial<Link> = {}): Li
   };
 }
 
-function detector(client: unknown) {
-  const d = new WebLinkDeadDestinationDetector(client as never);
+function detector(links: Link[]) {
+  stub.__setRows('links', links);
+  const d = new WebLinkDeadDestinationDetector({} as never);
   (d as unknown as { isOnCooldown: () => Promise<boolean> }).isOnCooldown = async () => false;
   (d as unknown as { logDetection: () => void }).logDetection = () => {};
   return d;
@@ -94,7 +90,7 @@ describe('deadReason', () => {
 
 describe('WebLinkDeadDestinationDetector', () => {
   it('reports a link pointing at localhost', async () => {
-    const d = detector(mockSupabase([link('a', 'http://localhost:3000/c/fny614/contact', { click_count: 2 })]));
+    const d = detector([link('a', 'http://localhost:3000/c/fny614/contact', { click_count: 2 })]);
 
     const result = await d.evaluate('user-1');
 
@@ -107,39 +103,51 @@ describe('WebLinkDeadDestinationDetector', () => {
   it('fires on a single link rather than waiting for a pattern', async () => {
     // One late invoice is not a cash-flow problem. One broken link is a broken
     // link, and holding it back until there were two would be absurd.
-    const d = detector(mockSupabase([link('a', 'https://example.invalid/book/1789601273026')]));
+    const d = detector([link('a', 'https://example.invalid/book/1789601273026')]);
 
     expect(await d.evaluate('user-1')).not.toBeNull();
   });
 
   it('is more severe once people have actually clicked it', async () => {
-    const unclicked = detector(mockSupabase([link('a', 'http://localhost:3000/book')]));
-    const clicked = detector(mockSupabase([link('a', 'http://localhost:3000/book', { click_count: 9 })]));
+    /*
+     * Seeded and read one at a time, because the stub is SHARED state: both
+     * detectors read the same seeded rows, so building them up front let the
+     * second seed overwrite the first and both cases measured the clicked
+     * link. The chainable mocks this replaces each closed over their own
+     * array, which hid the ordering.
+     */
+    const unclicked = await detector([
+      link('a', 'http://localhost:3000/book'),
+    ]).evaluate('user-1');
 
-    expect((await unclicked.evaluate('user-1'))!.severity).toBe('low');
-    expect((await clicked.evaluate('user-1'))!.severity).toBe('high');
+    const clicked = await detector([
+      link('a', 'http://localhost:3000/book', { click_count: 9 }),
+    ]).evaluate('user-1');
+
+    expect(unclicked!.severity).toBe('low');
+    expect(clicked!.severity).toBe('high');
   });
 
   it('ignores links the owner has switched off', async () => {
-    const d = detector(mockSupabase([link('a', 'http://localhost:3000/book', { is_active: false })]));
+    const d = detector([link('a', 'http://localhost:3000/book', { is_active: false })]);
 
     expect(await d.evaluate('user-1')).toBeNull();
   });
 
   it('stays silent when every destination is reachable', async () => {
-    const d = detector(mockSupabase([
+    const d = detector([
       link('a', 'https://agentspilot.com/c/fny614/contact', { click_count: 40 }),
       link('b', '/c/fny614/book'),
-    ]));
+    ]);
 
     expect(await d.evaluate('user-1')).toBeNull();
   });
 
   it('puts the most-clicked broken link first', async () => {
-    const d = detector(mockSupabase([
+    const d = detector([
       link('a', 'http://localhost:3000/book', { click_count: 1 }),
       link('b', 'https://example.invalid/book', { click_count: 12 }),
-    ]));
+    ]);
 
     const result = await d.evaluate('user-1');
     expect(result!.affectedEntityIds).toEqual(['b', 'a']);

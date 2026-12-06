@@ -27,6 +27,10 @@ async function main() {
   const { businessProfileRepository } = await import(
     '../lib/repositories/BusinessProfileRepository'
   );
+  const { userPreferencesRepository } = await import(
+    '../lib/repositories/UserPreferencesRepository'
+  );
+  const { resolveBusinessTimezone } = await import('../lib/business-os/businessDay');
   const { supabaseServer } = await import('../lib/supabaseServer');
 
   let userId = process.argv[2];
@@ -41,7 +45,11 @@ async function main() {
   }
 
   const profile = (await businessProfileRepository.findByUserId(userId)).data;
-  const timezone = profile?.timezone ?? 'UTC';
+  /* `user_preferences` is the authority; `business_profiles` has no such
+     column, so the old `profile?.timezone` printed UTC for every account. */
+  const { timezone } = resolveBusinessTimezone({
+    preferencesTimezone: (await userPreferencesRepository.findTimezone(userId)).data,
+  });
   const currency = profile?.currency ?? 'USD';
 
   console.log(`user ${userId}  tz=${timezone}  currency=${currency}\n`);

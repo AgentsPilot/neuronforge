@@ -25,40 +25,40 @@
 
 import { OpsServicePerformanceDetector } from '../OpsServicePerformanceDetector';
 import { MIN_PER_SEGMENT } from '../../../patterns/segmentRate';
+import * as detectorQuery from '../../detectorQuery';
 
 jest.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 
+/*
+ * Both reads go through the catalog now, and the stub APPLIES the filters the
+ * detector declares -- where the chainable mock this replaces returned its rows
+ * regardless of them. That is a stronger test and it costs the fixtures two
+ * fields: a service must be `is_active` and a booking must be dated inside the
+ * window, because the real query asks for both. A row missing either used to be
+ * counted anyway, which means these cases were partly exercising the mock.
+ */
+jest.mock('../../detectorQuery');
+
+const stub = detectorQuery as unknown as typeof import('../../__mocks__/detectorQuery');
+
+beforeEach(stub.__reset);
+
 interface Row {
   [k: string]: unknown;
 }
 
-function mockSupabase(tables: Record<string, Row[]>) {
-  return {
-    from(table: string) {
-      const rows = tables[table] ?? [];
-      const chain: Record<string, unknown> = {
-        then: (resolve: (v: { data: unknown; error: null }) => unknown) =>
-          resolve({ data: rows, error: null }),
-      };
-      /*
-       * `or` included. The chain returns its rows regardless of the filters, so
-       * a missing method is not a wrong answer but a crash — `.or(...)` on
-       * undefined — which is how this mock failed when the detector started
-       * excluding missed meetings.
-       */
-      for (const m of ['select', 'eq', 'in', 'gte', 'lt', 'or', 'order', 'limit', 'neq']) {
-        chain[m] = () => chain;
-      }
-      return chain;
-    },
-  };
-}
-
 /** A service the owner offers. Durations keep the revenue-per-hour block fed. */
 function service(id: string, price = 100): Row {
-  return { id, service_name: `Service ${id}`, price: String(price), duration_minutes: 60 };
+  return {
+    id,
+    service_name: `Service ${id}`,
+    price: String(price),
+    duration_minutes: 60,
+    // The detector asks only about services on offer.
+    is_active: true,
+  };
 }
 
 /** `n` bookings against `serviceId` whose meetings were held. */
@@ -66,6 +66,8 @@ function bookings(serviceId: string, n: number, amount = 100): Row[] {
   return Array.from({ length: n }, () => ({
     service_id: serviceId,
     payment_amount: String(amount),
+    // Inside the detector's 30-day window, which it now really filters on.
+    created_at: new Date(Date.now() - 5 * 86_400_000).toISOString(),
     /* `status` stays `confirmed` and the attendance is on `meeting_status` —
        which is what a booking looks like after `complete()` since the
        booking/meeting split. */
@@ -74,8 +76,21 @@ function bookings(serviceId: string, n: number, amount = 100): Row[] {
   }));
 }
 
+/*
+ * The fixtures stay keyed by TABLE, which is how these cases read, and the
+ * catalog's entity keys are mapped here in one place.
+ */
+const ENTITY_FOR_TABLE: Record<string, string> = {
+  scheduling_services: 'services',
+  scheduling_bookings: 'bookings',
+};
+
 function detector(tables: Record<string, Row[]>) {
-  const d = new OpsServicePerformanceDetector(mockSupabase(tables) as never);
+  for (const [table, entity] of Object.entries(ENTITY_FOR_TABLE)) {
+    stub.__setRows(entity, tables[table] ?? []);
+  }
+
+  const d = new OpsServicePerformanceDetector({} as never);
   (d as unknown as { isOnCooldown: () => Promise<boolean> }).isOnCooldown = async () => false;
   (d as unknown as { logDetection: () => void }).logDetection = () => {};
   return d;

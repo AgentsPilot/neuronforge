@@ -173,10 +173,36 @@ export class PaymentsPluginExecutor extends BasePluginExecutor {
         );
       }
 
-      case 'get_revenue':
-        return this.unwrap(
-          await paymentTransactionRepository.getTotalRevenue(userId, params.start_date, params.end_date)
-        );
+      /*
+       * Revenue, per currency, and a single total only when one exists.
+       *
+       * This returned a bare number from a sum that never selected `currency`,
+       * so a business billing in two currencies got shekels added to dollars
+       * and an agent then stated the result to its owner as fact. There is no
+       * rate this platform may convert with, so there is no one number to give.
+       *
+       * `total` is null in that case and `currencies` names what was found, so
+       * the narrating step has the truth to work from instead of a figure. A
+       * single-currency account — which is most of them — still gets `total`.
+       * The declaration already said `output_entity: record`; the old bare
+       * number was the thing that disagreed with it.
+       */
+      case 'get_revenue': {
+        const [single, byCurrency] = await Promise.all([
+          paymentTransactionRepository.getRevenueBreakdown(userId, params.start_date, params.end_date),
+          paymentTransactionRepository.getRevenueByCurrency(userId, params.start_date, params.end_date),
+        ]);
+        if (single.error) throw single.error;
+        if (byCurrency.error) throw byCurrency.error;
+
+        return {
+          total: single.data?.total ?? null,
+          currency: single.data?.currency ?? null,
+          currencies: single.data?.currencies ?? [],
+          unreadable_currency_rows: single.data?.unreadable ?? 0,
+          by_currency: byCurrency.data ?? [],
+        };
+      }
 
       // ---------------- PLANS ----------------
       case 'create_plan':

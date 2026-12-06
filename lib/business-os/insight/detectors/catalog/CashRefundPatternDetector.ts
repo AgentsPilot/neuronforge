@@ -8,7 +8,11 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
+import { createLogger } from '@/lib/logger';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
+
+const logger = createLogger({ module: 'CashRefundPatternDetector' });
 
 export class CashRefundPatternDetector extends BaseDetector {
   definition: DetectorDefinition = {
@@ -73,21 +77,34 @@ export class CashRefundPatternDetector extends BaseDetector {
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
     // Get all transactions in last 30 days
-    const { data: transactions, error } = await this.supabase
-      .from('payment_transactions')
+    const transactions = await detectorRows<{
+      id: string;
+      amount: unknown;
+      status: string | null;
+      refund_status: string | null;
+      refunded_amount: unknown;
+      refund_reason: string | null;
+      contact_id: string | null;
+      created_at: string | null;
+      processor_fee: unknown;
+      fee_currency: string | null;
+    }>(userId, {
+      entity: 'transactions',
+      where: [{ field: 'created_at', op: 'gte', value: thirtyDaysAgo.toISOString() }],
       /*
        * `processor_fee` and `fee_currency` are what make a refund COST
-       * something rather than net to zero. See the block that reads them.
+       * something rather than net to zero — and the catalog's note on
+       * `processor_fee` is why both are read together: on 45 live rows the fee
+       * is in USD against an ILS transaction, so a fee without its own currency
+       * is not a figure at all.
        */
-      .select('id, amount, status, refund_status, refunded_amount, refund_reason, contact_id, created_at, processor_fee, fee_currency')
-      .eq('user_id', userId)
-      .gte('created_at', thirtyDaysAgo.toISOString());
+      select: [
+        'id', 'amount', 'status', 'refund_status', 'refunded_amount',
+        'refund_reason', 'contact_id', 'created_at', 'processor_fee', 'fee_currency',
+      ],
+    });
 
-    if (error) {
-      throw error;
-    }
-
-    if (!transactions || transactions.length < this.definition.minSamples) {
+    if (transactions.length < this.definition.minSamples) {
       this.logDetection(userId, null);
       return null;
     }
@@ -147,8 +164,10 @@ export class CashRefundPatternDetector extends BaseDetector {
     }
 
     // Calculate total refunded amount
-    const totalRefunded = refundedTransactions.reduce((sum, t) =>
-      sum + parseFloat(t.refunded_amount || t.amount || '0'), 0);
+    const totalRefunded = refundedTransactions.reduce(
+      (sum, t) => sum + parseFloat(String(t.refunded_amount ?? t.amount ?? '0')),
+      0
+    );
 
     // Analyze refund reasons
     const reasons = refundedTransactions.reduce((acc, t) => {
@@ -214,19 +233,30 @@ export class CashRefundPatternDetector extends BaseDetector {
     let contactNames: Record<string, string> = {};
 
     if (contactIds.length > 0) {
-      const { data: contacts } = await this.supabase
-        .from('crm_contacts')
-        .select('id, first_name, last_name, email')
-        // Scoped: `.in('id', …)` alone is a cross-tenant read under the service
-        // role. See CashCardsExpiringDetector for the same fix.
-        .eq('user_id', userId)
-        .in('id', contactIds);
+      try {
+        /* The scoping note this carried is no longer something to trust: the
+           compiler forces `user_id` from the context, not from the ids. */
+        const contacts = await detectorRows<{
+          id: string;
+          first_name: string | null;
+          last_name: string | null;
+          email: string | null;
+        }>(userId, {
+          entity: 'contacts',
+          where: [{ field: 'id', op: 'in', value: contactIds }],
+          select: ['id', 'first_name', 'last_name', 'email'],
+        });
 
-      if (contacts) {
         contactNames = contacts.reduce((acc, c) => {
-          acc[c.id] = `${c.first_name || ''} ${c.last_name || ''}`.trim() || c.email;
+          const name = `${c.first_name || ''} ${c.last_name || ''}`.trim() || c.email;
+          if (name) acc[c.id] = name;
           return acc;
         }, {} as Record<string, string>);
+      } catch (err) {
+        /* The error was discarded before this, leaving the names empty. Same
+           outcome, now logged: a finding about refunds does not depend on
+           being able to name the clients in it. */
+        logger.warn({ err, userId }, 'Could not read client names for the refund pattern');
       }
     }
 
@@ -303,7 +333,7 @@ export class CashRefundPatternDetector extends BaseDetector {
         refund_reasons: reasons,
         refunds: refundedTransactions.slice(0, 10).map((t) => ({
           id: t.id,
-          amount: parseFloat(t.refunded_amount || t.amount || '0'),
+          amount: parseFloat(String(t.refunded_amount ?? t.amount ?? '0')),
           reason: t.refund_reason,
           date: t.created_at,
           contact_name: t.contact_id ? contactNames[t.contact_id] : null,

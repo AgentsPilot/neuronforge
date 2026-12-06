@@ -56,6 +56,7 @@ const TYPE_COMPATIBILITY: Record<FieldType, readonly string[]> = {
   // The latter is matched by prefix in isCompatible().
   enum: ['text', 'character varying', 'USER-DEFINED'],
   'string[]': ['text[]', 'ARRAY', 'character varying[]'],
+  'number[]': ['integer[]', 'numeric[]', 'bigint[]', 'smallint[]', 'double precision[]'],
   json: ['jsonb', 'json'],
 };
 

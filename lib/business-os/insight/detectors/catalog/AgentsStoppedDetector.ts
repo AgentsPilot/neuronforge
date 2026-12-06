@@ -40,6 +40,11 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import {
+  deadLetteredRuns,
+  failureCategoryOf,
+  type FailureCategory,
+} from '@/lib/business-os/automations/install';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
 /** Just enough of a stopped agent to rank it and say what happened. */
@@ -59,6 +64,14 @@ interface StoppedAgent {
    * reconnect route today (through the channels card).
    */
   plugin?: string;
+  /**
+   * Whose move it is, by the same classifier the team card uses
+   * (`failureCategoryOf`). `reconnect` and `data` are the owner's; `busy` and
+   * `unknown` are ours. Carried so the card can say "this one is on us"
+   * instead of "it needs you" over a fault in our own code, and so it and
+   * the team card always agree on which agent needs whom.
+   */
+  category: FailureCategory;
   lastTriedAt: string;
   /** The mailbox channel is the one whose silence costs leads. */
   isLeadChannel: boolean;
@@ -147,6 +160,16 @@ export class AgentsStoppedDetector extends BaseDetector {
      * The scheduling contract, matching what the scheduler selects on. Reading
      * a tag instead would have missed whichever family nobody thought of.
      */
+    /*
+     * STILL A RAW READ, and the reason is that `agents` is not a catalog
+     * entity. Declaring one would widen what the chat can be asked about the
+     * automation estate, which is a product decision rather than a step in a
+     * query migration; recorded in
+     * docs/BUSINESS_OS_DETECTOR_BIZQL_MIGRATION.md instead.
+     *
+     * Directly `user_id`-scoped, so nothing about the tenant boundary rests on
+     * convention here.
+     */
     const { data: agents, error: agentsError } = await this.supabase
       .from('agents')
       .select('id, agent_name, agent_config')
@@ -163,43 +186,40 @@ export class AgentsStoppedDetector extends BaseDetector {
     const byId = new Map(agents.map(a => [a.id as string, a]));
 
     /*
-     * The newest scheduled run per agent, in one read.
+     * ─────────────────────────────────────────────────────────────────────────
+     * `deadLetteredRuns` ANSWERS THIS, AND IT ANSWERS IT CORRECTLY.
      *
-     * Newest first and keyed by agent, because the question is "is it broken
-     * NOW". An agent that failed on Tuesday and succeeded on Wednesday is
-     * working, and surfacing Tuesday would send the owner to fix nothing.
+     * This read `agent_executions` itself and had the same two defects that
+     * function was fixed for on 2026-12-04, arrived at independently:
+     *
+     *   · IT TOOK THE NEWEST ROW OF ANY KIND and required `status = 'failed'`.
+     *     A run in flight is `pending` or `processing`, and `markFailed(retry)`
+     *     puts a row BACK to `pending` for its backoff — so for the whole of
+     *     every retry window the newest row was not a failure and this detector
+     *     said nothing. An owner watched an agent that had failed every run for
+     *     ten days go quiet the moment a retry started, and read that as fixed.
+     *
+     *   · IT CAPPED 200 ROWS ACROSS EVERY AGENT AT ONCE. Measured live:
+     *     `agent_executions` holds runs for 59 agents and its newest 200 rows
+     *     cover 16 of them. The rest were unreportable, and an unreportable
+     *     failing agent looks healthy.
+     *
+     * `deadLetteredRuns` now reads one bounded window PER AGENT and decides
+     * settledness through `settledState`, which also recognises the legacy
+     * `success` status that 101 live scheduled rows carry. Calling it means
+     * this card and the agent list cannot disagree about whether an agent is
+     * stopped — they read one function.
+     *
+     * It keeps this detector's own rule too: a failure with no `message` is
+     * skipped rather than guessed at, because a finding with no reason gives
+     * the owner nothing to do.
+     * ─────────────────────────────────────────────────────────────────────────
      */
-    const { data: runs, error: runsError } = await this.supabase
-      .from('agent_executions')
-      .select('agent_id, status, result, created_at')
-      .in('agent_id', [...byId.keys()])
-      .eq('execution_type', 'scheduled')
-      .order('created_at', { ascending: false })
-      .limit(200);
+    const failures = await deadLetteredRuns([...byId.keys()]);
 
-    if (runsError) {
-      this.logDetection(userId, null);
-      return null;
-    }
-
-    const seen = new Set<string>();
     const stopped: StoppedAgent[] = [];
 
-    for (const run of runs ?? []) {
-      const agentId = run.agent_id as string;
-      if (seen.has(agentId)) continue;
-      seen.add(agentId);
-
-      if (run.status !== 'failed') continue;
-
-      /*
-       * The sentences the execution layer wrote when it gave up. Absent on a
-       * run that failed before that existed — skipped rather than guessed at,
-       * because a finding with no reason gives the owner nothing to do.
-       */
-      const failure = (run.result as { failure?: Record<string, unknown> } | null)?.failure;
-      if (!failure || typeof failure.message !== 'string') continue;
-
+    for (const [agentId, failure] of failures) {
       const agent = byId.get(agentId);
       if (!agent) continue;
 
@@ -209,9 +229,12 @@ export class AgentsStoppedDetector extends BaseDetector {
         agentId,
         name: (agent.agent_name as string) ?? 'An agent',
         message: failure.message,
-        whatToDo: typeof failure.what_to_do === 'string' ? failure.what_to_do : undefined,
-        plugin: typeof failure.plugin === 'string' ? failure.plugin : undefined,
-        lastTriedAt: run.created_at as string,
+        whatToDo: failure.whatToDo,
+        plugin: failure.plugin,
+        category:
+          failure.category ??
+          failureCategoryOf(failure.code, failure.message, `${failure.title ?? ''} ${failure.whatToDo ?? ''}`),
+        lastTriedAt: failure.lastTriedAt,
         isLeadChannel: Boolean((config.inbox_channel as { provider?: string } | undefined)?.provider),
       });
     }
@@ -258,6 +281,9 @@ export class AgentsStoppedDetector extends BaseDetector {
           /* The key a Reconnect control needs. Absent for every failure that is
              not a connection, which is most of them. */
           plugin: a.plugin,
+          /* Whose move it is: see `StoppedAgent.category`. The card turns it
+             into the owner's own sentence through `automation.failure.*`. */
+          category: a.category,
           last_tried_at: a.lastTriedAt,
           is_lead_channel: a.isLeadChannel,
         })),

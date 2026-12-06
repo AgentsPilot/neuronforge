@@ -1295,12 +1295,13 @@ When `useV6AgentGeneration = true`, the agent creation uses a split API architec
 
 **Purpose:** Run V6 Phases 1+2 + 5-Layer Detection, return data for Review UI
 
+**Authentication (2026-12-04):** requires a signed-in session (401 without one). There is no `userId` body field; identity comes from the session, and a `userId` sent anyway is ignored. The code samples elsewhere in this plan that still send `userId` predate this.
+
 ```typescript
 // Request
 POST /api/v6/generate-semantic-grounded
 {
   enhanced_prompt: EnhancedPromptInput,
-  userId: string,
   config?: {
     provider?: 'openai' | 'anthropic',
     skip_grounding?: boolean  // For testing

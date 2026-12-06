@@ -23,6 +23,8 @@ const transactionRepo = {
   recordManualPayment: jest.fn(),
   createRefund: jest.fn(),
   getTotalRevenue: jest.fn(),
+  getRevenueBreakdown: jest.fn(),
+  getRevenueByCurrency: jest.fn(),
 };
 const planRepo = {
   create: jest.fn(),
@@ -126,11 +128,53 @@ describe('PaymentsPluginExecutor — dispatch + user_id scoping', () => {
     expect(transactionRepo.list).toHaveBeenCalledWith('u1', expect.objectContaining({ status: 'succeeded' }));
   });
 
-  it('get_revenue → getTotalRevenue(userId, start, end)', async () => {
-    transactionRepo.getTotalRevenue.mockResolvedValueOnce(ok(4200));
+  it('get_revenue → one currency: a total, in that currency', async () => {
+    transactionRepo.getRevenueBreakdown.mockResolvedValueOnce(
+      ok({ total: 4200, currency: 'ILS', currencies: ['ILS'], unreadable: 0 })
+    );
+    transactionRepo.getRevenueByCurrency.mockResolvedValueOnce(
+      ok([{ currency: 'ILS', gross: 4300, refunds: 100, net: 4200 }])
+    );
+
     const res = await run('get_revenue', { start_date: '2026-01-01', end_date: '2026-02-01' });
-    expect(transactionRepo.getTotalRevenue).toHaveBeenCalledWith('u1', '2026-01-01', '2026-02-01');
-    expect(res).toBe(4200);
+
+    expect(transactionRepo.getRevenueBreakdown).toHaveBeenCalledWith('u1', '2026-01-01', '2026-02-01');
+    expect(transactionRepo.getRevenueByCurrency).toHaveBeenCalledWith('u1', '2026-01-01', '2026-02-01');
+    expect(res).toEqual(
+      expect.objectContaining({ total: 4200, currency: 'ILS', currencies: ['ILS'] })
+    );
+  });
+
+  /*
+   * The regression this action existed to cause. It summed `amount` without
+   * ever selecting `currency`, so a business billing in two currencies got one
+   * figure with shekels and dollars in it — handed to an agent to state to its
+   * owner as fact. There is no rate this platform may convert with, so the
+   * honest answer is no total and the lines instead.
+   */
+  it('get_revenue → two currencies: no total, and both lines', async () => {
+    transactionRepo.getRevenueBreakdown.mockResolvedValueOnce(
+      ok({ total: null, currency: null, currencies: ['ILS', 'USD'], unreadable: 0 })
+    );
+    transactionRepo.getRevenueByCurrency.mockResolvedValueOnce(
+      ok([
+        { currency: 'ILS', gross: 4300, refunds: 100, net: 4200 },
+        { currency: 'USD', gross: 900, refunds: 0, net: 900 },
+      ])
+    );
+
+    const res = await run('get_revenue', {});
+
+    expect(res).toEqual(
+      expect.objectContaining({
+        total: null,
+        currency: null,
+        currencies: ['ILS', 'USD'],
+      })
+    );
+    expect((res as { by_currency: unknown[] }).by_currency).toHaveLength(2);
+    /* Whatever else changes, the two lines must never have been added up. */
+    expect((res as { total: number | null }).total).not.toBe(5100);
   });
 
   it('create_plan → create with user_id', async () => {

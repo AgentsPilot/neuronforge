@@ -10,6 +10,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { appointmentDetailsBetween } from '@/lib/scheduling/appointmentFacts';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import { createLogger } from '@/lib/logger';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 import { firstOutlier, nameSegment, type Dimension } from '../../patterns/segmentRate';
@@ -198,18 +199,27 @@ export class RetNoShowSpikeDetector extends BaseDetector {
 
       if (found.dimension === 'service') {
         // Only when a service actually won. No lookup on the day path.
-        const { data: services } = await this.supabase
-          .from('scheduling_services')
-          .select('id, service_name')
-          .eq('user_id', userId)
-          .eq('id', found.comparison.segment);
+        try {
+          const services = await detectorRows<{ id: string; service_name: string | null }>(
+            userId,
+            {
+              entity: 'services',
+              where: [{ field: 'id', op: 'eq', value: found.comparison.segment }],
+              select: ['id', 'service_name'],
+            }
+          );
 
-        labels = new Map(
-          ((services ?? []) as Array<{ id: string; service_name: string | null }>).map(s => [
-            s.id,
-            s.service_name ?? '',
-          ])
-        );
+          labels = new Map(services.map(svc => [svc.id, svc.service_name ?? '']));
+        } catch (err) {
+          /*
+           * The read's error was discarded before this -- `const { data }` with
+           * no error branch -- which left `labels` empty and dropped the
+           * comparison through `nameSegment`. Same outcome, now logged: the
+           * spike is still worth reporting without the slice that explains it,
+           * so a failed name lookup must not take the finding with it.
+           */
+          logger.warn({ err, userId }, 'Could not name the service slice; omitting the comparison');
+        }
       }
 
       segmentName = nameSegment(found.dimension, found.comparison.segment, labels);

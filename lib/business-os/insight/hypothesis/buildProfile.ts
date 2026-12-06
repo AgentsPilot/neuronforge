@@ -29,6 +29,9 @@ import { createLogger } from '@/lib/logger';
 import { renderCatalogForPrompt } from '../../bizql/planner/catalogPrompt';
 import { AuditTrailRepository } from '@/lib/repositories/AuditTrailRepository';
 import { MIN_ROWS_FLOOR } from './verify';
+import { installedAutomations } from '@/lib/business-os/automations/install';
+import { automationById } from '@/lib/business-os/automations/catalog';
+import { agentCoverage } from '@/lib/business-os/gaps/coverage';
 
 const logger = createLogger({ module: 'hypothesisProfile' });
 
@@ -51,9 +54,93 @@ const COUNTED_TABLES = [
   'scheduling_services',
 ] as const;
 
+/**
+ * One table's weekly counts, with `table` keeping the literal type it has in
+ * `COUNTED_TABLES`.
+ *
+ * Named rather than written inline at the `filter` below, because a type
+ * predicate must be assignable to the type of the thing it narrows: widening
+ * `table` to `string` there makes `r is { table: string; … }` illegal against
+ * an array whose element type is the literal union. The declared return type
+ * stays `string`, which this is assignable to.
+ */
+type WeeklySeries = { table: (typeof COUNTED_TABLES)[number]; perWeek: number[] };
+
+/** How many weeks of activity the profile shows. Matches `BizStoppedTogetherDetector`. */
+const PROFILE_WEEKS = 10;
+const WEEK_MS = 7 * 86_400_000;
+
+/**
+ * Rows created per week per counted table.
+ *
+ * Counted in TypeScript rather than asked of the database: there is no
+ * `date_trunc` available here, and a hand-written `group by` would be the raw
+ * SQL this module is meant to keep out of the insight path.
+ *
+ * A table that cannot be read is OMITTED rather than reported as zeros. A row
+ * of zeros is a claim that nothing happened, and INV-1 is that absence and
+ * zero stay distinguishable — a model shown false zeros would ask why the
+ * business stopped when the truth is that the read failed.
+ */
+async function weeklyActivity(
+  supabase: SupabaseClient,
+  userId: string
+): Promise<Array<{ table: string; perWeek: number[] }>> {
+  const now = Date.now();
+  const since = new Date(now - PROFILE_WEEKS * WEEK_MS).toISOString();
+
+  const reads = await Promise.all(
+    COUNTED_TABLES.map(async table => {
+      const { data, error } = await supabase
+        .from(table)
+        .select('created_at')
+        .eq('user_id', userId)
+        .gte('created_at', since);
+
+      if (error) {
+        logger.warn({ err: error, userId, table }, 'Could not read weekly activity for the profile');
+        return null;
+      }
+
+      const perWeek = Array<number>(PROFILE_WEEKS).fill(0);
+      for (const row of data ?? []) {
+        const at = Date.parse((row as { created_at?: string | null }).created_at ?? '');
+        if (!Number.isFinite(at)) continue;
+        const weeksAgo = Math.floor((now - at) / WEEK_MS);
+        if (weeksAgo < 0 || weeksAgo >= PROFILE_WEEKS) continue;
+        perWeek[PROFILE_WEEKS - 1 - weeksAgo] += 1;
+      }
+
+      return { table, perWeek };
+    })
+  );
+
+  return reads.filter((r): r is WeeklySeries => r !== null);
+}
+
 export interface BusinessProfile {
   /** Row counts, so the model knows what has enough behind it to group. */
   counts: Record<string, number>;
+  /**
+   * Rows created per week per table, oldest week first.
+   *
+   * ─────────────────────────────────────────────────────────────────────────
+   * THE SHAPE THE PROFILE WAS MISSING.
+   *
+   * `counts` are static totals and `metrics` are whatever `derived_metrics`
+   * happens to hold, so the model could see HOW MUCH a business has and not
+   * WHEN any of it happened. Given only that, the first question it asked on
+   * the reporting account was "one of the services has significantly fewer
+   * bookings than the others" — necessarily true of any set of services, and
+   * duly rejected as a tautology.
+   *
+   * Timing is where the real question was. On that same account bookings and
+   * payments both stopped after the week of 13 November while invoicing
+   * carried on — visible in a weekly series and in nothing else the profile
+   * held. A model cannot ask about a shape it has never been shown.
+   * ─────────────────────────────────────────────────────────────────────────
+   */
+  weekly: Array<{ table: string; perWeek: number[] }>;
   /**
    * Recent metric history: key, period type, and the ordered values.
    *
@@ -65,6 +152,25 @@ export interface BusinessProfile {
   metrics: Array<{ key: string; periodType: string; values: number[] }>;
   /** What the owner did by hand, by action, in the window. */
   behaviour: Array<{ action: string; count: number; days: number }>;
+  /**
+   * What is already running on the owner's behalf.
+   *
+   * ─────────────────────────────────────────────────────────────────────────
+   * CONTEXT ONLY. NOT QUERYABLE, AND THE PROMPT SAYS SO.
+   *
+   * There is no `agents` entity in the BizQL catalog — 25 entities, none
+   * agent-related — so a question about an agent has no expressible query, and
+   * the validator would discard any proposal naming one. Telling the model
+   * about the estate without that caveat would invite exactly those wasted
+   * proposals.
+   *
+   * It is here for the opposite purpose: so the model stops asking about work
+   * something is already doing. "Why are so many invoices overdue" is a poor
+   * question on an account whose chaser covers them to day 60, and the model
+   * had no way to know that.
+   * ─────────────────────────────────────────────────────────────────────────
+   */
+  automation: Array<{ id: string; covers: string | null; coveringToDay: number | null }>;
   /** The catalog, so a proposed query can name real entities and fields. */
   catalog: string;
   /** Stated so the prompt can say what window everything covers. */
@@ -108,6 +214,8 @@ export async function buildProfile(
    * crowds out the series that have something in them. `derived_metrics` on a
    * young account is mostly zeros.
    */
+  const automation = await readAutomationContext(userId);
+
   const metrics: BusinessProfile['metrics'] = [];
   const { data: metricRows, error: metricError } = await supabase
     .from('derived_metrics')
@@ -159,10 +267,14 @@ export async function buildProfile(
     }
   }
 
+  const weekly = await weeklyActivity(supabase, userId);
+
   return {
     counts,
+    weekly,
     metrics,
     behaviour,
+    automation,
     /*
      * The whole catalog, read-only.
      *
@@ -174,6 +286,39 @@ export async function buildProfile(
     catalog: renderCatalogForPrompt({ includeActions: false }),
     windowDays: BEHAVIOUR_DAYS,
   };
+}
+
+/**
+ * What is running on the owner's behalf, for context only.
+ *
+ * Degrades to an empty list, and that is the safe direction here: an empty
+ * estate means the model is told nothing is covered, so it may ask about work
+ * an agent is in fact handling. A wasted question is recoverable; claiming
+ * coverage we could not read would steer the model AWAY from something real.
+ */
+async function readAutomationContext(
+  userId: string
+): Promise<BusinessProfile['automation']> {
+  try {
+    const [installed, coverage] = await Promise.all([
+      installedAutomations(userId),
+      agentCoverage(userId),
+    ]);
+
+    return installed
+      .filter(automation => Boolean(automation.automationId))
+      .map(automation => {
+        const covers = automationById(automation.automationId)?.coversGap ?? null;
+        return {
+          id: automation.automationId,
+          covers,
+          coveringToDay: covers ? coverage.get(covers as never) ?? null : null,
+        };
+      });
+  } catch (error) {
+    logger.warn({ err: error, userId }, 'Could not read the automation estate for the profile');
+    return [];
+  }
 }
 
 /**
@@ -191,18 +336,41 @@ export async function buildProfile(
  * there is to know, so the honest answer is no, however well-evidenced the
  * arithmetic.
  *
- * `MIN_ROWS_FLOOR * 30` is a judgement, not a derivation, and it is written as a
- * multiple of the floor so the two move together. It means roughly: six groups
- * that each clear the floor five times over. Lower it when a real account is
- * producing findings worth reading and this is what holds them back -- that is
- * evidence. Raising it on a hunch is not.
+ * It is written as a multiple of the floor so the two move together. Lower it
+ * when a real account is producing findings worth reading and this is what
+ * holds them back -- that is evidence. Raising it on a hunch is not.
+ *
+ * ───────────────────────────────────────────────────────────────────────────
+ * LOWERED FROM `* 30` (150) TO `* 8` (40) ON 2026-12-04, ON EVIDENCE.
+ *
+ * At 150 the gate admitted NOBODY. Measured across all 9 live accounts, the
+ * largest single entity on each was: 63, 55, 29, 28, 6, 4, 3, 2, 2. So the
+ * largest business on the platform missed the gate by 87 rows, and the loop was
+ * switched off for everyone by arithmetic rather than by decision.
+ *
+ * `insight_hypotheses` bears that out: 8 rows ever, two businesses, every one
+ * dated 2026-10-06 — before the raise. Nothing since.
+ *
+ * 40 admits two accounts (63 and 55), both of which also clear the two-series
+ * requirement. It deliberately does NOT go back to 20, which would admit the
+ * 29- and 28-row accounts as well: 20 is what produced "some services have more
+ * bookings than others", and that finding stands. 40 is eight groups that each
+ * clear the verifier's floor, double the arithmetic minimum.
+ *
+ * WHAT THIS DOES NOT YET KNOW. Whether the proposals at 40 are worth reading is
+ * not established — that needs the loop to actually run, which it cannot do at
+ * 150. The evidence here is only that the current value admits nobody, which is
+ * a different and weaker claim than "40 is right". It is cheap to find out: one
+ * call per business per week, `MAX_PROPOSALS = 6`, and `settings.enabled` turns
+ * the whole thing off without a deploy if the output is noise.
+ * ───────────────────────────────────────────────────────────────────────────
  *
  * This is also why the weekly cron stays SCHEDULED rather than switched off: the
  * gate decides, so an account that grows into it starts being asked without
  * anybody remembering to turn something on.
  * ───────────────────────────────────────────────────────────────────────────
  */
-const MIN_ROWS_IN_ONE_ENTITY = MIN_ROWS_FLOOR * 30;
+const MIN_ROWS_IN_ONE_ENTITY = MIN_ROWS_FLOOR * 8;
 
 /**
  * Is there enough here to be worth asking a model about?

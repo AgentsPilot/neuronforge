@@ -59,6 +59,35 @@ export async function enqueuePaymentReactions(event: PaymentEvent): Promise<void
       try {
         if (rule.trigger_conditions && rule.trigger_conditions.length > 0) {
           if (!evaluateConditions(rule.trigger_conditions, context)) {
+            /*
+             * A NO-MATCH IS NOW SAID OUT LOUD.
+             *
+             * This was a bare `continue`, and that silence is what let a
+             * one-character field-name mismatch hide the entire subsystem: the
+             * overdue rule asked for `metadata.overdue_days` while the emitter
+             * wrote `overdueDays`, so 25 real events matched no rule and
+             * `payment_automation_executions` stayed empty from the day it was
+             * created. Nothing anywhere said anything.
+             *
+             * The metadata KEYS are logged, never the values — an amount or a
+             * client name has no business in a log line. Keys are what a
+             * mismatch is about.
+             */
+            logger.info(
+              {
+                ruleId: rule.id,
+                ruleName: rule.name,
+                eventId: event.id,
+                eventType: event.event_type,
+                wanted: rule.trigger_conditions.map(
+                  (condition: { field?: string }) => condition.field
+                ),
+                metadataKeys: Object.keys(
+                  (event.metadata as Record<string, unknown> | null) ?? {}
+                ),
+              },
+              'Payment rule did not match this event; no execution enqueued'
+            );
             continue;
           }
         }

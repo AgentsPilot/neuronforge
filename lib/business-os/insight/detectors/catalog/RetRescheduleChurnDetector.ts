@@ -39,7 +39,11 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
+import { createLogger } from '@/lib/logger';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
+
+const logger = createLogger({ module: 'RetRescheduleChurnDetector' });
 
 const WINDOW_DAYS = 90;
 
@@ -122,16 +126,14 @@ export class RetRescheduleChurnDetector extends BaseDetector {
 
     const from = new Date(Date.now() - WINDOW_DAYS * 86_400_000).toISOString();
 
-    const { data, error } = await this.supabase
-      .from('crm_activities')
-      .select('contact_id, activity_date')
-      .eq('user_id', userId)
-      .eq('activity_type', 'booking_rescheduled')
-      .gte('activity_date', from);
-
-    if (error) throw error;
-
-    const rows = (data ?? []) as unknown as ActivityRow[];
+    const rows = await detectorRows<ActivityRow>(userId, {
+      entity: 'activities',
+      where: [
+        { field: 'activity_type', op: 'eq', value: 'booking_rescheduled' },
+        { field: 'activity_date', op: 'gte', value: from },
+      ],
+      select: ['contact_id', 'activity_date'],
+    });
 
     const byContact = new Map<string, Churner>();
     for (const row of rows) {
@@ -197,18 +199,38 @@ export class RetRescheduleChurnDetector extends BaseDetector {
   private async namesFor(userId: string, contactIds: string[]): Promise<Record<string, string>> {
     if (contactIds.length === 0) return {};
 
-    const { data } = await this.supabase
-      .from('crm_contacts')
-      .select('id, first_name, last_name')
-      // Scoped: `.in('id', …)` alone is a cross-tenant read under service role.
-      .eq('user_id', userId)
-      .in('id', contactIds);
-
     const names: Record<string, string> = {};
-    for (const row of (data ?? []) as Array<{ id: string; first_name?: string; last_name?: string }>) {
-      const full = [row.first_name, row.last_name].filter(Boolean).join(' ').trim();
-      if (full) names[row.id] = full;
+
+    try {
+      /*
+       * The scoping note this carried -- `.in('id', …)` alone IS a cross-tenant
+       * read under the service role -- is no longer a thing a reader has to
+       * take on trust: the compiler adds the owner filter whether or not
+       * anybody remembers to.
+       */
+      const rows = await detectorRows<{
+        id: string;
+        first_name?: string | null;
+        last_name?: string | null;
+      }>(userId, {
+        entity: 'contacts',
+        where: [{ field: 'id', op: 'in', value: contactIds }],
+        select: ['id', 'first_name', 'last_name'],
+      });
+
+      for (const row of rows) {
+        const full = [row.first_name, row.last_name].filter(Boolean).join(' ').trim();
+        if (full) names[row.id] = full;
+      }
+    } catch (err) {
+      /*
+       * The error was discarded here before, which left the names empty and let
+       * the card say how many rather than who. Same outcome, now logged -- a
+       * failed name lookup must not take a real finding with it.
+       */
+      logger.warn({ err, userId }, 'Could not read churner names; the card will say how many');
     }
+
     return names;
   }
 }

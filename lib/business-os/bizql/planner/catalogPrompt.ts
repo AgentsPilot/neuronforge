@@ -35,6 +35,7 @@ const TYPE_TAG: Record<string, string> = {
   uuid: 'id',
   enum: 'enum',
   'string[]': 'str[]',
+  'number[]': 'num[]',
   json: 'json',
 };
 

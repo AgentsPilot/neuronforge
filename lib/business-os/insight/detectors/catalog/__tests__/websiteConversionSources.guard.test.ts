@@ -71,8 +71,19 @@ describe('the sources counted as a website conversion', () => {
 
 describe('the detector uses the list', () => {
   it('filters on it rather than on a single source', () => {
-    expect(detector).toMatch(/\.in\('source', WEBSITE_CONVERSION_SOURCES/);
+    /*
+     * Either client shape satisfies this, deliberately. The detector now reads
+     * through BizQL, so the filter is a `where` clause rather than a PostgREST
+     * `.in(...)` chain, and a guard pinned to one spelling of the call fails on
+     * a migration that changed nothing about the invariant. What has to hold is
+     * that THE LIST is what the filter contains -- under either mechanism -- and
+     * that no single source is named on its own.
+     */
+    expect(detector).toMatch(
+      /\.in\('source', WEBSITE_CONVERSION_SOURCES|field: 'source', op: 'in', value: \[\.\.\.WEBSITE_CONVERSION_SOURCES\]/
+    );
     expect(detector).not.toMatch(/\.eq\('source', 'website_form'\)/);
+    expect(detector).not.toMatch(/field: 'source', op: 'eq', value: 'website_form'/);
   });
 
   it('keeps the breakdown instead of only the total', () => {

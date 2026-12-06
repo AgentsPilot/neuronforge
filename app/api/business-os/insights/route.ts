@@ -119,6 +119,49 @@ export async function GET(request: NextRequest) {
      * ONE query for the whole page, keyed by `insight_id`, not one per card.
      * ─────────────────────────────────────────────────────────────────────────
      */
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * WHAT HAPPENED LAST TIME THIS CARD WAS ACTED ON.
+     *
+     * `insight_measurements` has been recording verdicts correctly for weeks
+     * and nothing read them back, so a card could tell an owner to chase
+     * overdue invoices for the third time without mentioning that the last two
+     * attempts left the figure higher than it started.
+     *
+     * One query for the whole page, keyed by detector rather than by insight:
+     * the row that was measured has usually been resolved and replaced by the
+     * time the next one is raised, and what the owner remembers is the
+     * SUBJECT, not the row id.
+     *
+     * Failures are silent by design — see `lastVerdicts`.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    try {
+      const detectorIds = insightsWithProjections
+        .map(row => (row as { detector_id?: string | null }).detector_id)
+        .filter((id): id is string => typeof id === 'string');
+
+      if (detectorIds.length > 0) {
+        const { MeasurementRepository } = await import(
+          '@/lib/business-os/insight/outcome/MeasurementRepository'
+        );
+        const verdicts = await new MeasurementRepository(supabaseServer).lastVerdicts(
+          user.id,
+          detectorIds
+        );
+
+        if (verdicts.size > 0) {
+          insightsWithProjections = insightsWithProjections.map(row => {
+            const id = (row as { detector_id?: string | null }).detector_id;
+            const last = typeof id === 'string' ? verdicts.get(id) : undefined;
+            return last ? { ...row, lastOutcome: last } : row;
+          });
+        }
+      }
+    } catch (err) {
+      logger.warn({ err, userId: user.id }, 'Could not attach past outcomes to the cards');
+    }
+
     const insightIds = insightsWithProjections.map(row => row.id).filter(Boolean);
     if (insightIds.length > 0) {
       const { data: actionRows } = await supabaseServer
@@ -175,10 +218,20 @@ export async function GET(request: NextRequest) {
       vectorMaturity = vectorResult.data;
     }
 
-    // Returning an insight to the dashboard is the moment it reaches the user,
-    // so it counts as surfaced. Detector cooldowns key off last_surfaced_at;
-    // leaving it to the "opened it" action alone meant a detection nobody
-    // clicked was re-detected every fifteen minutes for weeks.
+    /*
+     * Returning an insight to the dashboard is the moment it reaches the owner,
+     * so it counts as surfaced.
+     *
+     * ⚠️ This no longer drives cooldowns. It used to, and the comment here said
+     * so: `isOnCooldown` read `last_surfaced_at`, so listing a card pushed its
+     * window a week further out and the card was never corrected. Both cooldown
+     * paths now measure from `detected_at` through one shared rule.
+     *
+     * What this call does is record the impression, debounced inside the
+     * repository so a refresh does not count twice — the counter reached 400 to
+     * 600 in days on the live account, which measured page loads rather than
+     * showings.
+     */
     if (insights.length > 0) {
       await repository.markManySurfaced(insights, user.id);
     }

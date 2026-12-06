@@ -9,6 +9,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
 export class SalesReplySlowDetector extends BaseDetector {
@@ -73,25 +74,34 @@ export class SalesReplySlowDetector extends BaseDetector {
      * written on every enquiry: when the contact was created, and when the
      * business first reached back out to them.
      */
-    const [contactResult, activityResult] = await Promise.all([
-      this.supabase
-        .from('crm_contacts')
-        .select('id, created_at')
-        .eq('user_id', userId)
-        .gte('created_at', from),
-      this.supabase
-        .from('crm_activities')
-        .select('contact_id, activity_type, activity_date')
-        .eq('user_id', userId)
-        .in('activity_type', [...OUTBOUND])
-        .gte('activity_date', from),
+    /*
+     * Both reads through BizQL, so the owner filter is the compiler's and not
+     * two more places to remember it.
+     *
+     * `activity_date is not null` is added deliberately. In
+     * `crm_engagement_decay` an undated activity row sorted FIRST under a
+     * descending order — Postgres puts nulls first — and became "the latest
+     * activity", reporting a client silent since 1970. This read only asks
+     * whether a reply landed inside the window, so a null could only make a
+     * slow reply look timely; excluded either way, because an absent date is
+     * not a date inside the window.
+     */
+    const [contacts, activities] = await Promise.all([
+      detectorRows<ContactRow>(userId, {
+        entity: 'contacts',
+        where: [{ field: 'created_at', op: 'gte', value: from }],
+        select: ['id', 'created_at'],
+      }),
+      detectorRows<ActivityRow>(userId, {
+        entity: 'activities',
+        where: [
+          { field: 'activity_type', op: 'in', value: [...OUTBOUND] },
+          { field: 'activity_date', op: 'gte', value: from },
+          { field: 'activity_date', op: 'is_not_null' },
+        ],
+        select: ['contact_id', 'activity_type', 'activity_date'],
+      }),
     ]);
-
-    if (contactResult.error) throw contactResult.error;
-    if (activityResult.error) throw activityResult.error;
-
-    const contacts = (contactResult.data ?? []) as unknown as ContactRow[];
-    const activities = (activityResult.data ?? []) as unknown as ActivityRow[];
 
     // The first time each person heard back.
     const firstTouch = new Map<string, string>();

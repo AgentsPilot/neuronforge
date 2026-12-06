@@ -90,7 +90,33 @@ async function runJob(request: NextRequest) {
   }
 
   const startedAt = Date.now();
-  const userIds = await candidateUsers();
+  let userIds = await candidateUsers();
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * ONE ACCOUNT, IN DEVELOPMENT ONLY.
+   *
+   * Same gate and same reasoning as `insight-detect`: one cron secret covers
+   * every user on this platform, so a caller-supplied `userId` on a
+   * secret-authed route is the shape `POST /api/sentinel/webhook/[agentId]` is
+   * flagged for. Honoured only where `isAuthorizedCronRequest` already relaxes
+   * itself, and it can only ever NARROW the sweep — an id outside the
+   * candidate set is ignored rather than added.
+   *
+   * It matters more here than there: this route spends an LLM call per
+   * business, so running it to check one account would otherwise bill every
+   * account on the platform.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const onlyUser = new URL(request.url).searchParams.get('userId');
+  if (onlyUser && process.env.NODE_ENV === 'development') {
+    const narrowed = userIds.filter(id => id === onlyUser);
+    requestLogger.warn(
+      { onlyUser, matched: narrowed.length, of: userIds.length },
+      'Development single-account hypothesis run: narrowing the sweep'
+    );
+    userIds = narrowed;
+  }
 
   requestLogger.info({ userCount: userIds.length }, 'Hypothesis run starting');
 

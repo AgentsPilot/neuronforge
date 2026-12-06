@@ -1239,6 +1239,22 @@ export class PaymentPlanRepository {
     totalPaid: number;
     totalRemaining: number;
     nextDueDate: string | null;
+    /**
+     * The currency both totals are in, or null when the instalments disagree.
+     *
+     * Added because the two sums below group by nothing: they reduce over
+     * `amount` across every instalment, and `payment_plan_installments.currency`
+     * is per row. No live plan mixes currencies today — verified — and
+     * `payment_plans.supported_currencies` is an array, so nothing enforces
+     * that it stays true.
+     *
+     * The totals are left as numbers because they are correct whenever there is
+     * one currency, which is every plan that exists. `mixedCurrency` is how a
+     * caller knows not to render them, and this result reaches an agent through
+     * the `get_plan_summary` action, so it needs to be able to tell.
+     */
+    currency: string | null;
+    mixedCurrency: boolean;
   }>> {
     try {
       const planResult = await this.findById(planId, userId);
@@ -1261,6 +1277,14 @@ export class PaymentPlanRepository {
       const totalPaid = paidInstallments.reduce((sum, i) => sum + i.amount, 0);
       const totalRemaining = pendingInstallments.reduce((sum, i) => sum + i.amount, 0);
 
+      /* Three letters A-Z or it is not a currency; never assumed. */
+      const currencies = new Set(
+        installments
+          .map(i => ((i as { currency?: string | null }).currency ?? '').trim().toUpperCase())
+          .filter(code => /^[A-Z]{3}$/.test(code))
+      );
+      const mixedCurrency = currencies.size > 1;
+
       const nextDue = pendingInstallments
         .filter(i => i.due_date >= today)
         .sort((a, b) => a.due_date.localeCompare(b.due_date))[0];
@@ -1274,7 +1298,9 @@ export class PaymentPlanRepository {
           overdueInstallments: overdueInstallments.length,
           totalPaid,
           totalRemaining,
-          nextDueDate: nextDue?.due_date || null
+          nextDueDate: nextDue?.due_date || null,
+          currency: currencies.size === 1 ? [...currencies][0] : null,
+          mixedCurrency
         },
         error: null
       };

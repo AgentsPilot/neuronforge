@@ -198,25 +198,37 @@ describe('the chain is drawn with the bookings drawer vocabulary', () => {
 
 describe('the fix is offered where the break is', () => {
   /*
-   * An insight card cannot switch a chaser on: `operationalItem` is only set
-   * once `currentIndex` passes the insights, because the automations are their
-   * own pages appended after them. So the owner was shown a card saying
-   * nothing was being sent, with no control on it that could change that.
+   * An insight card does not switch a chaser on itself: one place owns that
+   * switch. It was the chaser's own page of the advisor carousel; the chasers
+   * moved to the team card (YourStaffCard), so the card now names the chaser
+   * and opens it there. The owner is never left with "nothing is being sent"
+   * and no control that could change it.
    */
-  it('the card can reach the page that owns the switch', () => {
+  it('the card names the chaser that owns the switch', () => {
     expect(CARD).toMatch(/const jumpToChaser = \(\(\) => \{/);
-    expect(CARD).toMatch(/return at < 0 \? null : insights\.length \+ at/);
+    expect(CARD).toMatch(
+      /operational\.some\(item => item\.id === coveringOperational\.id\) \? coveringOperational\.id : null/
+    );
   });
 
   it('it navigates rather than writing, so one place still owns that column', () => {
     const btn = CARD.slice(CARD.indexOf("step.kind === 'agent' && sendingBlocked"));
     const upToClose = btn.slice(0, btn.indexOf('</button>'));
-    expect(upToClose).toMatch(/onIndexChange\(jumpToChaser\)/);
+    expect(upToClose).toMatch(/openChaserOnTeam\(jumpToChaser\)/);
     expect(upToClose).not.toMatch(/fetch\(/);
-    expect(upToClose).not.toMatch(/onOperationalDecide/);
   });
 
-  it('and is not drawn when the carousel does not carry that page', () => {
+  it('and the team card is what answers it', () => {
+    /* The event the button raises is the one the team card listens for, and it
+       opens the employee who holds that chaser. */
+    const events = read('components/business-os/insight/staffEvents.ts');
+    const team = read('components/business-os/insight/YourStaffCard.tsx');
+    expect(events).toMatch(/export const OPEN_DUTY_EVENT = 'business-os:open-duty'/);
+    expect(team).toMatch(/window\.addEventListener\(OPEN_DUTY_EVENT, onOpen\)/);
+    expect(team).toMatch(/setEmployee\(role\)/);
+  });
+
+  it('and is not drawn when the business is not offered that chaser', () => {
     expect(CARD).toMatch(/jumpToChaser !== null/);
   });
 });
@@ -268,7 +280,7 @@ describe('a handled card has one ending, not two', () => {
    * ───────────────────────────────────────────────────────────────────────────
    */
   it('the secondary is not rendered once an agent has the job', () => {
-    expect(CARD).toMatch(/\{!agentAlreadyWorking && \(\s*<button\s+onClick=\{operationalItem \? \(\) => handleDecide\(false\) : handleDismiss\}/);
+    expect(CARD).toMatch(/\{!agentAlreadyWorking && \(\s*<button\s+onClick=\{handleDismiss\}/);
   });
 
   it('and the primary is the ending that records the truth', () => {
@@ -280,10 +292,29 @@ describe('a handled card has one ending, not two', () => {
   });
 
   it('the decline survives everywhere it is still a real choice', () => {
-    /* An offer the owner has not taken, and an automation page where it is
-       reversible. Removing it there would take away the only "no". */
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * THE "NO" MOVED HOUSE; IT DID NOT GO AWAY.
+     *
+     * This asserted `automation.decline` in the advisor card, because that is
+     * where an owner switched a chaser off. The chasers have since moved out
+     * of the card into `YourStaffCard`, so the card no longer carries that
+     * key and this guard went red for a deliberate change.
+     *
+     * The assertion follows the capability rather than the file. What it has
+     * always protected is that the owner keeps a way to say no — an offer
+     * they have not taken, and a reversible switch on something already
+     * running. Deleting it when the UI moved would have quietly retired the
+     * protection at the exact moment the code was in flux.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    /* The advisor card still owns "not now" on an offer it has made. */
     expect(CARD).toMatch(/insight\.action\.secondary/);
-    expect(CARD).toMatch(/automation\.decline/);
+
+    /* And the staff card owns turning a running chaser off again. */
+    const STAFF = strip(read('components/business-os/insight/YourStaffCard.tsx'));
+    expect(STAFF).toMatch(/onChaserChange/);
+    expect(STAFF).toMatch(/declined/);
   });
 });
 

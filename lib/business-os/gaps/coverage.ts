@@ -71,6 +71,58 @@ export type AgentCoverage = ReadonlyMap<GapId, number>;
 export const NO_COVERAGE: AgentCoverage = new Map();
 
 /**
+ * The same answer keyed by the AUTOMATION, for consumers that have no gap.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY A SECOND VIEW OF ONE DERIVATION, AND NOT A SECOND SYSTEM
+ *
+ * Coverage was built in two halves that barely touch. This file keys everything
+ * on `coversGap`; `insight/coverage/coveredDetectors.ts` keys everything on
+ * `answersDetectors`. The catalogue splits almost perfectly along that seam:
+ *
+ *   coversGap, no answersDetectors    chase_overdue_invoices,
+ *                                     follow_up_stalled_deals,
+ *                                     assess_refund_requests
+ *   answersDetectors, NO coversGap    rebook_quiet_clients,
+ *                                     follow_up_new_enquiries,
+ *                                     win_back_quiet_clients,
+ *                                     recover_abandoned_checkouts
+ *
+ * So every agent that declares which detectors it answers has no gap, and
+ * `gapCoveringDetector` returns null for all of them — its `answersDetectors`
+ * branch reads `if (named?.coversGap) return named.coversGap`, which falls
+ * through for exactly the agents the branch exists to serve. The documented
+ * "escape hatch, honoured first" was inert.
+ *
+ * Measured on the reporting account: `rebook_quiet_clients` is active and
+ * scheduled, declares `answersDetectors: ['conv_pipeline_stuck',
+ * 'conv_no_next_step', 'conv_stage_dropoff']`, and was reported as covering
+ * nothing. One agent of seven got through, so 3 of 14 cards could say anything
+ * about what the platform is doing. The owner asked three times why their
+ * cards never mention the agent that chases stuck contacts. This is why.
+ *
+ * ONE LOOP, TWO KEYS. A gap is how the gaps registry addresses coverage and a
+ * detector is how the insight module addresses it; neither is more true. Both
+ * maps come out of the same pass over the same agents with the same liveness
+ * and stop-rule rules, so they cannot disagree about whether an agent is
+ * working — which two independent reads certainly would.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export type AutomationCoverage = ReadonlyMap<string, number>;
+
+/** Both views of one read. */
+export interface CoverageByBoth {
+  byGap: AgentCoverage;
+  byAutomation: AutomationCoverage;
+}
+
+/** Nothing is covered, in both views. */
+export const NO_COVERAGE_BOTH: CoverageByBoth = {
+  byGap: NO_COVERAGE,
+  byAutomation: new Map(),
+};
+
+/**
  * What this owner's living agents are currently taking care of.
  *
  * Read ONCE per `findGaps` pass and threaded to the gaps that need it, so this
@@ -89,13 +141,23 @@ export const NO_COVERAGE: AgentCoverage = new Map();
  * than reimplemented so the two can never disagree about what "stopped" means.
  */
 export async function agentCoverage(userId: string): Promise<AgentCoverage> {
+  return (await coverageByBoth(userId)).byGap;
+}
+
+/**
+ * Coverage keyed BOTH ways, from one pass. See `AutomationCoverage`.
+ *
+ * `agentCoverage` is now a thin view onto this, so the gaps registry keeps its
+ * exact signature and the insight module gains the key it actually needs.
+ */
+export async function coverageByBoth(userId: string): Promise<CoverageByBoth> {
   try {
     const { data: agents, error } = await agentRepository.findScheduled(userId);
 
     if (error) {
       /* Fails OPEN. We cannot tell what is covered, so nothing is. */
       logger.warn({ err: error, userId }, 'Could not read agents; treating nothing as covered');
-      return NO_COVERAGE;
+      return NO_COVERAGE_BOTH;
     }
 
     const live = (agents ?? []).filter(
@@ -103,7 +165,7 @@ export async function agentCoverage(userId: string): Promise<AgentCoverage> {
         agent.status === 'active' &&
         (agent as { schedule_enabled?: boolean | null }).schedule_enabled !== false
     );
-    if (live.length === 0) return NO_COVERAGE;
+    if (live.length === 0) return NO_COVERAGE_BOTH;
 
     const [{ AUTOMATION_AGENTS }, { planInputs, deadLetteredRuns }] = await Promise.all([
       import('@/lib/business-os/automations/catalog'),
@@ -114,6 +176,7 @@ export async function agentCoverage(userId: string): Promise<AgentCoverage> {
     const stopped = await deadLetteredRuns(live.map(agent => agent.id));
 
     const out = new Map<GapId, number>();
+    const byAutomation = new Map<string, number>();
 
     for (const agent of live) {
       if (stopped.has(agent.id)) continue;
@@ -123,7 +186,15 @@ export async function agentCoverage(userId: string): Promise<AgentCoverage> {
       if (!automationId) continue;
 
       const automation = AUTOMATION_AGENTS.find(entry => entry.id === String(automationId));
-      if (!automation?.coversGap) continue;
+      /*
+       * NO `coversGap` REQUIREMENT HERE ANY MORE.
+       *
+       * This used to `continue` on a missing gap, which silently dropped every
+       * agent that addresses detectors instead of gaps — four of the seven in
+       * the catalogue, including `rebook_quiet_clients`. The gap is now only
+       * needed to write the GAP view; the automation view needs just the id.
+       */
+      if (!automation) continue;
 
       /*
        * THE OWNER'S OWN NUMBER, through the function the plan uses.
@@ -143,15 +214,25 @@ export async function agentCoverage(userId: string): Promise<AgentCoverage> {
       if (lastDay <= 0) continue;
 
       /* Two agents on one gap: the longer window wins, because either of them
-         acting is enough to make the card wrong. */
-      const known = out.get(automation.coversGap);
-      out.set(automation.coversGap, known === undefined ? lastDay : Math.max(known, lastDay));
+         acting is enough to make the card wrong. The same rule for the
+         automation view, where a duplicate is the same automation installed
+         twice. */
+      const knownForAutomation = byAutomation.get(automation.id);
+      byAutomation.set(
+        automation.id,
+        knownForAutomation === undefined ? lastDay : Math.max(knownForAutomation, lastDay)
+      );
+
+      if (automation.coversGap) {
+        const known = out.get(automation.coversGap);
+        out.set(automation.coversGap, known === undefined ? lastDay : Math.max(known, lastDay));
+      }
     }
 
-    return out;
+    return { byGap: out, byAutomation };
   } catch (err) {
     logger.error({ err, userId }, 'Coverage read failed; treating nothing as covered');
-    return NO_COVERAGE;
+    return NO_COVERAGE_BOTH;
   }
 }
 

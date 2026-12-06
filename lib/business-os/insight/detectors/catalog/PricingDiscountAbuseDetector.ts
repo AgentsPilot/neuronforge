@@ -37,9 +37,10 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import { createLogger } from '@/lib/logger';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
-import { MEETING_HOLDS_SLOT_FILTER } from '@/lib/business-os/bookingStatus';
+import { MEETING_HOLDS_SLOT_PREDICATE } from '@/lib/business-os/bookingStatusPredicates';
 
 const logger = createLogger({ module: 'PricingDiscountAbuseDetector' });
 
@@ -87,18 +88,22 @@ export class PricingDiscountAbuseDetector extends BaseDetector {
 
     // Get all transactions from last 30 days
     // Note: discount info is stored in metadata since there's no discount_amount column
-    const { data: transactions, error } = await this.supabase
-      .from('payment_transactions')
-      .select('id, amount, metadata, contact_id, created_at')
-      .eq('user_id', userId)
-      .eq('status', 'succeeded')
-      .gte('created_at', thirtyDaysAgo.toISOString());
+    const transactions = await detectorRows<{
+      id: string;
+      amount: unknown;
+      metadata: Record<string, unknown> | null;
+      contact_id: string | null;
+      created_at: string | null;
+    }>(userId, {
+      entity: 'transactions',
+      where: [
+        { field: 'status', op: 'eq', value: 'succeeded' },
+        { field: 'created_at', op: 'gte', value: thirtyDaysAgo.toISOString() },
+      ],
+      select: ['id', 'amount', 'metadata', 'contact_id', 'created_at'],
+    });
 
-    if (error) {
-      throw error;
-    }
-
-    if (!transactions || transactions.length < this.definition.minSamples) {
+    if (transactions.length < this.definition.minSamples) {
       this.logDetection(userId, null);
       return null;
     }
@@ -110,7 +115,7 @@ export class PricingDiscountAbuseDetector extends BaseDetector {
     const discountBreakdown: Record<string, { count: number; amount: number }> = {};
 
     transactions.forEach((t) => {
-      const amount = parseFloat(t.amount || '0');
+      const amount = parseFloat(String(t.amount ?? '0'));
       totalTransactionAmount += amount;
 
       // Check for discount info in metadata
@@ -142,25 +147,33 @@ export class PricingDiscountAbuseDetector extends BaseDetector {
      * the half that was always meant to work; discounts on bookings are simply
      * not recorded anywhere in this schema, so nothing is read for them.
      */
-    const { data: bookings, error: bookingsError } = await this.supabase
-      .from('scheduling_bookings')
-      .select('id, payment_amount')
-      .eq('user_id', userId)
-      .gte('created_at', thirtyDaysAgo.toISOString())
-      .in('status', ['confirmed', 'completed'])
+    const bookings = await detectorRows<{ id: string; payment_amount: unknown }>(userId, {
+      entity: 'bookings',
+      where: [
+        { field: 'created_at', op: 'gte', value: thirtyDaysAgo.toISOString() },
+        { field: 'status', op: 'in', value: ['confirmed', 'completed'] },
       /* And the meeting was not missed or called off. The status pair meant
-         that too until `markNoShow()` stopped writing `status`; this restores
-         the sample these rates are measured against. */
-      .or(MEETING_HOLDS_SLOT_FILTER);
-
-    if (bookingsError) {
+           that too until `markNoShow()` stopped writing `status`; this restores
+           the sample these rates are measured against. Built from the same list
+           as the PostgREST filter it replaces. */
+        MEETING_HOLDS_SLOT_PREDICATE,
+      ],
+      select: ['id', 'payment_amount'],
+    }).catch((err: unknown) => {
+      /*
+       * Warn and continue, which is what the discarded error did. The rate is
+       * then computed over transactions alone — a smaller denominator, so it
+       * reads HIGHER, which is the unsafe direction for a card about discount
+       * abuse. Logged so a run that did this is recognisable afterwards.
+       */
       logger.warn(
-        { err: bookingsError, userId },
+        { err, userId },
         'Could not read bookings; discount rate is computed over transactions alone'
       );
-    }
+      return [] as Array<{ id: string; payment_amount: unknown }>;
+    });
 
-    const totalTransactions = transactions.length + (bookings?.length || 0);
+    const totalTransactions = transactions.length + bookings.length;
     const discountRate = (discountedTransactions / totalTransactions) * 100;
 
     // Check thresholds

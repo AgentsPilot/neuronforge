@@ -1,6 +1,6 @@
 # Workplan: API Identity-Hardening Sweep
 
-> **Last Updated**: 2026-09-21
+> **Last Updated**: 2026-12-04
 
 ## Overview
 
@@ -28,8 +28,9 @@ under a local full `npm test`).
 **Developer:** Dev · **Reviewer:** SA · **Date:** 2026-09-21
 **Branch:** `fix/identity-sweep` (originally cut from `origin/main` 461a3fbc; **rebased onto `origin/main` cddc1916** on 2026-09-21, which adds PRs #83, #84 and #85)
 **Requirement:** none — this is SA's recorded architectural recommendation, carried as F15/F16 follow-on work
-**Status:** Planning — **not yet SA-reviewed, no code written**
-**Slice B1/B2 (the `/api/agents` family), 2026-11-30:** code complete, awaiting SA code review and QA, see [identity-sweep-slice-b1-agents-session-identity-workplan.md](/docs/workplans/identity-sweep-slice-b1-agents-session-identity-workplan.md). The six surviving routes now take the caller from the session only; all seven `getUserIdFromRequest` copies are deleted (B2's included). Rows 6, 8 and 9 were already deleted by RLS slice 2c-1. `agents/[id]/execution-status`, which had no session check, was gated in the same slice by the user's decision. A per-family source guard pins the result until A1 lands.
+**Status:** In progress — see the slice lines below
+**Slice B1/B2 (the `/api/agents` family), 2026-11-30:** **MERGED (PR #725).** See [identity-sweep-slice-b1-agents-session-identity-workplan.md](/docs/workplans/identity-sweep-slice-b1-agents-session-identity-workplan.md). The six surviving routes now take the caller from the session only; all seven `getUserIdFromRequest` copies are deleted (B2's included). Rows 6, 8 and 9 were already deleted by RLS slice 2c-1. `agents/[id]/execution-status`, which had no session check, was gated in the same slice by the user's decision. A per-family source guard pins the result until A1 lands.
+**Slice B rest (rows 16–19, tasks B4/B5), 2026-12-04:** code complete on `fix/identity-sweep-b-rest`, awaiting SA code review and QA, see [identity-sweep-slice-b-rest-workplan.md](/docs/workplans/identity-sweep-slice-b-rest-workplan.md). `generate/input-schema`, `v6/compile-workflow` and `v6/generate-semantic-grounded` now require a session and take identity from it only; the intake POST refuses before any database read; the intake GET is unchanged.
 
 ---
 
@@ -487,11 +488,11 @@ it is not silently assumed.
 
 ### Slice B — the remaining gates, attribution and ambiguous
 
-- [ ] B1. Gate rows 1–9 (the `agents` family ×7 and `shared-agents` ×2); delete all nine local `getUserIdFromRequest` copies + 9 auth tests. *2026-11-30: code complete (six routes; rows 6, 8, 9 already deleted), not yet merged. See the B1 workplan.*
-- [ ] B2. Delete the dead helper in `agents/[id]/route.ts` (row 40) — verify no behaviour change. *2026-11-30: code complete, not yet merged.*
+- [x] B1. Gate rows 1–9 (the `agents` family ×7 and `shared-agents` ×2); delete all nine local `getUserIdFromRequest` copies + 9 auth tests. *MERGED (PR #725): six routes; rows 6, 8, 9 were already deleted. See the B1 workplan.*
+- [x] B2. Delete the dead helper in `agents/[id]/route.ts` (row 40) — verify no behaviour change. *MERGED (PR #725).*
 - [ ] B3. Gate `test/analyze-prompt` (14), or delete the route per Q3
-- [ ] B4. `analyze-workflow` (15) + `generate/input-schema` (16) — session-id attribution, plus gate per Q1
-- [ ] B5. Resolve rows 17–19 per Q2/Q4
+- [ ] B4. `analyze-workflow` (15) + `generate/input-schema` (16) — session-id attribution, plus gate per Q1. *In progress: row 15 was done in Slice 0; row 16 is code complete in the [Slice B rest workplan](/docs/workplans/identity-sweep-slice-b-rest-workplan.md), not yet merged.*
+- [ ] B5. Resolve rows 17–19 per Q2/Q4. *In progress: code complete in the [Slice B rest workplan](/docs/workplans/identity-sweep-slice-b-rest-workplan.md), not yet merged.*
 - [ ] B6. Add the route-header comments to the five documented-public routes (D)
 - [ ] B7. Delete the remaining exemptions; lower the caps in the same commits
 - [ ] B8. Mark **F16** resolved in `security-followups-workplan.md`, cross-link this sweep
@@ -742,6 +743,11 @@ spots:
 | **Q6** | **User's call. My recommendation: defer once more, with two conditions.** See below. |
 | **Q7** | **Confirmed: a user action, and it must be *proved*, not merely enabled.** Neither `Security guards` nor the existing `Admin authz surface guard` is demonstrably blocking today. Record as a release-notes item: (i) add **both** job names as required checks on `main`; (ii) open a throwaway PR containing a deliberately bad route and confirm the **merge button is blocked**, not merely that the check is red; (iii) record that PR number in this workplan. **Until (ii) is recorded, no document may claim this class "cannot recur"** — the only supportable claim is "is detected, locally and in CI". |
 | **Q8** | **Separate ticket — agreed, with the scope corrected upward.** It is not just "resource id read without owner scoping": comment 2a proves there are unauthenticated service-role routes that take **no identity at all** and return cross-tenant data. Open it as **"unauthenticated service-role read surfaces"**, seeded with the 39-file list from comment 2 (no session source × service-role client / `PluginExecuterV2` / `WorkflowPilot`), noting 5 triaged here and 34 not. That ticket is also the precondition for un-parking guard rule I4 (G6). |
+
+> **Erratum, 2026-12-04 (SA review of the Slice B rest, recorded in [identity-sweep-slice-b-rest-workplan.md](/docs/workplans/identity-sweep-slice-b-rest-workplan.md) § SA Review Notes, findings 1 and 2).** The rulings stand; three statements behind them are corrected.
+> 1. **Q2 reasoning.** Row 17 (`v6/compile-workflow`) is deterministic and makes no LLM call, so the Q2 question row's "both are unauthenticated LLM pipelines" applies to row 18 only. Row 17 is gated, with `user_id` from the session, because no request-supplied identity may reach a server-side context object (`CompilerContext.user_id` is where a future compiler rule would read it), and because the route did anonymous server work with no in-repo caller. The `execute-test` argument is withdrawn. Neither route is deleted: row 18 is documented as split-flow API 1 and its deletion is owned by the Pipeline B retirement item in `V6_OPEN_ITEMS.md`; whether row 17 should exist is a V6 question, not an identity one.
+> 2. **Row 17 wording.** Inventory row 17, the row-17 classification note and the cross-reference row near the end of this file say the id is "embedded in" / "stamped into" the emitted workflow. It is not: `LogicalIRCompiler.compile` copies it into `CompilerContext`, no compiler rule reads it, and the returned workflow does not contain it.
+> 3. **Q4 "no behaviour change for any caller".** Read instead: no change for a caller whose booking matches the named owner (still the same 410). A request naming an unknown site or a booking that is not the named owner's used to get a 404 and now gets the same 410. The POST's two callers read only `success` and `error`, never the status.
 
 #### Q5 in full — the slicing ruling
 
@@ -1696,3 +1702,5 @@ _(RM)_
 | 2026-09-21 | SA code review of Slice 0 | Approved with one required fix (RF1). All five of Dev's open items ruled on: D1 upheld and SA's delete ruling withdrawn; `approvals` GET 404 stays; CORS wildcard accepted as flagged; the `agent_executions` column allow-list confirmed; the `workflow_approval_requests` RLS question still unmeasured and correctly not claimed. CR1 and CR3 recorded as follow-ups. |
 | 2026-09-21 | RF1 + rebase | `test/generate-agent-v5-test-wrapper` gated (same hole, same harness) with 5 tests, mutation-proved 4/5; its header comment, which documented the defect as intent, corrected; all **nine** harness services then swept — only `generate/input-schema` remains and it is already sweep row 16. **Multi-line destructuring recorded as the first false-NEGATIVE guard shape**, a blocking Slice A requirement on rule I2 with this file as its fixture. Rebased 461a3fbc → **cddc1916** (PRs #83/#84/#85): no conflicts, **zero overlap** with Slice 0 files, nothing of ours dropped. **Fresh baselines measured on the new base** (jest 21/129 failed, tsc 2,035): branch matches both exactly, failing-suite set identical by `diff`; eslint 0 errors; `next build` exit 0. |
 | 2026-09-21 | QA of Slice 0 | Verdict **PASS for the diff; no bug found in Slice 0**. Live cookie-less on :3007: all 8 gated handlers 401 with a victim id in BOTH the body and `x-user-id`, all 6 POST routes 401 on a malformed body (gate precedes the parse), all 3 deletions 404 on GET and POST. Regression proved against a **QA-built** `cddc1916` baseline (`git archive` outside every worktree, no stash): failing-suite SET identical by `diff` on sorted lists (both hash `6551bc65…`), delta = exactly the 7 new suites. Two independent mutation controls (stats 3/4 red, approvals POST 4/7 red with the 3 GET tests staying green) restored byte-exactly; worktree md5s and `git status` unchanged. **QA-1 (new, High, pre-existing, NOT this diff): `POST /api/sentinel/webhook/{agentId}` still executes a workflow anonymously with the owner's credentials — same capability as the deleted `fetch-plugin-data`, keyed on an agent id; file on the Q8 ticket by name.** QA-2 (Low): the approvals existence oracle moved from GET to POST. QA-3 (Low): `plugins/fetch-options` 400s before it authenticates. The `EXECUTION_COLUMNS` note corrected — it keeps `user_id` by design and drops the six model/cost columns. 10 items PENDING the user (every signed-in path, the DB write check, the plugin-connect proof, and the still-unmeasured `workflow_approval_requests` RLS — explicitly NOT claimed closed). |
+| 2026-12-04 | B1/B2 merged; Slice B rest started | B1/B2 marked MERGED (PR #725) and ticked. Rows 16–19 (B4 remainder, B5) implemented per SA Q1/Q2/Q4 in [identity-sweep-slice-b-rest-workplan.md](/docs/workplans/identity-sweep-slice-b-rest-workplan.md); code complete, awaiting SA code review and QA. |
+| 2026-12-04 | Erratum (Slice B rest SA review) | Added under *Decisions on the open questions*: Q2's reasoning corrected (row 17 is deterministic; gated so no request-supplied id reaches `CompilerContext`; the `execute-test` argument withdrawn); the "embedded in / stamped into the emitted workflow" wording for row 17 corrected (the id is never emitted); Q4's "no behaviour change" corrected (an unknown site or a non-matching booking now gets the same 410 instead of a 404). Rulings unchanged. |

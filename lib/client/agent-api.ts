@@ -20,7 +20,8 @@ interface Agent {
   mode?: string | null;
   schedule_cron?: string | null;
   timezone?: string | null;
-  next_run_at?: string | null;
+  /* `next_run`, not `next_run_at`: see the note on the repository's Agent. */
+  next_run?: string | null;
   plugins_required?: string[] | null;
   connected_plugins?: Record<string, unknown> | null;
   system_prompt?: string | null;

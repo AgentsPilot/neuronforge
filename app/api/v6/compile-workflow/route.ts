@@ -9,14 +9,24 @@
  * 3. Return PILOT_DSL workflow ready for execution
  *
  * This is called AFTER the user approves the workflow plan.
+ *
+ * Identity: the caller must be signed in, and the user id handed to the
+ * compiler is the session user's. A `userId` in the request body is ignored
+ * (identity sweep row 17, SA Q2).
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createCompiler } from '@/lib/agentkit/v6/compiler/LogicalIRCompiler'
 import type { ExtendedLogicalIR } from '@/lib/agentkit/v6/logical-ir/schemas/extended-ir-types'
 import type { CompilationResult } from '@/lib/agentkit/v6/compiler/LogicalIRCompiler'
-import type { WorkflowStep } from '@/lib/agentkit/v4/types/pilot-dsl-types'
+// The type the compiler itself returns. The old `lib/agentkit/v4/types/`
+// path no longer exists, which left this import unresolved.
+import type { WorkflowStep } from '@/lib/pilot/types/pilot-dsl-types'
 import { PluginManagerV2 } from '@/lib/server/plugin-manager-v2'
+import { getUser } from '@/lib/auth'
+import { createLogger } from '@/lib/logger'
+
+const logger = createLogger({ module: 'V6', route: '/api/v6/compile-workflow' })
 
 // ============================================================================
 // Types
@@ -24,7 +34,6 @@ import { PluginManagerV2 } from '@/lib/server/plugin-manager-v2'
 
 interface CompileWorkflowRequest {
   ir: ExtendedLogicalIR
-  userId?: string
   agentId?: string
   availablePlugins?: string[]
 }
@@ -42,6 +51,7 @@ interface CompileWorkflowResponse {
   }
   errors?: string[]
   warnings?: string[]
+  details?: string
   metadata?: {
     compilation_time_ms: number
     rule_used: string
@@ -55,18 +65,23 @@ interface CompileWorkflowResponse {
 // ============================================================================
 
 export async function POST(request: NextRequest) {
-  console.log('[API] /api/v6/compile-workflow - POST')
-
+  const correlationId = request.headers.get('x-correlation-id') || crypto.randomUUID()
+  const requestLogger = logger.child({ correlationId })
   const startTime = Date.now()
 
   try {
-    // Parse request body
+    const user = await getUser()
+    if (!user) {
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
+    }
+
+    requestLogger.info({ userId: user.id }, 'Compile workflow request received')
+
     const body: CompileWorkflowRequest = await request.json()
-    console.log('[API] Compiling IR with goal:', body.ir?.goal)
 
     // Validate request
     if (!body.ir) {
-      console.log('[API] ✗ Missing IR')
+      requestLogger.warn({ userId: user.id }, 'Missing IR')
       return NextResponse.json(
         {
           success: false,
@@ -78,7 +93,7 @@ export async function POST(request: NextRequest) {
 
     // Validate IR structure
     if (!body.ir.ir_version || !body.ir.goal || !body.ir.data_sources || !body.ir.delivery) {
-      console.log('[API] ✗ Invalid IR structure')
+      requestLogger.warn({ userId: user.id }, 'Invalid IR structure')
       return NextResponse.json(
         {
           success: false,
@@ -89,21 +104,24 @@ export async function POST(request: NextRequest) {
     }
 
     // STEP 1: Get PluginManagerV2 instance
-    console.log('[API] Step 1: Initializing PluginManagerV2...')
     const pluginManager = await PluginManagerV2.getInstance()
-    console.log('[API] ✓ PluginManager initialized with', Object.keys(pluginManager.getAvailablePlugins()).length, 'plugins')
+    requestLogger.debug(
+      { pluginCount: Object.keys(pluginManager.getAvailablePlugins()).length },
+      'PluginManager initialized'
+    )
 
     // STEP 2: Create compiler with rules and plugin manager
-    console.log('[API] Step 2: Creating compiler...')
     const compiler = await createCompiler(pluginManager)
-    console.log('[API] ✓ Compiler created with', compiler.getRules().length, 'rules')
+    requestLogger.debug({ ruleCount: compiler.getRules().length }, 'Compiler created')
 
     // STEP 3: Pre-compilation validation
-    console.log('[API] Step 3: Pre-compilation validation...')
     const validation = await compiler.validateBeforeCompilation(body.ir)
 
     if (!validation.valid) {
-      console.log('[API] ✗ Pre-compilation validation failed:', validation.errors)
+      requestLogger.warn(
+        { errorCount: validation.errors.length, warningCount: validation.warnings.length },
+        'Pre-compilation validation failed'
+      )
       return NextResponse.json(
         {
           success: false,
@@ -115,11 +133,10 @@ export async function POST(request: NextRequest) {
     }
 
     if (validation.warnings.length > 0) {
-      console.log('[API] ⚠ Validation warnings:', validation.warnings)
+      requestLogger.warn({ warningCount: validation.warnings.length }, 'Pre-compilation validation warnings')
     }
 
     // STEP 4: Compile IR to workflow
-    console.log('[API] Step 4: Compiling IR to workflow...')
 
     // Get available plugin names from PluginManager if not provided
     const availablePlugins = body.availablePlugins || Object.keys(pluginManager.getAvailablePlugins())
@@ -127,12 +144,16 @@ export async function POST(request: NextRequest) {
     const compilationResult: CompilationResult = await compiler.compile(body.ir, {
       available_plugins: availablePlugins,
       plugin_manager: pluginManager,
-      user_id: body.userId,
+      // The session user, never a request-supplied id.
+      user_id: user.id,
       agent_id: body.agentId
     })
 
     if (!compilationResult.success || !compilationResult.workflow) {
-      console.log('[API] ✗ Compilation failed:', compilationResult.errors)
+      requestLogger.warn(
+        { errorCount: compilationResult.errors?.length ?? 0 },
+        'Compilation failed'
+      )
       return NextResponse.json(
         {
           success: false,
@@ -142,11 +163,6 @@ export async function POST(request: NextRequest) {
         { status: 500 }
       )
     }
-
-    console.log('[API] ✓ Compilation successful')
-    console.log('[API] Rule used:', compilationResult.metadata?.rule_used)
-    console.log('[API] Steps generated:', compilationResult.metadata?.step_count)
-    console.log('[API] Deterministic:', compilationResult.metadata?.deterministic_step_percentage.toFixed(1) + '%')
 
     // Calculate total time
     const totalTime = Date.now() - startTime
@@ -159,18 +175,29 @@ export async function POST(request: NextRequest) {
       metadata: compilationResult.metadata
     }
 
-    console.log('[API] ✓ Workflow compiled in', totalTime, 'ms')
+    requestLogger.info(
+      {
+        userId: user.id,
+        agentId: body.agentId,
+        ruleUsed: compilationResult.metadata?.rule_used,
+        stepCount: compilationResult.metadata?.step_count,
+        deterministicStepPercentage: compilationResult.metadata?.deterministic_step_percentage,
+        duration: totalTime
+      },
+      'Workflow compiled'
+    )
 
     return NextResponse.json(response, { status: 200 })
   } catch (error) {
-    console.error('[API] ✗ Error compiling workflow:', error)
-
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error'
+    requestLogger.error({ err: error, duration: Date.now() - startTime }, 'Error compiling workflow')
 
     return NextResponse.json(
       {
         success: false,
-        errors: [errorMessage]
+        errors: ['Internal server error'],
+        details: process.env.NODE_ENV === 'development'
+          ? (error instanceof Error ? error.message : String(error))
+          : undefined
       } as CompileWorkflowResponse,
       { status: 500 }
     )

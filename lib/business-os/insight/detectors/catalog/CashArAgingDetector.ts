@@ -9,6 +9,12 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { runBusinessQuery } from '@/lib/business-os/bizql';
+import type { FindQuery, FindResult } from '@/lib/business-os/bizql/types';
+
+/** Ceilings, so a reported count is never a page size. */
+const OVERDUE_CEILING = 500;
+const CONTACT_CEILING = 500;
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
 interface AgingBucket {
@@ -64,20 +70,56 @@ export class CashArAgingDetector extends BaseDetector {
 
     const now = new Date();
 
-    // Get all overdue invoices (unpaid, past due date)
-    const { data: overdueInvoices, error } = await this.supabase
-      .from('payment_invoices')
-      .select('id, amount, due_date, contact_id, invoice_number')
-      .eq('user_id', userId)
-      .in('status', ['sent', 'overdue'])
-      .lt('due_date', now.toISOString())
-      .gt('amount', 0);
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * THE EXACT DRIFT BizQL WAS BUILT TO END.
+     *
+     * This read `.in('status', ['sent', 'overdue'])`, and BizQL's own header
+     * names this file: "'Which invoice statuses count as unpaid' is currently
+     * written in at least three places (CashArAgingDetector,
+     * semantic-schema.ts, and the v2 chat prompt) and they can drift."
+     *
+     * `{ $semantic: 'unpaid' }` reads the one declaration instead —
+     * `invoices.status.semanticTerms.unpaid` — which carries its own reasoning:
+     * it "deliberately excludes `refunded` AND `partially_refunded`, because
+     * money that was paid and returned is not money still owed, and the part of
+     * it that was kept is not owed either." A hand-written list cannot carry
+     * that, and this one did not.
+     *
+     * The tenant boundary also stops being this file's job: the compiler forces
+     * `user_id` from the context, not from anything the query could say.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    const invoiceResult = (await runBusinessQuery(
+      {
+        op: 'find',
+        entity: 'invoices',
+        where: [
+          { field: 'status', op: 'in', value: [{ $semantic: 'unpaid' }] },
+          { field: 'due_date', op: 'lt', value: now.toISOString() },
+          { field: 'amount', op: 'gt', value: 0 },
+        ],
+        select: ['id', 'amount', 'due_date', 'contact_id', 'invoice_number'],
+        limit: OVERDUE_CEILING,
+      } as FindQuery,
+      { userId, consumer: 'detector' }
+    )) as FindResult;
 
-    if (error) {
-      throw error;
-    }
+    /*
+     * `amount` is typed loosely on purpose: `payment_invoices.amount` is
+     * `numeric`, which PostgREST returns as a STRING, and the `parseFloat`
+     * below has always relied on that. Narrowing it to `number` here would
+     * compile and then silently change what `parseFloat` receives.
+     */
+    const overdueInvoices = invoiceResult.rows as unknown as Array<{
+      id: string;
+      amount: string;
+      due_date: string;
+      contact_id?: string;
+      invoice_number: string;
+    }>;
 
-    if (!overdueInvoices || overdueInvoices.length === 0) {
+    if (overdueInvoices.length === 0) {
       this.logDetection(userId, null);
       return null;
     }
@@ -139,20 +181,41 @@ export class CashArAgingDetector extends BaseDetector {
 
     let contactNames: Record<string, string> = {};
     if (contactIds.length > 0) {
-      const { data: contacts } = await this.supabase
-        .from('crm_contacts')
-        .select('id, first_name, last_name, email')
-        // Scoped: `.in('id', …)` alone is a cross-tenant read under the service
-        // role. See CashCardsExpiringDetector for the same fix.
-        .eq('user_id', userId)
-        .in('id', [...new Set(contactIds)]);
+      /*
+       * The names, also through BizQL — so the scoping note this used to carry
+       * is no longer a thing a reader has to trust. `.in('id', …)` alone IS a
+       * cross-tenant read under the service role; the compiler now adds the
+       * owner filter whether or not anybody remembers to.
+       */
+      const contactResult = (await runBusinessQuery(
+        {
+          op: 'find',
+          entity: 'contacts',
+          where: [{ field: 'id', op: 'in', value: [...new Set(contactIds)] }],
+          select: ['id', 'first_name', 'last_name', 'email'],
+          limit: CONTACT_CEILING,
+        } as FindQuery,
+        { userId, consumer: 'detector' }
+      )) as FindResult;
 
-      if (contacts) {
-        contactNames = contacts.reduce((acc, c) => {
-          acc[c.id] = `${c.first_name || ''} ${c.last_name || ''}`.trim() || c.email;
-          return acc;
-        }, {} as Record<string, string>);
-      }
+      const contacts = contactResult.rows as unknown as Array<{
+        id: string;
+        first_name: string | null;
+        last_name: string | null;
+        email: string | null;
+      }>;
+
+      contactNames = contacts.reduce((acc, c) => {
+        const name = `${c.first_name || ''} ${c.last_name || ''}`.trim();
+        /*
+         * A contact with neither a name nor an email is left OUT of the map
+         * rather than keyed to an empty string. The caller falls back to its
+         * own wording for a missing name, and `'' ` on a card reads as a bug.
+         */
+        const label = name || c.email;
+        if (label) acc[c.id] = label;
+        return acc;
+      }, {} as Record<string, string>);
     }
 
     const result = this.createDetectionResult({

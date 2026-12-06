@@ -38,6 +38,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
 const WINDOW_DAYS = 30;
@@ -122,15 +123,12 @@ export class WebLinkNotConvertingDetector extends BaseDetector {
     // Whichever is later: attribution has to have been working.
     const from = windowStart > ATTRIBUTION_LIVE_FROM ? windowStart : ATTRIBUTION_LIVE_FROM;
 
-    const { data: linkData, error: linkError } = await this.supabase
-      .from('smart_links')
-      .select('id, code, name, destination_type, is_active')
-      .eq('user_id', userId)
-      .eq('is_active', true);
+    const links = await detectorRows<LinkRow>(userId, {
+      entity: 'links',
+      where: [{ field: 'is_active', op: 'eq', value: true }],
+      select: ['id', 'code', 'name', 'destination_type', 'is_active'],
+    });
 
-    if (linkError) throw linkError;
-
-    const links = (linkData ?? []) as unknown as LinkRow[];
     if (links.length === 0) {
       this.logDetection(userId, null);
       return null;
@@ -148,23 +146,33 @@ export class WebLinkNotConvertingDetector extends BaseDetector {
      * `smart_link_clicks` carries no `user_id` — it hangs off the link — so the
      * scope comes from the link ids read above, which are this user's.
      */
-    const { data: clickData, error: clickError } = await this.supabase
-      .from('smart_link_clicks')
-      .select('smart_link_id, converted')
-      .in('smart_link_id', links.map(l => l.id))
-      .gte('clicked_at', from);
-
-    if (clickError) throw clickError;
-
-    const clicks = (clickData ?? []) as unknown as ClickRow[];
+    /*
+     * `link_id` is the catalog's name for the `smart_link_id` COLUMN, and that
+     * is the whole reason to read through it: `link_clicks` is scoped
+     * `{ kind: 'relation', relation: 'link' }`, so the compiler reaches the
+     * owner through the link the click belongs to. The note this replaces said
+     * the scope "comes from the link ids read above, which are this user's" —
+     * true, and a convention rather than a boundary.
+     */
+    const clicks = await detectorRows<{ link_id: string | null; converted: boolean | null }>(
+      userId,
+      {
+        entity: 'link_clicks',
+        where: [
+          { field: 'link_id', op: 'in', value: links.map(l => l.id) },
+          { field: 'clicked_at', op: 'gte', value: from },
+        ],
+        select: ['link_id', 'converted'],
+      }
+    );
 
     const byLink = new Map<string, { clicks: number; converted: number }>();
     for (const c of clicks) {
-      if (!c.smart_link_id) continue;
-      const entry = byLink.get(c.smart_link_id) ?? { clicks: 0, converted: 0 };
+      if (!c.link_id) continue;
+      const entry = byLink.get(c.link_id) ?? { clicks: 0, converted: 0 };
       entry.clicks += 1;
       if (c.converted) entry.converted += 1;
-      byLink.set(c.smart_link_id, entry);
+      byLink.set(c.link_id, entry);
     }
 
     const failing = links

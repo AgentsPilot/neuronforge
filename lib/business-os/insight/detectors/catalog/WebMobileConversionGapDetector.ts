@@ -40,6 +40,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
 const WINDOW_DAYS = 30;
@@ -102,17 +103,15 @@ export class WebMobileConversionGapDetector extends BaseDetector {
 
     const from = new Date(Date.now() - WINDOW_DAYS * 86_400_000).toISOString();
 
-    const { data: viewData, error: viewError } = await this.supabase
-      .from('website_page_views')
-      .select('session_id, device_type')
-      .eq('user_id', userId)
-      // The owner checking their own site is not a customer.
-      .eq('is_owner_view', false)
-      .gte('viewed_at', from);
-
-    if (viewError) throw viewError;
-
-    const views = (viewData ?? []) as unknown as ViewRow[];
+    const views = await detectorRows<ViewRow>(userId, {
+      entity: 'page_views',
+      where: [
+        // The owner checking their own site is not a customer.
+        { field: 'is_owner_view', op: 'eq', value: false },
+        { field: 'viewed_at', op: 'gte', value: from },
+      ],
+      select: ['session_id', 'device_type'],
+    });
 
     /*
      * Counted as unique SESSIONS, not as rows.
@@ -189,7 +188,23 @@ export class WebMobileConversionGapDetector extends BaseDetector {
     return result;
   }
 
-  /** People who got in touch from this kind of device, in the window. */
+  /**
+   * People who got in touch from this kind of device, in the window.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * STILL A RAW QUERY, and the reason is the filter rather than the table.
+   *
+   * It matches `source_metadata->>device_type`, a path INTO a jsonb column.
+   * BizQL's predicates address declared fields, not paths inside them, so this
+   * cannot be expressed through the catalog today — and declaring
+   * `source_metadata` as a whole would not help, because the filter is on one
+   * key of it.
+   *
+   * It is directly `user_id`-scoped, so nothing about the tenant boundary rests
+   * on convention here. Recorded in the migration doc as a BizQL gap rather
+   * than left as an unexplained exception.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
   private async contactsFrom(userId: string, device: string, from: string): Promise<number> {
     const { count, error } = await this.supabase
       .from('crm_contacts')

@@ -91,11 +91,22 @@ describe('AUDIT_EVENT_AUDIENCE is exhaustive over the catalogue', () => {
   // +2 shared (CONTACT_MESSAGE_UPDATED, _DELETED): contact inbox standard, SA C-2 (2026-11-27).
   // +1 Business OS (BOS_ISSUE_REPORT_SUBMITTED): issue reporting slice 1.2b, SA Q1 (2026-11-29).
   // +2 Business OS (BOS_ISSUE_REPORT_EMAILED, _EMAIL_FAILED): issue reporting slice 1.3c, the outbox drain, SA RC-9 (2026-11-30).
-  // +1 shared (ADMIN_MAINTENANCE_BYPASS_ISSUED): maintenance mode MM-1, SA R-2 (2026-12-04).
+  // +7 Business OS (BOS_AUTOMATION_AGENT_INSTALLED, _PAUSED, _RESUMED, _RESCHEDULED,
+  //    _RECONFIGURED, _RUN_REQUESTED, _REMOVED): the automation estate an owner
+  //    controls from their dashboard. All seven already existed as string
+  //    literals in app/api/business-os/automation-agents/route.ts and were
+  //    absent from this catalogue, so the registry could not answer the one
+  //    question it exists for (2026-12-04).
   // +2 Business OS (BOS_ISSUE_REPORT_ACKNOWLEDGED, _ACKNOWLEDGEMENT_FAILED): issue reporting slice 1.4b, the customer acknowledgement, SA Q-S3 (2026-12-04).
-  it('pins the split: 78 Business OS, 83 shared, 84 AgentsPilot', () => {
-    expect(registered).toHaveLength(245);
-    expect(eventsTagged('bos')).toHaveLength(78);
+  //
+  // The two entries above landed in the same release from different branches,
+  // which is why this count moved twice: 76 Business OS events became 83 with
+  // the automation estate and 85 with the acknowledgements, so the total is
+  // 242 + 7 + 2.
+  // +1 shared (ADMIN_MAINTENANCE_BYPASS_ISSUED): maintenance mode MM-1, SA R-2 (2026-12-04).
+  it('pins the split: 85 Business OS, 83 shared, 84 AgentsPilot', () => {
+    expect(registered).toHaveLength(252);
+    expect(eventsTagged('bos')).toHaveLength(85);
     expect(eventsTagged('shared')).toHaveLength(83);
     expect(eventsTagged('agentspilot')).toHaveLength(84);
   });

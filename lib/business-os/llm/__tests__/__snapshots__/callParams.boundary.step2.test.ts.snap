@@ -32,7 +32,7 @@ exports[`T2-S: the request each Step 2 call site puts on the wire (AC-2) insight
       "max_tokens": 400,
       "messages": [
         {
-          "content": "sha256:a79845ba9da605bb4d740b2b120b1b4ee17bf4dbd866b232e95b235e0cf515e4 (len 1994)",
+          "content": "sha256:78d69d38d1fc99a3db64bc13eea77792d926abd55d652aa9c0a2b99373faf8d6 (len 2460)",
           "role": "user",
         },
       ],
@@ -56,7 +56,7 @@ exports[`T2-S: the request each Step 2 call site puts on the wire (AC-2) insight
       "max_tokens": 800,
       "messages": [
         {
-          "content": "sha256:abcbf0474c4c45b749b7d7706ca7b3a7e7008fdb0bb812106db8dab32570f6a8 (len 8202)",
+          "content": "sha256:95a5b4276429e8b6ff6016b1da062f93ecf5a72f06434112faf8d251af4d0dd1 (len 8396)",
           "role": "user",
         },
       ],
@@ -80,7 +80,7 @@ exports[`T2-S: the request each Step 2 call site puts on the wire (AC-2) insight
       "max_tokens": 300,
       "messages": [
         {
-          "content": "sha256:b14fde0e88e2aecb7bacd69ed3a9831c31b4d72ef728cf4d155f347fa540a936 (len 2053)",
+          "content": "sha256:b08b81ffa0db125936f37d9434ee7d3816b50906b71f1c876e44adcec7a2a703 (len 2250)",
           "role": "user",
         },
       ],

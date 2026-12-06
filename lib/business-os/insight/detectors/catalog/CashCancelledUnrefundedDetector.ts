@@ -43,6 +43,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 import { createLogger } from '@/lib/logger';
 // The legacy prefix, for rows that predate `cancelled_by`. Imported rather
@@ -178,24 +179,24 @@ export class CashCancelledUnrefundedDetector extends BaseDetector {
      * newer is one this detector stays quiet about, which is the safe
      * direction.
      */
-    const { data, error } = await this.supabase
-      .from('scheduling_bookings')
-      .select(`
-        id, start_time, updated_at, created_at, cancellation_reason, contact_id,
-        cancelled_by, cancel_reason,
-        payment_status, payment_amount, payment_currency,
-        service:scheduling_services(service_name),
-        contact:crm_contacts(first_name, last_name, email)
-      `)
-      .eq('user_id', userId)
-      .eq('status', 'cancelled')
-      .gte('updated_at', lookbackFrom)
-      .lt('updated_at', graceCutoff)
-      .order('updated_at', { ascending: false });
-
-    if (error) throw error;
-
-    const rows = (data ?? []) as unknown as BookingRow[];
+    const rows = await detectorRows<BookingRow>(userId, {
+      entity: 'bookings',
+      where: [
+        { field: 'status', op: 'eq', value: 'cancelled' },
+        { field: 'updated_at', op: 'gte', value: lookbackFrom },
+        { field: 'updated_at', op: 'lt', value: graceCutoff },
+      ],
+      select: [
+        'id', 'start_time', 'updated_at', 'created_at', 'cancellation_reason', 'contact_id',
+        'cancelled_by', 'cancel_reason',
+        'payment_status', 'payment_amount', 'payment_currency',
+      ],
+      include: [
+        { relation: 'service', select: ['service_name'] },
+        { relation: 'contact', select: ['first_name', 'last_name', 'email'] },
+      ],
+      orderBy: [{ field: 'updated_at', dir: 'desc' }],
+    });
     if (rows.length === 0) {
       this.logDetection(userId, null);
       return null;
@@ -418,17 +419,13 @@ export class CashCancelledUnrefundedDetector extends BaseDetector {
        */
       const bookingByInvoice = new Map<string, string>();
       for (const ids of chunked(bookingIds)) {
-        const { data, error } = await this.supabase
-          .from('payment_invoices')
-          .select('id, booking_id')
-          .eq('user_id', userId)
-          .in('booking_id', ids);
-        if (error) throw error;
-        for (const invoice of data ?? []) {
-          bookingByInvoice.set(
-            (invoice as { id: string }).id,
-            (invoice as { booking_id: string }).booking_id
-          );
+        const invoices = await detectorRows<{ id: string; booking_id: string | null }>(userId, {
+          entity: 'invoices',
+          where: [{ field: 'booking_id', op: 'in', value: ids }],
+          select: ['id', 'booking_id'],
+        });
+        for (const invoice of invoices) {
+          if (invoice.booking_id) bookingByInvoice.set(invoice.id, invoice.booking_id);
         }
       }
 
@@ -437,15 +434,16 @@ export class CashCancelledUnrefundedDetector extends BaseDetector {
       const payments = new Map<string, Record<string, unknown>>();
 
       const collect = async (column: 'booking_id' | 'invoice_id', ids: string[]) => {
-        const { data, error } = await this.supabase
-          .from('payment_transactions')
-          .select('id, booking_id, invoice_id, amount, refunded_amount, currency')
-          .eq('user_id', userId)
-          .eq('status', 'succeeded')
-          .in(column, ids);
-        if (error) throw error;
-        for (const row of data ?? []) {
-          payments.set((row as { id: string }).id, row as Record<string, unknown>);
+        const rows = await detectorRows<Record<string, unknown>>(userId, {
+          entity: 'transactions',
+          where: [
+            { field: 'status', op: 'eq', value: 'succeeded' },
+            { field: column, op: 'in', value: ids },
+          ],
+          select: ['id', 'booking_id', 'invoice_id', 'amount', 'refunded_amount', 'currency'],
+        });
+        for (const row of rows) {
+          payments.set(row.id as string, row);
         }
       };
 

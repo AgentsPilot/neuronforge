@@ -312,16 +312,23 @@ export function refundNoteFor(
     .replace('{date}', formatDate(row.refundedAt));
 }
 
-interface ScheduleRow {
-  key: string;
-  label: string;
-  date: string | null;
-  dateKind: string;
-  status: string;
-  amount: number;
-  currency: string;
-}
-
+/*
+ * ─────────────────────────────────────────────────────────────────────────────
+ * A SUPERSEDED COPY OF THIS INTERFACE SAT HERE AND BROKE THE REAL ONE.
+ *
+ * It declared the same seven fields `ScheduleRow` had before `refunded`,
+ * `refundedAt` and `entries` were added, and it was `interface ScheduleRow`
+ * with no `export` beside the exported one below. Two interfaces of one name
+ * normally MERGE; TypeScript refuses when they disagree about being exported
+ * (TS2395), so the local copy won and the three newer fields became invisible.
+ *
+ * That cost about nine type errors across this file and `MoneyFlowPage`: the
+ * refund note's `Pick<ScheduleRow, 'refunded' | …>` could not be formed, and
+ * `row.entries` — the bills the row draws its actions from — did not exist as
+ * far as the compiler was concerned. Both features work at runtime, which is
+ * why it went unnoticed: `next.config.js` ignores type errors during a build.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
 export interface ScheduleRow {
   key: string;
   label: string;

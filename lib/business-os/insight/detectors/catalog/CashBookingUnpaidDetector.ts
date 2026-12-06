@@ -25,6 +25,8 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
+import { detectorRows } from '../detectorQuery';
+import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 /* The one definition of "the chaser can no longer reach this", shared with the
    `invoice_unpaid` gap so the day arithmetic is not restated. */
@@ -118,21 +120,22 @@ export class CashBookingUnpaidDetector extends BaseDetector {
 
     const now = new Date();
 
-    const { data, error } = await this.supabase
-      .from('scheduling_bookings')
-      .select(`
-        id, start_time, payment_status, payment_amount, payment_currency, contact_id, service_id,
-        service:scheduling_services(service_name, price, collection),
-        contact:crm_contacts(first_name, last_name, email)
-      `)
-      .eq('user_id', userId)
-      .eq('status', 'confirmed')
-      .gte('start_time', now.toISOString())
-      .order('start_time', { ascending: true });
-
-    if (error) throw error;
-
-    const rows = (data ?? []) as unknown as BookingRow[];
+    const rows = await detectorRows<BookingRow>(userId, {
+      entity: 'bookings',
+      where: [
+        { field: 'status', op: 'eq', value: 'confirmed' },
+        { field: 'start_time', op: 'gte', value: now.toISOString() },
+      ],
+      select: [
+        'id', 'start_time', 'payment_status', 'payment_amount',
+        'payment_currency', 'contact_id', 'service_id',
+      ],
+      include: [
+        { relation: 'service', select: ['service_name', 'price', 'collection'] },
+        { relation: 'contact', select: ['first_name', 'last_name', 'email'] },
+      ],
+      orderBy: [{ field: 'start_time', dir: 'asc' }],
+    });
 
     const unpaid = rows.filter(row => {
       if (SETTLED.has((row.payment_status ?? '').toLowerCase())) return false;
@@ -176,12 +179,16 @@ export class CashBookingUnpaidDetector extends BaseDetector {
      * owed — but there is nothing to send about it, so it contributes to the
      * count and not to the action.
      */
-    const { data: invoiceRows } = await this.supabase
-      .from('payment_invoices')
-      .select('id, booking_id, status, due_date')
-      .eq('user_id', userId)
-      .in('booking_id', unpaid.map(row => row.id))
-      .in('status', ['sent', 'pending', 'overdue'])
+    const invoiceRows = await detectorRows<{
+      id: string;
+      booking_id: string | null;
+      status: string | null;
+      due_date: string | null;
+    }>(userId, {
+      entity: 'invoices',
+      where: [
+        { field: 'booking_id', op: 'in', value: unpaid.map(row => row.id) },
+        { field: 'status', op: 'in', value: ['sent', 'pending', 'overdue'] },
       /*
        * ───────────────────────────────────────────────────────────────────────
        * ONLY WHAT IS ACTUALLY LATE MAY BE CHASED.
@@ -200,7 +207,10 @@ export class CashBookingUnpaidDetector extends BaseDetector {
        * from the bookings rather than from this list.
        * ───────────────────────────────────────────────────────────────────────
        */
-      .lt('due_date', new Date().toISOString().slice(0, 10));
+        { field: 'due_date', op: 'lt', value: new Date().toISOString().slice(0, 10) },
+      ],
+      select: ['id', 'booking_id', 'status', 'due_date'],
+    });
 
     /*
      * ───────────────────────────────────────────────────────────────────────────
@@ -223,18 +233,24 @@ export class CashBookingUnpaidDetector extends BaseDetector {
      * must not become a third copy of `[1,3,7]`.
      * ───────────────────────────────────────────────────────────────────────────
      */
-    const { data: reminderProfile } = await this.supabase
-      .from('business_profiles')
-      .select('payment_overdue_reminder_days')
-      .eq('user_id', userId)
-      .maybeSingle();
+    /*
+     * The owner's reminder schedule, through the repository.
+     *
+     * NOT through BizQL: `business_profile` is declared `queryable: false`
+     * because a `find` on it "answers nothing, and reads like an answer" — see
+     * `validatePlan` and the note in `SysAutomationUnadoptedDetector`.
+     * Configuration is a repository read.
+     */
+    const profile = await businessProfileRepository.findByUserId(userId);
+    if (profile.error) throw profile.error;
 
-    const milestones = ((reminderProfile as { payment_overdue_reminder_days?: number[] } | null)
-      ?.payment_overdue_reminder_days ?? null) as number[] | null;
+    const milestones =
+      ((profile.data as { payment_overdue_reminder_days?: number[] | null } | null)
+        ?.payment_overdue_reminder_days ?? null) as number[] | null;
 
     const todayKey = new Date().toISOString().slice(0, 10);
 
-    const invoiceIds = (invoiceRows ?? [])
+    const invoiceIds = invoiceRows
       .filter(row => {
         const dueKey = row.due_date ? String(row.due_date).slice(0, 10) : null;
         if (!dueKey) return false;

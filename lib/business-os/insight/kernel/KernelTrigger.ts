@@ -1,4 +1,26 @@
 /**
+ * ⚠️ UNREACHABLE. DO NOT WIRE THIS TO ANYTHING.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * 411 lines whose only terminal path is a throw: `trigger()` ends at
+ * "Kernel process is not implemented" for every one of the four processes.
+ *
+ * `InsightActionEnqueuer` replaced it and says so in its own header.
+ * `AutomationManager` already enqueues instead — and until 2026-12-04 it also
+ * carried an import, a private field and a `new KernelTrigger(supabase)` in its
+ * constructor, all three of which were never used. Those are gone; this file is
+ * now referenced by nothing but its barrel export and a handful of comments
+ * explaining that it was replaced.
+ *
+ * KEPT RATHER THAN DELETED, deliberately, so the removal stays reversible and
+ * the diff stays small. If you are reading this because you want to trigger a
+ * process: the live path is
+ * `lib/business-os/insight/automation/InsightActionEnqueuer.ts`, which queues
+ * real work into `insight_actions` with dedupe, caps and quiet hours. Nothing
+ * here sends anything.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+/**
  * Kernel Trigger
  *
  * Triggers existing kernel processes from insights.
