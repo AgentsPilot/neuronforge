@@ -1502,8 +1502,7 @@
               "group",
               "domain"
             ],
-            "default": "anyone",
-            "description": "Type of sharing permission (anyone = anyone with the link, user/group = specific people, domain = everyone in organization)"
+            "description": "user or group = only the people in email_addresses; anyone = anyone with the link; domain = the whole organisation"
           },
           "role": {
             "type": "string",
@@ -1520,7 +1519,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Email addresses to share with (for specific_users permission type)"
+            "description": "Email addresses to share with. Requires permission_type user or group; never combine with anyone or domain."
           }
         }
       },
@@ -1581,7 +1580,7 @@
           "web_view_link": "https://drive.google.com/file/d/1sharefile789xyz/view?usp=sharing",
           "web_content_link": "https://drive.google.com/uc?id=1sharefile789xyz&export=download",
           "permission_id": "perm123xyz",
-          "permission_type": "anyone_with_link",
+          "permission_type": "anyone",
           "shared_with": [
             "anyone"
           ],

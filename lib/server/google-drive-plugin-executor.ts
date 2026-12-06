@@ -41,6 +41,68 @@ function shareFailureReason(body: string): string {
   return typeof reason === 'string' && SHARE_REASON_SHAPE.test(reason) ? reason : 'unknown';
 }
 
+/** The permission types Google Drive accepts for share_file (D-O1). */
+const SHARE_TYPES = ['anyone', 'user', 'group', 'domain'] as const;
+type ShareType = (typeof SHARE_TYPES)[number];
+
+const isShareType = (value: unknown): value is ShareType =>
+  typeof value === 'string' && (SHARE_TYPES as readonly string[]).includes(value);
+
+/** Names older workflows still send, mapped to the Drive type they meant. */
+const LEGACY_SHARE_TYPES: Readonly<Record<string, ShareType>> = {
+  anyone_with_link: 'anyone',
+  anyone_can_view: 'anyone',
+  anyone_can_edit: 'anyone',
+  specific_users: 'user'
+};
+
+/*
+ * D-O1: both sentences are mapped by no error mapper on this path, so the base
+ * default shows them word for word. They hold no digit (a status number would
+ * be read as a status, and `failed: NNN` would trigger the refresh-and-retry),
+ * and none of the words the Google or Drive mappers look for, in any letter
+ * case. Neither echoes the value sent, which a model may have filled with an
+ * address.
+ */
+const SHARE_TYPE_UNKNOWN_MESSAGE =
+  'share_file needs permission_type anyone, user, group or domain; the value given is not one of them.';
+const SHARE_LINK_WITH_ADDRESSES_MESSAGE =
+  'share_file was given email_addresses with a link-type permission. Use permission_type user or group to share with named people, or remove email_addresses for a link share.';
+
+/**
+ * The one place share_file's permission type is decided (D-O1). Fails closed:
+ * a request that names people never becomes a link share.
+ *
+ * The definition declares no default for `permission_type` on purpose. With a
+ * default, the generic param guard swaps any value outside the enum for it
+ * before this code runs, so `specific_users` (and `private`) became `anyone`, a
+ * public link, and the addresses were dropped. Without one, the guard passes
+ * the value through and this function interprets it.
+ */
+function resolveShareType(permissionType: unknown, emailAddresses: unknown): ShareType {
+  // An empty list still counts: it is usually an earlier step's list that came back empty (D-4).
+  const carriesAddresses = Array.isArray(emailAddresses);
+
+  // Only `undefined` and '' are "not given"; anything else must name a type (SA N-1).
+  if (permissionType === undefined || permissionType === '') {
+    return carriesAddresses ? 'user' : 'anyone';
+  }
+
+  // Own-key lookup, so an inherited name such as `constructor` maps to nothing.
+  const mapped: unknown =
+    typeof permissionType === 'string' && Object.prototype.hasOwnProperty.call(LEGACY_SHARE_TYPES, permissionType)
+      ? LEGACY_SHARE_TYPES[permissionType]
+      : permissionType;
+
+  if (!isShareType(mapped)) {
+    throw new Error(SHARE_TYPE_UNKNOWN_MESSAGE);
+  }
+  if ((mapped === 'anyone' || mapped === 'domain') && carriesAddresses) {
+    throw new Error(SHARE_LINK_WITH_ADDRESSES_MESSAGE);
+  }
+  return mapped;
+}
+
 export class GoogleDrivePluginExecutor extends GoogleBasePluginExecutor {
   constructor(userConnections: UserPluginConnections, pluginManager: PluginManagerV2) {
     super(pluginName, userConnections, pluginManager);
@@ -883,21 +945,8 @@ export class GoogleDrivePluginExecutor extends GoogleBasePluginExecutor {
       throw new Error('file_id is required');
     }
 
-    // Default permission: anyone with link can view
-    // Map legacy permission_type values to Google Drive API values
-    let permissionType = parameters.permission_type || 'anyone';
-
-    // Handle legacy values from old workflows
-    const permissionTypeMap: Record<string, string> = {
-      'anyone_with_link': 'anyone',
-      'anyone_can_view': 'anyone',
-      'anyone_can_edit': 'anyone',
-      'specific_users': 'user'
-    };
-
-    if (permissionTypeMap[permissionType]) {
-      permissionType = permissionTypeMap[permissionType];
-    }
+    // D-O1: decided once, before any request; throws rather than widen access.
+    const permissionType: ShareType = resolveShareType(parameters.permission_type, parameters.email_addresses);
 
     const role = parameters.role || 'reader';
 
