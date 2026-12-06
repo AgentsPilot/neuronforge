@@ -143,6 +143,27 @@ export interface OperationalAutomation {
   gapId: GapId;
 
   /**
+   * Further gaps the same chaser works, swept and hidden exactly like `gapId`.
+   *
+   * The quote chaser needs it. "One quote, one card" moved every quote with a
+   * live deadline from `quote_awaiting_client` to `quote_deadline_unanswered`,
+   * and nearly every quote has a deadline. The chaser still hung off the first
+   * gap alone, so with it switched on it chased almost nothing, and the owner
+   * was handed "Chase it now" on the card for work a chaser was there to do.
+   */
+  alsoGapIds?: readonly GapId[];
+
+  /**
+   * One further message just before a deadline, queued by the sweep from
+   * `gapId` here, due `hoursBefore` the start of the item's `eventAt` day.
+   *
+   * Today only the quote chaser has one: "your quote runs out tomorrow", the
+   * day before a dated quote lapses. Not sent on the last day itself, when
+   * "tomorrow" would be false, and never late.
+   */
+  lastCall?: { kind: LeadResponseKind; gapId: GapId; hoursBefore: number };
+
+  /**
    * The insight PROCESS this standing automation does the same work as.
    *
    * ───────────────────────────────────────────────────────────────────────────
@@ -620,6 +641,11 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     id: 'chase_quotes',
     column: 'chase_quotes_enabled',
     gapId: 'quote_awaiting_client',
+    /* A quote with a deadline is still a quote waiting: see `alsoGapIds`. */
+    alsoGapIds: ['quote_deadline_unanswered'],
+    /* The day before it runs out, at 08:00 UTC: morning in Europe and Israel,
+       and still the day before everywhere it is read. */
+    lastCall: { kind: 'quote_last_call', gapId: 'quote_deadline_unanswered', hoursBefore: 16 },
     /*
      * ZERO, and this is the one number here that is easy to get wrong.
      *
@@ -630,7 +656,7 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
      * on day six, and nothing on the card would say so.
      */
     delayHours: 0,
-    covers: ['quote_chase'],
+    covers: ['quote_chase', 'quote_last_call'],
     sweepQueues: 'quote_chase',
     /*
      * A business that has never sent a quote has nothing to follow up, and

@@ -1007,7 +1007,7 @@ export async function sendQuoteReminder(
    * not hold it back; it is still logged as a reminder, which is what keeps
    * the automations quiet for the week after.
    */
-  options: { automated?: boolean; variant?: 'reminder' | 'extended' } = {}
+  options: { automated?: boolean; variant?: 'reminder' | 'extended' | 'last_call' } = {}
 ): Promise<{ ok: boolean; reason?: string }> {
   const isExtendedNotice = options.variant === 'extended';
   const log = logger.child({ proposalId, userId, kind: 'quote_reminder' });
@@ -1135,7 +1135,9 @@ export async function sendQuoteReminder(
     clientFirstName: contact.first_name,
     branding,
     locale,
-    variant: isExtendedNotice ? 'extended' : 'reminder',
+    /* `last_call` is the chaser's "runs out tomorrow". It is still a reminder
+       for the weekly limit above: only `extended` is exempt. */
+    variant: options.variant ?? 'reminder',
   });
 
   const result = await sendEmail({

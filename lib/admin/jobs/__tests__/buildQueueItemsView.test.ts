@@ -161,6 +161,9 @@ describe('B-1: fixed kind labels (C7-13)', () => {
       // admin view cannot name shows as "Other", which is how an operator
       // loses track of what a row is.
       'quote_chase',
+      // Added by 20261143_quote_last_call.sql: the day-before note on a dated
+      // quote the client still has not answered.
+      'quote_last_call',
     ]);
     const labels = QUEUE_ITEM_KIND_LABELS.lead_responses;
     expect(typeof labels).toBe('object');

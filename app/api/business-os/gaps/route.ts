@@ -476,7 +476,7 @@ export async function GET(request: NextRequest) {
     const unmanned = new Set(
       OPERATIONAL_AUTOMATIONS.filter(
         automation => !automations.some(a => a.id === automation.id && a.enabled)
-      ).map(automation => automation.gapId)
+      ).flatMap(automation => [automation.gapId, ...(automation.alsoGapIds ?? [])])
     );
 
     /*

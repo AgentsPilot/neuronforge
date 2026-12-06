@@ -519,6 +519,9 @@ const OPENS_A_SCREEN = new Set<string>([
  */
 const THE_REPLY_BOX_DOES_THIS = new Set<string>(['answer_client']);
 
+/** One quote reminder a week: mirrors `QUOTE_REMINDER_COOLDOWN_DAYS` in ProposalSendService. */
+const QUOTE_CHASE_WINDOW_MS = 7 * 86_400_000;
+
 const LEAVES_THE_BUILDING = new Set<string>([
   'send_booking_link',
   'send_quote',
@@ -2312,9 +2315,26 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
       (card.primaryAction === 'confirm_delivery' && gap.id === 'delivery_unconfirmed')
         ? Boolean(item.entityId)
         : false;
+    /*
+     * A QUOTE CHASED THIS WEEK HAS NO "CHASE IT NOW".
+     *
+     * `sendQuoteReminder` sends one reminder per quote every seven days,
+     * whoever presses, and refuses the rest. The card offered the button
+     * anyway: the owner pressed, confirmed "send mail to client", the server
+     * said no, and the row went back to "Chase it now" with nothing sent.
+     * Reported from a live account on a quote chased two days before.
+     *
+     * Same dates as the server reads (`proposal_reminder` activities, through
+     * `chaseDates`). The `why` line says when the next one can go.
+     */
+    const lastQuoteChase = item.chaseDates?.length ? item.chaseDates[item.chaseDates.length - 1] : null;
+    const chasedThisWeek =
+      realAction === 'chase_quote' &&
+      lastQuoteChase !== null &&
+      Date.now() - Date.parse(lastQuoteChase) < QUOTE_CHASE_WINDOW_MS;
     const hasPrimary =
       hostPrimary ||
-      (Boolean(realAction) && !THE_REPLY_BOX_DOES_THIS.has(realAction as string));
+      (Boolean(realAction) && !THE_REPLY_BOX_DOES_THIS.has(realAction as string) && !chasedThisWeek);
     const primaryLabel =
       /* The auto-held stage keeps ITS wording: "mark done and bill" is the
          wrong request over an hour only a clock vouched for. */
@@ -2576,6 +2596,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         onPrimary={hasPrimary ? onPrimary : undefined}
         primaryBusy={state.kind === 'working'}
         primaryDone={state.kind === 'done'}
+        refusal={state.kind === 'refused' ? state.message : undefined}
         /*
          * THE REAL CONFIRM PAIR, WHERE THE PRESS HAPPENED.
          *
@@ -5186,6 +5207,11 @@ const KNOWN_REASONS = new Set([
    */
   'ambiguous_target',
   'not_positive',
+  /* The quote reminder's own: chased inside its weekly window, or answered
+     while the card sat open. See `sendQuoteReminder`. */
+  'already_reminded',
+  'already_answered',
+  'no_client_email',
 ]);
 
 function translateReason(t: (key: string) => string, reason?: string): string {
