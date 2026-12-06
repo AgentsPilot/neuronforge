@@ -520,10 +520,66 @@ export class InsightPrioritizer {
       return {
         painPoints: Array.isArray(row.pain_points) ? (row.pain_points as string[]) : null,
         goals: Array.isArray(row.goals) ? (row.goals as string[]) : null,
+        stated: await this.loadStatedPriorities(userId),
       };
     } catch (error) {
       logger.warn({ err: error, userId }, 'Could not read recorded concerns; ranking without them');
-      return { painPoints: null, goals: null };
+      return { painPoints: null, goals: null, stated: null };
+    }
+  }
+
+  /**
+   * What she said when asked, or null if she never was.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * READ SEPARATELY, AND IT DEGRADES RATHER THAN FAILS.
+   *
+   * `user_preferences.help_priorities` arrives with
+   * `20261142_help_priorities_stated_by_the_owner.sql`, which is applied by
+   * hand. Until it is, naming the column makes PostgREST reject the WHOLE
+   * query — the trap CLAUDE.md records, and how a business with a full diary
+   * once showed no times at all. So this is its own select: if the column is
+   * missing, this read fails and the ranking falls back to the extracted
+   * fields, which is precisely the behaviour that exists today.
+   *
+   * It is NOT folded into the `business_profiles` select above for the same
+   * reason: one unknown column there would take the pain points down with it.
+   *
+   * `help_priorities_confirmed_at` is read but not returned. Its job is to
+   * prove the answer is hers: a row with priorities and no timestamp was not
+   * written by the question, so it is ignored rather than trusted.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  private async loadStatedPriorities(userId: string): Promise<string[] | null> {
+    try {
+      const { data, error } = await this.supabase
+        .from('user_preferences')
+        .select('help_priorities, help_priorities_confirmed_at')
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      const row = (data ?? {}) as {
+        help_priorities?: unknown;
+        help_priorities_confirmed_at?: unknown;
+      };
+
+      /* No timestamp, no provenance, no claim that she said it. */
+      if (!row.help_priorities_confirmed_at) return null;
+
+      return Array.isArray(row.help_priorities) ? (row.help_priorities as string[]) : [];
+    } catch (error) {
+      /*
+       * Debug, not warn. Before the migration is applied this fires on every
+       * run for every business, and a warn per business per night would be
+       * noise that teaches operators to ignore the log.
+       */
+      logger.debug(
+        { err: error, userId },
+        'No stated help priorities available; ranking on the extracted fields'
+      );
+      return null;
     }
   }
 

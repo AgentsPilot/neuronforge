@@ -30,6 +30,7 @@ import {
   CATEGORIES_FOR_CONCERN,
   CONCERN_LIFT,
   CONCERN_LIFT_BOTH,
+  STATED_LIFT,
   categoriesFor,
   concernMultiplier,
 } from '../whatSheCaresAbout';
@@ -255,5 +256,83 @@ describe('the lift is wired into the ranking, not just defined', () => {
 
     expect(src).toContain("row.action === 'automated'");
     expect(src).toContain("row.action === 'viewed'");
+  });
+});
+
+describe('what she SAID outranks what a model guessed', () => {
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHY THERE ARE TWO SOURCES AT ALL
+   *
+   * `pain_points` and `goals` are extraction output. The onboarding audit
+   * found four of eleven extracted facts had no question feeding them, and all
+   * three list fields came back `[]` on every real account measured, under an
+   * instruction to "Be GENEROUS in inference". Live, ONE of nine accounts
+   * carries any pain points.
+   *
+   * So V5 could not be demonstrated: the lift applied correctly and moved no
+   * order, because three of four findings shared a category and a uniform
+   * multiplier cannot reorder equals. The conclusion was that the lever is not
+   * the multiplier but the INPUT — nobody had ever asked her.
+   *
+   * `user_preferences.help_priorities` is that answer, and
+   * `help_priorities_confirmed_at` is the only proof on this platform that a
+   * preference came from the owner rather than from a model.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  it('lifts a stated priority further than an inferred one', () => {
+    expect(concernMultiplier('cash_flow', { painPoints: null, goals: null, stated: ['payment_collection'] })).toBe(
+      STATED_LIFT
+    );
+    expect(STATED_LIFT).toBeGreaterThan(CONCERN_LIFT_BOTH);
+  });
+
+  it('does not stack her answer on top of the guess', () => {
+    /*
+     * Where she has told us, the extraction is irrelevant. Combining them
+     * would let a model's reading of one signup sentence move her cards
+     * further than her own answer does.
+     */
+    expect(
+      concernMultiplier('cash_flow', {
+        painPoints: ['payment_collection'],
+        goals: ['get_paid_faster'],
+        stated: ['payment_collection'],
+      })
+    ).toBe(STATED_LIFT);
+  });
+
+  it('falls back to the extraction when she has not been asked', () => {
+    expect(
+      concernMultiplier('cash_flow', { painPoints: ['payment_collection'], goals: null, stated: null })
+    ).toBe(CONCERN_LIFT);
+  });
+
+  it('treats "asked and chose nothing" as nothing, not as everything', () => {
+    /*
+     * `[]` is a real answer and must not read as a wildcard. NULL means never
+     * asked; the two stay distinguishable, as `user_preferences.timezone`
+     * keeps "not asked" apart from "chose UTC".
+     */
+    expect(concernMultiplier('cash_flow', { painPoints: null, goals: null, stated: [] })).toBe(1);
+  });
+
+  it('still cannot demote anything, and still sits under a severity band', () => {
+    /* The asymmetry is unchanged: eight of nine accounts have said nothing. */
+    expect(concernMultiplier('pricing', { painPoints: null, goals: null, stated: ['payment_collection'] })).toBe(1);
+    /* Half a severity step on a 100-point score, so a named subject cannot
+       outrank money going missing. */
+    expect(STATED_LIFT).toBeLessThan(1.5);
+  });
+
+  it('is scoped to the categories the key maps to', () => {
+    expect(concernMultiplier('operations', { painPoints: null, goals: null, stated: ['save_time'] })).toBe(
+      STATED_LIFT
+    );
+    expect(concernMultiplier('cash_flow', { painPoints: null, goals: null, stated: ['save_time'] })).toBe(1);
+  });
+
+  it('ignores a key nobody mapped rather than defaulting it', () => {
+    expect(concernMultiplier('cash_flow', { painPoints: null, goals: null, stated: ['something_new'] })).toBe(1);
   });
 });

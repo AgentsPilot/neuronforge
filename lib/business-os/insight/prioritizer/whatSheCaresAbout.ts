@@ -90,10 +90,47 @@ export const CONCERN_LIFT = 1.15;
 /** Both lists matching lifts a little more, and not twice as much. */
 export const CONCERN_LIFT_BOTH = 1.25;
 
-/** What onboarding recorded, as much of it as this reads. */
+/**
+ * What she SAID, as opposed to what a model guessed, lifts further.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * TWO SOURCES, AND ONLY ONE OF THEM IS EVIDENCE.
+ *
+ * `business_profiles.pain_points` and `goals` are model output. The onboarding
+ * audit found four of eleven extracted facts had no question feeding them, and
+ * all three list fields came back `[]` on every real account measured, under an
+ * instruction to "Be GENEROUS in inference". Live, one of nine accounts carries
+ * any pain points at all.
+ *
+ * `user_preferences.help_priorities` is the answer to a question she was
+ * actually asked, stamped with `help_priorities_confirmed_at`. That timestamp
+ * is the only proof on this platform that a preference came from HER.
+ *
+ * So a stated priority is worth more than an inferred one, and the gap is
+ * deliberately larger than the gap between one list and two: being asked is a
+ * bigger difference than being guessed about twice.
+ *
+ * ⚠️ STILL LIFT-ONLY, AND STILL BELOW A SEVERITY BAND. 1.35 of a 100-point
+ * score is about half of one severity step, so a subject she named cannot
+ * outrank money going missing. The reason has not changed: eight of nine
+ * accounts have said nothing, and a penalty for silence would demote nearly
+ * every finding on nearly every account.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export const STATED_LIFT = 1.35;
+
+/** What onboarding recorded, and what she said herself. */
 export interface RecordedConcerns {
   painPoints: string[] | null;
   goals: string[] | null;
+  /**
+   * What she chose when asked, from the keys above.
+   *
+   * `null` means never asked, `[]` means asked and she chose none. The two must
+   * stay distinguishable, exactly as `user_preferences.timezone` keeps "not
+   * asked" apart from "chose UTC".
+   */
+  stated?: string[] | null;
 }
 
 /**
@@ -124,6 +161,16 @@ export function concernMultiplier(
   concerns: RecordedConcerns
 ): number {
   if (!category) return 1;
+
+  /*
+   * HER OWN ANSWER FIRST, and it is not combined with the extraction.
+   *
+   * Where she has told us, the guess is irrelevant: adding an inferred lift on
+   * top would let a model's reading of one sentence she typed at signup move
+   * her cards further than her own answer does.
+   */
+  const statedCategories = categoriesFor(concerns.stated);
+  if (statedCategories.has(category as DetectorCategory)) return STATED_LIFT;
 
   const painCategories = categoriesFor(concerns.painPoints);
   const goalCategories = categoriesFor(concerns.goals);
