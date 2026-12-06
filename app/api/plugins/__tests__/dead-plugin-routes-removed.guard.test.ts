@@ -32,9 +32,12 @@
  *     service-role client inline, and parsed an identity out of an **unsigned** `state`
  *     parameter. Zero callers: every live V1 strategy redirects to
  *     `/oauth/callback/<plugin>` (gmailPluginStrategy.ts:39,174 and siblings), never
- *     here. NOTE: the unsigned-`state` class is NOT closed by this deletion — the
- *     sibling callback routes still parse it. That is tracked as R4 in
- *     docs/workplans/BUSINESS_OS_PLUGIN_ROUTE_IDENTITY_HARDENING_WORKPLAN.md §3.
+ *     here. At the time the sibling callback routes still took the account from
+ *     the `state` (R4 in
+ *     docs/workplans/BUSINESS_OS_PLUGIN_ROUTE_IDENTITY_HARDENING_WORKPLAN.md §3). That
+ *     is closed: G-2 (below) deleted the V1 routes, and S11.5-1 (8e7a260a) made the
+ *     surviving V2 callback take the account from the session and refuse a `state`
+ *     naming anyone else.
  *   - `/api/check-user-status` — anonymous POST `{ email }` → service-role
  *     `auth.admin.listUsers()` → `{ exists, onboardingCompleted }`. A purpose-built
  *     account-existence oracle for arbitrary email addresses, with zero callers — and
@@ -74,12 +77,12 @@
 import fs from 'fs';
 import path from 'path';
 
+import { listSourceFiles } from '@/tests/helpers/guard-file-walk';
+
 const REPO_ROOT = path.join(__dirname, '..', '..', '..', '..');
 
 /** Scoped to shipped code so requirement/workplan docs don't trip it. */
 const SCAN_ROOTS = ['app', 'components', 'lib', 'hooks'];
-
-const SKIP_DIRS = new Set(['node_modules', '.next', '.git', 'dist', 'build', 'coverage']);
 
 /** This file must name the removed paths to check for them, so it skips itself. */
 const SELF = 'app/api/plugins/__tests__/dead-plugin-routes-removed.guard.test.ts';
@@ -124,17 +127,30 @@ const FORBIDDEN_LITERALS = [
   '/api/check-user-status',
 ];
 
-function walk(dir: string): string[] {
-  if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
-    if (SKIP_DIRS.has(e.name)) return [];
-    const full = path.join(dir, e.name);
-    if (e.isDirectory()) return walk(full);
-    return /\.(ts|tsx)$/.test(e.name) ? [full] : [];
-  });
-}
+/*
+ * The shared walker (tests/helpers/guard-file-walk.ts). This file used to skip
+ * `build`, `dist` and `coverage` at EVERY depth, so `app/api/onboarding/build/`
+ * and `lib/business-os/insight/coverage/` were never read (the admin guard's
+ * QA D3 class). Build output is now skipped only at the repo root.
+ */
+const walk = (dir: string): string[] => listSourceFiles(REPO_ROOT, dir, /\.(ts|tsx)$/);
 
 const rel = (f: string) => path.relative(REPO_ROOT, f).split(path.sep).join('/');
+
+/*
+ * CR1 (identity sweep Slice A). A path-shaped literal (one starting with `/`)
+ * counts only when it is NOT preceded by a host character. A plain substring
+ * match would turn this required check red on an unrelated plugin PR that
+ * hard-codes a third-party URL such as `https://auth.example.com/api/oauth/token`.
+ * Our own references still count: `'/api/oauth/token'`, `` `${origin}/api/oauth/token` ``.
+ * A non-path literal (`Step3Plugins`) keeps the plain substring match.
+ */
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function referencesLiteral(source: string, literal: string): boolean {
+  if (!literal.startsWith('/')) return source.includes(literal);
+  return new RegExp(`(?<![\\w.:-])${escapeRegex(literal)}`).test(source);
+}
 
 const SCANNED = SCAN_ROOTS.flatMap((r) => walk(path.join(REPO_ROOT, r)))
   .filter((f) => rel(f) !== SELF)
@@ -144,6 +160,8 @@ describe('guard: dead plugin routes stay removed', () => {
   it('scanned a plausible number of files', () => {
     // Fail closed: "0 files scanned, 0 hits" would be a green build proving nothing.
     expect(SCANNED.length).toBeGreaterThan(500);
+    // A `build` route segment below the root is read, not skipped (D3).
+    expect(SCANNED.some((s) => s.file === 'app/api/onboarding/build/route.ts')).toBe(true);
     for (const root of SCAN_ROOTS) {
       expect(SCANNED.some((s) => s.file.startsWith(`${root}/`))).toBe(true);
     }
@@ -166,9 +184,10 @@ describe('guard: dead plugin routes stay removed', () => {
     //
     // `app/oauth/callback/[plugin]` stays, and must: it is the live V2 callback for
     // EVERY plugin, driven by PluginManagerV2 and UserPluginConnections rather than the
-    // V1 registry. Deleting it would break every plugin connect in the product. It also
-    // still parses an unsigned `state`, so R4 remains open for this route — G-2 closed
-    // R4 only for the two routes it removed.
+    // V1 registry. Deleting it would break every plugin connect in the product. G-2
+    // closed R4 for the two routes it removed; S11.5-1 (8e7a260a) closed it for this
+    // one, which now takes the account from `getUser()` and refuses a `state` that
+    // names a different user.
     expect(
       fs.existsSync(path.join(REPO_ROOT, 'app/oauth/callback/[plugin]/route.ts'))
     ).toBe(true);
@@ -178,7 +197,7 @@ describe('guard: dead plugin routes stay removed', () => {
     const offenders: string[] = [];
     for (const s of SCANNED) {
       for (const literal of FORBIDDEN_LITERALS) {
-        if (s.source.includes(literal)) offenders.push(`${s.file}: ${literal}`);
+        if (referencesLiteral(s.source, literal)) offenders.push(`${s.file}: ${literal}`);
       }
     }
     expect(offenders).toEqual([]);
@@ -209,5 +228,18 @@ describe('guard: dead plugin routes stay removed', () => {
       expect(FORBIDDEN_LITERALS).toContain(literal);
       expect(fixture.includes(literal)).toBe(true);
     }
+  });
+
+  it('CR1: a third-party URL ending in the same path is not a reference', () => {
+    expect(referencesLiteral("const u = 'https://auth.example.com/api/oauth/token';", '/api/oauth/token')).toBe(false);
+    expect(referencesLiteral('const u = `https://api.example.io/api/check-user-status`;', '/api/check-user-status')).toBe(false);
+  });
+
+  it('CR1: our own references still count, quoted or built from an origin', () => {
+    expect(referencesLiteral("await fetch('/api/oauth/token?plugin=google-mail')", '/api/oauth/token')).toBe(true);
+    expect(referencesLiteral('await fetch(`${origin}/api/oauth/token`)', '/api/oauth/token')).toBe(true);
+    expect(referencesLiteral('const p = "/api/v6/fetch-plugin-data";', '/api/v6/fetch-plugin-data')).toBe(true);
+    // A non-path literal keeps the plain substring match.
+    expect(referencesLiteral("import Step3Plugins from './Step3Plugins';", 'Step3Plugins')).toBe(true);
   });
 });
