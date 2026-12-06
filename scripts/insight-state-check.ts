@@ -12,8 +12,30 @@
  * order, so a difference between this output and the dashboard is a bug in one
  * of them rather than a difference of opinion.
  *
- * READ-ONLY. It evaluates, reads and prints. It writes nothing, creates no
- * insights and sends nothing.
+ * It creates no insight, sends nothing, and changes no insight row.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ⚠️ IT IS NOT READ-ONLY, AND THIS HEADER USED TO SAY IT WAS.
+ *
+ * `buildBusinessState` reads the automation face through
+ * `installedAutomations`, which calls `ensureEssentialAutomations` BEFORE its
+ * read, on purpose, so that an owner seeing the list for the first time sees
+ * the essential agents in it. That installs any essential automation the
+ * business can use and does not yet have.
+ *
+ * So running this against `.env.local` — the LIVE database — can create a real
+ * agent on a real account. It did: `assess_refund_requests` ("Refund requests")
+ * was installed on 2026-12-06 by a run of this script that was started on the
+ * strength of the sentence this one replaces.
+ *
+ * It is the same write the insight-detect cron and every dashboard render
+ * perform, so the agent was due and nothing was undone — the install is
+ * idempotent, it respects a pause, and it refuses a business that cannot use
+ * the automation. The defect was the CLAIM, which is the kind somebody acts on.
+ *
+ * Before running this, know that it may install an essential agent. If that is
+ * not acceptable, read the state from the dashboard instead.
+ * ─────────────────────────────────────────────────────────────────────────────
  *
  *   npx tsx --env-file=.env.local scripts/insight-state-check.ts <userId>
  * ─────────────────────────────────────────────────────────────────────────────
@@ -39,6 +61,17 @@ const money = (lines: Array<{ currency: string; amount: number; items: number }>
   lines.length === 0 ? '—' : lines.map(l => `${l.currency} ${l.amount.toLocaleString()}`).join(' + ');
 
 (async () => {
+  /*
+   * Said out loud, because the header is not what somebody reads at 4am.
+   * `buildBusinessState` installs any essential agent this business can use
+   * and does not have — see the header for why that is deliberate product
+   * behaviour and still a surprise here.
+   */
+  console.log(
+    '\n\u26a0  NOT READ-ONLY: building the state may INSTALL an essential agent on this account.'
+  );
+  console.log('   Same write the detect cron and every dashboard render perform.\n');
+
   const engine = new DetectorEngine(supabase);
   const detections = await engine.runForUser(USER);
   const coverage = await agentCoverage(USER);

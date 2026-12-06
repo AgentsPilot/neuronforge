@@ -1,6 +1,6 @@
 # My Advisor — what is left to finish
 
-> **Last Updated**: 2026-12-05
+> **Last Updated**: 2026-12-06
 
 ## Overview
 
@@ -26,6 +26,7 @@ to a pipeline change.
 - [Where the plan stands](#where-the-plan-stands)
 - [F. Feature work not built](#f-feature-work-not-built)
 - [V. Verification never run](#v-verification-never-run)
+- [V1, answered](#v1-answered)
 - [D. Decisions that are the owner's, not ours](#d-decisions-that-are-the-owners-not-ours)
 - [N. Deliberately not doing, with the reason](#n-deliberately-not-doing-with-the-reason)
 - [Change History](#change-history)
@@ -100,7 +101,7 @@ be described as verified.
 
 | # | Check | Why it matters | Needs |
 |---|---|---|---|
-| **V1** | Did insights with a real baseline rise from **4 of 141**? | The plan's own headline number, and the measure of whether step 1 achieved anything. Never re-counted after the learning layer landed | A query against live `insights` |
+| **V1** | ~~Did insights with a real baseline rise from 4 of 141?~~ **Measured 2026-12-06: 3 of 145. It did not rise, and it could not have.** See [V1, answered](#v1-answered) | — | Done |
 | **V2** | Open all ~10 cards on the reporting account and read each as teaching | Twice this week, reading the live output caught a defect every test passed over: three cards with the identical sentence, and "paid 0 days after you raise them" on an overdue card | localhost |
 | **V3** | Hebrew render with the LLM area disabled: no Latin-script prose, no untranslated key | `INV-4`. The teaching copy is new in all three languages and has only been checked by template enumeration | localhost, Hebrew |
 | **V4** | `verifyCardText` warn log empty across a full detection run | The guard against a figure that is not the finding's own. Built, never read in anger | A full cron run |
@@ -133,8 +134,77 @@ Recorded so these are not re-opened as oversights.
 
 ---
 
+## V1, answered
+
+Measured against live data on 2026-12-06, after the advisor work merged.
+
+| | |
+|---|---|
+| Insights in the last 60 days | **145** across 7 accounts |
+| With a real baseline (`hasRealBaseline`) | **3** |
+| Carrying the `learned` teaching facts | **0** |
+
+### The verification's premise was wrong, the same way F1's was
+
+V1 asked whether steps 1 to 3 would raise `hasRealBaseline`. They cannot.
+`hasRealBaseline` reads the DETECTION's own `percentChange` and `baselineValue`;
+the learned face is a separate payload on `process_parameters`, and nothing in
+it writes either field. The count was never going to move.
+
+That exposes two readings of step 1 that the plan did not separate:
+
+1. **Give the detectors real baselines** by wiring `BaselineCalculator` to the
+   `derived_metrics` series that exist, so a detection carries a `baselineValue`
+   and a card may honestly say "up from". **Not built.**
+2. **Hold a learned record** of how the business runs, for the teaching copy.
+   **Built.**
+
+The plan's Files table names only the second, and its verification measures only
+the first. Both are worth having and they are different jobs.
+
+### Why this makes F1 the next thing, not an alternative to it
+
+**142 of 145 live insights have no baseline at all** — zero on every one of the
+four accounts measured today. So for almost every card the honest options are
+the denominator (F1) or silence. That is exactly F1's argument, now with a
+figure behind it.
+
+### Why `learned` is 0, which is not a defect
+
+The last detection run was **2026-12-06 03:00 UTC**; the deploy landed at
+**03:44:51 UTC**. No run has executed the new code. The next scheduled run is
+the first that can carry teaching facts, so V2 and V4 cannot be judged before
+then.
+
+### ⚠️ `buildBusinessState` WRITES, and the detect cron calls it
+
+Found while trying to verify this without waiting for the cron.
+`buildBusinessState` reads its automation face through `installedAutomations`,
+which calls `ensureEssentialAutomations` **before** its read — deliberately, so
+an owner's first view of the list already contains the essential agents. That
+installs any essential automation the business can use and lacks.
+
+So the state assembler installs agents, and `app/api/cron/insight-detect` runs
+it for every business, as does every dashboard render.
+
+It is defensible behaviour: idempotent, it respects a pause, and
+`automationApplies` refuses a business that cannot use the automation. What was
+not defensible was `scripts/insight-state-check.ts` claiming "READ-ONLY. It
+writes nothing". Running it against `.env.local`, which is the LIVE database,
+installed `assess_refund_requests` ("Refund requests") on account `5f63adbd` at
+04:01:22Z. The account had never had it and nothing was undone; it was due on
+that owner's next dashboard load. The header is corrected and the script now
+says so at runtime.
+
+**Open for a decision:** whether a function named `buildBusinessState` should be
+able to install an agent, or whether the write belongs behind an explicit
+opt-in so read-only callers can assemble state without changing it.
+
+---
+
 ## Change History
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-06 | V1 answered, and it answered something else | 3 of 145 insights carry a real baseline, so the count did not rise and could not: `hasRealBaseline` reads the detection's own fields and the learned face writes neither. That splits step 1 into two jobs the plan ran together — wiring real baselines (not built) and holding a learned record (built) — and puts a figure behind F1, since 142 of 145 cards have no baseline to compare against. `learned` is 0 because the last detection run preceded the deploy by 45 minutes. Also found: `buildBusinessState` installs essential agents through `installedAutomations`, so the state assembler writes and the detect cron writes with it; `scripts/insight-state-check.ts` claimed to be read-only, and a run of it installed a real agent on a live account |
 | 2026-12-05 | Created | Recorded what the My Advisor plan has not finished, after steps 0 through 3 landed. F1 corrects the plan's premise that `sampleSize` already reached `DetectionResult`; N1 and N5 record two prescriptions measured and declined with their reasons |
