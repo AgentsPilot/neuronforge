@@ -2471,12 +2471,14 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
       const hebrewTitles: Record<string, string> = {
         sys_automation_unadopted: (() => {
           const job = this.automationTitle(detection.processParameters?.lead_automation, 'he');
-          return job ? `אני יכול לקחת על עצמי: ${job}` : `${count} דברים שאפשר לטפל בהם אוטומטית`;
+          return job
+            ? `אני יכול לקחת על עצמי: ${job}`
+            : `${count === 1 ? 'דבר אחד שאפשר לטפל בו אוטומטית' : `${count} דברים שאפשר לטפל בהם אוטומטית`}`;
         })(),
         toil_manual_booking_entry: `דף ההזמנות שלך יכול לעשות יותר מזה`,
-        cash_ar_overdue: `${count} חשבוניות שלא שולמו - ${formatMoney(value, currency)}`,
-        cash_booking_unpaid: `${count} פגישות שטרם שולמו - ${formatMoney(impact, currency)}`,
-        cash_work_unbilled: `${count} פגישות שהסתיימו ולא חויבו - ${formatMoney(impact, currency)}`,
+        cash_ar_overdue: `${count === 1 ? 'חשבונית אחת שלא שולמה' : `${count} חשבוניות שלא שולמו`} - ${formatMoney(value, currency)}`,
+        cash_booking_unpaid: `${count === 1 ? 'פגישה אחת שטרם שולמה' : `${count} פגישות שטרם שולמו`} - ${formatMoney(impact, currency)}`,
+        cash_work_unbilled: `${count === 1 ? 'פגישה אחת שהסתיימה ולא חויבה' : `${count} פגישות שהסתיימו ולא חויבו`} - ${formatMoney(impact, currency)}`,
         biz_stopped_together: `${count} חלקים בעסק נעצרו באותו שבוע`,
         cash_cancelled_unrefunded: `${formatMoney(impact, currency)} אצלך על ${count} פגישות שבוטלו`,
         conv_decline_reason: `${count} הצעות מחיר נדחו מאותה סיבה`,
@@ -2492,7 +2494,7 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
             : `${count} עמודים עם תנועה וללא פניות`,
         cash_cards_expiring: `${count} כרטיסים עומדים לפוג`,
         pricing_discount_abuse: `חלק גדול מההכנסות מגיע בהנחה`,
-        ret_reschedule_churn: `${count} לקוחות שדוחים פגישות שוב ושוב`,
+        ret_reschedule_churn: `${count === 1 ? 'לקוח אחד דוחה פגישות שוב ושוב' : `${count} לקוחות שדוחים פגישות שוב ושוב`}`,
         ret_package_ending: `${count} לקוחות מסיימים חבילה`,
         ret_client_base_drift: `כל בסיס הלקוחות השתנה, ${count} לקוחות`,
         web_link_not_converting: `${count} קישורים שנלחצים ולא מביאים כלום`,
@@ -2506,27 +2508,29 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
         sales_stalled: `${count} פניות ממתינות לתגובה`,
         sales_reply_slow: `זמן תגובה איטי ב-${pctChange}%`,
         ops_utilization_low: `היומן מלא רק ב-${value.toFixed(0)}%`,
-        crm_cold_leads: `${count} לידים קרים דורשים טיפול`,
+        crm_cold_leads: `${count === 1 ? 'ליד קר אחד דורש טיפול' : `${count} לידים קרים דורשים טיפול`}`,
         acq_traffic_drop: `ירידה של ${pctChange}% בתנועה לאתר`,
         acq_low_conversion: `שיעור המרה נמוך: ${value.toFixed(1)}%`,
         ret_cancellation_spike: `עלייה של ${pctChange}% בביטולים`,
-        conv_pipeline_stuck: `${count} אנשי קשר תקועים בפייפליין`,
-        conv_followup_overdue: `${count} מעקבים באיחור`,
+        conv_pipeline_stuck: `${count === 1 ? 'איש קשר אחד תקוע' : `${count} אנשי קשר תקועים`} בפייפליין`,
+        conv_followup_overdue: `${count === 1 ? 'מעקב אחד באיחור' : `${count} מעקבים באיחור`}`,
         conv_source_underperform: `מקור לידים בביצועים נמוכים`,
         conv_abandoned_bookings: `לקוחות שבחרו מועד והגיעו לתשלום בלי להשלים`,
-        crm_engagement_decay: `${count} לקוחות הפכו שקטים`,
+        crm_engagement_decay: `${count === 1 ? 'לקוח אחד הפך שקט' : `${count} לקוחות הפכו שקטים`}`,
         ret_repeat_booking_low: `רק ${(100 - value).toFixed(0)}% מהלקוחות חוזרים`,
         ops_last_minute_cancels: `${count} ביטולים ברגע האחרון`,
         ops_service_performance: `${count} שירותים בביצועים נמוכים`,
         ops_peak_unutilized: `שעות השיא ${(100 - value).toFixed(0)}% ריקות`,
         web_missing_cta: `${count} עמודים ללא קריאה לפעולה`,
-        web_incomplete_content: `${count} אזורי תוכן לא שלמים`,
+        web_incomplete_content: `${count === 1 ? 'אזור תוכן אחד לא שלם' : `${count} אזורי תוכן לא שלמים`}`,
         cash_ar_aging: `${formatMoney(impact, currency)} בחשבוניות מזדקנות (60+ יום)`,
         cash_refund_pattern: `שיעור החזרים של ${value.toFixed(1)}%`,
         cash_payout_blocked: `העברות Stripe חסומות`,
         agents_stopped: (() => {
           const only = this.loneStoppedAgent(detection);
-          return only ? `${only} הפסיק לעבוד` : `${count} סוכנים הפסיקו לעבוד`;
+          return only
+            ? `${only} הפסיק לעבוד`
+            : `${count === 1 ? 'סוכן אחד הפסיק לעבוד' : `${count} סוכנים הפסיקו לעבוד`}`;
         })(),
         pricing_intro_offer_stuck: `רק ${value.toFixed(0)}% ממבצעי היכרות הומרו`,
       };
@@ -2605,11 +2609,11 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
       acq_traffic_drop: `Website Traffic Down ${pctChange}%`,
       acq_low_conversion: `Low Conversion Rate: ${value.toFixed(1)}%`,
       ret_cancellation_spike: `Cancellations Up ${pctChange}%`,
-      conv_pipeline_stuck: `${count} Contacts Stuck in Pipeline`,
+      conv_pipeline_stuck: `${count} Contact${count === 1 ? '' : 's'} Stuck in Pipeline`,
       conv_followup_overdue: `${count} Overdue Follow-ups`,
       conv_source_underperform: `Lead Source Underperforming`,
       conv_abandoned_bookings: `Bookings Left Unfinished`,
-      crm_engagement_decay: `${count} Clients Going Quiet`,
+      crm_engagement_decay: `${count} Client${count === 1 ? '' : 's'} Going Quiet`,
       ret_repeat_booking_low: `Only ${(100 - value).toFixed(0)}% Clients Rebooking`,
       ops_last_minute_cancels: `${count} Last-Minute Cancellations`,
       ops_service_performance: `${count} Services Underperforming`,
@@ -2621,7 +2625,9 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
       cash_payout_blocked: `Stripe Payouts Blocked`,
       agents_stopped: (() => {
         const only = this.loneStoppedAgent(detection);
-        return only ? `${only} Has Stopped Working` : `${count} Agents Have Stopped Working`;
+        return only
+          ? `${only} Has Stopped Working`
+          : `${count} Agent${count === 1 ? ' Has' : 's Have'} Stopped Working`;
       })(),
       pricing_intro_offer_stuck: `Only ${value.toFixed(0)}% Intro Offers Converting`,
     };
@@ -2808,12 +2814,12 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
           const job = this.automationInWords(detection.processParameters?.lead_automation, 'he');
           return job
             ? `אני יכול ${job}. ${count} ממתינים לזה כרגע, ולא תצטרך לבקש שוב.`
-            : `${count} דברים ממתינים שאני יכול לטפל בהם במקומך.`;
+            : `${count === 1 ? 'דבר אחד ממתין שאני יכול לטפל בו במקומך' : `${count} דברים ממתינים שאני יכול לטפל בהם במקומך`}.`;
         })(),
         toil_manual_booking_entry: `${count} מתוך ${Number(detection.processParameters?.total_bookings) || count} הפגישות האחרונות הוזנו על ידך ולא נקבעו על ידי הלקוח. חלק מהן הגיעו בטלפון ותמיד יגיעו כך. השאר הן כמה דקות כל אחת שדף ההזמנות היה חוסך לך.`,
-        cash_ar_overdue: `יש לך ${count} חשבוניות בסך ${formatMoney(value, currency)} שנמצאות בפיגור של יותר מ-7 ימים.`,
-        cash_booking_unpaid: `${count} פגישות קרובות היו אמורות להיות משולמות מראש והתשלום טרם הגיע. סה\"כ ${formatMoney(impact, currency)}.`,
-        cash_work_unbilled: `${count} פגישות הסתיימו ומעולם לא נשלחה עליהן חשבונית. סה\"כ ${formatMoney(impact, currency)}.`,
+        cash_ar_overdue: `${count === 1 ? `יש לך חשבונית אחת בסך ${formatMoney(value, currency)} שנמצאת בפיגור` : `יש לך ${count} חשבוניות בסך ${formatMoney(value, currency)} שנמצאות בפיגור`} של יותר מ-7 ימים.`,
+        cash_booking_unpaid: `${count === 1 ? 'פגישה קרובה אחת הייתה אמורה להיות משולמת מראש והתשלום טרם הגיע' : `${count} פגישות קרובות היו אמורות להיות משולמות מראש והתשלום טרם הגיע`}. סה\"כ ${formatMoney(impact, currency)}.`,
+        cash_work_unbilled: `${count === 1 ? 'פגישה אחת הסתיימה ומעולם לא נשלחה עליה חשבונית' : `${count} פגישות הסתיימו ומעולם לא נשלחה עליהן חשבונית`}. סה\"כ ${formatMoney(impact, currency)}.`,
         biz_stopped_together: `${count} חלקים בעסק הפסיקו באותו שבוע, בזמן שחלקים אחרים ממשיכים לפעול.`,
         cash_cancelled_unrefunded: `${count} פגישות בוטלו אחרי שהלקוח שילם, ושום סכום לא הוחזר. ${formatMoney(impact, currency)} עדיין אצלך.`,
         conv_decline_reason: `${count} מתוך הצעות המחיר שנדחו ברבעון האחרון ציינו את אותה סיבה.`,
@@ -2829,13 +2835,13 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
             : `${count} עמודים קיבלו תנועה אמיתית בחודש האחרון ואיש לא יצר קשר דרכם.`,
         cash_cards_expiring: `${count} כרטיסים שמורים עומדים לפוג בתוך חודש. החיוב הבא עליהם ייכשל, ועדיף לבקש פרטים מעודכנים עכשיו ולא אחרי שהתשלום לא עבר.`,
         pricing_discount_abuse: `${value}% מהעסקאות בחודש האחרון נסגרו מתחת למחיר המחירון. כל אחת בנפרד היא טובה קטנה; ביחד הן מחירון המחירים האמיתי שלך.`,
-        ret_reschedule_churn: `${count === 1 ? 'לקוח אחד דחה' : `${count} לקוחות דחו`} את הפגישה שלהם שלוש פעמים או יותר בשלושת החודשים האחרונים. כל דחייה בנפרד סבירה; ביחד זה בדרך כלל מה שקורה לפני שמפסיקים להגיע.`,
+        ret_reschedule_churn: `${count === 1 ? 'לקוח אחד דחה את הפגישה שלו' : `${count} לקוחות דחו את הפגישה שלהם`} שלוש פעמים או יותר בשלושת החודשים האחרונים. כל דחייה בנפרד סבירה; ביחד זה בדרך כלל מה שקורה לפני שמפסיקים להגיע.`,
         ret_package_ending: `${count === 1 ? 'לקוח אחד נמצא בתשלום האחרון של החבילה שלו' : `${count} לקוחות נמצאים בתשלום האחרון של החבילה שלהם`}, ואין עדיין חבילה הבאה. שווי החבילה: ${formatMoney(impact, currency)}.`,
         ret_client_base_drift: `${count} לקוחות שאפשר למדוד אותם מגיעים פחות, או משלמים באיחור, יותר מבעבר. כשכל הקבוצה זזה יחד, זה כמעט תמיד משהו שהשתנה אצלך ולא אצלם.`,
         web_link_not_converting: `${wastedClicks} אנשים לחצו על ${count} קישורים ששיתפת, ואף אחד מהם לא קבע פגישה או יצר קשר. הקישור עובד, מה שנמצא בצד השני שלו לא.`,
         web_link_dead_destination: `${count === 1 ? 'קישור פעיל שאתה משתף מוביל' : `${count} קישורים פעילים שאתה משתף מובילים`} לכתובת שלא נפתחת אצל אף אחד אחר. אצלך במחשב זה עובד, אצל הלקוח מופיעה שגיאה. ${lostClicks > 0 ? `${lostClicks} אנשים כבר לחצו והגיעו לשם.` : 'עדיין אף אחד לא לחץ.'}`,
         conv_no_next_step: `${count} אנשים היו פעילים אצלך ועכשיו אין להם שום דבר מתוכנן - לא פגישה, לא משימה, לא שלב הבא.`,
-        cash_revenue_at_risk: `${formatMoney(impact, currency)} חויבו או הוצעו ועדיין לא התקבלו. יש ${count} אנשים לפנות אליהם.`,
+        cash_revenue_at_risk: `${formatMoney(impact, currency)} חויבו או הוצעו ועדיין לא התקבלו. ${count === 1 ? 'יש אדם אחד לפנות אליו' : `יש ${count} אנשים לפנות אליהם`}.`,
         conv_stage_dropoff: `${count} אנשים הגיעו לאותו שלב ולא התקדמו ממנו. זו הנקודה שבה אתה מאבד הכי הרבה.`,
         conv_service_rate_drop: `שירות הכניסה שלך ממיר פחות מבעבר - ${value}% לעומת ${baseline}% בתקופה הקודמת.`,
         cash_payment_issues: this.getPaymentIssueDescriptionHe(issueType, detection, currency),
@@ -2843,28 +2849,30 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
         sales_stalled: `${count} לקוחות פוטנציאליים ממתינים לתגובה יותר מ-48 שעות.`,
         sales_reply_slow: `זמן התגובה הממוצע שלך הוא ${value.toFixed(1)} שעות, איטי ב-${pctChange}% מהבסיס של ${baseline.toFixed(1)} שעות.`,
         ops_utilization_low: `היומן שלך מלא רק ב-${value.toFixed(0)}%, עם כ-${count} שעות פנויות השבוע.`,
-        crm_cold_leads: `${count} לידים לא קיבלו קשר במשך 7+ ימים.${money ? ` הזדמנות בסיכון: ${money}.` : ''}`,
+        crm_cold_leads: `${count === 1 ? 'ליד אחד לא קיבל קשר במשך 7+ ימים' : `${count} לידים לא קיבלו קשר במשך 7+ ימים`}.${money ? ` הזדמנות בסיכון: ${money}.` : ''}`,
         acq_traffic_drop: `הביקורים באתר ירדו ב-${pctChange}% בהשוואה לשבוע שעבר.`,
         acq_low_conversion: `${value.toFixed(1)}% מהמבקרים באתר יצרו קשר, לעומת ${baseline.toFixed(1)}% בתקופה הקודמת.`,
         ret_cancellation_spike: `${count} פגישות בוטלו השבוע, ${pctChange}% יותר מהרגיל אצלך.`,
-        conv_pipeline_stuck: `${count} אנשי קשר תקועים באותו שלב בממוצע ${avgDaysStuck} ימים.${money ? ` השפעה משוערת: ${money}.` : ''}`,
-        conv_followup_overdue: `${count} משימות מעקב עברו את התאריך שקבעת להן.`,
+        conv_pipeline_stuck: `${count === 1 ? `איש קשר אחד תקוע באותו שלב ${avgDaysStuck} ימים` : `${count} אנשי קשר תקועים באותו שלב בממוצע ${avgDaysStuck} ימים`}.${money ? ` השפעה משוערת: ${money}.` : ''}`,
+        conv_followup_overdue: `${count === 1 ? 'משימת מעקב אחת עברה את התאריך שקבעת לה' : `${count} משימות מעקב עברו את התאריך שקבעת להן`}.`,
         conv_source_underperform: `מקור לידים זה ממיר ב-${value.toFixed(1)}%, מתחת לממוצע של ${baseline.toFixed(1)}%.`,
         conv_abandoned_bookings: `${value} לקוחות בחרו מועד והגיעו לתשלום בלי להשלים את ההזמנה. בשבוע שעבר: ${baseline}.`,
-        crm_engagement_decay: `${count} לקוחות פעילים שקטים בממוצע ${avgDaysSilent} ימים.`,
+        crm_engagement_decay: `${count === 1 ? `לקוח פעיל אחד שקט ${avgDaysSilent} ימים` : `${count} לקוחות פעילים שקטים בממוצע ${avgDaysSilent} ימים`}.`,
         ret_repeat_booking_low: `${(100 - value).toFixed(0)}% מהלקוחות החדשים הזמינו שוב, לעומת ${(100 - baseline).toFixed(0)}% בתקופה הקודמת.`,
         ops_last_minute_cancels: `${count} הזמנות בוטלו בתוך 24 שעות. הפסד הכנסות: ${formatMoney(impact, currency)}.`,
         ops_service_performance: `${count} שירותים מציגים ביצועים נמוכים משמעותית בהשוואה לשירותים המובילים.`,
         ops_peak_unutilized: `שעות השיא ההיסטוריות שלך ${(100 - value).toFixed(0)}% ריקות.${money ? ` הזדמנות הכנסה: ${money}.` : ''}`,
         web_missing_cta: `${count} עמודים בלי דרך ברורה להזמין או ליצור קשר.`,
-        web_incomplete_content: `${count} אזורים עם תוכן שלא הושלם.`,
+        web_incomplete_content: `${count === 1 ? 'אזור אחד עם תוכן שלא הושלם' : `${count} אזורים עם תוכן שלא הושלם`}.`,
         cash_ar_aging: `${formatMoney(impact, currency)} חייבים על חשבוניות שעברו 60 יום.`,
         cash_refund_pattern: `החזרת ${value.toFixed(1)}% ממה שנכנס, לעומת ${baseline.toFixed(1)}% בתקופה הקודמת.`,
         cash_payout_blocked: `חשבון ה-Stripe שלך לא יכול לקבל העברות. זה חוסם ${formatMoney(impact, currency)} בכספים ממתינים.`,
         agents_stopped: (() => {
           const only = this.loneStoppedAgent(detection);
           const leads = Number(detection.processParameters?.lead_channels_stopped) || 0;
-          const who = only ? `${only} הפסיק לעבוד` : `${count} סוכנים הפסיקו לעבוד`;
+          const who = only
+            ? `${only} הפסיק לעבוד`
+            : `${count === 1 ? 'סוכן אחד הפסיק לעבוד' : `${count} סוכנים הפסיקו לעבוד`}`;
           const quiet = only
             ? `ההרצות שלו נכשלו שוב ושוב עד שהמערכת הפסיקה לנסות, ומאז שום דבר ממה שהוא עושה לא קורה.`
             : `ההרצות שלהם נכשלו שוב ושוב עד שהמערכת הפסיקה לנסות, ומאז שום דבר ממה שהם עושים לא קורה.`;
@@ -2968,7 +2976,9 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
       agents_stopped: (() => {
         const only = this.loneStoppedAgent(detection);
         const leads = Number(detection.processParameters?.lead_channels_stopped) || 0;
-        const who = only ? `${only} has stopped working` : `${count} agents have stopped working`;
+        const who = only
+          ? `${only} has stopped working`
+          : `${count} agent${count === 1 ? ' has' : 's have'} stopped working`;
         const quiet = only
           ? `Its runs failed over and over until the system gave up trying, so nothing it does is happening.`
           : `Their runs failed over and over until the system gave up trying, so nothing they do is happening.`;
