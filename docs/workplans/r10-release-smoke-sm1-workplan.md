@@ -677,6 +677,13 @@ Verdict: RED (exit 1)
 
 ## Commit Info
 
+| Field | Value |
+|---|---|
+| Branch | `fix/r10-release-smoke` (rebased onto `main` `323a30d3`, no conflicts) |
+| Commit | `35f6b1ac` feat(scripts): release smoke test for Staging and Production (R10 SM-1) |
+| PR | [#748](https://github.com/AgentsPilot/neuronforge/pull/748), not on auto-merge: not to merge until Barak has seen it |
+| Tests after rebase | `npx jest scripts/release-smoke`: 3 suites, 131 passed |
+
 ## Change History
 
 | Date | Change | Details |
@@ -684,3 +691,4 @@ Verdict: RED (exit 1)
 | 2026-12-06 | Created | Dev workplan for SM-1 from the SA-approved requirement |
 | 2026-12-06 | SA code review | Approved with changes: C-1 (widen the import allow-list guard), C-2 (redact the Staging hostname), C-3 (tick U-1); N-1 corrects R10-SA15 (Jest is transpile-only); Dev choices 1–7 approved |
 | 2026-12-06 | QA | PASS WITH NOTES: 131/131 unit tests; live Staging runs (GREEN, WRONG BUILD ×2, the exit-2 cases, unknown P-4 RED) with a runtime fetch spy; C-1 confirmed; no bugs; E-1 (Git Bash rewrites `/c/…` booking paths, so use `MSYS_NO_PATHCONV=1`) to E-4 low/edge |
+| 2026-12-06 | RM | Committed `35f6b1ac`, opened PR #748 (no auto-merge); `PR #TBD` replaced with `PR #748` in DEVELOPMENT_LIFECYCLE.md (R10 row + Change History) |
