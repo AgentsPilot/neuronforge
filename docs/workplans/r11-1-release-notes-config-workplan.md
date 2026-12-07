@@ -11,7 +11,7 @@
 **Previous slice:** none (first R11 slice). Builds on R10 SM-2 (PR #757, merged)
 **Branch:** `feature/r11-1-release-notes-config`, cut by RM from `origin/main` after #757 merged (7d44b595); its base is ec964c96 (#758's merge, which followed)
 **Date:** 2026-12-07
-**Status:** Code Complete (SA code review next; the GitHub writes wait on Barak's approval)
+**Status:** PR #762 open, labelled `internal`, not on auto-merge. W-1 to W-3 done and read back. D-1 (QA) next; merge waits on Barak
 
 ## Contents
 
@@ -458,7 +458,7 @@ And one line under it:
 
 **§13, R11 row.** Keep the description; append:
 
-> **R11.1 done** (PR #TBD): `.github/release.yml` groups the notes Security · Features · Fixes · Internal · Other changes and leaves out `release`-labelled PRs; PR labels `feature`, `security`, `internal`, `release`, `hotfix` (created by R11.1's W-1, on Barak's approval) and `bug` (reused), all in §8.3; RM labels every PR it opens ([requirement](/docs/requirements/R11_RELEASE_PROCEDURE_REQUIREMENT.md), [workplan](/docs/workplans/r11-1-release-notes-config-workplan.md)). **Open:** R11.2 release runbook and RM file; R11.3 hotfix and merge-back; R11.4 released issues (after R1 and R5)
+> **R11.1 done** (PR #762): `.github/release.yml` groups the notes Security · Features · Fixes · Internal · Other changes and leaves out `release`-labelled PRs; PR labels `feature`, `security`, `internal`, `release`, `hotfix` (created by R11.1's W-1, on Barak's approval) and `bug` (reused), all in §8.3; RM labels every PR it opens ([requirement](/docs/requirements/R11_RELEASE_PROCEDURE_REQUIREMENT.md), [workplan](/docs/workplans/r11-1-release-notes-config-workplan.md)). **Open:** R11.2 release runbook and RM file; R11.3 hotfix and merge-back; R11.4 released issues (after R1 and R5)
 
 The ClickUp cell stays "New". RM replaces `#TBD` with the PR number, as it did for #757.
 
@@ -518,10 +518,10 @@ Every file read is split on `/\r?\n/` (the lifecycle doc is CRLF on Windows chec
 - ✅ 6a. Dev added `--label` to the `gh pr create` line in `release-manager.md` (SA-W4), same script, CRLF kept, frontmatter untouched
 - ✅ 7. Dev folded C-1 to C-12 into the requirement with Edit (SA-W6) and updated §0 and Change History
 - ✅ 7a. Dev wrote the exact GitHub writes W-1 to W-4 with read-backs and rollbacks, and the D-1 / D-2 dry-run procedures (SA-W1, W2, W3, W7); ran their read-only parts against live state
-- [ ] 2. TL shows Barak the GitHub writes W-1 to W-4 in one message; Barak approves (or edits colours) in chat
-- [ ] 3. RM runs W-1 with its read-back, then W-2 with its pre-check and read-back, **before the PR opens** (SA-W1); results pasted into the QA report (AC-2)
-- [ ] 9. SA code review; QA; Barak sees the diff
-- [ ] 10. RM commits (the requirement as its own commit), pushes, opens the PR with `--label internal` (W-3) and checks it, replaces `#TBD`
+- ✅ 2. TL shows Barak the GitHub writes W-1 to W-4 in one message; Barak approves (or edits colours) in chat. Barak approved them with no colour changes
+- ✅ 3. RM runs W-1 with its read-back, then W-2 with its pre-check and read-back, **before the PR opens** (SA-W1); results pasted into the QA report (AC-2). Both read-backs passed; results in [Commit Info](#commit-info)
+- ✅ 9. SA code review; QA; Barak sees the diff
+- ✅ 10. RM commits (the requirement as its own commit), pushes, opens the PR with `--label internal` (W-3) and checks it, replaces `#TBD`. PR #762
 - [ ] 8. **Mandatory:** QA runs D-1 against the branch head; RV-2 recorded here and in the requirement's Change History (SA-W7); the R11.3 note added if GitHub reads at the target
 - [ ] 11. After the merge: QA runs D-2 (AC-1); RM runs W-4 and its check; AC-1 and AC-2 ticked in the requirement, or AC-1 moved to R11.2 under fallback (b)
 
@@ -778,7 +778,25 @@ Dry-run filter, grouped CRLF sample: comment line; "## What's Changed 0", "### S
 
 ## Commit Info
 
-_RM populates this section._
+| Item | Value |
+|---|---|
+| Branch | `feature/r11-1-release-notes-config`, rebased onto `origin/main` 65734ab1 (#761) before the push; no conflicts |
+| Commit A | `5be2f2d2` docs(requirements): R11 release procedure requirement with SA changes folded in |
+| Commit B | `5cd47185` feat(ci): grouped release notes and PR labels (R11.1) |
+| Commit C | This commit: `#TBD` replaced with #762 in the lifecycle R11 row and the quote above; this section |
+| PR | #762 into `main`, labelled `internal`, not draft, **not on auto-merge** (Barak approved opening it, not merging) |
+| Pre-commit checks | `npx jest tests/release-notes-config.guard.test.ts`: 6 of 6 pass. Public-repo and secret grep of the changeset: clean. `git diff --stat` equals `--ignore-space-at-eol`; the two CRLF files stay CRLF in the worktree and LF in the index |
+
+**GitHub writes, run on Barak's approval ("Yes, make all the writes (Recommended)"), each read-back run verbatim from this workplan:**
+
+| Write | Result |
+|---|---|
+| W-1 | Before: 9 default labels. The five `gh label create` calls ran without `--force` and all succeeded. Read-back: `LABELS OK: 6 of 6 match`, `TOTAL OK: 14 (9 defaults + 5 new)`, exit 0 |
+| W-2 | Pre-check: all five `#n OK: merged, no labels, title starts as planned`, exit 0. Five POST calls. Read-back: `PR LABELS OK: 5 of 5`, `TOTAL OK: 14`, exit 0. Labels now: #731 `bug`, #736 `bug,security`, #739 `release` (temporary), #742 `internal`, #744 `feature` |
+| W-3 | #762 opened with `--label internal`. Read-back prints exactly `internal` |
+| W-4 | **Not run.** It runs after the merge and D-2 |
+
+**Next:** QA runs D-1 against #762's head. Merging needs Barak's separate approval. After the merge: QA runs D-2, then RM runs W-4.
 
 ---
 
@@ -786,6 +804,7 @@ _RM populates this section._
 
 | Date | Change | Details |
 |---|---|---|
+| 2026-12-07 | RM: commits, writes, PR | Commits 5be2f2d2 (requirement) and 5cd47185 (R11.1), rebased onto 65734ab1. W-1 and W-2 run on Barak's approval, both read-backs passed (14 labels; 5 of 5 PRs as planned). PR #762 opened with `internal` (W-3 read-back passed), not on auto-merge. `#TBD` replaced with #762 |
 | 2026-12-07 | SA code review | APPROVED; SA-C1 to SA-C4 Low notes (REST add-labels is the call that auto-creates, gated by W-1's read-back; optional stray-label print; release-PR line left to R11.2; requirement approval-box wording) |
 | 2026-12-07 | Code complete | Dev implemented with SA-W1 to SA-W8: `release.yml`, guard T-1 to T-6 (exact lines, RV-4), §5.2/§8.3/R11 row/Change History in the lifecycle doc (CRLF kept), one `--label` line in the RM file, C-1 to C-12 folded into the requirement; GitHub writes W-1 to W-4 with read-backs and rollbacks; dry runs D-1 (mandatory, RV-2) and D-2 (AC-1) with the Security-first and Full-Changelog checks; scratch-tag fallback removed |
 | 2026-12-07 | SA review | APPROVED WITH CHANGES SA-W1 to SA-W8 |
