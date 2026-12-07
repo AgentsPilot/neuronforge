@@ -16,7 +16,6 @@ import {
   isAdminBusinessDeleteEnabled,
   isAccountSelfDeleteEnabled,
   isIssueReportingEnabled,
-  isV6ReviewModeEnabled,
   getFeatureFlags,
 } from '../featureFlags';
 import { parseBooleanFlag } from '../parseBooleanFlag';
@@ -28,7 +27,7 @@ describe('Feature Flags', () => {
     // Create a new copy of process.env for isolation
     process.env = { ...originalEnv };
     // Clear the flag the getFeatureFlags tests set
-    delete process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE;
+    delete process.env.NEXT_PUBLIC_BUSINESS_OS_CREDIT_HISTORY;
   });
 
   afterAll(() => {
@@ -66,19 +65,18 @@ describe('Feature Flags', () => {
 
       expect(typeof flags).toBe('object');
       expect(flags).not.toBeNull();
-      expect('isV6ReviewModeEnabled' in flags).toBe(true);
+      expect('isBusinessOsCreditHistoryEnabled' in flags).toBe(true);
     });
 
     it('should reflect current environment state', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'false';
-      expect(getFeatureFlags().isV6ReviewModeEnabled).toBe(false);
+      process.env.NEXT_PUBLIC_BUSINESS_OS_CREDIT_HISTORY = 'false';
+      expect(getFeatureFlags().isBusinessOsCreditHistoryEnabled).toBe(false);
 
-      jest.resetModules();
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'true';
-      expect(getFeatureFlags().isV6ReviewModeEnabled).toBe(true);
+      process.env.NEXT_PUBLIC_BUSINESS_OS_CREDIT_HISTORY = 'true';
+      expect(getFeatureFlags().isBusinessOsCreditHistoryEnabled).toBe(true);
     });
 
-    it('no longer reports the five flags retired on 2026-12-06', () => {
+    it('no longer reports the retired flags (five on 2026-12-06, V6 review mode on 2026-12-07)', () => {
       const flags = getFeatureFlags();
       for (const key of [
         'isThreadBasedAgentCreationEnabled',
@@ -86,6 +84,8 @@ describe('Feature Flags', () => {
         'isV6AgentGenerationEnabled',
         'isMoveToCalibrationAfterCreationEnabled',
         'isAIDataLayerEnabled',
+        // Retired 2026-12-07 (Part 2).
+        'isV6ReviewModeEnabled',
       ]) {
         expect(key in flags).toBe(false);
       }
@@ -100,103 +100,29 @@ describe('Feature Flags', () => {
       expect(mod.isV6AgentGenerationEnabled).toBeUndefined();
       expect(mod.isMoveToCalibrationAfterCreationEnabled).toBeUndefined();
       expect(mod.isAIDataLayerEnabled).toBeUndefined();
+      expect(mod.isV6ReviewModeEnabled).toBeUndefined();
     });
   });
 
-  describe('isV6ReviewModeEnabled', () => {
-    beforeEach(() => {
-      jest.resetModules();
-      delete process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE;
-    });
-
-    // NOTE: This flag defaults to TRUE (unlike other flags that default to false)
-    it('should return true when flag is not set (default behavior)', () => {
-      delete process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE;
-      expect(isV6ReviewModeEnabled()).toBe(true);
-    });
-
-    it('should return false when flag is "false"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'false';
-      expect(isV6ReviewModeEnabled()).toBe(false);
-    });
-
-    it('should return false when flag is "0"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = '0';
-      expect(isV6ReviewModeEnabled()).toBe(false);
-    });
-
-    it('should return true when flag is "true"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'true';
-      expect(isV6ReviewModeEnabled()).toBe(true);
-    });
-
-    it('should return true when flag is "1"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = '1';
-      expect(isV6ReviewModeEnabled()).toBe(true);
-    });
-
-    // NOTE: Invalid values default to TRUE for this flag
-    it('should return true for invalid values (defaults to true)', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'invalid';
-      expect(isV6ReviewModeEnabled()).toBe(true);
-    });
-
-    it('should be case-insensitive for "true"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'TRUE';
-      expect(isV6ReviewModeEnabled()).toBe(true);
-    });
-
-    it('should be case-insensitive for "false"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'FALSE';
-      expect(isV6ReviewModeEnabled()).toBe(false);
-    });
-
-    // NOTE: Empty string defaults to TRUE for this flag
-    it('should return true for empty string (defaults to true)', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = '';
-      expect(isV6ReviewModeEnabled()).toBe(true);
-    });
-
-    // NOTE: Whitespace defaults to TRUE for this flag
-    it('should return true for whitespace (defaults to true)', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = '   ';
-      expect(isV6ReviewModeEnabled()).toBe(true);
-    });
-
-    it('should handle mixed case correctly', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'TrUe';
-      expect(isV6ReviewModeEnabled()).toBe(true);
-    });
-
-    it('should handle mixed case for false correctly', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'FaLsE';
-      expect(isV6ReviewModeEnabled()).toBe(false);
-    });
-  });
-
-  describe('getFeatureFlags includes isV6ReviewModeEnabled', () => {
-    beforeEach(() => {
-      jest.resetModules();
-      delete process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE;
-    });
-
-    it('should include isV6ReviewModeEnabled property', () => {
-      const flags = getFeatureFlags();
-
-      expect('isV6ReviewModeEnabled' in flags).toBe(true);
-    });
-
-    it('should return isV6ReviewModeEnabled as true by default', () => {
-      const flags = getFeatureFlags();
-
-      expect(flags.isV6ReviewModeEnabled).toBe(true);
-    });
-
-    it('should return isV6ReviewModeEnabled as false when explicitly disabled', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'false';
-      const flags = getFeatureFlags();
-
-      expect(flags.isV6ReviewModeEnabled).toBe(false);
+  // The V6 review-mode reader was retired on 2026-12-07 with its flag. Its
+  // cases tested the shared parse with a default of TRUE, so they now run
+  // against parseBooleanFlag(value, true) directly.
+  describe('parseBooleanFlag (default true)', () => {
+    it.each([
+      [undefined, true],
+      ['false', false],
+      ['0', false],
+      ['true', true],
+      ['1', true],
+      ['invalid', true],
+      ['TRUE', true],
+      ['FALSE', false],
+      ['', true],
+      ['   ', true],
+      ['TrUe', true],
+      ['FaLsE', false],
+    ])('parses %p as %p', (value, expected) => {
+      expect(parseBooleanFlag(value, true)).toBe(expected);
     });
   });
 });

@@ -368,7 +368,13 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
   secret('MAINTENANCE_BYPASS_SECRET', 'tokens', 'Signs the cookie that lets an admin past the maintenance page; unset or shorter than 32 characters means no bypass can be issued.', exp('R', 'R', 'O'), { docLink: FLAGS_DOC }),
 
   // 11. Feature switches
-  flag('NEXT_PUBLIC_USE_V6_REVIEW_MODE', 'features', 'Shows the V6 review step before compiling; on unless set otherwise.', 'lenient', true, OPTIONAL, { docLink: FLAGS_DOC }),
+  /* Retired 2026-12-07 (same workplan, Part 2): no production code read it, and
+     the review step it chose was archived with Pipeline B. Same treatment as the
+     five below. */
+  config('NEXT_PUBLIC_USE_V6_REVIEW_MODE', 'features', 'Retired: no code reads this setting, and the V6 review step it switched was archived; remove it.', 'identifier', OPTIONAL, {
+    docLink: FLAGS_DOC,
+    consumedBy: { by: 'environment-page', note: 'Retired; read only by the admin Environment page, which reports a leftover value.' },
+  }),
   /* Retired 2026-12-06 (docs/workplans/retire-always-on-feature-flags-workplan.md):
      five switches that were on everywhere. No code reads them; each former
      true path is now unconditional. Kept, like SUPABASE_URL, so a leftover

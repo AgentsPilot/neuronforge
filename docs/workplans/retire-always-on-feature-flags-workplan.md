@@ -1,4 +1,4 @@
-# Workplan: Retire five always-on feature flags
+# Workplan: Retire always-on feature flags (Part 1: five flags; Part 2: V6 review mode)
 
 > **Last Updated**: 2026-12-07
 
@@ -6,7 +6,7 @@
 **Branch:** `refactor/retire-always-on-feature-flags` (worktree `neuronforge-retire-flags`, off `origin/main` e671ce3e)
 **Requirement:** user instruction 2026-12-06 (no requirement MD — a mechanical flag retirement): *"retire these feature flags: NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION, NEXT_PUBLIC_USE_AI_DATA_LAYER, NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI, NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION, NEXT_PUBLIC_USE_V6_AGENT_GENERATION. all these flags are true always. let's have the code just go through the true path and the 'false/null' path can stay and marked as deprecated and will be removed some day."*
 **Date:** 2026-12-06
-**Status:** Code Complete (SA fixes applied, awaiting SA re-review)
+**Status:** Part 1: Committed locally (31d0348d) — SA approved, QA passed, not pushed. Part 2: Code Complete — awaiting SA review
 
 ## Overview
 
@@ -137,6 +137,49 @@ Historical workplans, requirements, completion reports and `archive/` are left a
 
 ---
 
+## Part 2: `NEXT_PUBLIC_USE_V6_REVIEW_MODE`
+
+**Requested:** user, 2026-12-07 (verbatim): *"can you have Dev and SA also review these parameters: NEXT_PUBLIC_USE_V6_REVIEW_MODE and if possible to retire it as well."*
+**Status:** Code Complete — awaiting SA review
+
+### Assessment
+
+| Question | Finding |
+|---|---|
+| Reader | `isV6ReviewModeEnabled()` in `lib/utils/featureFlags.ts`: lenient parse, **default `true`** |
+| Call sites in `app/ lib/ components/ hooks/ scripts/ tests/` | **None in production code.** The only consumers were `getFeatureFlags()` (a debug helper with no production consumer) and `lib/utils/__tests__/featureFlags.test.ts`. The catalogue test mapped the env name to the reader for K-5. One static admin description string in `app/admin/system-flow/page.tsx` named it, and nothing reads that string as config. |
+| How long it has been dead | The V14 workplan (commit 07fec27f, 2026-02-10) already records "Ignore `useV6ReviewMode` flag … (code doesn't check it)". The last mention in an app file was a doc snippet removed in e2957d08 (2026-04-06). The 2026-09-21 reader rename (6444f0d8) changed only its tests. |
+| True path (`true`, the default) | Pipeline B split flow with a Review UI: `/api/v6/generate-semantic-grounded` → `V6ReviewCustomizeUI` → `/api/v6/compile-with-decisions` (that last route has since been **removed**) |
+| False path | Pipeline B single call: `/api/v6/generate-ir-semantic` |
+| Is that code live? | No. Pipeline B left the V2 UI on 2026-05-20 (P6). `V6ReviewCustomizeUI` was archived to `archive/components/v6/` and the test page's V6 Review Mode section was stripped (V6_OPEN_ITEMS). `/api/v6/compile-with-decisions` has been removed; `/api/v6/generate-semantic-grounded` and `/api/v6/generate-ir-semantic` remain, marked `@deprecated`. `/v2/agents/new` calls only `/api/v6/generate-ir-intent-contract`. |
+| Effective production value | **Known:** the code default is `true`. The name is **absent from every environment** in the names-only Vercel inventory of 2026-11-25, so it is unset and the default applies. **Not known:** whether a value was added after 2026-11-25. That would not matter, because nothing reads it. |
+| UX choice or rollout switch? | It was a choice between two **Pipeline B** API shapes (review before compile, or one shot). It is not the user-facing approval step in today's flow: the "Your Agent Plan" Approve step and the post-creation calibration prompt are not gated by it. Because nothing reads it, retiring it cannot remove any review step a user sees today. |
+
+**Decision: retire.** It is safe, and there is no behaviour change. It differs from Part 1 in one way: there is no live call site, so there is no true path to make unconditional and no legacy branch to keep in place. The "legacy path" is already gone or deprecated and stays as it is: `compile-with-decisions` was removed, `generate-semantic-grounded` and `generate-ir-semantic` are `@deprecated`, and the Review UI is archived.
+
+### Changes
+
+| File | Change |
+|---|---|
+| `lib/utils/featureFlags.ts` | `isV6ReviewModeEnabled()` removed, with a retirement note in its place; its `getFeatureFlags()` key removed |
+| `lib/utils/__tests__/featureFlags.test.ts` | Reader tests removed. Their 12 parse cases now run against `parseBooleanFlag(value, true)`. The `getFeatureFlags` tests use `isBusinessOsCreditHistoryEnabled`. The "retired keys / readers are gone" tests now include the review-mode reader. |
+| `lib/admin/environment/catalogue.ts` | Entry becomes a `Retired:` `config` + `identifier` entry, OPTIONAL, `consumedBy: environment-page` (same as Part 1) |
+| `lib/admin/environment/__tests__/catalogue.test.ts` | READERS row removed. Added to the retired list (K-6 order, K-10 pin). The readers-gone regex now includes `V6ReviewMode`. |
+| `app/admin/system-flow/page.tsx` | Static description string: "(if V6_REVIEW_MODE enabled)" → "(not wired; the review-mode switch that gated it was retired on 2026-12-07)", and its last sentence reworded to say no review runs and nothing is shown. The step's sample `review_enabled` changed `true` → `false`: the page only renders `data` as illustrative key/value pairs and nothing reads it (SA nit 1). No `console.*` in the file. |
+| `docs/FEATURE_FLAGS.md` | v1.25.0. Section 2 marked RETIRED; table row removed; Retired Flags gains a 2026-12-07 sub-table; Configuration, `getFeatureFlags` and Debugging examples no longer name it; Change History row added |
+
+### Test Plan
+1. ESLint on the touched `.ts(x)` files: 0 errors; warnings compared with `HEAD` (31d0348d).
+2. `npm run lint:hooks`.
+3. Filtered `tsc` (no OOM).
+4. Jest: `lib/utils`, `lib/admin/environment` (incl. drift guard), `app/admin/system-flow`, `app/v2/agents/new`.
+5. Grep: zero reads of `NEXT_PUBLIC_USE_V6_REVIEW_MODE` and zero references to `isV6ReviewModeEnabled` outside the "readers gone" tests and retirement comments.
+
+### Follow-up
+- F-1 now covers six names. `NEXT_PUBLIC_USE_V6_REVIEW_MODE` was absent from the 2026-11-25 inventory, so DevOps only needs to confirm it is still unset.
+
+---
+
 ## SA Review Notes
 
 **Code Review by SA — 2026-12-06**
@@ -210,6 +253,37 @@ Env is still read at call time. Every reader in `featureFlags.ts` and `parseBool
 
 ### Code Approved for QA: Yes
 
+---
+
+**Part 2 Code Review by SA — 2026-12-07 (`NEXT_PUBLIC_USE_V6_REVIEW_MODE`; uncommitted diff on top of 31d0348d)**
+**Status:** ✅ Code Approved (with nits)
+
+### Independent check of "no live reader"
+- `git grep` for `USE_V6_REVIEW_MODE`, `REVIEW_MODE`, `isV6ReviewModeEnabled` and `V6ReviewMode` across `app/ lib/ components/ hooks/ scripts/ tests/ types/`, `.github`, `next.config.js` and `package.json`. With the change applied, the only hits are the catalogue entry, the "readers gone" tests and the retirement comment. Before the change, the only consumers were `getFeatureFlags()` and tests, as the Dev said. The other `reviewMode`/`review_mode` hits are unrelated local state in the deprecated SmartAgentBuilder/`useProjectState`.
+- `getFeatureFlags()` has no caller outside `lib/utils/__tests__/featureFlags.test.ts`, so nothing reads its keys by string.
+- The Pipeline B review flow is not wired anywhere. No file in `app/ components/ hooks/` calls `/api/v6/generate-semantic-grounded` or `/api/v6/compile-with-decisions`, apart from the route itself and its identity test. `V6ReviewCustomizeUI` lives only in `archive/components/v6/`. `generate-semantic-grounded` and `generate-ir-semantic` carry `@deprecated`.
+- **No review or approve step a user sees today is dropped.** In `/v2/agents/new`, the "Your Agent Plan" Approve step and the post-creation calibration prompt never read this flag. The reader is removed and no code branched on its value, so there is no runtime change.
+
+### Changes reviewed
+- `lib/utils/featureFlags.ts`: the reader and its `getFeatureFlags` key are removed. The retirement note matches the existing style. `clientLogger` and `parseBooleanFlag` are still used by other readers, so there are no dangling imports. ✅
+- `lib/utils/__tests__/featureFlags.test.ts`: the 12 parse cases now run against `parseBooleanFlag(value, true)`, keeping the default-TRUE semantics. The `getFeatureFlags` tests switch to `isBusinessOsCreditHistoryEnabled`, which still reads env at call time, and `beforeEach` clears that variable. The "retired keys / readers gone" tests include the reader. ✅
+- `lib/admin/environment/catalogue.ts` and its test: the entry follows the same Part 1 treatment (`config`, `identifier`, OPTIONAL, `consumedBy: environment-page`, `Retired:` role). It is in the K-6 list and the K-10 pin, the READERS row is removed, and the readers-gone regex is extended. It is consistent with Part 1 and the `SUPABASE_URL` precedent. ✅
+- `app/admin/system-flow/page.tsx`: only the static description string changed, and it has no runtime effect. See nit 1.
+- `docs/FEATURE_FLAGS.md`: v1.25.0, with the section marked RETIRED, a Retired Flags sub-table, cleaned examples and a Change History row. Accurate apart from nit 2. ✅
+- Workplan: the Part 2 section, the header title and status, and the Commit Info table are accurate. ✅
+
+### Verification (SA-run)
+- Jest on `lib/utils`, `lib/admin/environment` (including the drift guard), `app/admin/system-flow` and `app/v2/agents/new`: **13 suites, 294 tests, all passing**.
+- ESLint on the five touched `.ts(x)` files: **0 errors**, 2 warnings.
+
+### Nits (non-blocking)
+1. `app/admin/system-flow/page.tsx:437`: the new text opens with "not wired" but still ends "Review results are shown to user in Review UI before agent activation", and the step's `data.review_enabled: true` is unchanged. The text contradicts itself. Reword the last sentence, for example "Would have shown …; the Review UI is archived".
+2. `/api/v6/compile-with-decisions` **no longer exists**: there is no `app/api/v6/compile-with-decisions/`. Yet `featureFlags.ts:35–43`, `docs/FEATURE_FLAGS.md` §2 / Retired Flags and the workplan's Part 2 Assessment describe "the endpoints" as `@deprecated`. Say instead that `compile-with-decisions` has been removed, and that `generate-semantic-grounded` and `generate-ir-semantic` are `@deprecated`.
+3. Workplan Part 2, "Effective production value": it cites `vercel-env-names.tsv`, which is an untracked local file that is not in the repo. Describe the source in words, such as "the names-only Vercel inventory of 2026-11-25", so a tracked doc does not point at a file readers cannot find. The file holds names only, so the public-repo rule is not breached.
+4. In the catalogue test, the constant `RETIRED_ALWAYS_ON_FLAGS` now also holds a flag that had no live reader, rather than one that was always on. Optionally rename it to `RETIRED_FLAGS`. Cosmetic.
+
+### Code Approved for QA: Yes. Nits 1–3 are doc and string accuracy and can be fixed before commit without another SA pass.
+
 ## QA Testing Report
 
 **QA — 2026-12-07**
@@ -272,9 +346,33 @@ next build (CI placeholder env): EXIT=0, Compiled successfully
 
 **Verdict: APPROVED.** There are no bugs. The two coverage gaps are Low and optional.
 
+### Part 2 QA — `NEXT_PUBLIC_USE_V6_REVIEW_MODE` (2026-12-07)
+
+**Test mode:** full · **Strategy:** A (Jest + source guards), an independent grep, and the gate, lint, tsc and build checks · **Scope:** uncommitted diff on top of 31d0348d (`git diff HEAD`) · **Skipped:** manual check (app parked; the only UI change is a static admin description string).
+**Claim tested:** no live code read the flag, so retiring it changes no behaviour.
+
+| # | Step | Result | Numbers |
+|---|---|---|---|
+| 1 | Targeted Jest: `lib/utils`, `lib/admin/environment` (incl. `catalogueDrift.guard`), `app/admin/environment`, `app/api/admin/environment`, `app/v2/agents/new`. `app/admin/system-flow` has no tests, so I also ran the suites that scan `system-flow/page.tsx` (`livePriceWrites.guard`) and the admin pages (`admin-authz-surface.guard`). | ✅ PASS | **17 suites / 378 tests** + **2 suites / 151 tests**, 0 failures |
+| 2 | Full Jest gate (`npm run test:gate -- --maxWorkers=4 --json`) compared with the Part 1 `origin/main` e671ce3e baseline | ✅ PASS, **0 new failures** | 2,274 suites. 19 failed (29 tests), 34 skipped, 55,657 passed. The non-passing list matches the `origin/main` baseline exactly: same 20 suites, same failure count in each. There are 4 fewer passing tests than Part 1 (55,661), which matches the review-mode reader tests removed by this change. |
+| 3 | `npm run lint:hooks` | ✅ PASS | exit 0 |
+| 3b | ESLint on the 5 touched `.ts(x)` files, compared with `HEAD` under the same config | ✅ PASS | **0 errors, 2 warnings**, all in `system-flow/page.tsx`, and the same at `HEAD` (no new warnings). `featureFlags.ts` keeps both imports in use (`clientLogger`, `parseBooleanFlag`). |
+| 4 | `tsc --noEmit` (8 GB heap), filtered | ✅ PASS | The run completed with no out-of-memory crash. The repo-wide total is 1,805, the same as Part 1. **0 errors** in the 5 touched files. |
+| 5 | `npm run build` (CI placeholder env) | ✅ PASS | **exit 0**, "Compiled successfully", route table printed |
+| 6 | Independent grep for `NEXT_PUBLIC_USE_V6_REVIEW_MODE`, `V6_REVIEW_MODE` and `isV6ReviewModeEnabled` in `app lib components hooks scripts tests middleware.ts next.config.js .github` | ✅ PASS | **Branch:** only the retired catalogue entry, its test list entry, the retirement comment in `featureFlags.ts`, and the "readers are gone" assertions in `featureFlags.test.ts`. There are 0 `process.env` reads and 0 calls. **`origin/main` (the claim):** the only reader was `isV6ReviewModeEnabled()` itself. Its only consumers were `getFeatureFlags()` (which still has no consumer outside tests), `featureFlags.test.ts` and the catalogue test's READERS map. No app, component or hook ever called it, so the claim holds. Also confirmed: `V6ReviewCustomizeUI` is imported nowhere in `app lib components hooks`, and the `compile-with-decisions` route is gone. |
+
+**Issues found:** no bugs, performance problems or new edge cases.
+- Info, not part of this diff: `app/api/v6/generate-semantic-grounded/route.ts:27` still tells callers to "call /api/v6/compile-with-decisions", a route that no longer exists. That file is `@deprecated` Pipeline B code; tidy it under F-3 if wanted.
+- Coverage note: `app/admin/system-flow` has no tests, so the changed description string and the sample `review_enabled: false` are verified by diff review only. They are static display data that nothing reads.
+
+**Part 2 verdict: APPROVED.** Ready for commit.
+
 ## Commit Info
 
-_RM to populate._
+| Part | Commit | Branch | Notes |
+|---|---|---|---|
+| Part 1 (five flags) | `31d0348d` — refactor: retire five always-on agent-creation and AI-data-layer flags | `refactor/retire-always-on-feature-flags` | Local commit; not pushed, no PR yet |
+| Part 2 (V6 review mode) | — | same | Uncommitted, awaiting SA review |
 
 ---
 
@@ -285,3 +383,6 @@ _RM to populate._
 | 2026-12-06 | Created | Workplan written, implementation done in the same pass (mechanical retirement). |
 | 2026-12-07 | SA fixes | SA items 1, 2, 3 (live pages only), 4 and 6 addressed (Steps 12–17); ESLint on touched files added to the Test Plan. ESLint on the 13 touched source files: 0 errors (`main`: 46), 73 warnings (`main`: 72). Jest 29 suites / 686 tests pass; `lint:hooks` pass; filtered `tsc` unchanged (8 errors in `AgentBuilderParent.tsx`, all pre-existing). |
 | 2026-12-07 | QA | QA Testing Report added. APPROVED: targeted Jest 24/770 green; gate 0 new failures vs `origin/main`; lint:hooks, ESLint (0 errors), filtered tsc and `next build` pass. Two Low coverage gaps noted. |
+| 2026-12-07 | Part 2 SA nits | SA's four Part 2 nits fixed: system-flow wording + illustrative `review_enabled: false`; `compile-with-decisions` recorded as removed (featureFlags comment, FEATURE_FLAGS §2 and Retired Flags, Part 2 Assessment); inventory reference reworded; `RETIRED_ALWAYS_ON_FLAGS` → `RETIRED_FLAGS`. |
+| 2026-12-07 | Part 2 | `NEXT_PUBLIC_USE_V6_REVIEW_MODE` assessed and retired: no live reader, unset on Vercel per the 2026-11-25 names-only inventory. Header status and Commit Info (31d0348d) updated for Part 1. |
+| 2026-12-07 | Part 2 QA | Part 2 QA report added. APPROVED: targeted Jest 19 suites / 529 tests green; gate 0 new failures vs `origin/main`; lint:hooks, ESLint (0 errors, no new warnings), filtered tsc (0 in touched files) and `next build` pass; grep confirms no reader on `main` or the branch. |

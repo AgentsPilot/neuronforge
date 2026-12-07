@@ -32,27 +32,17 @@ import { parseBooleanFlag } from '@/lib/utils/parseBooleanFlag';
 // retired 2026-12-06). Route collapsed to V4-only; V5WorkflowGenerator source
 // kept for now (broader V4/V5 stack retirement is a separate cleanup).
 
-/**
- * Check if V6 Review Mode is enabled
- *
- * When enabled, V6 agent generation uses split API flow with user review UI:
- * - API 1: generate-semantic-grounded (P1+P2+Detection)
- * - Review UI: User reviews ambiguities and makes decisions
- * - API 2: compile-with-decisions (P3+P4+P5)
- *
- * When disabled, uses single API flow (generate-ir-semantic) without review.
- *
- * NOTE: V6 generation is always on (its flag was retired 2026-12-06).
- * NOTE: This flag defaults to TRUE (enabled) when not set.
- *
- * @returns {boolean} True if review mode enabled, false for direct generation
- */
-export function isV6ReviewModeEnabled(): boolean {
-  const flag = process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE;
-  clientLogger.debug({ flag: 'NEXT_PUBLIC_USE_V6_REVIEW_MODE', value: flag ?? null, default: true }, 'Feature flag evaluated');
-  // Default to TRUE - review mode is enabled by default
-  return parseBooleanFlag(flag, true);
-}
+// Retired 2026-12-07: NEXT_PUBLIC_USE_V6_REVIEW_MODE + isV6ReviewModeEnabled().
+// It chose between the Pipeline B split flow with a Review UI
+// (generate-semantic-grounded → V6ReviewCustomizeUI → compile-with-decisions)
+// and the single generate-ir-semantic call. No production code has read it
+// since at least February 2026 (the V14 workplan already recorded "code
+// doesn't check it"); its only consumers were getFeatureFlags() and tests. The
+// Review UI was archived and Pipeline B left the V2 UI on 2026-05-20 (P6).
+// The compile-with-decisions route has since been removed; the
+// generate-semantic-grounded and generate-ir-semantic routes remain, marked
+// @deprecated. Retiring it changes no behaviour.
+// See docs/workplans/retire-always-on-feature-flags-workplan.md § Part 2.
 
 // Retired 2026-05-20 (P6): NEXT_PUBLIC_USE_V6_PIPELINE_A flag + useV6PipelineA()
 // helper were a rollout safety net for switching the V2 UI from the semantic
@@ -288,7 +278,6 @@ export function isIssueReportingEnabled(): boolean {
  */
 export function getFeatureFlags() {
   return {
-    isV6ReviewModeEnabled: isV6ReviewModeEnabled(),
     isBusinessDeleteSurfaceVisible: isBusinessDeleteSurfaceVisible(),
     isBusinessOsCreditHistoryEnabled: isBusinessOsCreditHistoryEnabled(),
   };
