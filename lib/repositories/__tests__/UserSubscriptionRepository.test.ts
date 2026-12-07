@@ -6,6 +6,20 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+
+// Lets R-1 to R-3 assert that a failed query is logged, not swallowed.
+const mockLoggerError = jest.fn();
+jest.mock('@/lib/logger', () => {
+  const log = {
+    error: (...args: unknown[]) => mockLoggerError(...args),
+    warn: jest.fn(),
+    info: jest.fn(),
+    debug: jest.fn(),
+    child: () => log,
+  };
+  return { createLogger: () => log };
+});
+
 import { UserSubscriptionRepository } from '@/lib/repositories/UserSubscriptionRepository';
 import type { FreeTierGrantPatch } from '@/lib/repositories/types';
 
@@ -270,4 +284,111 @@ describe('UserSubscriptionRepository.findBillingSummaryByUserId (billing summary
     expect(res.data).toBeNull();
     expect(res.error).toBe(dbErr);
   });
+});
+
+// ── Legacy billing routes (legacy Stripe slice 2): R-1 to R-4 ─────────────────
+
+describe('UserSubscriptionRepository.findStripeBillingRefs (R-1)', () => {
+  const REFS = { stripe_subscription_id: 'sub_1', stripe_customer_id: 'cus_1', cancel_at_period_end: true };
+
+  it('reads exactly the three Stripe reference columns of the caller row, with maybeSingle', async () => {
+    const { client, calls } = mockSupabase({ data: REFS, error: null });
+    const res = await new UserSubscriptionRepository(client).findStripeBillingRefs(USER);
+    expect(res).toEqual({ data: REFS, error: null });
+    expect(calls.table).toBe('user_subscriptions');
+    expect(calls.select!.split(',').map((c) => c.trim())).toEqual([
+      'stripe_subscription_id',
+      'stripe_customer_id',
+      'cancel_at_period_end',
+    ]);
+    // The session id is the only filter.
+    expect(calls.filters).toEqual([['eq', 'user_id', USER]]);
+    expect(calls.terminal).toBe('maybeSingle');
+  });
+
+  it('no row is data: null with no error', async () => {
+    const { client } = mockSupabase({ data: null, error: null });
+    const res = await new UserSubscriptionRepository(client).findStripeBillingRefs(USER);
+    expect(res).toEqual({ data: null, error: null });
+  });
+
+  it('returns a query error instead of throwing, and logs it (D-4: an error is never "no row")', async () => {
+    const dbErr = { code: 'PGRST116', message: 'more than one row' };
+    const { client } = mockSupabase({ data: null, error: dbErr });
+    mockLoggerError.mockClear();
+    const res = await new UserSubscriptionRepository(client).findStripeBillingRefs(USER);
+    expect(res.data).toBeNull();
+    expect(res.error).toBe(dbErr);
+    expect(mockLoggerError).toHaveBeenCalledWith(
+      expect.objectContaining({ err: dbErr, userId: USER, method: 'findStripeBillingRefs' }),
+      expect.any(String)
+    );
+  });
+});
+
+describe.each([
+  {
+    method: 'markCancelAtPeriodEnd' as const,
+    keys: ['cancel_at_period_end', 'updated_at'],
+    fixed: { cancel_at_period_end: true },
+  },
+  {
+    method: 'clearCancelAtPeriodEnd' as const,
+    keys: ['cancel_at_period_end', 'canceled_at', 'updated_at'],
+    fixed: { cancel_at_period_end: false, canceled_at: null },
+  },
+])('UserSubscriptionRepository.$method (R-2 / R-3)', ({ method, keys, fixed }) => {
+  it('writes exactly the literal payload, in this key order, scoped to the caller only, with no RETURNING', async () => {
+    const { client, calls } = mockSupabase({ data: null, error: null });
+    const before = Date.now();
+    const res = await new UserSubscriptionRepository(client)[method](USER);
+
+    expect(res).toEqual({ data: true, error: null });
+    expect(calls.table).toBe('user_subscriptions');
+    expect(Object.keys(calls.update!)).toEqual(keys); // order included
+    expect(calls.update).toMatchObject(fixed);
+    const stamp = calls.update!.updated_at as string;
+    expect(new Date(stamp).toISOString()).toBe(stamp);
+    expect(new Date(stamp).getTime()).toBeGreaterThanOrEqual(before - 1);
+    expect(calls.filters).toEqual([['eq', 'user_id', USER]]);
+    expect(calls.select).toBeUndefined();
+    expect(calls.terminal).toBeUndefined();
+  });
+
+  it('returns a DB error instead of throwing, and logs it', async () => {
+    const dbErr = { code: '42501', message: 'permission denied for table user_subscriptions' };
+    const { client } = mockSupabase({ data: null, error: dbErr });
+    mockLoggerError.mockClear();
+    const res = await new UserSubscriptionRepository(client)[method](USER);
+    expect(res.data).toBeNull();
+    expect(res.error).toBe(dbErr);
+    expect(mockLoggerError).toHaveBeenCalledWith(
+      expect.objectContaining({ err: dbErr, userId: USER, method }),
+      expect.any(String)
+    );
+  });
+
+  it('a thrown client error is caught and returned, never rethrown (SA-5)', async () => {
+    const boom = new Error('socket hang up');
+    const client = {
+      from: jest.fn(() => {
+        throw boom;
+      }),
+    } as unknown as SupabaseClient;
+    const res = await new UserSubscriptionRepository(client)[method](USER);
+    expect(res).toEqual({ data: null, error: boom });
+  });
+});
+
+describe('legacy billing methods refuse an empty user id (R-4)', () => {
+  it.each(['findStripeBillingRefs', 'markCancelAtPeriodEnd', 'clearCancelAtPeriodEnd'] as const)(
+    '%s(\'\') is an error and never reaches the table',
+    async (method) => {
+      const { client } = mockSupabase({ data: null, error: null });
+      const res = await new UserSubscriptionRepository(client)[method]('');
+      expect(res.data).toBeNull();
+      expect(res.error).toBeInstanceOf(Error);
+      expect((client as unknown as { from: jest.Mock }).from).not.toHaveBeenCalled();
+    }
+  );
 });

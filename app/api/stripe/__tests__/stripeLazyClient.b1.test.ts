@@ -1,5 +1,6 @@
 /**
  * B-1: the legacy Stripe routes load, and answer, with no Stripe key set.
+ * (create-portal joined the table in legacy Stripe slice 2, SA Q-2.)
  *
  * Production launches with no Stripe settings. These three routes used to build
  * a Stripe client at module scope, the SDK throws in its constructor without a
@@ -66,6 +67,27 @@ jest.mock('@supabase/supabase-js', () => ({
   createClient: () => ({ from: (table: string) => mockBuilder(table) }),
 }));
 
+// Legacy Stripe slice 2: the routes take the session from `getUser()`, read on
+// the caller's RLS client (`createAuthenticatedServerClient`) and write on the
+// service-role singleton. Both clients resolve through the builder above.
+jest.mock('@/lib/auth', () => ({
+  getUser: async () => (await mockGetUser()).data.user,
+}));
+jest.mock('@/lib/supabaseServerAuth', () => ({
+  createAuthenticatedServerClient: async () => ({ from: (table: string) => mockBuilder(table) }),
+}));
+jest.mock('@/lib/supabaseServer', () => ({
+  supabaseServer: { from: (table: string) => mockBuilder(table) },
+}));
+// SA-2: ConfigRepository defaults to the BROWSER client; using it server side throws.
+jest.mock('@/lib/supabaseClient', () => ({
+  supabase: {
+    from: () => {
+      throw new Error('browser client used server-side');
+    },
+  },
+}));
+
 type Handler = (req: NextRequest) => Promise<Response>;
 
 const ROUTES = [
@@ -76,6 +98,9 @@ const ROUTES = [
     row: { stripe_subscription_id: 'sub_123', stripe_customer_id: 'cus_1', cancel_at_period_end: true },
   },
   { path: 'invoices', method: 'GET', row: { stripe_customer_id: 'cus_1' } },
+  // Slice 2 (SA Q-2): the portal route used to answer 500 with the raw
+  // "STRIPE_SECRET_KEY ... is not set" text; it now fails like its siblings.
+  { path: 'create-portal', method: 'POST', row: { stripe_customer_id: 'cus_1' } },
 ] as const;
 
 /** Loads a route in a fresh module registry, so the import itself is under test. */

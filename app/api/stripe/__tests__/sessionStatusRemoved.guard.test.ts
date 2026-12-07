@@ -31,31 +31,19 @@
 import fs from 'fs';
 import path from 'path';
 
+import { listSourceFiles } from '@/tests/helpers/guard-file-walk';
+
 const ROOT = process.cwd();
 const ROUTE_DIR = path.join(ROOT, 'app', 'api', 'stripe', 'session-status');
 const NEEDLE = ['', 'api', 'stripe', 'session-status'].join('/');
 
 const SCAN_DIRS = ['app', 'components', 'hooks', 'lib'];
-const SKIP_DIRS = new Set(['node_modules', '.next', '.claude', '.git', 'coverage']);
-const TEXT_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json']);
+const TEXT_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|json)$/i;
 
-/** Every text source file under `dir`, skipping build output and worktrees. */
-function walk(dir: string, out: string[]): void {
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return; // A missing top-level dir (e.g. no hooks/) cannot hold a reference.
-  }
-  for (const entry of entries) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) walk(full, out);
-    } else if (entry.isFile() && TEXT_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
-      out.push(full);
-    }
-  }
-}
+// The repo's one shared walker (identity sweep SA condition G2), not a private
+// copy: build output is skipped only at the repo root, so a route segment named
+// `coverage` or `build` deeper down is still scanned (legacy Stripe slice 2).
+// A missing top-level dir (e.g. no hooks/) yields no files.
 
 /** Repo-relative, forward slashes, so a failure reads the same on Windows. */
 const rel = (file: string) => path.relative(ROOT, file).split(path.sep).join('/');
@@ -69,8 +57,7 @@ describe('the session-status route stays deleted', () => {
   });
 
   it('is named by no file under app/, components/, hooks/ or lib/', () => {
-    const files: string[] = [];
-    for (const dir of SCAN_DIRS) walk(path.join(ROOT, dir), files);
+    const files = SCAN_DIRS.flatMap(dir => listSourceFiles(ROOT, path.join(ROOT, dir), TEXT_FILE));
 
     // An empty walk (wrong cwd, renamed dirs) would pass vacuously. The
     // webhook route is a known file the walk must reach.
