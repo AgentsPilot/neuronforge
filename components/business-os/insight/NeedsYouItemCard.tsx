@@ -340,7 +340,7 @@ const PANEL_HINT: Record<PanelKind, [string, string]> = {
   amount: ['gaps.card.hint.amount', 'type an amount'],
   date: ['gaps.card.hint.date', 'pick a day'],
   message: ['gaps.card.hint.message', 'writes to them'],
-  confirm: ['gaps.card.hint.confirm', 'asks first'],
+  confirm: ['gaps.card.hint.confirm', 'you confirm first'],
   action: ['gaps.card.hint.action', 'opens a dialog'],
 };
 
