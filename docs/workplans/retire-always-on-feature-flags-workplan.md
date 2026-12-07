@@ -6,7 +6,7 @@
 **Branch:** `refactor/retire-always-on-feature-flags` (worktree `neuronforge-retire-flags`, off `origin/main` e671ce3e)
 **Requirement:** user instruction 2026-12-06 (no requirement MD — a mechanical flag retirement): *"retire these feature flags: NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION, NEXT_PUBLIC_USE_AI_DATA_LAYER, NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI, NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION, NEXT_PUBLIC_USE_V6_AGENT_GENERATION. all these flags are true always. let's have the code just go through the true path and the 'false/null' path can stay and marked as deprecated and will be removed some day."*
 **Date:** 2026-12-06
-**Status:** Part 1: Committed locally (31d0348d) — SA approved, QA passed, not pushed. Part 2: Code Complete — awaiting SA review
+**Status:** Parts 1 and 2: SA approved, QA passed, user approved — committed (31d0348d, 376b1bf9) and in PR #755, awaiting merge
 
 ## Overview
 
@@ -140,7 +140,7 @@ Historical workplans, requirements, completion reports and `archive/` are left a
 ## Part 2: `NEXT_PUBLIC_USE_V6_REVIEW_MODE`
 
 **Requested:** user, 2026-12-07 (verbatim): *"can you have Dev and SA also review these parameters: NEXT_PUBLIC_USE_V6_REVIEW_MODE and if possible to retire it as well."*
-**Status:** Code Complete — awaiting SA review
+**Status:** ✅ SA approved, QA passed, committed (376b1bf9)
 
 ### Assessment
 
@@ -371,8 +371,8 @@ next build (CI placeholder env): EXIT=0, Compiled successfully
 
 | Part | Commit | Branch | Notes |
 |---|---|---|---|
-| Part 1 (five flags) | `31d0348d` — refactor: retire five always-on agent-creation and AI-data-layer flags | `refactor/retire-always-on-feature-flags` | Local commit; not pushed, no PR yet |
-| Part 2 (V6 review mode) | — | same | Uncommitted, awaiting SA review |
+| Part 1 (five flags) | `31d0348d` — refactor: retire five always-on agent-creation and AI-data-layer flags | `refactor/retire-always-on-feature-flags` | Pushed; PR #755 |
+| Part 2 (V6 review mode) | `376b1bf9` — refactor: retire the unused NEXT_PUBLIC_USE_V6_REVIEW_MODE flag | same | Pushed; PR #755 |
 
 ---
 
@@ -386,3 +386,4 @@ next build (CI placeholder env): EXIT=0, Compiled successfully
 | 2026-12-07 | Part 2 SA nits | SA's four Part 2 nits fixed: system-flow wording + illustrative `review_enabled: false`; `compile-with-decisions` recorded as removed (featureFlags comment, FEATURE_FLAGS §2 and Retired Flags, Part 2 Assessment); inventory reference reworded; `RETIRED_ALWAYS_ON_FLAGS` → `RETIRED_FLAGS`. |
 | 2026-12-07 | Part 2 | `NEXT_PUBLIC_USE_V6_REVIEW_MODE` assessed and retired: no live reader, unset on Vercel per the 2026-11-25 names-only inventory. Header status and Commit Info (31d0348d) updated for Part 1. |
 | 2026-12-07 | Part 2 QA | Part 2 QA report added. APPROVED: targeted Jest 19 suites / 529 tests green; gate 0 new failures vs `origin/main`; lint:hooks, ESLint (0 errors, no new warnings), filtered tsc (0 in touched files) and `next build` pass; grep confirms no reader on `main` or the branch. |
+| 2026-12-07 | Commit Info | Header and Part 2 status updated; Commit Info records `376b1bf9` and PR #755 for both parts. |
