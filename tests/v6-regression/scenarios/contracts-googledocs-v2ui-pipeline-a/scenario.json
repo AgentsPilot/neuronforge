@@ -13,7 +13,6 @@
     "branch": "feature/v2-agent-creation-r2r3-toned-single-question",
     "platform_version": "v6.0",
     "feature_flags": {
-      "NEXT_PUBLIC_USE_V6_AGENT_GENERATION": "true",
       "NEXT_PUBLIC_USE_V6_PIPELINE_A": "true"
     }
   },

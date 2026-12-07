@@ -130,8 +130,8 @@ Historical workplans, requirements, completion reports and `archive/` are left a
 
 | # | Item | Owner |
 |---|---|---|
-| F-1 | Remove the six retired variables from Vercel and from developers' `.env.local`, under the `env-change-protocol` skill — see [F-1 detail](#f-1-vercel-variables-to-delete) below. `.env.example` does not list them. | DevOps |
-| F-2 | After F-1, make the six catalogue entries forbidden (`X`) so a leftover value is flagged, as was done for `ADMIN_EMAILS`. | Dev |
+| F-1 | ✅ Done 2026-12-07. Remove the six retired variables from Vercel and from developers' `.env.local`, under the `env-change-protocol` skill — see [F-1 detail](#f-1-vercel-variables-to-delete) below. `.env.example` does not list them. Staging (`neuronforge`): deleted by the user; a re-read of the project's variables found none of the six. Production (`agentspilot-prod`): none of the six was ever set, so nothing to delete. | DevOps |
+| F-2 | ✅ Changed on 2026-12-07 at the user's request: the six entries are **removed** from the environment catalogue rather than made forbidden, so the Environment page no longer lists them. A leftover value would still show as Uncategorised, and the drift guard fails if code reads one again. K-10 now checks that they are absent. The dead `NEXT_PUBLIC_USE_V6_AGENT_GENERATION` line was also removed from four V6 regression `scenario.json` files (metadata no runner reads). Branch `refactor/drop-retired-flags-from-env-catalogue`. | Dev |
 | F-3 | Delete the deprecated legacy paths: `legacyV4AgentGeneration.ts` (+ `/api/generate-agent-v4` and `lib/agentkit/v4/` if nothing else needs them), the DEPRECATED comment blocks, the `gateOn` parameter, and the whole `/agents/new/chat` surface. | Dev |
 | F-4 | `console.*` conversion of the three deprecated `/agents/new/chat` files (`useConversationalBuilder.ts` 102, `AgentBuilderParent.tsx` 24, `useThreadManagement.ts` 15) — **the user chose "Skip them" (2026-12-06)**. They stay unconverted until F-3 deletes them; if F-3 is dropped, convert them then. The two live pages were converted in this change. | Dev |
 
@@ -151,7 +151,7 @@ Historical workplans, requirements, completion reports and `archive/` are left a
 - **Source:** the names-only Vercel inventory of 2026-11-25, which covers one Vercel project. Check any other project (e.g. a separate production project) for the same six names, and re-check for anything added since that date.
 - **Also remove from:** developers' local `.env.local` files (Development-scoped values are usually pulled into them).
 - **After deleting:** redeploy each environment — `NEXT_PUBLIC_` values are baked in at build time. With the PR merged, the code already ignores them, so this is tidying only.
-- **Then:** F-2 marks the six catalogue entries as not allowed, so a re-added one is flagged.
+- **Then:** F-2 removes the six from the environment catalogue (done; see the F-2 row).
 
 ---
 
@@ -406,3 +406,4 @@ next build (CI placeholder env): EXIT=0, Compiled successfully
 | 2026-12-07 | Part 2 QA | Part 2 QA report added. APPROVED: targeted Jest 19 suites / 529 tests green; gate 0 new failures vs `origin/main`; lint:hooks, ESLint (0 errors, no new warnings), filtered tsc (0 in touched files) and `next build` pass; grep confirms no reader on `main` or the branch. |
 | 2026-12-07 | Commit Info | Header and Part 2 status updated; Commit Info records `376b1bf9` and PR #755 for both parts. |
 | 2026-12-07 | F-1 detail | F-1 and F-2 widened to six variables; added the F-1 list of Vercel variables to delete, with environments, timing and source. |
+| 2026-12-07 | F-1 done, F-2 | F-1 closed (staging deleted and re-read; production never had them). F-2 changed from "forbid" to "remove from the catalogue" at the user's request and implemented on its own branch. |
