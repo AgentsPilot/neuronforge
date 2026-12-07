@@ -34,20 +34,22 @@ import { useAgentBuilderState } from '@/hooks/useAgentBuilderState'
 import { useAgentBuilderMessages } from '@/hooks/useAgentBuilderMessages'
 import { getPluginAPIClient } from '@/lib/client/plugin-api-client'
 import type {
-  GenerateAgentV2Response,
   CreateAgentData,
   CreateAgentConfig,
   CreateAgentConfigMetadata,
   CreateAgentAIContext
 } from '@/components/agent-creation/types/generate-agent-v2'
-import { isGenerateAgentV2Success } from '@/components/agent-creation/types/generate-agent-v2'
 import { buildV6AiContext } from './buildV6AiContext'
 import { buildCreationModels } from './buildCreationModels'
 import { buildV6Metadata } from './buildV6Metadata'
 import { formatScheduleDisplay } from '@/lib/utils/scheduleFormatter'
-import { isV6AgentGenerationEnabled, isMoveToCalibrationAfterCreationEnabled } from '@/lib/utils/featureFlags'
 import { createTimedThinkingWordCycler, getWordsForCategories } from '@/lib/ui/thinking-words'
 import { motion } from 'framer-motion'
+import { clientLogger } from '@/lib/logger/client'
+
+// Pino, per CLAUDE.md rule 3. Context first, message second, errors as { err }.
+// Never log the user's prompt, answers, plan or LLM responses — counts and ids only.
+const logger = clientLogger.child({ module: 'V2AgentBuilderPage' })
 
 // ============================================================================
 // V6 Agent Generation Types and Helpers
@@ -346,11 +348,11 @@ function V2AgentBuilderContent() {
   const THINKING_INTERVAL_MS = 4000
   const thinkingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
-  console.log('🆔 V2 Agent Builder initialized with IDs:', {
+  logger.debug({
     agentId: agentId.current,
     sessionId: sessionId.current,
     threadId
-  });
+  }, 'V2 Agent Builder initialized with IDs');
 
   // Enhanced prompt display state
   const [isStepsExpanded, setIsStepsExpanded] = useState(false)
@@ -466,7 +468,7 @@ function V2AgentBuilderContent() {
   const [isAwaitingFinalApproval, setIsAwaitingFinalApproval] = useState(false)
   const [agentCreated, setAgentCreated] = useState(false)
 
-  // Post-creation calibration prompt (gated by NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION)
+  // Post-creation calibration prompt (always on; its flag was retired 2026-12-06)
   const [showCalibrationPrompt, setShowCalibrationPrompt] = useState(false)
   const [createdAgentId, setCreatedAgentId] = useState<string | null>(null)
   // Tracks the user's calibration choice for the Setup Progress "Calibration Test Run"
@@ -538,10 +540,10 @@ function V2AgentBuilderContent() {
             provider: config.agent_creation_ai_provider || 'openai',
             model: config.agent_creation_ai_model || 'gpt-4o'
           })
-          console.log('🤖 AI Config loaded:', config)
+          logger.debug({ provider: config.agent_creation_ai_provider, model: config.agent_creation_ai_model }, 'AI config loaded')
         }
       } catch (err) {
-        console.warn('Failed to fetch AI config, using defaults:', err)
+        logger.warn({ err }, 'Failed to fetch AI config, using defaults')
       } finally {
         setAiConfigLoaded(true)
       }
@@ -641,7 +643,7 @@ function V2AgentBuilderContent() {
       startThinkingWords('Analyzing your request...')
 
       // Create thread with AI provider/model from system config
-      console.log('🔄 Creating thread with prompt:', initialPrompt, 'using:', aiConfig)
+      logger.debug({ promptLength: initialPrompt?.length ?? 0, aiConfig }, 'Creating thread')
       const createRes = await fetch('/api/agent-creation/init-thread', {
         method: 'POST',
         headers: {
@@ -662,14 +664,14 @@ function V2AgentBuilderContent() {
       }
 
       const createData = await createRes.json()
-      console.log('✅ Thread created:', createData.thread_id)
+      logger.debug({ threadId: createData.thread_id }, 'Thread created')
       setThreadId(createData.thread_id)
 
       // Process Phase 1 directly
       await processPhase1(createData.thread_id)
 
     } catch (error) {
-      console.error('❌ Thread initialization error:', error)
+      logger.error({ err: error }, 'Thread initialization error')
       stopThinkingWords()
       addSystemMessage('Error initializing conversation. Please try again.')
     } finally {
@@ -680,7 +682,7 @@ function V2AgentBuilderContent() {
   // Phase 1: Analysis
   const processPhase1 = async (tid: string) => {
     try {
-      console.log('🔄 Phase 1: Analysis...')
+      logger.debug('Phase 1: analysis')
 
       const res = await fetch('/api/agent-creation/process-message', {
         method: 'POST',
@@ -700,7 +702,7 @@ function V2AgentBuilderContent() {
       if (!res.ok) throw new Error('Phase 1 failed')
 
       const data = await res.json()
-      console.log('✅ Phase 1 response:', data)
+      logger.debug({ success: data?.success }, 'Phase 1 response received')
 
       // Stop thinking words
       stopThinkingWords()
@@ -708,7 +710,7 @@ function V2AgentBuilderContent() {
       // Store connected plugins from Phase 1 for service status checking
       if (data.connectedPlugins) {
         setConnectedPlugins(data.connectedPlugins)
-        console.log('✅ Phase 1 - Connected plugins stored:', data.connectedPlugins)
+        logger.debug({ connectedPlugins: data.connectedPlugins }, 'Phase 1: connected plugins stored')
       }
 
       // Display conversational summary
@@ -730,7 +732,7 @@ function V2AgentBuilderContent() {
       setTimeout(() => processPhase2(tid), 1000)
 
     } catch (error) {
-      console.error('❌ Phase 1 error:', error)
+      logger.error({ err: error }, 'Phase 1 error')
       stopThinkingWords()
       addSystemMessage('Error during analysis')
     }
@@ -763,7 +765,7 @@ function V2AgentBuilderContent() {
   ) => {
     try {
       const isMiniCycleStart = !!options?.enhanced_prompt || !!options?.user_feedback
-      console.log('🔄 Phase 2: Single-question...', isMiniCycleStart ? '(mini-cycle start)' : '')
+      logger.debug({ isMiniCycleStart }, 'Phase 2: single question')
 
       // E3: a Phase 2 SESSION begins on a turn that carries no `phase2_user_answer`
       // (initial entry or mini-cycle start). Mid-loop answer turns carry the answer.
@@ -804,7 +806,7 @@ function V2AgentBuilderContent() {
       if (!res.ok) throw new Error('Phase 2 failed')
 
       const data = await res.json()
-      console.log('✅ Phase 2 response:', data)
+      logger.debug({ success: data?.success, phase2Done: data?.phase2_done }, 'Phase 2 response received')
 
       // Stop thinking words
       stopThinkingWords()
@@ -915,7 +917,7 @@ function V2AgentBuilderContent() {
       }
 
     } catch (error) {
-      console.error('❌ Phase 2 error:', error)
+      logger.error({ err: error }, 'Phase 2 error')
       stopThinkingWords()
       addSystemMessage('Error generating questions')
     }
@@ -934,18 +936,18 @@ function V2AgentBuilderContent() {
     if (!currentThreadId) return
 
     try {
-      console.log('🔄 Phase 3: Enhancement...')
+      logger.debug('Phase 3: enhancement')
 
       // Use override plugins if provided (after OAuth), otherwise use current state
       const pluginsToSend = pluginsOverride || connectedPlugins
-      console.log('🔌 Phase 3 - Sending connected_services:', pluginsToSend)
+      logger.debug({ connectedServices: pluginsToSend }, 'Phase 3: sending connected_services')
 
       if (options?.declined_services) {
-        console.log('⏭️ Phase 3 - Sending declined_services:', options.declined_services)
+        logger.debug({ declinedServices: options.declined_services }, 'Phase 3: sending declined_services')
       }
 
       if (options?.enhanced_prompt) {
-        console.log('🔄 Phase 3 - Mini-cycle refinement with enhanced_prompt')
+        logger.debug('Phase 3: mini-cycle refinement with enhanced_prompt')
       }
 
       const res = await fetch('/api/agent-creation/process-message', {
@@ -972,19 +974,19 @@ function V2AgentBuilderContent() {
 
       if (!res.ok) {
         const errorData = await res.json()
-        console.error('❌ Phase 3 HTTP error:', res.status, errorData)
+        logger.error({ status: res.status, error: errorData?.error }, 'Phase 3 HTTP error')
         throw new Error(`Phase 3 failed: ${errorData.error || 'Unknown error'} - ${errorData.details || ''}`)
       }
 
       const data = await res.json()
-      console.log('✅ Phase 3 response:', data)
+      logger.debug({ success: data?.success }, 'Phase 3 response received')
 
       // Stop thinking words
       stopThinkingWords()
 
       // ⚠️ OAuth Gate Check: If missing plugins, show connection cards
       if (data.missingPlugins && data.missingPlugins.length > 0) {
-        console.log('🔒 Phase 3 OAuth Gate: Missing plugins detected', data.missingPlugins)
+        logger.info({ missingPlugins: data.missingPlugins }, 'Phase 3 OAuth gate: missing plugins detected')
 
         setMissingPlugins(data.missingPlugins)
         setShowPluginCards(true)
@@ -1010,7 +1012,7 @@ function V2AgentBuilderContent() {
       // no infinite Phase 3 ↔ Phase 2 loop.
       const userInputsRequired = data.enhanced_prompt?.specifics?.user_inputs_required || []
       if (userInputsRequired.length > 0 && !isInMiniCycle) {
-        console.log('🔄 Phase 3: genuinely-missing inputs — mini-cycle safety net:', userInputsRequired)
+        logger.info({ missingInputCount: userInputsRequired.length }, 'Phase 3: genuinely-missing inputs, mini-cycle safety net')
 
         // Store the enhanced_prompt so the mini-cycle terminates back into a
         // refinement Phase 3 (not a from-scratch regeneration).
@@ -1032,13 +1034,13 @@ function V2AgentBuilderContent() {
 
       // Clear mini-cycle / edit-flow state once Phase 3 has run after a refinement.
       if (isInMiniCycle) {
-        console.log('✅ Mini-cycle / refinement complete')
+        logger.debug('Mini-cycle / refinement complete')
         setIsInMiniCycle(false)
         setPendingEnhancedPrompt(null)
       }
 
       // ✅ No missing plugins and no pending inputs - proceed with enhanced prompt display
-      console.log('✅ Phase 3: All plugins connected, showing enhanced prompt')
+      logger.debug('Phase 3: all plugins connected, showing enhanced prompt')
 
       // Store enhanced prompt data for rich display
       setEnhancedPromptData(data.enhanced_prompt)
@@ -1050,7 +1052,7 @@ function V2AgentBuilderContent() {
       // Store required services from Phase 3 for service status checking
       if (data.enhanced_prompt?.specifics?.services_involved) {
         setRequiredServices(data.enhanced_prompt.specifics.services_involved)
-        console.log('✅ Phase 3 - Required services stored:', data.enhanced_prompt.specifics.services_involved)
+        logger.debug({ requiredServices: data.enhanced_prompt.specifics.services_involved }, 'Phase 3: required services stored')
       }
 
       // Format enhanced prompt for state
@@ -1064,19 +1066,13 @@ function V2AgentBuilderContent() {
       addAIMessage("Perfect! I've created a detailed plan for your agent:")
 
     } catch (error: any) {
-      console.error('❌ Phase 3 error:', error)
+      logger.error({ err: error }, 'Phase 3 error')
       stopThinkingWords()
 
       // Show detailed error to help debugging
       const errorMessage = error.message || 'Unknown error'
       addSystemMessage(`Error creating agent plan: ${errorMessage}`)
 
-      // Log full error for debugging
-      console.error('Full error details:', {
-        message: error.message,
-        stack: error.stack,
-        error
-      })
     }
   }
 
@@ -1092,7 +1088,7 @@ function V2AgentBuilderContent() {
       return
     }
 
-    console.log('🔌 Starting OAuth flow for plugin:', pluginKey)
+    logger.info({ pluginKey }, 'Starting OAuth flow for plugin')
     setConnectingPlugin(pluginKey)
 
     try {
@@ -1104,7 +1100,7 @@ function V2AgentBuilderContent() {
         throw new Error(result.error || 'Failed to connect plugin')
       }
 
-      console.log('✅ OAuth successful for:', pluginKey)
+      logger.info({ pluginKey }, 'OAuth successful')
 
       // Update connected plugins (merge with existing)
       const updatedPlugins = [...connectedPlugins, pluginKey]
@@ -1119,14 +1115,14 @@ function V2AgentBuilderContent() {
 
       // If no more missing plugins, hide cards and re-call Phase 3
       if (remainingMissing.length === 0) {
-        console.log('✅ All plugins connected! Re-running Phase 3...')
+        logger.debug('All plugins connected, re-running Phase 3')
         setShowPluginCards(false)
         startThinkingWords('All services connected! Creating your enhanced plan...')
         await processPhase3(threadId!, updatedPlugins)
       }
 
     } catch (error: any) {
-      console.error('❌ OAuth failed for', pluginKey, ':', error)
+      logger.error({ err: error, pluginKey }, 'OAuth failed')
       addSystemMessage(`Failed to connect ${pluginKey.replace(/-/g, ' ')}: ${error.message}`)
     } finally {
       setConnectingPlugin(null)
@@ -1138,7 +1134,7 @@ function V2AgentBuilderContent() {
    * Re-calls Phase 3 with declined_plugins metadata so LLM can adjust the plan
    */
   const handleSkipPlugin = async (pluginKey: string) => {
-    console.log('⏭️ Plugin skipped:', pluginKey)
+    logger.info({ pluginKey }, 'Plugin skipped')
 
     // Add to declined plugins list
     const updatedDeclined = [...declinedPlugins, pluginKey]
@@ -1153,7 +1149,7 @@ function V2AgentBuilderContent() {
 
     // If no more missing plugins (all handled via connect or skip), re-call Phase 3
     if (remainingMissing.length === 0) {
-      console.log('🔄 All plugins handled. Re-running Phase 3 with declined services:', updatedDeclined)
+      logger.debug({ declinedServices: updatedDeclined }, 'All plugins handled, re-running Phase 3 with declined services')
       setShowPluginCards(false)
       startThinkingWords('Re-evaluating with alternative services...')
       await processPhase3(threadId!, connectedPlugins, { declined_services: updatedDeclined })
@@ -1170,7 +1166,7 @@ function V2AgentBuilderContent() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ decision })
-    }).catch(err => console.warn('⚠️ Failed to record calibration decision (non-blocking)', err))
+    }).catch(err => logger.warn({ err, agentId }, 'Failed to record calibration decision (non-blocking)'))
   }
 
   const handleStartCalibration = () => {
@@ -1189,7 +1185,7 @@ function V2AgentBuilderContent() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ agentId, inputValues: inputParameterValues, background: true })
-    }).catch(err => console.warn('⚠️ Failed to trigger background calibration (non-blocking)', err))
+    }).catch(err => logger.warn({ err, agentId: createdAgentId }, 'Failed to trigger background calibration (non-blocking)'))
     // Move the user on — they watch their inbox / the agents list, not a progress
     // screen. Hold long enough (3.5s) for the two-sentence "we're testing your
     // agent now… you'll get an email" message to be read before the route
@@ -1264,228 +1260,138 @@ function V2AgentBuilderContent() {
     setIsCreatingAgent(true)
 
     try {
-      console.log('🚀 Creating agent...', {
+      logger.info({
         useEnhanced,
         agentId: agentId.current,
         sessionId: sessionId.current,
         threadId
+      }, 'Creating agent')
+
+      // V6 is the only agent-generation path. NEXT_PUBLIC_USE_V6_AGENT_GENERATION
+      // was retired on 2026-12-06 (it was on in every environment).
+      // DEPRECATED (flag NEXT_PUBLIC_USE_V6_AGENT_GENERATION retired 2026-12-06):
+      // the V4 fallback branch that used to sit in an `else` here was moved
+      // verbatim to `generateAgentDataViaLegacyV4()` in ./legacyV4AgentGeneration.ts,
+      // which nothing calls. Kept until removal. The "clarificationAnswers with
+      // IDs" object that only the V4 request sent is now built inside that
+      // function, so the live path does no unused work.
+
+      // ================================================================
+      // V6 FLOW — IntentContract pipeline (single LLM call, regression-tested).
+      // Endpoint: /api/v6/generate-ir-intent-contract
+      // Code path: generateGenericIntentContractV1 → CapabilityBinderV2 →
+      // IntentToIRConverter → ExecutionGraphCompiler.
+      //
+      // P6 (2026-05-20): the previous dual-pipeline branching (Pipeline A
+      // vs Pipeline B / `useV6PipelineA()` flag) was retired after Pipeline
+      // A landed end-to-end across 3 regression scenarios. The Pipeline B
+      // endpoints (`/api/v6/generate-ir-semantic` et al.) remain in code
+      // and continue to back the diagnostic test pages, but the V2 UI no
+      // longer uses them. See docs/v6/V6_PIPELINE_A_MIGRATION.md § P6.
+      // ================================================================
+      logger.debug('Using V6 (IntentContract pipeline)')
+
+      // Show rotating thinking words during V6 generation
+      startThinkingWords()
+
+      const v6StartTime = Date.now()
+
+      // Single API call - runs all pipeline phases
+      const v6Response = await fetch('/api/v6/generate-ir-intent-contract', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': user.id,
+          'x-session-id': sessionId.current,
+          'x-agent-id': agentId.current
+        },
+        body: JSON.stringify({
+          enhanced_prompt: enhancedPromptData,
+          userId: user.id,
+          config: {
+            return_intermediate_results: true,  // Get semantic plan for agent name
+            provider: 'openai'
+          }
+        })
       })
 
-      // Step 1: Build clarificationAnswers with IDs
-      const clarificationAnswers = {
-        ...builderState.clarificationAnswers,
+      if (!v6Response.ok) {
+        const errorData = await v6Response.json()
+        throw new Error(errorData.error || errorData.details || 'V6 generation failed')
+      }
+
+      const v6Data: V6GenerateResponse = await v6Response.json()
+      const v6LatencyMs = Date.now() - v6StartTime
+
+      if (!v6Data.success) {
+        throw new Error('V6 generation returned unsuccessful response')
+      }
+
+      // WP-47: capture IR's config_defaults for the post-branch resolvedInputs
+      // pre-population. Pipeline A returns ir.config_defaults; Pipeline B may
+      // not, in which case this stays undefined and the merge is a no-op.
+      // `any`: V6GenerateResponse does not declare `ir` (Pipeline A adds it).
+      const v6IrConfigDefaults: Array<{ key?: string; default?: any }> | undefined = (v6Data as any)?.ir?.config_defaults
+
+      logger.info({
+        steps: v6Data.metadata.steps_generated,
+        latencyMs: v6LatencyMs,
+        phases: v6Data.metadata.phase_times_ms
+      }, 'V6 generation complete')
+
+      // Map V6 response to agent object
+      const v6Agent = mapV6ResponseToAgent(v6Data, {
         agentId: agentId.current,
+        userId: user.id,
         sessionId: sessionId.current,
-        threadId: threadId,
-        originalPrompt: initialPrompt,
-        enhancedPrompt: builderState.enhancedPrompt,
-        // Include plan_description for use as agent description
-        plan_description: enhancedPromptData?.plan_description
+        initialPrompt: initialPrompt || '',
+        enhancedPromptData,
+        connectedPlugins,
+        latencyMs: v6LatencyMs
+      })
+
+      // Build agent config for V6 (lean — A2 de-dup). Fields that mirror
+      // dedicated columns are NOT written here: `ai_generated_at` (column),
+      // `agent_id` (row id), `enhanced_prompt_data` (duplicates `user_prompt`).
+      // The reasoning/confidence/prompt narrative lives in columns; read it via
+      // getAgentAiContextView. See the de-dup workplan.
+      const agentConfig: CreateAgentConfig = {
+        creation_metadata: {
+          session_id: sessionId.current,
+          thread_id: threadId || '',
+          prompt_type: 'enhanced',
+          clarification_answers: builderState.clarificationAnswers,
+          version: '6.0',
+          platform_version: 'v6.0',
+          // Part B: which LLM produced the enhanced prompt (Phase 3 thread) and
+          // the agent (V6 IntentContract pipeline — resolved provider/model).
+          models: buildCreationModels({
+            enhancedPrompt: enhancedPromptModelRef.current,
+            agentGeneration: { provider: v6Data.metadata?.provider, model: v6Data.metadata?.model }
+          }),
+          // A2 Option A: V6 pipeline creation telemetry (replaces the duplicated
+          // enhanced_prompt_data payload — enhanced prompt lives in user_prompt).
+          v6_metadata: buildV6Metadata(v6Data.metadata) ?? undefined
+        },
+        // A2 de-dup: ai_context now holds ONLY intent_contract + data_schema
+        // (WP-55, no column). buildV6AiContext is the single source of truth.
+        ai_context: buildV6AiContext({
+          intentContract: v6Data.intent_contract,
+          dataSchema: v6Data.data_schema
+        })
       }
 
-      // Check if V6 generation is enabled
-      const useV6 = isV6AgentGenerationEnabled()
-      let agentData: CreateAgentData
-      // WP-47: captured from v6Data.ir.config_defaults inside the V6 block,
-      // read after the V4/V6 branches merge to pre-populate resolvedInputs.
-      let v6IrConfigDefaults: Array<{ key?: string; default?: any }> | undefined
+      // Build final agent data
+      const agentData: CreateAgentData = {
+        ...v6Agent,
+        agent_config: agentConfig,
+        schedule_cron: null,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+        mode: 'on_demand',
+        status: 'draft'
+      } as CreateAgentData
 
-      if (useV6) {
-        // ================================================================
-        // V6 FLOW — IntentContract pipeline (single LLM call, regression-tested).
-        // Endpoint: /api/v6/generate-ir-intent-contract
-        // Code path: generateGenericIntentContractV1 → CapabilityBinderV2 →
-        // IntentToIRConverter → ExecutionGraphCompiler.
-        //
-        // P6 (2026-05-20): the previous dual-pipeline branching (Pipeline A
-        // vs Pipeline B / `useV6PipelineA()` flag) was retired after Pipeline
-        // A landed end-to-end across 3 regression scenarios. The Pipeline B
-        // endpoints (`/api/v6/generate-ir-semantic` et al.) remain in code
-        // and continue to back the diagnostic test pages, but the V2 UI no
-        // longer uses them. See docs/v6/V6_PIPELINE_A_MIGRATION.md § P6.
-        // ================================================================
-        console.log('🚀 Using V6 (IntentContract pipeline)...')
-
-        // Show rotating thinking words during V6 generation
-        startThinkingWords()
-
-        const v6StartTime = Date.now()
-
-        // Single API call - runs all pipeline phases
-        const v6Response = await fetch('/api/v6/generate-ir-intent-contract', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': user.id,
-            'x-session-id': sessionId.current,
-            'x-agent-id': agentId.current
-          },
-          body: JSON.stringify({
-            enhanced_prompt: enhancedPromptData,
-            userId: user.id,
-            config: {
-              return_intermediate_results: true,  // Get semantic plan for agent name
-              provider: 'openai'
-            }
-          })
-        })
-
-        if (!v6Response.ok) {
-          const errorData = await v6Response.json()
-          throw new Error(errorData.error || errorData.details || 'V6 generation failed')
-        }
-
-        const v6Data: V6GenerateResponse = await v6Response.json()
-        const v6LatencyMs = Date.now() - v6StartTime
-
-        if (!v6Data.success) {
-          throw new Error('V6 generation returned unsuccessful response')
-        }
-
-        // WP-47: capture IR's config_defaults for the post-branch resolvedInputs
-        // pre-population. Pipeline A returns ir.config_defaults; Pipeline B may
-        // not, in which case this stays undefined and the merge is a no-op.
-        v6IrConfigDefaults = (v6Data as any)?.ir?.config_defaults
-
-        console.log('✅ V6 generation complete:', {
-          steps: v6Data.metadata.steps_generated,
-          time: `${v6LatencyMs}ms`,
-          phases: v6Data.metadata.phase_times_ms
-        })
-
-        // Map V6 response to agent object
-        const v6Agent = mapV6ResponseToAgent(v6Data, {
-          agentId: agentId.current,
-          userId: user.id,
-          sessionId: sessionId.current,
-          initialPrompt: initialPrompt || '',
-          enhancedPromptData,
-          connectedPlugins,
-          latencyMs: v6LatencyMs
-        })
-
-        // Build agent config for V6 (lean — A2 de-dup). Fields that mirror
-        // dedicated columns are NOT written here: `ai_generated_at` (column),
-        // `agent_id` (row id), `enhanced_prompt_data` (duplicates `user_prompt`).
-        // The reasoning/confidence/prompt narrative lives in columns; read it via
-        // getAgentAiContextView. See the de-dup workplan.
-        const agentConfig: CreateAgentConfig = {
-          creation_metadata: {
-            session_id: sessionId.current,
-            thread_id: threadId || '',
-            prompt_type: 'enhanced',
-            clarification_answers: builderState.clarificationAnswers,
-            version: '6.0',
-            platform_version: 'v6.0',
-            // Part B: which LLM produced the enhanced prompt (Phase 3 thread) and
-            // the agent (V6 IntentContract pipeline — resolved provider/model).
-            models: buildCreationModels({
-              enhancedPrompt: enhancedPromptModelRef.current,
-              agentGeneration: { provider: v6Data.metadata?.provider, model: v6Data.metadata?.model }
-            }),
-            // A2 Option A: V6 pipeline creation telemetry (replaces the duplicated
-            // enhanced_prompt_data payload — enhanced prompt lives in user_prompt).
-            v6_metadata: buildV6Metadata(v6Data.metadata) ?? undefined
-          },
-          // A2 de-dup: ai_context now holds ONLY intent_contract + data_schema
-          // (WP-55, no column). buildV6AiContext is the single source of truth.
-          ai_context: buildV6AiContext({
-            intentContract: v6Data.intent_contract,
-            dataSchema: v6Data.data_schema
-          })
-        }
-
-        // Build final agent data
-        agentData = {
-          ...v6Agent,
-          agent_config: agentConfig,
-          schedule_cron: null,
-          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-          mode: 'on_demand',
-          status: 'draft'
-        } as CreateAgentData
-
-        console.log('✅ V6 Agent mapped:', agentData.agent_name)
-
-      } else {
-        // ================================================================
-        // V4 FLOW: OpenAI 3-Stage Generation (Existing Flow)
-        // ================================================================
-        console.log('📞 Calling /api/generate-agent-v4 (OpenAI 3-Stage)...')
-        console.log('🎯 Passing services_involved for token optimization:', requiredServices)
-        const generateRes = await fetch('/api/generate-agent-v4', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': user.id,
-            'x-session-id': sessionId.current,
-            'x-agent-id': agentId.current
-          },
-          body: JSON.stringify({
-            // V4 expects 'enhancedPrompt' if we already have it, or 'prompt' for raw
-            // Use enhancedPromptData (the structured object) if available, otherwise fallback
-            ...(useEnhanced && enhancedPromptData
-              ? {
-                  enhancedPrompt: typeof enhancedPromptData === 'string'
-                    ? enhancedPromptData
-                    : JSON.stringify(enhancedPromptData, null, 2)
-                }
-              : { prompt: initialPrompt }
-            ),
-            promptType: useEnhanced ? 'enhanced' : 'original',
-            clarificationAnswers,
-            userId: user.id,
-            services_involved: requiredServices,  // Pass filtered plugins from Phase 3
-            connectedPlugins: connectedPlugins  // Pass connected plugin keys for v4
-          })
-        })
-
-        const generatedAgent: GenerateAgentV2Response = await generateRes.json()
-
-        if (!isGenerateAgentV2Success(generatedAgent)) {
-          throw new Error(generatedAgent.error || 'Failed to generate agent')
-        }
-
-        console.log('✅ Agent generated:', generatedAgent.agent.agent_name)
-
-        // Build agent_config metadata
-        const agentConfig: CreateAgentConfig = {
-          creation_metadata: {
-            ai_generated_at: new Date().toISOString(),
-            session_id: sessionId.current,
-            agent_id: agentId.current,
-            thread_id: threadId || '',
-            prompt_type: useEnhanced ? 'enhanced' : 'original',
-            clarification_answers: builderState.clarificationAnswers,
-            version: '2.0',
-            platform_version: 'v2.0',
-            enhanced_prompt_data: enhancedPromptData, // Structured v9 data
-            // Part B: enhanced-prompt provenance (Phase 3 thread). The V4 generator
-            // does not expose its resolved model, so agent_generation stays null.
-            models: buildCreationModels({
-              enhancedPrompt: enhancedPromptModelRef.current,
-              agentGeneration: null
-            })
-          },
-          ai_context: {
-            reasoning: generatedAgent.agent.ai_reasoning || '',
-            confidence: generatedAgent.agent.ai_confidence || 0,
-            original_prompt: initialPrompt || '',
-            enhanced_prompt: builderState.enhancedPrompt || '',
-            generated_plan: (generatedAgent.agent as any).generated_plan || ''
-          }
-        }
-
-        // Build initial agent data (schedule will be set later)
-        agentData = {
-          ...generatedAgent.agent,
-          agent_config: agentConfig,
-          schedule_cron: null, // Will be set after scheduling step
-          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-          mode: 'on_demand', // Will be updated if scheduled
-          status: 'draft'
-        }
-      }
+      logger.debug({ agentId: agentId.current }, 'V6 agent mapped')
 
       // Store agent data for later
       setPendingAgentData(agentData)
@@ -1496,7 +1402,7 @@ function V2AgentBuilderContent() {
 
       // Add resolved_user_inputs to inputParameterValues if available
       // Keep resolvedInputs in scope so we can filter out already-provided parameters
-      let resolvedInputs: Record<string, any> = {}
+      const resolvedInputs: Record<string, any> = {}
       if (enhancedPromptData?.specifics?.resolved_user_inputs) {
         enhancedPromptData.specifics.resolved_user_inputs.forEach((input: { key: string; value: string }) => {
           resolvedInputs[input.key] = input.value
@@ -1550,7 +1456,7 @@ function V2AgentBuilderContent() {
       return // Stop here - continue from input parameters or scheduling handlers
 
     } catch (error: any) {
-      console.error('❌ Agent creation error:', error)
+      logger.error({ err: error, agentId: agentId.current }, 'Agent generation error')
       stopThinkingWords()
       addSystemMessage(`Error creating agent: ${error.message}`)
     } finally {
@@ -1577,7 +1483,7 @@ function V2AgentBuilderContent() {
       // closes the race with the V1 agent edit page's on-mount checkAgentConfiguration).
       // The standalone /api/agent-configurations/save-inputs route remains as the
       // canonical write path for POST-creation updates from the agent edit page.
-      console.log('📞 Calling /api/create-agent (with input_values folded in — E9)...')
+      logger.debug('Calling /api/create-agent (with input_values folded in, E9)')
       const hasInputValues =
         Object.keys(inputParameterValues).length > 0
       const createRes = await fetch('/api/create-agent', {
@@ -1603,14 +1509,14 @@ function V2AgentBuilderContent() {
       }
 
       const result = await createRes.json()
-      console.log('✅ Agent created successfully:', result.agent?.id, hasInputValues ? `(inputsSaved=${result.inputsSaved})` : '')
+      logger.info({ agentId: result.agent?.id, inputsSaved: hasInputValues ? result.inputsSaved : undefined }, 'Agent created successfully')
 
       // If inputs were sent but the inline save did not succeed, the agent
       // exists but its configuration row is missing — surface that in console
       // and the page-side audit. (The user can still configure from the agent
       // edit page; we don't block the navigation.)
       if (hasInputValues && result.inputsSaved === false) {
-        console.warn('⚠️ Agent created but inline input save failed — user can re-save from the agent edit page')
+        logger.warn({ agentId: result.agent?.id }, 'Agent created but inline input save failed; user can re-save from the agent edit page')
       }
 
       // Mark agent as created (drives the left-rail "Agent Ready" step)
@@ -1626,31 +1532,31 @@ function V2AgentBuilderContent() {
         (agentData?.agent_name || enhancedPromptData?.plan_title || 'Your agent is ready.').toString().trim()
       addSuccessMessage(createdAgentName)
 
-      if (isMoveToCalibrationAfterCreationEnabled()) {
-        // Flag ON: offer the user a choice to calibrate before going live.
-        // Navigation happens ONLY on a button click (handleStartCalibration /
-        // handleSkipCalibration) — never auto-redirect (workplan R3).
-        setCreatedAgentId(result.agent.id)
-        // Spotlight the success card: let its entrance animation (~1.2s) play
-        // ALONE first, THEN reveal the calibration message + prompt. Otherwise
-        // all three mount at once and the animation is lost in the flurry.
-        setTimeout(() => {
-          addAIMessage("Your agent is ready! Want to test it now? Heads up: calibration runs it once on real data (it may send/create real items), so make sure everything it needs is in place first.")
-          setShowCalibrationPrompt(true)
-        }, 1400)
-      } else {
-        // Flag OFF (default): unchanged behaviour — auto-redirect to the agent page.
-        addAIMessage('Your agent has been created successfully! Taking you to your new agent...')
+      // Offer the user a choice to calibrate before going live.
+      // Navigation happens ONLY on a button click (handleStartCalibration /
+      // handleSkipCalibration) — never auto-redirect (workplan R3).
+      setCreatedAgentId(result.agent.id)
+      // Spotlight the success card: let its entrance animation (~1.2s) play
+      // ALONE first, THEN reveal the calibration message + prompt. Otherwise
+      // all three mount at once and the animation is lost in the flurry.
+      setTimeout(() => {
+        addAIMessage("Your agent is ready! Want to test it now? Heads up: calibration runs it once on real data (it may send/create real items), so make sure everything it needs is in place first.")
+        setShowCalibrationPrompt(true)
+      }, 1400)
 
-        // E9 + Option A: 1000 ms → 300 ms. The message stays briefly readable
-        // while Next.js starts the route transition.
-        setTimeout(() => {
-          router.push(`/agents/${result.agent.id}`)
-        }, 300)
-      }
+      // DEPRECATED (flag NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION
+      // retired 2026-12-06): legacy path, kept until removal. With the flag off
+      // the page skipped the calibration prompt above and auto-redirected:
+      //
+      //   addAIMessage('Your agent has been created successfully! Taking you to your new agent...')
+      //   // E9 + Option A: 1000 ms → 300 ms. The message stays briefly readable
+      //   // while Next.js starts the route transition.
+      //   setTimeout(() => {
+      //     router.push(`/agents/${result.agent.id}`)
+      //   }, 300)
 
     } catch (error: any) {
-      console.error('❌ Agent creation error:', error)
+      logger.error({ err: error, agentId: agentId.current }, 'Agent creation error')
       addSystemMessage(`Error creating agent: ${error.message}`)
     } finally {
       setIsCreatingAgent(false)
@@ -1724,7 +1630,7 @@ function V2AgentBuilderContent() {
         enhanced_prompt: isInMiniCycle ? (pendingEnhancedPrompt || undefined) : undefined
       })
     } catch (error) {
-      console.error('❌ Phase 2 answer error:', error)
+      logger.error({ err: error }, 'Phase 2 answer error')
       stopThinkingWords()
       addSystemMessage('Error sending message')
       // Re-open input so the user can retry this turn.
@@ -1743,7 +1649,7 @@ function V2AgentBuilderContent() {
     try {
       // V10: If we're awaiting feedback (user clicked "Need changes"), treat as user_feedback
       if (isAwaitingFeedback && threadId) {
-        console.log('📝 Processing user feedback for plan refinement:', answer)
+        logger.debug({ feedbackLength: answer.length }, 'Processing user feedback for plan refinement')
 
         // Add user's feedback message
         addUserMessage(answer)
@@ -1851,7 +1757,7 @@ function V2AgentBuilderContent() {
         addAIMessage('I received your message. However, I can only help during the setup process.')
       }
     } catch (error) {
-      console.error('❌ Send error:', error)
+      logger.error({ err: error }, 'Send error')
       addSystemMessage('Error sending message')
     } finally {
       setIsSending(false)
@@ -2582,9 +2488,11 @@ function V2AgentBuilderContent() {
                   </div>
                 </div>
 
-                {/* Step 8: Calibration Test Run — only when the post-creation
-                    calibration feature is enabled (flag). */}
-                {isMoveToCalibrationAfterCreationEnabled() && (() => {
+                {/* Step 8: Calibration Test Run. Always shown since
+                    NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION was
+                    retired (2026-12-06). DEPRECATED legacy path: with the flag
+                    off this step was not rendered at all. */}
+                {(() => {
                   const isActive = showCalibrationPrompt && !calibrationChoice
                   const isCalibrating = calibrationChoice === 'accepted'
                   const isSkipped = calibrationChoice === 'declined'

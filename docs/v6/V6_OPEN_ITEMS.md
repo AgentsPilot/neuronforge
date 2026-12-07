@@ -1,6 +1,6 @@
 # V6 Open Items — Consolidated Backlog
 
-> **Last Updated:** 2026-06-16 (WP-57 ✅ Fixed — Phase E live PASS; WP-58/WP-59 follow-ups filed)
+> **Last Updated:** 2026-12-06 (`NEXT_PUBLIC_USE_V6_AGENT_GENERATION` flag retired)
 > **Purpose:** Single source of truth for everything that's deferred, partial, or "future" in V6. Aggregates from `V6_WORKFLOW_DATA_SCHEMA_WORKPLAN_EXECUTION_WEAK_POINTS.md`, `V6_WORKFLOW_DATA_SCHEMA_WORKPLAN_INTENT_CONTRACT.md`, the regression `scenario.json` caveats, and session-level observations.
 
 ## How to use this doc
@@ -74,7 +74,7 @@ Pipeline A migration (P1–P6) completed 2026-05-20. The V2 UI now uses Pipeline
 | ~~Retire orphaned V6 review/preview components~~ | — | ✅ Archived 2026-05-20 | Moved to `archive/components/v6/V6ReviewCustomizeUI.tsx` + `archive/components/v6/V6WorkflowPreview.tsx` (git mv). Last consumer was the now-stripped V6 Review Mode section. `components/v6/` directory is now empty. |
 | Delete Pipeline B HTTP endpoints | TBD | ⬜ Open (unblocked) | All 7 routes already tagged with `@deprecated` JSDoc — delete in one sweep: `/api/v6/generate-ir-semantic`, `/api/v6/generate-semantic-grounded`, `/api/v6/generate-semantic-plan`, `/api/v6/generate-ir-fast-path`, `/api/v6/generate-workflow-validated`, `/api/v6/ground-semantic-plan`, `/api/v6/formalize-to-ir`. |
 | Delete Pipeline B library code (after endpoints) | TBD | ⬜ Blocked on endpoints | `lib/agentkit/v6/semantic-plan/SemanticPlanGenerator.ts`, `IRFormalizer.ts`, `GroundingEngine.ts`, `formalization-system-v4.md`, `semantic-plan-system.md`. Plus retire WP-40 and WP-44 (Pipeline-B-prompt-specific) once library is gone. |
-| Decide on `NEXT_PUBLIC_USE_V6_AGENT_GENERATION` flag fate | TBD | ⬜ Open | Currently gates V4 (legacy generator) vs V6. If V4 codepath is to be retired too, this flag + the `/api/generate-agent-v4` endpoint + V4 library code can all go together. Separate decision from Pipeline B retirement. |
+| ~~Decide on `NEXT_PUBLIC_USE_V6_AGENT_GENERATION` flag fate~~ | — | ✅ Done 2026-12-06 | Flag retired ([workplan](/docs/workplans/retire-always-on-feature-flags-workplan.md)): `/v2/agents/new` always uses V6. The V4 branch was moved, uncalled and `@deprecated`, to `app/v2/agents/new/legacyV4AgentGeneration.ts`. Still open: delete that file, plus `/api/generate-agent-v4` and V4 library code once `/test-plugins-v2` and the deprecated SmartAgentBuilder no longer call the route. |
 
 ---
 

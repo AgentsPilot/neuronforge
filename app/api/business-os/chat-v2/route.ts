@@ -66,14 +66,18 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 2. Check feature flag
-    const useAIDataLayer = process.env.NEXT_PUBLIC_USE_AI_DATA_LAYER === 'true';
-    if (!useAIDataLayer) {
-      return NextResponse.json(
-        { success: false, error: 'AI Data Layer is not enabled' },
-        { status: 400 }
-      );
-    }
+    // 2. (Formerly the feature-flag check.) The AI Data Layer is always on since
+    // NEXT_PUBLIC_USE_AI_DATA_LAYER was retired (2026-12-06; it was on in every
+    // environment).
+    //
+    // DEPRECATED (flag NEXT_PUBLIC_USE_AI_DATA_LAYER retired 2026-12-06): legacy
+    // path, kept until removal. With the flag anything but the exact string
+    // 'true', the route refused every authenticated request here:
+    //
+    //   return NextResponse.json(
+    //     { success: false, error: 'AI Data Layer is not enabled' },
+    //     { status: 400 }
+    //   );
 
     // 3. Validate input
     const body = await request.json();
@@ -95,7 +99,7 @@ export async function POST(request: NextRequest) {
     /*
      * 3b. The chat area's AI is switched off (Layer 2 FR-14, RC-W2).
      *
-     * After auth, the feature flag and validation, and before the data layer is
+     * After auth and validation, and before the data layer is
      * even constructed — so `AIDataLayerService` makes no model call, no ledger
      * row and no AI audit entry is written, and an unauthenticated or malformed
      * request still gets its usual 401/400 rather than a sentence about the
@@ -209,7 +213,11 @@ export async function POST(request: NextRequest) {
  * GET endpoint for health check
  */
 export async function GET() {
-  const isEnabled = process.env.NEXT_PUBLIC_USE_AI_DATA_LAYER === 'true';
+  // Always true since NEXT_PUBLIC_USE_AI_DATA_LAYER was retired (2026-12-06).
+  // DEPRECATED legacy path, kept until removal: this reported whether that
+  // variable was exactly the string 'true'. The field stays so the health
+  // response keeps its shape.
+  const isEnabled = true;
 
   return NextResponse.json({
     success: true,

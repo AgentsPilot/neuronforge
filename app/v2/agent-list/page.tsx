@@ -7,8 +7,8 @@ import React, { useEffect, useState, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth } from '@/components/UserProvider'
 import { supabase } from '@/lib/supabaseClient'
-import { isMoveToCalibrationAfterCreationEnabled } from '@/lib/utils/featureFlags'
 import { V2Logo, V2Controls } from '@/components/v2/V2Header'
+import { clientLogger } from '@/lib/logger/client'
 import { ModernHelpDialog } from '@/components/v2/ModernHelpDialog'
 import {
   ArrowLeft,
@@ -46,20 +46,31 @@ type Agent = {
   calibration_status?: 'running' | 'passed' | 'failed' | 'skipped' | null
 }
 
+// Pino, per CLAUDE.md rule 3. Ids and counts only — no agent names.
+const logger = clientLogger.child({ module: 'V2AgentListPage' })
+
 type FilterType = 'all' | 'active' | 'inactive' | 'draft'
 type SortType = 'created_desc' | 'created_asc' | 'name_asc' | 'name_desc' | 'runs_desc' | 'runs_asc'
 
-// Post-creation calibration gate (Phase 2). When the feature flag is ON, an agent
-// opens normally only once calibration has passed; otherwise clicking it routes to
-// the sandbox (to run/fix calibration) or shows a "still running" message. NULL
-// (legacy/pre-existing) is treated as deferred. Flag OFF ⇒ no gating at all.
+// Post-creation calibration gate (Phase 2). An agent opens normally only once
+// calibration has passed; otherwise clicking it routes to the sandbox (to
+// run/fix calibration) or shows a "still running" message. NULL
+// (legacy/pre-existing) is treated as deferred. Always on since
+// NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION was retired (2026-12-06).
 type CalibrationGate = {
   action: 'open' | 'sandbox' | 'wait'
   badge?: { label: string; tone: 'running' | 'warning' }
   tooltip?: string
 }
 
-function getCalibrationGate(agent: Agent, gateOn: boolean): CalibrationGate {
+/**
+ * @param gateOn - DEPRECATED: no caller passes it since the flag was retired;
+ *   kept, defaulting to `true`, only to preserve the legacy branch below.
+ */
+function getCalibrationGate(agent: Agent, gateOn: boolean = true): CalibrationGate {
+  // DEPRECATED (flag NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION
+  // retired 2026-12-06): legacy path, kept until removal. Flag OFF meant no
+  // gating at all — every agent opened normally.
   if (!gateOn) return { action: 'open' }
   switch (agent.calibration_status) {
     case 'passed':
@@ -164,7 +175,6 @@ const ToastNotification = ({
 export default function V2AgentListPage() {
   const router = useRouter()
   const { user } = useAuth()
-  const calibrationGateOn = isMoveToCalibrationAfterCreationEnabled()
   const [agents, setAgents] = useState<Agent[]>([])
   const [loading, setLoading] = useState(true)
   const [searchQuery, setSearchQuery] = useState('')
@@ -218,13 +228,13 @@ export default function V2AgentListPage() {
 
         // Debug logging for first agent
         if (data && data.length > 0 && agent.id === data[0].id) {
-          console.log('First agent execution data:', {
-            agentName: agent.agent_name,
+          logger.debug({
+            agentId: agent.id,
             totalExecutions: executions.length,
             runModes: executions.map((e: any) => e.run_mode),
             calibrationCount: executions.filter((e: any) => e.run_mode === 'calibration').length,
             nonCalibrationCount: runCount
-          })
+          }, 'First agent execution data')
         }
 
         return {
@@ -235,7 +245,7 @@ export default function V2AgentListPage() {
 
       setAgents(agentsWithRuns)
     } catch (error) {
-      console.error('Error fetching agents:', error)
+      logger.error({ err: error }, 'Error fetching agents')
       addToast('Failed to load agents', 'error')
     } finally {
       setLoading(false)
@@ -259,7 +269,7 @@ export default function V2AgentListPage() {
 
   // Route an agent-row click through the calibration gate (Phase 2).
   const handleAgentClick = (agent: Agent) => {
-    const gate = getCalibrationGate(agent, calibrationGateOn)
+    const gate = getCalibrationGate(agent)
     if (gate.action === 'wait') {
       addToast("Calibration is still running — please wait for it to finish. We'll email you when it's done.", 'info')
       return
@@ -279,7 +289,7 @@ export default function V2AgentListPage() {
     // Block running while the calibration gate is closed (Phase 2).
     const targetAgent = agents.find(a => a.id === agentId)
     if (targetAgent) {
-      const gate = getCalibrationGate(targetAgent, calibrationGateOn)
+      const gate = getCalibrationGate(targetAgent)
       if (gate.action !== 'open') {
         addToast(
           gate.action === 'wait'
@@ -389,7 +399,7 @@ export default function V2AgentListPage() {
         'success'
       )
     } catch (error) {
-      console.error('Error updating agent status:', error)
+      logger.error({ err: error, agentId }, 'Error updating agent status')
       addToast(`Failed to ${newStatus === 'active' ? 'activate' : 'pause'} ${agentName}`, 'error')
     } finally {
       setPausingAgents(prev => {
@@ -717,7 +727,7 @@ export default function V2AgentListPage() {
                   const statusConfig = getStatusConfig(agent.status)
                   const isExecuting = executingAgents.has(agent.id)
                   const isPausing = pausingAgents.has(agent.id)
-                  const calibrationGate = getCalibrationGate(agent, calibrationGateOn)
+                  const calibrationGate = getCalibrationGate(agent)
                   const tooltipText = calibrationGate.tooltip || agent.description
 
                   return (
