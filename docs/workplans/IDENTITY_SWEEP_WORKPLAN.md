@@ -1,6 +1,6 @@
 # Workplan: API Identity-Hardening Sweep
 
-> **Last Updated**: 2026-12-06
+> **Last Updated**: 2026-12-07
 
 ## Overview
 
@@ -31,7 +31,7 @@ under a local full `npm test`).
 **Status:** In progress — see the slice lines below
 **Slice B1/B2 (the `/api/agents` family), 2026-11-30:** **MERGED (PR #725).** See [identity-sweep-slice-b1-agents-session-identity-workplan.md](/docs/workplans/identity-sweep-slice-b1-agents-session-identity-workplan.md). The six surviving routes now take the caller from the session only; all seven `getUserIdFromRequest` copies are deleted (B2's included). Rows 6, 8 and 9 were already deleted by RLS slice 2c-1. `agents/[id]/execution-status`, which had no session check, was gated in the same slice by the user's decision. A per-family source guard pins the result until A1 lands.
 **Slice B rest (rows 16–19, tasks B4/B5), 2026-12-05:** **MERGED (PR #736)** and live-verified: signed-out requests to the three AI routes return 401, and the intake POST returns 410. See [identity-sweep-slice-b-rest-workplan.md](/docs/workplans/identity-sweep-slice-b-rest-workplan.md). `generate/input-schema`, `v6/compile-workflow` and `v6/generate-semantic-grounded` now require a session and take identity from it only; the intake POST refuses before any database read; the intake GET is unchanged.
-**Slice A (guard + CI), 2026-12-06:** implemented, SA + QA reviewed, awaiting user diff approval — see [identity-sweep-slice-a-guard-workplan.md](/docs/workplans/identity-sweep-slice-a-guard-workplan.md).
+**Slice A (guard + CI), 2026-12-06:** **MERGED (PR #751, merge bd89aef8).** The repo-wide guard runs as the second step of the required `Admin authz surface guard` check (5 s in CI), and a `workflow_dispatch` run on a short-lived branch showed that step turning the check red on a route reading a user-id header. Rule I4 stays parked for the Q8 ticket. See [identity-sweep-slice-a-guard-workplan.md](/docs/workplans/identity-sweep-slice-a-guard-workplan.md).
 
 ---
 
@@ -487,6 +487,8 @@ it is not silently assumed.
 
 ### Slice A — guard, CI, and the four critical gates
 
+*As built (PR #751):* A1, A3–A6 and A12 were delivered in a different shape, recorded in the [Slice A workplan](/docs/workplans/identity-sweep-slice-a-guard-workplan.md): the guard lives at `lib/security/__tests__/identity-surface.guard.test.ts`, and A6 became a second step in the existing admin authz job instead of a new workflow. A7–A10 were done in Slice 0 (PR #86). A2 and A11 are obsolete, because every gated row was merged before the guard landed, so it started with no PARKED exemptions. Those boxes are left as written in 2026-09; the ticks below are the ones the Slice A plan assigned.
+
 - [ ] A1. Write `app/api/__tests__/identity-surface.guard.test.ts` (rules I1–I3, PARKED/PERMANENT lists, caps, input floors, comment strippers)
 - [ ] A2. Populate the allow-list with all 16 open routes, each dated, each stating what an anonymous caller can do
 - [ ] A3. Write the five false-positive fixture tests (comment, CORS string, `.has()`, DB-row `user_id`, admin target)
@@ -499,7 +501,7 @@ it is not silently assumed.
 - [ ] A10. Gate `v6/generate-ir-intent-contract` (11) + auth test
 - [ ] A11. Delete those four exemptions; lower the caps by 4 **in the same commit** (the ratchet)
 - [ ] A12. Verify: new suites green, guard green, full `npm test` failure set identical to `461a3fbc`, `tsc` no new errors, eslint no new errors on changed lines, `next build` exit 0
-- [ ] A13. Decide whether `app/api/agents/__tests__/identitySource.guard.test.ts` (the B1 per-family guard, SA Q-8) is deleted or kept once A1 covers `app/api/agents/**`, and record the decision here
+- [x] A13. Decide whether `app/api/agents/__tests__/identitySource.guard.test.ts` (the B1 per-family guard, SA Q-8) is deleted or kept once A1 covers `app/api/agents/**`, and record the decision here. *Kept (PR #751): it checks things the repo-wide guard does not, and `npm run test:security-guards` now runs it in CI.*
 
 ### Slice B — the remaining gates, attribution and ambiguous
 
@@ -509,9 +511,9 @@ it is not silently assumed.
 - [x] B4. `analyze-workflow` (15) + `generate/input-schema` (16) — session-id attribution, plus gate per Q1. *MERGED: row 15 in Slice 0 (PR #86), row 16 in the [Slice B rest workplan](/docs/workplans/identity-sweep-slice-b-rest-workplan.md) (PR #736).*
 - [x] B5. Resolve rows 17–19 per Q2/Q4. *MERGED (PR #736); see the [Slice B rest workplan](/docs/workplans/identity-sweep-slice-b-rest-workplan.md).*
 - [x] B6. Add the route-header comments to the five documented-public routes (D). *This PR: comment lines only; see [§ D as built](#d-as-built-2026-12-06).*
-- [ ] B7. Delete the remaining exemptions; lower the caps in the same commits
+- [x] B7. Delete the remaining exemptions; lower the caps in the same commits. *Nothing to delete: the guard landed (PR #751) with no PARKED exemptions, only three PERMANENT entries, capped at 3.*
 - [x] B8. Mark **F16** resolved in `security-followups-workplan.md`, cross-link this sweep. *This PR.*
-- [ ] B9. Re-run the full verification matrix from A12
+- [x] B9. Re-run the full verification matrix from A12. *Done as the Slice A test plan and QA report (PR #751), then confirmed in CI: the step passed on the PR and failed on the blocking-proof branch.*
 
 ---
 
@@ -1732,3 +1734,4 @@ _(RM)_
 | 2026-12-04 | Erratum (Slice B rest SA review) | Added under *Decisions on the open questions*: Q2's reasoning corrected (row 17 is deterministic; gated so no request-supplied id reaches `CompilerContext`; the `execute-test` argument withdrawn); the "embedded in / stamped into the emitted workflow" wording for row 17 corrected (the id is never emitted); Q4's "no behaviour change" corrected (an unknown site or a non-matching booking now gets the same 410 instead of a 404). Rulings unchanged. |
 | 2026-12-06 | Slice B rest merged; B3–B5 ticked | Status line updated: rows 16–19 **MERGED (PR #736, 2026-12-05)**, live-verified (signed-out requests to the three AI routes return 401; the intake POST returns 410). B4 and B5 ticked. B3 ticked as already done: checked on `main` a570e63f that `app/api/test/analyze-prompt/route.ts` runs the admin-only test-surface gate first and then `getUser()` + 401 before the body is read, and never reads the body `userId`; `git log` shows it was gated in Slice 0 (PR #86) and put behind the admin gate by PROD-1c F-2 (PR #703). B7 and B9 stay open: they depend on Slice A. |
 | 2026-12-06 | B6 + B8 | **B6:** header comments added to the five § D routes, comment lines only (checked with `git diff -U0`: every added or removed line is a comment or blank). Each route was re-read on `main` a570e63f first; all five are still safely public, and the differences from the 2026-09 table are recorded under [§ D as built](#d-as-built-2026-12-06) (the intake GET returns no template at all; the webhook verifies against two secrets and resolves or checks Connect owners against the sending account, and matches disputes by Stripe id; the queue worker's signature check applies in every deployed build and is skipped only under local `next dev`). **B8:** F16 marked resolved in [security-followups-workplan.md](/docs/workplans/security-followups-workplan.md), after checking that `app/api/analyze-workflow/route.ts` calls `getUser()` and returns 401 before the body is read and reads no body or header user id. |
+| 2026-12-07 | Slice A merged; A13, B7, B9 ticked | Status line updated: Slice A **MERGED (PR #751, merge bd89aef8)**. A13 ticked (the agents guard is kept and runs in CI), B7 ticked (no PARKED exemptions to delete), B9 ticked (the Slice A test plan, then CI). An *As built* note under Slice A maps A1–A12 to what was delivered. The blocking proof and the step's CI time are recorded in the Slice A workplan. |
