@@ -59,7 +59,7 @@ const READERS: Record<string, Array<() => boolean>> = {
   CALIBRATION_AUTO_RCA_ENABLED: [isCalibrationAutoRcaEnabled],
 };
 
-/** Flags retired 2026-12-06 (five) and 2026-12-07 (V6 review mode); no reader remains (K-10). In catalogue order. */
+/** Flags retired 2026-12-06 (five) and 2026-12-07 (V6 review mode), then removed from the catalogue (F-2, K-10). */
 const RETIRED_FLAGS = [
   'NEXT_PUBLIC_USE_V6_REVIEW_MODE',
   'NEXT_PUBLIC_USE_V6_AGENT_GENERATION',
@@ -188,8 +188,6 @@ describe('environment catalogue', () => {
       ['ADMIN_EMAILS', 'environment-page'],
       ['QSTASH_CURRENT_SIGNING_KEY', 'sdk'],
       ['QSTASH_NEXT_SIGNING_KEY', 'sdk'],
-      // Retired 2026-12-06 / 2026-12-07 (flag retirement): no code reads them any more.
-      ...RETIRED_FLAGS.map((name) => [name, 'environment-page']),
     ]);
     for (const entry of ENVIRONMENT_CATALOGUE) {
       if (entry.consumedBy) expect(entry.consumedBy.note.trim().length).toBeGreaterThan(10);
@@ -212,22 +210,11 @@ describe('environment catalogue', () => {
     expect(entry?.seeAlsoPath).toBeUndefined();
   });
 
-  it('K-10 the flags retired 2026-12-06 and 2026-12-07 are retired config entries, optional, marked page-consumed', () => {
-    // Not flag entries any more: a flag entry needs a reader for K-5 and there is
-    // none. Optional while DevOps removes the leftover values (follow-up F-1).
-    for (const name of RETIRED_FLAGS) {
-      const entry = ENVIRONMENT_CATALOGUE.find((e) => e.name === name);
-      expect(entry).toMatchObject({
-        name,
-        sensitivity: 'config',
-        shape: 'identifier',
-        scope: 'browser-inlined',
-        expectedIn: { production: 'optional', preview: 'optional', local: 'optional' },
-        consumedBy: { by: 'environment-page' },
-      });
-      expect(entry?.role.startsWith('Retired:')).toBe(true);
-    }
-    // The readers are gone from featureFlags too.
+  it('K-10 the flags retired 2026-12-06 and 2026-12-07 are gone from the catalogue and from featureFlags', () => {
+    // Removed from the catalogue once both Vercel projects were clean (follow-up
+    // F-2). A leftover value shows as Uncategorised; a new reader fails the drift guard.
+    const names = ENVIRONMENT_CATALOGUE.map((e) => e.name);
+    for (const name of RETIRED_FLAGS) expect(names).not.toContain(name);
     expect(Object.keys(featureFlags).filter((k) => /V6AgentGeneration|V6ReviewMode|MoveToCalibration|ThreadBased|NewAgentCreationUI|AIDataLayer/.test(k))).toEqual([]);
   });
 

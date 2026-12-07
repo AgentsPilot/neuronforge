@@ -1,7 +1,7 @@
 # Feature Flags
 
 > **Last Updated**: 2026-12-07
-> **Version**: 1.25.0
+> **Version**: 1.26.0
 
 This document describes the feature flag system used in NeuronForge for gradual rollouts, A/B testing, and feature toggling.
 
@@ -11,6 +11,7 @@ This document describes the feature flag system used in NeuronForge for gradual 
 
 | Date | Version | Author | Changes |
 |------|---------|--------|---------|
+| 2026-12-07 | 1.26.0 | Dev | The six flags retired in 1.24.0 and 1.25.0 are **removed from the admin environment catalogue** (workplan follow-up F-2). Both Vercel projects are clean, so the Environment page no longer lists them; a leftover value would show as Uncategorised. The two rows below that say the catalogue keeps them are history |
 | 2026-12-07 | 1.25.0 | Dev | **Retired `NEXT_PUBLIC_USE_V6_REVIEW_MODE`** ([workplan](/docs/workplans/retire-always-on-feature-flags-workplan.md) § Part 2). Unlike the five below it was not an always-on switch on a live path: **no production code read it** — its only consumers were `getFeatureFlags()` and tests — and the Review UI and Pipeline B endpoints it chose between were archived / deprecated on 2026-05-20. It appears on no Vercel environment in the names-only inventory of 2026-11-25 (values are not visible). The reader `isV6ReviewModeEnabled()` and its `getFeatureFlags()` key are removed; no code path changes. The admin environment catalogue keeps it as a `Retired:` entry. See [Retired Flags](#retired-flags) |
 | 2026-12-06 | 1.24.0 | Dev | **Retired five always-on flags** ([workplan](/docs/workplans/retire-always-on-feature-flags-workplan.md)): `NEXT_PUBLIC_USE_V6_AGENT_GENERATION`, `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION`, `NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION`, `NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI`, `NEXT_PUBLIC_USE_AI_DATA_LAYER`. All five were on in every environment. Every call site now takes the former true path unconditionally and no code reads the variables; the five readers are removed from `featureFlags.ts` and from `getFeatureFlags()`. The false paths are **kept, marked deprecated**, until a later cleanup — see [Retired Flags](#retired-flags). The admin environment catalogue keeps the five as `Retired:` entries so a leftover value still shows; DevOps removes them from Vercel (follow-up F-1). The rows below that mention these flags are history |
 | 2026-12-04 | 1.23.0 | Dev | Added the Global Config flag `maintenance` and listed `GLOBAL_CONFIG` and `MAINTENANCE_BYPASS_SECRET` (maintenance mode MM-1, [requirement](/docs/requirements/MAINTENANCE_MODE_REQUIREMENT.md) §4). **The switch is not an env var:** it is a boolean item in each environment's Vercel Global Config store, read in middleware with no redeploy; only the boolean `true` means on, and an unreadable store fails open. The two variables are secrets, not flags. Added to code, `.env.example` and the admin environment catalogue; DevOps creates the stores and sets the secrets after merge (workplan §8) |
@@ -600,7 +601,7 @@ Retired on **2026-12-06** ([workplan](/docs/workplans/retire-always-on-feature-f
 |------|---------------------|---------------|------------------------|-------------|
 | V6 Review Mode | `NEXT_PUBLIC_USE_V6_REVIEW_MODE` | `isV6ReviewModeEnabled()` (default `true`; read only by `getFeatureFlags()` and tests) | Nothing changes. `/v2/agents/new` uses the V6 IntentContract pipeline with no review step from this flag | None in code. `/api/v6/compile-with-decisions` was removed; `/api/v6/generate-semantic-grounded` and `/api/v6/generate-ir-semantic` are `@deprecated`; the Review UI is in `archive/components/v6/` |
 
-If you still have any of these in `.env.local`, remove it — nothing reads it. Removing them from the Vercel environments is a DevOps follow-up. The admin Environment page lists them as `Retired:` entries (optional) until then.
+If you still have any of these in `.env.local`, remove it — nothing reads it. Both Vercel projects are clean (checked 2026-12-07), and the admin Environment page no longer lists these flags; a leftover value would show there as Uncategorised.
 
 > **Behaviour note for `NEXT_PUBLIC_USE_AI_DATA_LAYER`:** chat-v2 read it strictly (`=== 'true'`), so where it was set to `1` or `TRUE` the route used to answer 400. It now always serves.
 
