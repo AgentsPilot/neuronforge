@@ -1,6 +1,6 @@
 # Workplan: R10 SM-2 — QA release-smoke procedure (`release-smoke`)
 
-> **Last Updated**: 2026-12-06
+> **Last Updated**: 2026-12-07
 
 ## Overview
 
@@ -9,9 +9,9 @@
 **Developer:** Dev
 **Requirement:** [R10_SMOKE_TEST_REQUIREMENT.md](/docs/requirements/R10_SMOKE_TEST_REQUIREMENT.md) (§6 SM-2 row; R10-SA5, R10-SA6, R10-SA11, the hold-rule paragraph after R10-SA11)
 **Previous slice:** [r10-release-smoke-sm1-workplan.md](/docs/workplans/r10-release-smoke-sm1-workplan.md) (QA notes E-1 to E-4)
-**Branch:** `fix/r10-release-smoke-sm2` (off `main` 7bacd2e9)
+**Branch:** `fix/r10-release-smoke-sm2` (off `main` 7bacd2e9, rebased onto `main` 29112aef before the PR)
 **Date:** 2026-12-06
-**Status:** Code Complete (SA workplan review approved with C-1 to C-7; awaiting SA code review and QA)
+**Status:** Committed; PR #757 open, not on auto-merge (Barak approved opening the PR, not the merge)
 
 ## Contents
 
@@ -167,7 +167,7 @@ The header block, Overview and Change History follow the repo doc standard. The 
 
   > **Smoke test (steps 2 and 7, and the step-3 close check):** the QA agent follows the `release-smoke` procedure in [RELEASE_SMOKE_RUNBOOK.md](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md).
 
-- **R10 row:** "**SM-2 done** (PR #TBD): QA `release-smoke` procedure ([runbook](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md))". **Open:** SM-3 only. RM replaces `#TBD`.
+- **R10 row:** "**SM-2 done** (PR #757): QA `release-smoke` procedure ([runbook](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md))". **Open:** SM-3 only. RM replaced `#TBD` with #757.
 - **Change History row:** 2026-12-06, "R10 SM-2", followed by the details.
 - If SA rules RS-3 as a doc correction, also one clause in §5 step 7: "the release SHA (its `production` merge commit, same tree as the release branch)".
 
@@ -529,7 +529,7 @@ None.
 
 - **Fresh-session Probes A and B** (task 9, C-5): run `QA release-smoke` and `QA release-smoke staging` in a session started after merge. Today's session loaded the QA agent text from before SM-2.
 - **L19 is not live yet.** The `production` ruleset still allows `["merge","squash","rebase"]` (read-only `gh api …/rules/branches/production`). `DEVELOPMENT_LIFECYCLE.md` step 6 and L19, and runbook `:34` ("accepts nothing else"), describe the setting Barak still has to make. Until he does, the approver must pick "merge commit" by hand at step 6.
-- `PR #TBD` in the lifecycle R10 row and requirement §0: RM replaces them.
+- `PR #TBD` in the lifecycle R10 row and requirement §0: RM replaced them with #757.
 - Step 7 against Production: first proven at the first release (AC-11).
 
 ### Test Outputs / Logs
@@ -559,7 +559,15 @@ Path URL:  release-smoke: --base-url must be an origin with no path. (exit 2)
 
 ## Commit Info
 
-_(RM populates this section.)_
+| Item | Value |
+|---|---|
+| Branch | `fix/r10-release-smoke-sm2` |
+| Base | `main` 29112aef (cut from 7bacd2e9, rebased with no conflicts; no overlapping files) |
+| Commit 1 | `73d383b3`: feat(scripts): release-smoke QA procedure and draft release PRs (R10 SM-2), 12 files |
+| Commit 2 | docs: PR #757 in place of `#TBD`, and this section |
+| PR | [#757](https://github.com/AgentsPilot/neuronforge/pull/757) into `main`, not on auto-merge. Barak approved opening it ("Yes, open the PR"), not merging it |
+| Pre-commit checks | `npx jest scripts/release-smoke`: 3 suites, 149 passed (before and after the rebase). Public-repo grep over the staged diff: no email, no `*.vercel.app` / `*.supabase.co` hostname, no ref-shaped string, no long numeric id, no secret |
+| After merge | Barak sets the `production` ruleset to merge commits only (L19); fresh-session probes A/B of the QA keyword; first Production run at the first release |
 
 ---
 
@@ -572,3 +580,4 @@ _(RM populates this section.)_
 | 2026-12-06 | Code complete | Dev built C-1 to C-7, E-2 to E-4 and T-1 to T-10: runbook, QA keyword, §5 pointer and step-7 correction, R10-SA5 correction, report stops printing the origin. Runbook uses `npm run -s` (npm's banner echoes the origin). Jest 149 passed; tsc 0 errors in `scripts/release-smoke`; C-6 grep clean. R-1 and R-2 not built |
 | 2026-12-06 | Addendum: R-1, R-2 | Barak: yes to R-1 (draft release PR at step 1) and R-2 (`production` merge commits only). Lifecycle §5 + L18/L19 + R2 row, runbook (QA posts every report itself; C-3 hand-off removed), RM agent paragraph, requirement U-7/U-8. Jest 149 passed; CRLF kept; C-6 grep clean |
 | 2026-12-06 | QA | Regression, scripts + docs: PASS WITH NOTES. Jest 149 passed; live Staging run GREEN, exit 0, at `e671ce3`, no origin in the report; wrong SHA → WRONG BUILD exit 1; bad URL → exit 2 naming only the flag; without `-s` npm echoes the origin. Low: E-1 (runbook never says to build the header + fenced post file), E-2 (wording), E-3 (report title says SM-1). Owed: fresh-session probes after merge; L19 ruleset not set yet |
+| 2026-12-07 | RM | Committed `73d383b3` on `fix/r10-release-smoke-sm2` (rebased onto `main` 29112aef), opened PR #757 without auto-merge, replaced `#TBD` with #757 in the lifecycle, requirement and workplan |

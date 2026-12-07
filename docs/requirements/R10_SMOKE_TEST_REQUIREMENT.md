@@ -18,7 +18,7 @@ A command-line smoke test the QA agent runs against any base URL, Staging or Pro
 | Slice | Scope | Status |
 |---|---|---|
 | SM-1 | Unauthenticated black-box smoke: version gate, health, public pages, anonymous refusals | ✅ Merged, PR #748. `npm run release:smoke`; live run against Staging GREEN 2026-12-06 ([workplan](/docs/workplans/r10-release-smoke-sm1-workplan.md)) |
-| SM-2 | QA agent procedure: how QA runs SM-1 at release steps 2 and 7, and where the report goes | ✅ Done (PR #TBD): QA keyword `release-smoke`, [RELEASE_SMOKE_RUNBOOK.md](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md); `--json` not built; the report no longer prints the base URL ([workplan](/docs/workplans/r10-release-smoke-sm2-workplan.md)) |
+| SM-2 | QA agent procedure: how QA runs SM-1 at release steps 2 and 7, and where the report goes | ✅ Done (PR #757): QA keyword `release-smoke`, [RELEASE_SMOKE_RUNBOOK.md](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md); `--json` not built; the report no longer prints the base URL ([workplan](/docs/workplans/r10-release-smoke-sm2-workplan.md)) |
 | SM-3 | Signed-in read-only checks with a dedicated smoke account | ⬜ Blocked on U-4 and U-5 |
 
 SM-1 alone unblocks §5 steps 2 and 7.
@@ -352,5 +352,5 @@ After step 3 the approver still has to re-check the stamp, because the §5 hold 
 | 2026-12-06 | User answers | U-1 answered by a read-only probe: Staging is not behind Vercel deployment protection (no bypass needed). Barak: U-2 (c) skip P-4 on Production; U-3 no marketing sign-in check in SM-1; U-6 accepted for launch. U-4/U-5 parked with SM-3. SM-1 to Dev |
 | 2026-12-06 | SM-1 code complete | `scripts/release-smoke/` + `npm run release:smoke`, built to R10-SA1 to R10-SA17 (R10-SA9 not built: U-1). Usage pointer added under §0. Live Staging run GREEN with P-4 SKIPPED; a wrong `--expect-sha` gives WRONG BUILD, exit 1 |
 | 2026-12-06 | SA code review fixes | U-1 approval box ticked (anonymous probe accepted, C-3); SA correction under R10-SA15 (Jest is transpile-only, N-1) |
-| 2026-12-06 | SM-2 | §0: SM-1 merged (PR #748), SM-2 done (PR #TBD). SA correction under R10-SA5: Production reports the release PR's merge commit, not the release-branch SHA (RS-3). SM-FR13 note: the report no longer prints the base URL (C-2). SM-FR15 ruled not built (RS-1) |
+| 2026-12-06 | SM-2 | §0: SM-1 merged (PR #748), SM-2 done (PR #757). SA correction under R10-SA5: Production reports the release PR's merge commit, not the release-branch SHA (RS-3). SM-FR13 note: the report no longer prints the base URL (C-2). SM-FR15 ruled not built (RS-1) |
 | 2026-12-06 | User answers U-7, U-8 | Barak: yes to SA's R-1 (draft release PR at step 1, ready at step 4) and R-2 (`production` merge commits only, set by Barak). Recorded as U-7 and U-8; folded into SM-2 |
