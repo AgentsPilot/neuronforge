@@ -1,6 +1,6 @@
 # Legacy Stripe Routes: Repository Ruling
 
-> **Last Updated**: 2026-12-06
+> **Last Updated**: 2026-12-07
 
 ## Overview
 
@@ -94,7 +94,7 @@ One PR each, in this order. All land **after launch** and **before P-12** (live 
 | # | Scope | Changes | Tests | Depends on | Size |
 |---|---|---|---|---|---|
 | 1 | **Delete `session-status`** — *merged ([PR #747](https://github.com/AgentsPilot/neuronforge/pull/747), `faf0d33a`, [workplan](/docs/workplans/LEGACY_STRIPE_SLICE1_SESSION_STATUS_DELETE_WORKPLAN.md))* | Remove `app/api/stripe/session-status/`. Update the two docs that list it (P-10 workplan table, reuse plan L-7, whose "adapt" intent the Business OS checkout return marker appears to cover; Dev confirms in the workplan) | Guard: the route file is absent and nothing under `app/`, `components/`, `hooks/`, `lib/` names `/api/stripe/session-status` | Nothing; no overlap with B-1 | 0.5 d |
-| 2 | **Live legacy billing routes onto repositories** (`cancel-subscription`, `reactivate-subscription`, `invoices`, `create-portal`) — *in progress on `fix/legacy-stripe-routes-repositories` ([workplan](/docs/workplans/LEGACY_STRIPE_SLICE2_ROUTES_REPOSITORIES_WORKPLAN.md))* | See below | See below | **B-1 merged first.** Branch from `main` after it; it edits the same three files | 1–1.5 d |
+| 2 | **Live legacy billing routes onto repositories** (`cancel-subscription`, `reactivate-subscription`, `invoices`, `create-portal`) — *PR open, not merged (2026-12-07, `197d72bf`, [PR #758](https://github.com/AgentsPilot/neuronforge/pull/758), [workplan](/docs/workplans/LEGACY_STRIPE_SLICE2_ROUTES_REPOSITORIES_WORKPLAN.md))* | See below | See below | **B-1 merged first.** Branch from `main` after it; it edits the same three files | 1–1.5 d |
 | 3 | **Retire dead legacy webhook handlers** (FU-1, FU-2), *optional* | Delete `handleInvoicePaymentFailed` and the boost-pack branch of `handleCheckoutCompleted`. This removes the webhook's last uses of `pilotCreditsToTokens` and `QuotaAllocationService`. Update `routerPlacement.guard` (RD-16) and the P-0 harness snapshot | Guard and harness updated; the existing platform and Connect characterisation suites stay green | **Barak's yes.** Credits Boost Q14 kept the boost branch revivable, and RD-16 keeps the dunning handler until its owner agrees. If the answer is no, keep both; nothing else changes | 1 d |
 
 **Slice 2 in detail**
@@ -155,3 +155,4 @@ S-A goes to TL for a TS/Dev fix cycle of its own. It does not belong to these sl
 | 2026-12-06 | Slice 1 committed, PR opened (RM) | `bd9b4399` on `fix/legacy-stripe-session-status-delete`, [PR #747](https://github.com/AgentsPilot/neuronforge/pull/747). Merges after the 2026-12-07 launch |
 | 2026-12-06 | Slice 1 merged; slice 2 in progress | Slice 1 merged (#747, `faf0d33a`). Slice 2 started on `fix/legacy-stripe-routes-repositories`; SA approved its workplan with conditions SA-1 to SA-6 |
 | 2026-12-06 | Slice 2 follow-ups recorded (SA-4) | Q-3 (invoice credits from subscription metadata) and Q-5 (WC-7 audit flush on cancel and reactivate), both due before P-12, in §4 under "Slice 2 in detail" |
+| 2026-12-07 | Slice 2 committed, PR opened (RM) | `45a1c04e`, `197d72bf`, `ec742757`, `1c4991c7` on `fix/legacy-stripe-routes-repositories`, [PR #758](https://github.com/AgentsPilot/neuronforge/pull/758). Not merged |

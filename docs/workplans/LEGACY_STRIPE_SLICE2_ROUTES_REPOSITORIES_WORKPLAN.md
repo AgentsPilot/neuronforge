@@ -1,6 +1,6 @@
 # Workplan: Legacy Stripe Routes, Slice 2 (Live Billing Routes onto Repositories)
 
-> **Last Updated**: 2026-12-06
+> **Last Updated**: 2026-12-07
 
 **Developer:** Dev
 **Ruling:** [LEGACY_STRIPE_ROUTES_REPOSITORY_RULING.md](/docs/workplans/LEGACY_STRIPE_ROUTES_REPOSITORY_RULING.md) §1, §2 (D-1 to D-4), §4 row 2 and "Slice 2 in detail"
@@ -126,7 +126,7 @@ Negative controls run once and are recorded in the results: G-1 with one route's
 - ✅ 8. Route tests T-1 to T-9; mocks added to the B-1 and C-1 files
 - ✅ 9. Guard G-1; move `sessionStatusRemoved.guard` onto the shared walker (G-2); write-lockdown guard (G-3)
 - ✅ 10. Run `npx jest app/api/stripe lib/repositories/__tests__/UserSubscriptionRepository lib/repositories/__tests__/userSubscriptionsWriteLockdown app/api/billing/summary components/settings/__tests__/billingSettingsReadOnly lib/audit/__tests__/stepZeroRegistrations`; confirm the new guard is in `npx jest -c jest.gate.config.js --listTests`; typecheck filtered to touched files (and check it did not crash); `console.*` count still 0; G-1 negative control
-- ⬜ 11. SA code review, QA, Barak sees the diff, RM commit + PR. The PR lists the intended behaviour changes: D-1 (admin credit price in invoices) and D-4 (a failed subscription read is a 500), plus D-2, D-3 and Q-1/Q-2 as ruled
+- ✅ 11. SA code review, QA, Barak sees the diff, RM commit + PR. The PR lists the intended behaviour changes: D-1 (admin credit price in invoices) and D-4 (a failed subscription read is a 500), plus D-2, D-3 and Q-1/Q-2 as ruled
 
 ### Behaviour changes (SA-5; RM pastes this list into the PR)
 
@@ -400,7 +400,15 @@ None. The guard parses 8 route files in under 1 s.
 
 ## Commit Info
 
-_(RM to populate)_
+**Release:** PR open, not merged (2026-12-07). Branch `fix/legacy-stripe-routes-repositories`, [PR #758](https://github.com/AgentsPilot/neuronforge/pull/758), no auto-merge (Barak OKs the merge separately).
+
+| Commit | Content |
+|---|---|
+| `45a1c04e` | refactor(credits): pilot-credit price parser into `lib/credits` |
+| `197d72bf` | refactor(stripe): the four routes onto repositories (slice 2) |
+| `ec742757` | test(stripe): no-direct-DB guard + shared walker in `sessionStatusRemoved.guard` |
+| `1c4991c7` | docs(workplans): this workplan and ruling status |
+| `6786d399` | merge of `origin/main` (`29112aef`), no conflicts; slice suites re-run after it: 33 suites / 728 tests passed |
 
 ---
 
@@ -415,3 +423,4 @@ _(RM to populate)_
 | 2026-12-07 | SA code review | APPROVED, code approved for QA. UPDATE payloads and filters match `origin/main`, clients correct, SA-1 to SA-6 met; slice suites re-run green (16 suites, 213 tests). CR-1 (optional `createServerClient(` in the guard), CR-2 (lockdown test's private walker, follow-up), CR-3 / CR-4 info only |
 | 2026-12-07 | QA testing | PASS WITH NOTES. 33 suites / 728 tests green; 0 network refusals recorded; all 8 suites in the gate. Negative controls a, b1, b2, c all went red and the tree was restored byte-identical. 21 one-off edge cases passed; 3 non-blocking notes, no bug |
 | 2026-12-07 | CR-1 deferred (main session) | The three kept 410 stubs still use `createServerClient(` for auth, so forbidding it would fail the guard; recorded as a follow-up (stubs to `getUser()`, then forbid it). Ready for Barak's diff review |
+| 2026-12-07 | Committed, PR opened (RM) | `45a1c04e`, `197d72bf`, `ec742757`, `1c4991c7` + merge of `origin/main` `6786d399` on `fix/legacy-stripe-routes-repositories`; [PR #758](https://github.com/AgentsPilot/neuronforge/pull/758). Not merged; no auto-merge |
