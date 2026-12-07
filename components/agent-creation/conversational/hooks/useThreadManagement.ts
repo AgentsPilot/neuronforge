@@ -8,7 +8,6 @@
  */
 
 import { useRef, useCallback } from 'react';
-import { isThreadBasedAgentCreationEnabled } from '@/lib/utils/featureFlags';
 import type {
   InitThreadResponse,
   ThreadResumeResponse,
@@ -52,7 +51,15 @@ interface ProcessMessageResponse {
 
 export function useThreadManagement() {
   const threadId = useRef<string | null>(null);
-  const useThreadFlow = isThreadBasedAgentCreationEnabled();
+  // Always true since NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION was retired
+  // (2026-12-06; it was on in every environment). Still returned, because
+  // useConversationalFlow reads it.
+  // DEPRECATED (flag NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION retired
+  // 2026-12-06): the `!useThreadFlow` guards below are the legacy path, kept
+  // until removal. They are pinned rather than extracted because this whole
+  // hook is already @deprecated (the /agents/new/chat surface) and its legacy
+  // branches are interleaved with the live one in useConversationalFlow.
+  const useThreadFlow: boolean = true;
 
   /**
    * Initialize a new OpenAI thread with system prompt

@@ -434,10 +434,12 @@ const ANIMATION_STEPS: AnimationStep[] = [
     id: 23,
     title: 'DSL Reviewer (Optional)',
     subsystem: 'validation',
-    description: 'DSLReviewer (if V6_REVIEW_MODE enabled) performs a final AI-powered review of the generated workflow: (1) Checks for logical errors the validators might miss, (2) Verifies workflow achieves stated goal, (3) Identifies potential improvements, (4) Flags any security concerns (data exposure, excessive permissions). Review results are shown to user in Review UI before agent activation.',
+    description: 'DSLReviewer (not wired; the review-mode switch that gated it was retired on 2026-12-07) performs a final AI-powered review of the generated workflow: (1) Checks for logical errors the validators might miss, (2) Verifies workflow achieves stated goal, (3) Identifies potential improvements, (4) Flags any security concerns (data exposure, excessive permissions). Because it is not wired, no review runs and nothing is shown to the user before activation; the sample data below illustrates what the step would carry.',
     connections: [24],
     data: {
-      review_enabled: true,
+      // Illustrative only: this page renders `data` as sample key/value pairs and
+      // nothing reads it. false matches "not wired" (review-mode switch retired 2026-12-07).
+      review_enabled: false,
       review_model: 'claude-sonnet-4',
       review_checks: ['goal_achievement', 'logical_errors', 'security_concerns'],
       review_result: 'APPROVED',

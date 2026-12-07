@@ -10,9 +10,12 @@ import { AUDIT_EVENTS } from '@/lib/audit/events';
 import { AIAnalyticsService } from '@/lib/analytics/aiAnalytics';
 import { createLogger } from '@/lib/logger';
 // 2026-05-31: USE_AGENT_GENERATION_ENHANCED_TECHNICAL_WORKFLOW_REVIEW retired.
-// Route now V4-only (V6 is the production primary; this route is the dormant
-// fallback when NEXT_PUBLIC_USE_V6_AGENT_GENERATION is off). V5WorkflowGenerator
-// source kept for now — broader V4/V5 stack retirement is a separate cleanup.
+// Route now V4-only (V6 is the production primary). 2026-12-06: the V4
+// fallback in /v2/agents/new was retired with NEXT_PUBLIC_USE_V6_AGENT_GENERATION
+// and moved, uncalled, to app/v2/agents/new/legacyV4AgentGeneration.ts. This
+// route is still called by /test-plugins-v2 and the deprecated SmartAgentBuilder.
+// V5WorkflowGenerator source kept for now — broader V4/V5 stack retirement is a
+// separate cleanup.
 
 export const runtime = 'nodejs';
 

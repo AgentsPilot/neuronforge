@@ -35,6 +35,12 @@ export interface CRMActivityInsert {
   source_capability?: string | null;
   source_entity_id?: string | null;
   activity_date?: string;
+  /** The mailbox conversation a reply activity belongs to. */
+  source_thread_id?: string | null;
+  /** The agent's mailbox draft a reply activity came from. */
+  source_draft_id?: string | null;
+  /** The draft as the agent wrote it, kept beside what was actually sent. */
+  draft_body?: string | null;
 }
 
 export interface CRMActivityRepositoryResult<T> {
@@ -225,6 +231,39 @@ export class CRMActivityRepository {
         { err: error, userId, sourceEntityId, activityType },
         'Failed to read recent activity for entity'
       );
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The text of the agent's draft behind a reply, as the agent wrote it.
+   *
+   * Read from the `reply_drafted` / `reply_needs_owner` row that filed the
+   * draft, scoped to the owner and the contact. `data: null` with no error
+   * means no such draft row exists; an `error` means it could not be read.
+   */
+  async findDraftBody(
+    userId: string,
+    contactId: string,
+    draftId: string
+  ): Promise<CRMActivityRepositoryResult<string>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('crm_activities')
+        .select('draft_body')
+        .eq('user_id', userId)
+        .eq('contact_id', contactId)
+        .eq('source_draft_id', draftId)
+        .in('activity_type', ['reply_drafted', 'reply_needs_owner'])
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      return { data: (data?.draft_body as string | null | undefined) ?? null, error: null };
+    } catch (error) {
+      logger.error({ err: error, userId, contactId }, 'Failed to read the draft behind a reply');
       return { data: null, error: error as Error };
     }
   }

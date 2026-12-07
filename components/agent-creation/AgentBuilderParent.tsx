@@ -1,19 +1,18 @@
 // components/agent-creation/AgentBuilderParent.tsx
 
 /**
- * @deprecated NOT the primary agent-creation entry point. This parent routes
- * the secondary `/agents/new/chat` route between the legacy V1
- * (`ConversationalAgentBuilder`) and `ConversationalAgentBuilderV2` builders.
+ * @deprecated NOT the primary agent-creation entry point. This parent serves
+ * the secondary `/agents/new/chat` route with `ConversationalAgentBuilderV2`
+ * (it chose between that and the legacy V1 `ConversationalAgentBuilder` until
+ * NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI was retired on 2026-12-06).
  * The live V2 agent-creation flow is `app/v2/agents/new/page.tsx` (route
  * `/v2/agents/new`), which is independent of this parent. Do NOT wire new
  * agent-creation behavior here — make changes in `app/v2/agents/new/page.tsx`.
  */
 import React, { useState, useEffect, useCallback } from 'react';
-import ConversationalAgentBuilder from './ConversationalAgentBuilder';
 import { ConversationalAgentBuilderV2 } from './conversational';
 import SmartAgentBuilder from './SmartAgentBuilder/SmartAgentBuilder';
 import { Agent } from './SmartAgentBuilder/types/agent';
-import { isNewAgentCreationUIEnabled } from '@/lib/utils/featureFlags';
 
 // Enhanced state interfaces with proper completion tracking
 interface ConversationalState {
@@ -374,7 +373,10 @@ export default function AgentBuilderParent({
     }
   }, [conversationalState, handleConversationalStateChange]);
 
-  // Handle return to smart builder
+  // Handle return to smart builder.
+  // DEPRECATED (flag NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI retired 2026-12-06):
+  // only the legacy V1 builder received this handler, so it is unused until
+  // that path is removed; kept with it.
   const handleReturnToSmartBuilder = useCallback(() => {
     console.log('🔄 Returning to Smart Builder');
     
@@ -511,25 +513,29 @@ export default function AgentBuilderParent({
     );
   }
 
-  // Show conversational builder
-  const useNewUI = isNewAgentCreationUIEnabled();
-
-  return useNewUI ? (
+  // Show conversational builder. Always V2 since NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI
+  // was retired (2026-12-06).
+  //
+  // DEPRECATED (flag NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI retired 2026-12-06):
+  // legacy path, kept until removal. With the flag off this rendered the V1
+  // builder instead — `ConversationalAgentBuilder` (./ConversationalAgentBuilder,
+  // itself @deprecated and still in the codebase) — with these props:
+  //
+  //   <ConversationalAgentBuilder
+  //     initialPrompt={conversationalState?.isInReviewMode ? undefined : initialPrompt}
+  //     onPromptApproved={handlePromptApproved}
+  //     onCancel={handleCancel}
+  //     restoredState={conversationalState}
+  //     onStateChange={handleConversationalStateChange}
+  //     onReturnToSmartBuilder={conversationalState?.allowNavigation ? handleReturnToSmartBuilder : undefined}
+  //   />
+  return (
     <ConversationalAgentBuilderV2
       initialPrompt={conversationalState?.isInReviewMode ? undefined : initialPrompt}
       onPromptApproved={handlePromptApproved}
       onCancel={handleCancel}
       restoredState={conversationalState}
       onStateChange={handleConversationalStateChange}
-    />
-  ) : (
-    <ConversationalAgentBuilder
-      initialPrompt={conversationalState?.isInReviewMode ? undefined : initialPrompt}
-      onPromptApproved={handlePromptApproved}
-      onCancel={handleCancel}
-      restoredState={conversationalState}
-      onStateChange={handleConversationalStateChange}
-      onReturnToSmartBuilder={conversationalState?.allowNavigation ? handleReturnToSmartBuilder : undefined}
     />
   );
 }
