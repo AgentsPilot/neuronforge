@@ -43,12 +43,7 @@ const flags = ENVIRONMENT_CATALOGUE.filter((e): e is EnvFlagEntry => e.sensitivi
 
 /** Every flag that has a named reader, mapped to its readers. */
 const READERS: Record<string, Array<() => boolean>> = {
-  NEXT_PUBLIC_USE_V6_AGENT_GENERATION: [featureFlags.isV6AgentGenerationEnabled],
   NEXT_PUBLIC_USE_V6_REVIEW_MODE: [featureFlags.isV6ReviewModeEnabled],
-  NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION: [featureFlags.isMoveToCalibrationAfterCreationEnabled],
-  NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION: [featureFlags.isThreadBasedAgentCreationEnabled],
-  NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI: [featureFlags.isNewAgentCreationUIEnabled],
-  NEXT_PUBLIC_USE_AI_DATA_LAYER: [featureFlags.isAIDataLayerEnabled],
   NEXT_PUBLIC_ENABLE_BUSINESS_DELETE: [featureFlags.isBusinessDeleteSurfaceVisible, isBusinessDeleteSurfaceEnabled],
   NEXT_PUBLIC_BUSINESS_OS_CREDIT_HISTORY: [featureFlags.isBusinessOsCreditHistoryEnabled, isCreditHistoryRouteEnabled],
   ADMIN_BUSINESS_DELETE_ENABLED: [featureFlags.isAdminBusinessDeleteEnabled],
@@ -64,6 +59,15 @@ const READERS: Record<string, Array<() => boolean>> = {
   BUSINESS_OS_UPGRADE_MODAL_DEMO_ENABLED: [isUpgradeModalDemoEnabled],
   CALIBRATION_AUTO_RCA_ENABLED: [isCalibrationAutoRcaEnabled],
 };
+
+/** Always-on flags retired 2026-12-06; no reader remains (K-10). */
+const RETIRED_ALWAYS_ON_FLAGS = [
+  'NEXT_PUBLIC_USE_V6_AGENT_GENERATION',
+  'NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION',
+  'NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION',
+  'NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI',
+  'NEXT_PUBLIC_USE_AI_DATA_LAYER',
+];
 
 /** Flags read only inline with `=== 'true'` (no named reader to call). */
 const INLINE_STRICT = ['V6_SEMANTIC_SKELETON_ENABLED', 'V6_VALIDATION_DRIVEN_ENABLED', 'DEBUG_IR_FORMALIZER', 'SMTP_SECURE'];
@@ -184,6 +188,8 @@ describe('environment catalogue', () => {
       ['ADMIN_EMAILS', 'environment-page'],
       ['QSTASH_CURRENT_SIGNING_KEY', 'sdk'],
       ['QSTASH_NEXT_SIGNING_KEY', 'sdk'],
+      // Retired 2026-12-06 (always-on flag retirement): no code reads them any more.
+      ...RETIRED_ALWAYS_ON_FLAGS.map((name) => [name, 'environment-page']),
     ]);
     for (const entry of ENVIRONMENT_CATALOGUE) {
       if (entry.consumedBy) expect(entry.consumedBy.note.trim().length).toBeGreaterThan(10);
@@ -204,6 +210,25 @@ describe('environment catalogue', () => {
     });
     expect(entry?.role.startsWith('Retired:')).toBe(true);
     expect(entry?.seeAlsoPath).toBeUndefined();
+  });
+
+  it('K-10 the five always-on flags retired 2026-12-06 are retired config entries, optional, marked page-consumed', () => {
+    // Not flag entries any more: a flag entry needs a reader for K-5 and there is
+    // none. Optional while DevOps removes the leftover values (follow-up F-1).
+    for (const name of RETIRED_ALWAYS_ON_FLAGS) {
+      const entry = ENVIRONMENT_CATALOGUE.find((e) => e.name === name);
+      expect(entry).toMatchObject({
+        name,
+        sensitivity: 'config',
+        shape: 'identifier',
+        scope: 'browser-inlined',
+        expectedIn: { production: 'optional', preview: 'optional', local: 'optional' },
+        consumedBy: { by: 'environment-page' },
+      });
+      expect(entry?.role.startsWith('Retired:')).toBe(true);
+    }
+    // The readers are gone from featureFlags too.
+    expect(Object.keys(featureFlags).filter((k) => /V6AgentGeneration|MoveToCalibration|ThreadBased|NewAgentCreationUI|AIDataLayer/.test(k))).toEqual([]);
   });
 
   it('E4-2 the TLS check switch is a server secret, forbidden on Vercel, read by the platform', () => {

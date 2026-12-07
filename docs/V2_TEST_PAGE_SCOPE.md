@@ -305,7 +305,7 @@ When Phase 3 detects `user_inputs_required` in the enhanced prompt, the system a
 #### 3.5 Phase 3 - Enhanced Prompt
 
 **Feature Flag Behavior:**
-When `NEXT_PUBLIC_USE_V6_AGENT_GENERATION=true`, the Phase 4 buttons are hidden and only the V6 Intent Validation flow is available. This is controlled by the `useV6AgentGeneration()` feature flag from `@/lib/utils/featureFlags`.
+Historical: this was controlled by `NEXT_PUBLIC_USE_V6_AGENT_GENERATION` (via `useV6AgentGeneration()`). The page no longer reads that flag, and the flag itself was retired on 2026-12-06 (see [FEATURE_FLAGS.md § Retired Flags](/docs/FEATURE_FLAGS.md#retired-flags)).
 
 - **Plan Title & Description**: High-level overview
 - **Workflow Sections**:
@@ -397,9 +397,7 @@ apiCommunications = [{ phase: 'import', ... }]
 
 **Purpose:** Test the V6 agent generation pipeline with 5-layer ambiguity detection and user review flow.
 
-**Feature Flag:** `NEXT_PUBLIC_USE_V6_AGENT_GENERATION`
-- When `true`: V6 flow is enabled by default, Phase 4 buttons are hidden
-- When `false`: V6 flow must be triggered manually, Phase 4 buttons are visible
+**Feature Flag:** none. It used to follow `NEXT_PUBLIC_USE_V6_AGENT_GENERATION`; the page no longer reads it, and the flag was retired on 2026-12-06.
 
 **Button Location:** Phase 3 Action Buttons section (blue button: "🔍 V6 Intent Validation")
 
@@ -1271,5 +1269,5 @@ For issues or questions about the Test Page:
 
 ---
 
-**Last Updated:** December 6, 2026 (admin access only from admin_users; ADMIN_EMAILS retired)
+**Last Updated:** December 6, 2026 (admin access only from admin_users; ADMIN_EMAILS retired; V6 agent generation flag retired)
 **Maintained By:** NeuronForge Development Team

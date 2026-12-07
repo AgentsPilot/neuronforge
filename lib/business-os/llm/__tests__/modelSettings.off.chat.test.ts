@@ -329,7 +329,8 @@ beforeEach(() => {
   mockDbResult.data = [];
   mockDbResult.count = 0;
   process.env.OPENAI_API_KEY = 'test-key';
-  process.env.NEXT_PUBLIC_USE_AI_DATA_LAYER = 'true';
+  // NEXT_PUBLIC_USE_AI_DATA_LAYER is no longer set: the flag was retired
+  // 2026-12-06 and chat-v2 must serve without it.
 
   jest.spyOn(ProviderFactory, 'getProvider').mockReturnValue({ chatCompletion } as unknown as BaseAIProvider);
   jest.spyOn(ProviderFactory, 'isProviderAvailable').mockReturnValue(true);

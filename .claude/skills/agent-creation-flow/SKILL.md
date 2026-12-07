@@ -179,7 +179,7 @@ The flow has accumulated a set of invariants through several cycles of work. Eac
 - **V6 IntentContract pipeline** (`/api/v6/generate-ir-intent-contract` and `lib/agentkit/v6/`). The Approve button hands off to it; this skill does NOT cover its internals. **This is the next skill to build** — the user has stated it explicitly. Until that skill exists, V6 work follows `docs/v6/V6_DOCS_INDEX.md` + `docs/v6/V6_DESIGN_PRINCIPLES.md` directly.
 - The V1 agent edit page at `app/(protected)/agents/[id]/page.tsx` — only relevant here insofar as `checkAgentConfiguration` reads `agent_configurations` on mount (the F2/E9 race motivation).
 - `/api/agent-configurations/save-inputs` — the standalone route is the post-creation update path. Creation now goes through `/api/create-agent` with `input_values` inline (E9).
-- The legacy V4/V5 workflow generators (`lib/agentkit/v4/`) — dormant fallback path when `NEXT_PUBLIC_USE_V6_AGENT_GENERATION` is off. The `USE_AGENT_GENERATION_ENHANCED_TECHNICAL_WORKFLOW_REVIEW` flag that toggled them is RETIRED.
+- The legacy V4/V5 workflow generators (`lib/agentkit/v4/`) — no longer reached from `/v2/agents/new`: `NEXT_PUBLIC_USE_V6_AGENT_GENERATION` was retired on 2026-12-06 and the V4 branch now sits, uncalled and `@deprecated`, in `app/v2/agents/new/legacyV4AgentGeneration.ts`. The `USE_AGENT_GENERATION_ENHANCED_TECHNICAL_WORKFLOW_REVIEW` flag that toggled them is RETIRED.
 
 ---
 

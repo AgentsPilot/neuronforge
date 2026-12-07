@@ -1,6 +1,6 @@
 # Calibration System — Overview & Doc Index
 
-> **Last Updated**: 2026-06-02
+> **Last Updated**: 2026-12-06
 > **Status**: Living index. Update the Change History when adding, archiving, or superseding docs.
 > **Location**: All live calibration docs are consolidated under `docs/Calibration/`. Superseded fix-notes live under `docs/archive/`.
 
@@ -118,7 +118,7 @@ If you have **30 minutes** and want to understand the feature end-to-end:
 
 | Doc | Summary |
 |---|---|
-| [POST_CREATION_CALIBRATION_FLOW.md](/docs/Calibration/POST_CREATION_CALIBRATION_FLOW.md) ⭐ | Post-creation flow: the `/v2/agents/new` prompt, background run + result email, the `agents.calibration_status` gate, the provider-agnostic email transport, and calibration outbound-message marking + recipient redirect. Flag: `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION`. |
+| [POST_CREATION_CALIBRATION_FLOW.md](/docs/Calibration/POST_CREATION_CALIBRATION_FLOW.md) ⭐ | Post-creation flow: the `/v2/agents/new` prompt, background run + result email, the `agents.calibration_status` gate, the provider-agnostic email transport, and calibration outbound-message marking + recipient redirect. Always on (its flag, `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION`, was retired 2026-12-06). |
 | [CALIBRATION_HISTORY_IMPLEMENTATION.md](/docs/Calibration/CALIBRATION_HISTORY_IMPLEMENTATION.md) ⭐ | `calibration_history` table, `CalibrationHistoryRepository`, removed columns from `agents`, analytics view. |
 | [CALIBRATION_STATUS_TRACKING.md](/docs/Calibration/CALIBRATION_STATUS_TRACKING.md) ⭐ | Fast-path: when `workflow_hash` matches a previous `status='success'`, run a single verification instead of full 3-iteration loop. |
 | [CALIBRATION_TABLES_ANALYSIS.md](/docs/Calibration/CALIBRATION_TABLES_ANALYSIS.md) | Why three calibration objects coexist: `calibration_sessions` (active runs), `calibration_history` (analytics), `calibration_success_metrics` (view). |
@@ -269,6 +269,7 @@ Point-in-time fix notes from the early-2026 calibration push, moved to [docs/arc
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-06 | Post-creation flag retired | The post-creation flow row no longer names a flag: `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION` was retired and the flow is always on. |
 | 2026-07-05 | Automated RCA in the admin alert | Added the [Automated RCA in the Admin Alert](#automated-rca-in-the-admin-alert) section (with a both-branches Mermaid diagram) and noted on the RCA_RUNBOOK row that an automated version of the method now runs at failure time and persists to `calibration_history.metadata.auto_rca`. Authoritative detail lives in POST_CREATION_CALIBRATION_FLOW.md. |
 | 2026-06-27 | Post-creation flow doc | Added [POST_CREATION_CALIBRATION_FLOW.md](/docs/Calibration/POST_CREATION_CALIBRATION_FLOW.md) under Data Model & Lifecycle — the post-creation prompt, background run + email, `agents.calibration_status` gate, provider-agnostic email transport, and calibration outbound marking + recipient redirect. |
 | 2026-06-02 | Consolidated docs + audit | Moved all live calibration docs from repo root and `docs/` into `docs/Calibration/` (30 docs incl. this index); moved 11 superseded fix-notes to `docs/archive/`. Fixed stale "Planned" headers on the multi-step framework + missing-flatten docs. Added Dead Code / Cleanup Backlog section from the 2026-06-02 audit. Rewrote all index links to new paths. |
