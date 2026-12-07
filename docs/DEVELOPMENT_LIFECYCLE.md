@@ -1,6 +1,6 @@
 # Development Lifecycle (ALM)
 
-> **Last Updated**: 2026-12-06
+> **Last Updated**: 2026-12-07
 
 ## Overview
 
@@ -131,7 +131,7 @@ CalVer: **`vYYYY.MM.DD`**, with a suffix for a second release on the same day �
 
 ### 5.2 Release notes
 
-GitHub's auto-generated notes, grouped by label via `.github/release.yml` (Features · Fixes · Security · Internal). Internal only at launch — no customer-facing changelog. The on-duty person tells individual customers when *their* reported bug ships.
+GitHub's auto-generated notes, grouped by PR label via `.github/release.yml`: Security · Features · Fixes · Internal · Other changes. Security comes first because GitHub lists a PR under the first group it matches. A PR with none of the labels is listed under *Other changes*, never dropped. PRs labelled `release` (release PRs and merge-back PRs) are left out. The labels are in §8.3. Internal only at launch — no customer-facing changelog. The on-duty person tells individual customers when *their* reported bug ships.
 
 ### 5.3 What a release contains
 
@@ -213,11 +213,14 @@ Owned in detail by ClickUp **S10.3** and the `supabase-ops` skill; the lifecycle
 
 | Group | Labels |
 |---|---|
-| Type | `bug`, `incident` |
+| Type | `bug`, `incident` · PR types: `feature`, `security`, `internal` (`bug` is shared by an issue and the PR that fixes it) |
+| Release | `release` (release PRs and merge-back PRs; left out of release notes) · `hotfix` (a hotfix PR into `production`) |
 | Severity | `sev:1` · `sev:2` · `sev:3` · `sev:4` |
 | Environment | `env:prod` · `env:staging` |
 | Source | `source:customer` · `source:internal` · `source:qa-agent` · `source:monitoring` |
 | Area | `area:crm` · `area:scheduling` · `area:payments` · `area:insights` · `area:auth` · `area:plugins` · `area:admin` · … |
+
+The PR labels (`feature`, `security`, `internal`, `bug`, `release`, `hotfix`) group the release notes (§5.2). `bug` is a GitHub default; the other five are created by R11.1's GitHub write W-1, which Barak approves ([workplan](/docs/workplans/r11-1-release-notes-config-workplan.md)). RM puts one group label on every PR it opens, from the commit type: `feat:` → `feature`; `fix:` → `bug`, or `security` instead when the requirement or workplan is a security fix; `docs:`, `chore:`, `refactor:`, `test:`, `ci:`, `build:`, `perf:` → `internal`. `internal` is a PR type (what the change is); R5's `source:internal` is an issue source (who reported the bug). They are two different labels. The issue labels are created by R5, which extends this table and adds no `type:*` duplicates. GitHub's default `enhancement` and `documentation` are not used for release notes.
 
 ### 8.4 States (Project board columns)
 
@@ -334,7 +337,7 @@ Each needs to exist before the process can run. "ClickUp" says whether it maps o
 | **R8** | Uptime monitor on `app.agentspilot.ai/api/health`, alerting admin@ | PROD-4 | New (with S8) |
 | **R9** | Error tracking installed with alerts routed to admin@ → Barak/Offir | PROD-4 | **S8.1 / S8.2** + **S0.18** |
 | **R10** | Scripted smoke test runnable by the QA agent against any base URL (Staging and Production). **SM-1 done** (PR #748): `npm run release:smoke -- --base-url --expect-sha --expect-env` checks the version stamp first (WRONG BUILD stops the run), then `/api/health`, three public pages, four signed-in API routes refusing an anonymous caller, and the stamp again at the end; GET only, no cookie, no secret, safe on Production ([requirement](/docs/requirements/R10_SMOKE_TEST_REQUIREMENT.md), [usage](/scripts/release-smoke/README.md), [workplan](/docs/workplans/r10-release-smoke-sm1-workplan.md)). **SM-2 done** (PR #757): QA `release-smoke` procedure ([runbook](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md)); step 7 passes the merge commit; the report no longer prints the base URL. **Open:** SM-3, signed-in checks (parked on U-4 and U-5) | PROD-4 | **S10.2** |
-| **R11** | `.github/release.yml` for grouped release notes; RM agent updated to cut the release branch, open release PRs from it, tag CalVer, publish Releases and move issues | PROD-4 | New |
+| **R11** | `.github/release.yml` for grouped release notes; RM agent updated to cut the release branch, open release PRs from it, tag CalVer, publish Releases and move issues. **R11.1 done** (PR #TBD): `.github/release.yml` groups the notes Security · Features · Fixes · Internal · Other changes and leaves out `release`-labelled PRs; PR labels `feature`, `security`, `internal`, `release`, `hotfix` (created by R11.1's W-1, on Barak's approval) and `bug` (reused), all in §8.3; RM labels every PR it opens ([requirement](/docs/requirements/R11_RELEASE_PROCEDURE_REQUIREMENT.md), [workplan](/docs/workplans/r11-1-release-notes-config-workplan.md)). **Open:** R11.2 release runbook and RM file; R11.3 hotfix and merge-back; R11.4 released issues (after R1 and R5) | PROD-4 | New |
 | **R12** | Agent definitions (TL, QA, RM, Dev) updated: file and reference GitHub issues, `Fixes #<n>` in PRs; CLAUDE.md points here | PROD-4 | New |
 | **R13** | **Staging data hygiene** — after the cutover, Staging holds test data only, so Staging credentials can go to outside contributors | PROD-3 | New |
 | **R14** | `CONTRIBUTING.md` + an access matrix: who holds which credentials and dashboards per environment | PROD-4 | Extends **S10.4** (F11/D6) |
@@ -353,6 +356,7 @@ Each needs to exist before the process can run. "ClickUp" says whether it maps o
 | Date | Change | Details |
 |---|---|---|
 | 2026-11-25 | Created | First version, from the ALM scoping session with the user: decisions L1–L12, preparations R1–R18 |
+| 2026-12-07 | R11.1 | `.github/release.yml` (Security first, `*` catch-all, `release` excluded) with a Jest guard; PR labels `feature`, `security`, `internal`, `release`, `hotfix` (created by R11.1's W-1, on Barak's approval), `bug` reused; §5.2 order and §8.3 table updated (one label scheme, the commit-type mapping, `internal` vs `source:internal`); RM labels every PR it opens; R11 row records R11.2 to R11.4 as open |
 | 2026-12-06 | Draft release PR, merge commits only | Decisions L18 (release PR opened as a draft at step 1, ready for review at step 4; the hold rule's re-cut opens a new draft) and L19 (`production` accepts merge commits only; step 6 merges with one). Barak, 2026-12-06. R2 row notes the merge-method setting |
 | 2026-12-06 | R10 SM-2 | QA `release-smoke` procedure (PR #757; [runbook](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md)), linked under the §5 step table. §5 step 7 corrected: Production reports the release PR's merge commit on `production` (same tree as the release branch), never the release-branch SHA. The smoke report no longer prints the base URL. R10 row: SM-2 done, SM-3 open |
 | 2026-12-06 | R10 SM-1 | Release smoke `npm run release:smoke` (PR #748): version gate, health, P-1 to P-3 (P-4 optional, Staging only), four anonymous refusals, closing version check; verdicts GREEN, RED, WRONG BUILD. R10 row records SM-2 and SM-3 as open |

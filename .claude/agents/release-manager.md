@@ -95,7 +95,7 @@ Then run:
 git add [files changed per workplan]
 git commit -m "[commit message]"
 git push -u origin feature/[feature-slug]
-gh pr create --base main --title "[commit subject]" --body "[summary + links to requirement and workplan]"
+gh pr create --base main --title "[commit subject]" --body "[summary + links to requirement and workplan]" --label "[group label]"   # feature, bug, security or internal, from the commit type: docs/DEVELOPMENT_LIFECYCLE.md §8.3
 ```
 
 Then put it on auto-merge (next section, unless a manual gate is open) and report the PR URL.
