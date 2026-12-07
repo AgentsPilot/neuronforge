@@ -9,11 +9,13 @@
  * "open the client". The owner left for Gmail, found the thread, and answered
  * there. Everything the card knew was thrown away at the door.
  *
- * Three answers reach here, and they are genuinely different acts:
+ * Four answers reach here, and they are genuinely different acts:
  *
  *   send     put a reply in the client's inbox, inside their own thread
  *   discard  throw away the agent's draft; answer nothing
  *   handled  this is dealt with; take it off the card
+ *   write    a new message from the owner about an unpaid invoice, where
+ *            there is no thread to answer (see the block on `write` below)
  *
  * ─────────────────────────────────────────────────────────────────────────────
  * IT REPLIES TO A THREAD, NOT TO A MESSAGE, AND THAT IS DELIBERATE
@@ -49,6 +51,8 @@ import { PluginExecuterV2 } from '@/lib/server/plugin-executer-v2';
 import { CRMActivityRepository } from '@/lib/repositories/CRMActivityRepository';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { renderHtml, renderText, isEmpty as blocksAreEmpty } from '@/lib/business-os/mail/replyBody';
+import { draftOutcomeOf, type DraftOutcome } from '@/lib/business-os/mail/draftOutcome';
+import { paymentInvoiceRepository } from '@/lib/repositories/PaymentRepository';
 
 const logger = createLogger({ module: 'GapReplyAPI' });
 const auditTrail = AuditTrailService.getInstance();
@@ -61,8 +65,10 @@ const MOST_A_REPLY_SHOULD_BE = 10_000;
 
 const replySchema = z
   .object({
-    action: z.enum(['send', 'discard', 'handled']),
+    action: z.enum(['send', 'discard', 'handled', 'write']),
     contactId: z.string().uuid(),
+    /** The invoice a `write` is about. The recipient is read from it. */
+    entityId: z.string().uuid().optional(),
     /** The conversation to answer. Required for a send; absent on old rows. */
     threadId: z.string().min(1).max(256).optional(),
     /** The draft to remove, where the agent created one. */
@@ -118,6 +124,15 @@ const replySchema = z
       message: 'A reply needs both a thread to answer and something to say',
       path: ['body'],
     }
+  )
+  .refine(
+    data =>
+      data.action !== 'write' ||
+      (!!data.entityId && (!!data.body || (data.blocks?.length ?? 0) > 0)),
+    {
+      message: 'A message needs the invoice it is about and something to say',
+      path: ['body'],
+    }
   );
 
 export async function POST(request: NextRequest) {
@@ -131,7 +146,7 @@ export async function POST(request: NextRequest) {
     }
 
     const validated = replySchema.parse(await request.json());
-    const { action, contactId, threadId, draftId, body, blocks, subject, provider } = validated;
+    const { action, contactId, entityId, threadId, draftId, body, blocks, subject, provider } = validated;
 
     /*
      * OUTLOOK CANNOT REPLY FROM HERE YET, and it says so rather than failing
@@ -139,7 +154,7 @@ export async function POST(request: NextRequest) {
      * see the note on step10 in `draftClientReplies.steps.json`. Marking
      * handled and discarding are provider-agnostic and work for both.
      */
-    if (action === 'send' && provider !== 'google-mail') {
+    if ((action === 'send' || action === 'write') && provider !== 'google-mail') {
       requestLogger.warn({ userId: user.id, provider }, 'Reply from the card attempted on a provider that cannot send');
       return NextResponse.json(
         { success: false, error: 'This mailbox cannot send a reply from here yet', code: 'provider_cannot_reply' },
@@ -169,11 +184,75 @@ export async function POST(request: NextRequest) {
     const plain = formatted ? renderText(formatted) : (body as string);
     const html = formatted ? renderHtml(formatted) : undefined;
 
-    if (action === 'send' && formatted && blocksAreEmpty(formatted)) {
+    if ((action === 'send' || action === 'write') && formatted && blocksAreEmpty(formatted)) {
       return NextResponse.json(
         { success: false, error: 'There is nothing to send' },
         { status: 400 }
       );
+    }
+
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * WRITE: THE OWNER'S OWN NOTE ABOUT AN INVOICE NOBODY IS CHASING ANY MORE.
+     *
+     * Once the platform has sent every reminder on its schedule and the
+     * invoice is still unpaid, a fourth template adds nothing; a personal note
+     * from the owner often does. An invoice has no mail thread, so this is a
+     * NEW message rather than a reply.
+     *
+     * The recipient is read from the INVOICE, never taken from the request:
+     * the card names an invoice, and the address it was sent to is the only
+     * one this message may go to. The invoice must belong to this owner and
+     * to the contact the card shows, and must still be unpaid.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    let writeInvoiceId: string | undefined;
+    let writeSubject: string | undefined;
+    if (action === 'write') {
+      const { data: invoice } = await paymentInvoiceRepository.findById(entityId as string, user.id);
+      if (!invoice || invoice.contact_id !== contactId) {
+        return NextResponse.json({ success: false, error: 'Invoice not found' }, { status: 404 });
+      }
+      if (!['sent', 'pending', 'overdue'].includes(String(invoice.status))) {
+        return NextResponse.json(
+          { success: false, error: 'This invoice is no longer open', code: 'invoice_not_open' },
+          { status: 409 }
+        );
+      }
+      const to = invoice.client_email?.trim();
+      if (!to) {
+        return NextResponse.json(
+          { success: false, error: 'This invoice has no client email', code: 'no_client_email' },
+          { status: 409 }
+        );
+      }
+
+      writeInvoiceId = invoice.id;
+      writeSubject = (subject || invoice.invoice_number || 'Invoice').slice(0, 200);
+      const written = await executer.execute(user.id, provider, 'send_email', {
+        recipients: { to: [to] },
+        content: { subject: writeSubject, body: plain, ...(html ? { html_body: html } : {}) },
+      });
+
+      /* Same rule as a reply: a message that did not go is not a message. */
+      const suppressed =
+        (written?.data as { allowlist_suppressed?: unknown } | undefined)?.allowlist_suppressed === true;
+      if (!written?.success || suppressed) {
+        requestLogger.warn({ userId: user.id, contactId, suppressed }, 'Message not sent; nothing recorded');
+        return NextResponse.json(
+          suppressed
+            ? {
+                success: false,
+                error: 'Not sent: this environment only sends email to addresses on its allow-list',
+                code: 'recipient_not_allowlisted',
+              }
+            : { success: false, error: 'The message could not be sent', code: 'message_not_sent' },
+          { status: suppressed ? 409 : 502 }
+        );
+      }
+
+      sentMessageId = (written.data as { message_id?: string } | undefined)?.message_id;
+      requestLogger.info({ userId: user.id, contactId, sentMessageId }, 'Owner message sent about an invoice');
     }
 
     if (action === 'send') {
@@ -280,6 +359,21 @@ export async function POST(request: NextRequest) {
      * one records the fact and changes nothing about whose move it is.
      * ─────────────────────────────────────────────────────────────────────────
      */
+    /*
+     * Sent as the agent drafted it, or changed first? The evidence the paused
+     * act stage will be designed from, and only readable now: the draft was
+     * just deleted from the mailbox. See `draftOutcome`.
+     */
+    let draftOutcome: DraftOutcome | undefined;
+    let draftBody: string | null = null;
+    if (action === 'send') {
+      if (draftId) {
+        const draft = await activities.findDraftBody(user.id, contactId, draftId);
+        draftBody = draft.error ? null : draft.data;
+      }
+      draftOutcome = draftOutcomeOf(!!draftId, draftBody, plain);
+    }
+
     if (action === 'send') {
       const { error: traceError } = await activities.create({
         user_id: user.id,
@@ -291,7 +385,11 @@ export async function POST(request: NextRequest) {
         auto_logged: false,
         source_capability: 'needs_you_card',
         ...(threadId ? { source_thread_id: threadId } : {}),
-      } as Parameters<CRMActivityRepository['create']>[0]);
+        /* Which draft this answered, and what the agent had written, so
+           "sent as drafted" can be re-checked from the rows themselves. */
+        ...(draftId ? { source_draft_id: draftId } : {}),
+        ...(draftBody ? { draft_body: draftBody } : {}),
+      });
 
       if (traceError) {
         /*
@@ -303,6 +401,33 @@ export async function POST(request: NextRequest) {
         requestLogger.error(
           { err: traceError, userId: user.id, contactId },
           'Reply sent but not recorded; the card will not show that it was answered'
+        );
+      }
+    }
+
+    /*
+     * The note, on the client's timeline, tied to the invoice it was about.
+     * An `email` activity, so the timeline already knows how to show it, and
+     * `source_entity_id` so the pilot can ask whether a personal note was
+     * followed by payment. Not `reply_sent`: that one answers a thread, and
+     * a row without a thread would read as answering every conversation this
+     * client has open (see `client_reply_waiting`).
+     */
+    if (action === 'write') {
+      const { error: traceError } = await activities.create({
+        user_id: user.id,
+        contact_id: contactId,
+        activity_type: 'email',
+        title: writeSubject || 'Message sent',
+        description: plain.slice(0, 2000),
+        auto_logged: false,
+        source_capability: 'needs_you_card',
+        source_entity_id: writeInvoiceId ?? null,
+      });
+      if (traceError) {
+        requestLogger.error(
+          { err: traceError, userId: user.id, contactId },
+          'Message sent but not recorded; the card will not show that it went'
         );
       }
     }
@@ -334,10 +459,23 @@ export async function POST(request: NextRequest) {
 
     auditTrail
       .log({
-        action: action === 'send' ? 'CLIENT_REPLY_SENT' : 'CLIENT_REPLY_CLOSED',
+        action:
+          action === 'send'
+            ? 'CLIENT_REPLY_SENT'
+            : action === 'write'
+              ? 'CLIENT_MESSAGE_SENT'
+              : 'CLIENT_REPLY_CLOSED',
         entityType: 'crm_contact',
         entityId: contactId,
         userId: user.id,
+        /* What the owner did with the agent's draft: kept, changed, thrown
+           away, or closed without answering. No message text. */
+        details: {
+          outcome: action,
+          hadDraft: !!draftId,
+          ...(writeInvoiceId ? { invoiceId: writeInvoiceId } : {}),
+          ...(draftOutcome ? { draftOutcome } : {}),
+        },
         request,
       })
       .catch(err => requestLogger.error({ err }, 'Audit failed (non-blocking)'));

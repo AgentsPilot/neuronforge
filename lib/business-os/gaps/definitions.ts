@@ -946,6 +946,37 @@ const invoiceUnpaid: GapDefinition = {
         }
       }
 
+      /*
+       * WHEN THE OWNER LAST WROTE TO THEM PERSONALLY, from this card.
+       *
+       * Once the chaser has finished, the card offers "Write to them
+       * yourself", and the note goes out as an `email` activity on the
+       * invoice (`gaps/reply`, action `write`). Read back so the card opens on
+       * "you wrote to them" after a reload instead of an empty box. Within a
+       * week only: after that the owner may well want to write again.
+       */
+      const ownerWroteAt = new Map<string, string>();
+      if (invoiceIds.length) {
+        const weekAgo = new Date(new Date(now).getTime() - 7 * 86_400_000).toISOString();
+        for (const ids of chunked(invoiceIds)) {
+          const { data: notes } = await supabaseServer
+            .from('crm_activities')
+            .select('source_entity_id, created_at')
+            .eq('user_id', userId)
+            .eq('activity_type', 'email')
+            .eq('source_capability', 'needs_you_card')
+            .in('source_entity_id', ids)
+            .gte('created_at', weekAgo);
+          for (const note of notes || []) {
+            const invoiceId = note.source_entity_id as string | null;
+            const at = note.created_at as string | null;
+            if (!invoiceId || !at) continue;
+            const held = ownerWroteAt.get(invoiceId);
+            if (!held || at > held) ownerWroteAt.set(invoiceId, at);
+          }
+        }
+      }
+
       /* Who is still working each invoice. See `GapItem.handledBy`. */
       const handledBy = new Map<string, 'chaser' | 'agent'>();
       const agentStoppedAt = new Map<string, { lastDay: number; overdueDays: number }>();
@@ -1204,6 +1235,9 @@ const invoiceUnpaid: GapDefinition = {
         lastOwnerReminderAt: ownerLastAt.has(row.id as string)
           ? new Date(ownerLastAt.get(row.id as string) as number).toISOString()
           : undefined,
+        /* When the owner last wrote to them personally about this invoice
+           from the card, within the week. See `ownerWroteAt` above. */
+        answeredAt: ownerWroteAt.get(row.id as string),
         reminderDates: (() => {
           const list = sentOn.get(row.id as string);
           if (!list || list.length === 0) return undefined;

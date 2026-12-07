@@ -48,6 +48,15 @@ export interface MailReplyBoxProps {
   contactId: string;
   /** The conversation to answer. Without it only "handled" is offered. */
   threadId?: string | null;
+  /**
+   * WRITE MODE: the invoice this new message is about.
+   *
+   * An unpaid invoice the chaser has finished with has no thread to answer,
+   * so the owner writes a new message instead. The server reads the
+   * recipient from the invoice (`gaps/reply`, action `write`); this box only
+   * names which invoice. Present means write mode: no thread, no draft.
+   */
+  writeAbout?: string | null;
   /** The agent's draft object, where it made one. */
   draftId?: string | null;
   /** The agent's proposed text, which seeds the box. */
@@ -141,6 +150,7 @@ type Phase =
 export function MailReplyBox({
   contactId,
   threadId,
+  writeAbout,
   draftId,
   draftBody,
   subject,
@@ -287,9 +297,11 @@ export function MailReplyBox({
    * reading the draft is useful on its own — and the owner is pointed at the
    * mailbox instead.
    */
-  const canSend = Boolean(threadId) && provider !== 'outlook';
+  const canSend = writeAbout ? true : Boolean(threadId) && provider !== 'outlook';
 
-  const post = async (action: 'send' | 'discard' | 'handled') => {
+  const post = async (requested: 'send' | 'discard' | 'handled') => {
+    /* In write mode "send" is a new message about the invoice. */
+    const action = writeAbout && requested === 'send' ? 'write' : requested;
     setPhase({ kind: 'working' });
     try {
       const response = await fetch('/api/business-os/gaps/reply', {
@@ -298,6 +310,7 @@ export function MailReplyBox({
         body: JSON.stringify({
           action,
           contactId,
+          ...(writeAbout ? { entityId: writeAbout } : {}),
           threadId: threadId ?? undefined,
           draftId: draftId ?? undefined,
           subject: subject ?? undefined,
@@ -307,7 +320,7 @@ export function MailReplyBox({
            * structure — see `lib/business-os/mail/replyBody`. `body` rides
            * along as the plain-text half of the same message.
            */
-          ...(action === 'send'
+          ...(action === 'send' || action === 'write'
             ? { blocks: readEditor(), body: renderText(readEditor()) }
             : {}),
         }),
@@ -515,7 +528,10 @@ export function MailReplyBox({
       >
         <Check className="w-3.5 h-3.5" aria-hidden="true" />
         {answeredAt
-          ? t('gaps.reply.answered').replace('{when}', relativeWhen(answeredAt, language))
+          ? t(writeAbout ? 'gaps.write.wrote' : 'gaps.reply.answered').replace(
+              '{when}',
+              relativeWhen(answeredAt, language)
+            )
           : t('gaps.reply.sent')}
       </p>
     );
@@ -537,7 +553,9 @@ export function MailReplyBox({
         >
           <PenLine className="w-3 h-3" aria-hidden="true" />
           {label
-            ?? (isSuggestion
+            ?? (writeAbout
+              ? t('gaps.write.label')
+              : isSuggestion
               ? t('gaps.reply.suggested_label')
               : hasDraft
                 ? t('gaps.reply.draft_label')
@@ -594,7 +612,9 @@ export function MailReplyBox({
             <Send className="w-3.5 h-3.5" aria-hidden="true" />
             {phase.kind === 'confirming'
               ? t('gaps.reply.confirm')
-              : hasDraft && !isSuggestion
+              : writeAbout
+                ? t('gaps.write.send')
+                : hasDraft && !isSuggestion
                 ? t('gaps.reply.send_draft')
                 : t('gaps.reply.send')}
           </button>

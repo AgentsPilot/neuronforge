@@ -930,6 +930,23 @@ function ClientLine({
  * already handles that by offering no Send and pointing at the mailbox — but it
  * does have a reply the agent wrote, and an owner who wants to edit it.
  */
+/**
+ * An unpaid invoice the platform has finished chasing: every scheduled
+ * reminder went and it is still owed. The owner writing to them personally is
+ * the next move, so the card offers exactly that.
+ */
+function invoiceAwaitsOwnerNote(
+  gap: { id: string },
+  item: { chaserDone?: boolean | null; handledBy?: string | null; entityId?: string | null }
+): boolean {
+  return (
+    gap.id === 'invoice_unpaid' &&
+    Boolean(item.chaserDone) &&
+    !item.handledBy &&
+    Boolean(item.entityId)
+  );
+}
+
 function canAnswerHere(gapId: string, item: { refundClientDraft?: string | null }): boolean {
   return CONVERSATION_GAPS.has(gapId) || Boolean(item.refundClientDraft);
 }
@@ -2099,6 +2116,25 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
     item: GapItemView,
     state: RowState
   ): React.ReactNode => {
+    /* The owner's own note about an invoice the chaser has finished with.
+       A new message, not a reply: an invoice has no thread. */
+    if (invoiceAwaitsOwnerNote(gap, item) && item.entityId) {
+      return (
+        <MailReplyBox
+          contactId={item.contactId}
+          writeAbout={item.entityId}
+          subject={
+            item.invoiceNumber
+              ? t('gaps.write.subject').replace('{n}', item.invoiceNumber)
+              : undefined
+          }
+          answeredAt={item.answeredAt}
+          language={language}
+          onDone={onChanged}
+          t={t}
+        />
+      );
+    }
     if (!item.subject || !canAnswerHere(gap.id, item)) return undefined;
 
     /* Only a refund's confirmation lives inside this box. Every other
@@ -2347,12 +2383,52 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
       realAction === 'chase_payment' &&
       Boolean(item.lastOwnerReminderAt) &&
       Date.now() - Date.parse(item.lastOwnerReminderAt as string) < 86_400_000;
+    /*
+     * AND AN INVOICE THE PLATFORM IS STILL CHASING ON SCHEDULE.
+     *
+     * The card said "The platform is chasing this for you. Nothing to do yet."
+     * and offered "Chase payment" directly beneath it, which is the card
+     * contradicting itself and asking the owner to repeat the robot's work.
+     * While `handledBy` holds, the chase is left out; the line says when the
+     * next reminder goes instead. Chasing early is still one press away on
+     * the invoice and in the client's drawer.
+     *
+     * `handledBy` is dropped by the gaps route when the chaser is switched
+     * off, and absent once the chaser has finished, so both of those rows
+     * keep the chase: there, the owner pressing is the only way one goes.
+     */
+    const platformChasing = realAction === 'chase_payment' && Boolean(item.handledBy);
+    /*
+     * AND ONE THE CHASER HAS FINISHED WITH: WRITE TO THEM YOURSELF.
+     *
+     * After every scheduled reminder has gone, a fourth template adds
+     * nothing; a note in the owner's own words often does. So the primary
+     * becomes "Write to them yourself", which opens this card's detail where
+     * the message box is (`replySlotFor`, `writeAbout`). Once they have
+     * written, within the week, the box says so and the primary steps aside.
+     */
+    const ownerMayWrite = invoiceAwaitsOwnerNote(gap, item);
     const hasPrimary =
       hostPrimary ||
       (Boolean(realAction) &&
         !THE_REPLY_BOX_DOES_THIS.has(realAction as string) &&
         !chasedThisWeek &&
-        !ownerChasedToday);
+        !ownerChasedToday &&
+        !platformChasing &&
+        !(ownerMayWrite && item.answeredAt));
+    /* When the next reminder goes, for the handled line. The business's own
+       clock and the reader's language, like every other date on the card. */
+    const nextReminderDay = item.nextReminderAt
+      ? new Date(item.nextReminderAt).toLocaleString(
+          localeFor(language),
+          timeZoneOptions({ day: 'numeric', month: 'short' })
+        )
+      : null;
+    const handledNote = item.handledBy
+      ? nextReminderDay
+        ? t(`gaps.handled_by.${item.handledBy}_next`).replace('{day}', nextReminderDay)
+        : t(`gaps.handled_by.${item.handledBy}`)
+      : undefined;
     const primaryLabel =
       /* The auto-held stage keeps ITS wording: "mark done and bill" is the
          wrong request over an hour only a clock vouched for. */
@@ -2367,6 +2443,10 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
      * owns the endpoint table, the navigations and the ask-once rule.
      */
     const onPrimary = () => {
+      if (ownerMayWrite) {
+        setOpenCard(rowKey(gap, item));
+        return;
+      }
       if (gap.id === 'refund_requested') {
         void approveRefund(gap, item);
         return;
@@ -2609,8 +2689,14 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         figureOf={card.figureOf}
         words={card.words}
         why={card.why}
-        handledNote={item.handledBy ? t(`gaps.handled_by.${item.handledBy}`) : undefined}
-        primaryLabel={hasPrimary ? primaryLabel : undefined}
+        handledNote={handledNote}
+        primaryLabel={
+          hasPrimary
+            ? ownerMayWrite
+              ? t('gaps.action.write_yourself')
+              : primaryLabel
+            : undefined
+        }
         onPrimary={hasPrimary ? onPrimary : undefined}
         primaryBusy={state.kind === 'working'}
         primaryDone={state.kind === 'done'}
