@@ -1,7 +1,9 @@
 // lib/repositories/UserSubscriptionRepository.ts
 // Repository for `user_subscriptions` — the once-only free-tier grant, plus one
-// read (the Settings billing summary), plus the Stripe
-// webhook's agent-platform legacy reads and writes (CF-5 PR 5, section below).
+// read (the Settings billing summary), plus the legacy billing routes' read and
+// two cancel-flag writes (cancel / reactivate / invoices / customer portal,
+// legacy Stripe slice 2), plus the Stripe webhook's agent-platform legacy reads
+// and writes (CF-5 PR 5, section below).
 //
 // SERVICE ROLE, ON PURPOSE. This repository defaults to `supabaseServer`, which
 // bypasses RLS. A user must never be able to write their own `balance`, so the
@@ -14,9 +16,10 @@
 //      `account_frozen` is written only on a brand-new row (as `false`).
 // See docs/workplans/ALLOCATE_FREE_TIER_S6_FIX_WORKPLAN.md §2.4 / §2.8.
 //
-// The billing-summary read is the exception to the service-role default: its
-// route injects the caller's RLS client (createAuthenticatedServerClient), so
-// RLS still applies on top of the `.eq('user_id', userId)` scope.
+// The billing-summary read and `findStripeBillingRefs` are the exceptions to the
+// service-role default: their routes inject the caller's RLS client
+// (createAuthenticatedServerClient), so RLS still applies on top of the
+// `.eq('user_id', userId)` scope.
 //
 // Server-only: never import from a 'use client' file.
 
@@ -32,6 +35,7 @@ import type {
   FreeTierUpdateOutcome,
   UserSubscriptionBillingSummary,
   UserSubscriptionGrantState,
+  UserSubscriptionStripeBillingRefs,
 } from './types';
 
 /** Postgres unique_violation. Matched on the code only, never the message (SA RC-2). */
@@ -46,6 +50,9 @@ const PG_UNIQUE_VIOLATION = '23505';
 const BILLING_SUMMARY_COLUMNS =
   'balance, total_spent, status, created_at, current_period_start, current_period_end, ' +
   'cancel_at_period_end, monthly_credits, monthly_amount_usd';
+
+/** What the legacy billing routes act on (findStripeBillingRefs). Server-only. */
+const STRIPE_BILLING_REF_COLUMNS = 'stripe_subscription_id, stripe_customer_id, cancel_at_period_end';
 
 const GRANT_STATE_COLUMNS =
   'user_id, balance, total_earned, storage_quota_mb, executions_quota, account_frozen, free_tier_granted_at';
@@ -216,6 +223,92 @@ export class UserSubscriptionRepository {
       this.logger.error({ err: error, userId, method: 'findBillingSummaryByUserId' }, 'Failed to read the billing summary');
       return { data: null, error: error as Error };
     }
+  }
+
+  // Legacy billing routes: owner-scoped (legacy Stripe slice 2)
+  //
+  // The agent-platform billing screen's four routes (`app/api/stripe/`
+  // cancel-subscription, reactivate-subscription, invoices, create-portal),
+  // moved out of the routes (CLAUDE.md rule 1). Every query is scoped to the
+  // AUTHENTICATED user id the route takes from `getUser()`; an empty id is
+  // refused before any query. The write payloads are literals built here from
+  // nothing but the clock: no caller value reaches them.
+  //
+  // Clients: the routes run the read on the caller's RLS client and the two
+  // writes on the service-role singleton, because S-6 revoked UPDATE on this
+  // table from `authenticated`. Errors follow this file's RepositoryResult
+  // style (try/catch, Pino, never throw), not LegacyWebhookResult.
+
+  /**
+   * The Stripe references a legacy billing route acts on. `data: null` with no
+   * error = no row; a read error is an error (never "no subscription").
+   * `maybeSingle()` errors on more than one row.
+   */
+  async findStripeBillingRefs(
+    userId: string
+  ): Promise<RepositoryResult<UserSubscriptionStripeBillingRefs | null>> {
+    if (!userId) return this.refuseEmptyUserId('findStripeBillingRefs');
+    try {
+      const { data, error } = await this.supabase
+        .from('user_subscriptions')
+        .select(STRIPE_BILLING_REF_COLUMNS)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (error) throw error;
+      return { data: (data as UserSubscriptionStripeBillingRefs | null) ?? null, error: null };
+    } catch (error) {
+      this.logger.error({ err: error, userId, method: 'findStripeBillingRefs' }, 'Failed to read the Stripe billing references');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /** Records that the caller's subscription will end at the period end (cancel). */
+  async markCancelAtPeriodEnd(userId: string): Promise<RepositoryResult<true>> {
+    if (!userId) return this.refuseEmptyUserId('markCancelAtPeriodEnd');
+    try {
+      const { error } = await this.supabase
+        .from('user_subscriptions')
+        .update({
+          cancel_at_period_end: true,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('user_id', userId);
+
+      if (error) throw error;
+      return { data: true, error: null };
+    } catch (error) {
+      this.logger.error({ err: error, userId, method: 'markCancelAtPeriodEnd' }, 'Failed to mark the subscription to cancel');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /** Clears a pending cancellation on the caller's subscription (reactivate). */
+  async clearCancelAtPeriodEnd(userId: string): Promise<RepositoryResult<true>> {
+    if (!userId) return this.refuseEmptyUserId('clearCancelAtPeriodEnd');
+    try {
+      const { error } = await this.supabase
+        .from('user_subscriptions')
+        .update({
+          cancel_at_period_end: false,
+          canceled_at: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('user_id', userId);
+
+      if (error) throw error;
+      return { data: true, error: null };
+    } catch (error) {
+      this.logger.error({ err: error, userId, method: 'clearCancelAtPeriodEnd' }, 'Failed to clear the pending cancellation');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /** No query may run unscoped: an empty user id is an error, not a table-wide filter. */
+  private refuseEmptyUserId(method: string): { data: null; error: Error } {
+    const error = new Error('userId is required');
+    this.logger.error({ err: error, method }, 'Refused a query without a user id');
+    return { data: null, error };
   }
 
   // Stripe webhook, agent-platform legacy: owner-scoped (CF-5 PR 5)

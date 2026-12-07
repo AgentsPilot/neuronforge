@@ -887,6 +887,17 @@ export interface UserSubscriptionBillingSummary {
   monthly_amount_usd: number | null;
 }
 
+/**
+ * The Stripe references the legacy billing routes (cancel, reactivate,
+ * invoices, customer portal) act on — `findStripeBillingRefs`. SERVER-ONLY:
+ * the Stripe ids are passed to Stripe and never put in a response.
+ */
+export interface UserSubscriptionStripeBillingRefs {
+  stripe_subscription_id: string | null;
+  stripe_customer_id: string | null;
+  cancel_at_period_end: boolean | null;
+}
+
 // ============ User Subscription (free-tier grant) Types ============
 //
 // S-6 fix (docs/workplans/ALLOCATE_FREE_TIER_S6_FIX_WORKPLAN.md). These types are

@@ -5,54 +5,67 @@ import { NextRequest, NextResponse } from 'next/server';
 import { platformOrigin } from '@/lib/utils/origins';
 import { AuditTrail as auditTrail } from '@/lib/services/AuditTrailService';
 import { createLogger } from '@/lib/logger';
-import { createServerClient } from '@supabase/ssr';
-import { cookies } from 'next/headers';
-import { getStripeService } from '@/lib/stripe/StripeService';
+import { getUser } from '@/lib/auth';
+import { UserSubscriptionRepository } from '@/lib/repositories/UserSubscriptionRepository';
+import { createAuthenticatedServerClient } from '@/lib/supabaseServerAuth';
+import { getStripeService, type StripeService } from '@/lib/stripe/StripeService';
 
 const logger = createLogger({ module: 'StripeCreatePortalAPI' });
 
 export async function POST(request: NextRequest) {
+  const correlationId = request.headers.get('x-correlation-id') || crypto.randomUUID();
+  const requestLogger = logger.child({ correlationId });
+
   try {
-    // Create Supabase client with cookie handler (same pattern as working API routes)
-    const cookieStore = await cookies();
-    const supabase = createServerClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      {
-        cookies: {
-          get: (name) => cookieStore.get(name)?.value,
-          set: async () => {},
-          remove: async () => {},
-        },
-      }
-    );
-
-    // Get authenticated user
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-
-    if (authError || !user) {
+    // The account is the verified session user, never a request value.
+    const user = await getUser();
+    if (!user) {
       return NextResponse.json(
-        { error: 'Unauthorized' },
+        { success: false, error: 'Unauthorized' },
         { status: 401 }
       );
     }
 
-    // Get user's Stripe customer ID
-    const { data: userSub, error: subError } = await supabase
-      .from('user_subscriptions')
-      .select('stripe_customer_id')
-      .eq('user_id', user.id)
-      .single();
+    // Read on the caller's own RLS client; this route holds no service role.
+    const ownerSubscriptions = new UserSubscriptionRepository(await createAuthenticatedServerClient());
+    const { data: userSub, error: readError } = await ownerSubscriptions.findStripeBillingRefs(user.id);
 
-    if (subError || !userSub?.stripe_customer_id) {
+    // A failed read is a failure, not "no subscription" (D-4).
+    if (readError) {
+      requestLogger.error({ err: readError, userId: user.id }, 'Portal session: subscription read failed');
       return NextResponse.json(
-        { error: 'No active subscription found' },
+        {
+          success: false,
+          error: 'Failed to create portal session',
+          details: process.env.NODE_ENV === 'development' ? readError.message : undefined
+        },
+        { status: 500 }
+      );
+    }
+
+    if (!userSub?.stripe_customer_id) {
+      return NextResponse.json(
+        { success: false, error: 'No active subscription found' },
         { status: 404 }
       );
     }
 
-    // Get Stripe service
-    const stripeService = getStripeService();
+    // A missing key is a handled 503 with the same text as the sibling routes
+    // (B-1, SA Q-2), never the raw "STRIPE_SECRET_KEY ... is not set" message.
+    let stripeService: StripeService;
+    try {
+      stripeService = getStripeService();
+    } catch (err) {
+      requestLogger.error({ err, userId: user.id }, 'Portal session: Stripe is not configured');
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Billing is not available right now. Please try again later.',
+          details: process.env.NODE_ENV === 'development' ? String(err) : undefined
+        },
+        { status: 503 }
+      );
+    }
 
     // Construct return URL. The resolver, not the caller's `Origin` header: a
     // header the client sends must not decide where Stripe returns the owner
@@ -83,16 +96,23 @@ export async function POST(request: NextRequest) {
         },
         userId: user.id,
       })
-      .catch((err: unknown) => logger.error({ err, userId: user.id }, 'Audit entry could not be queued'));
+      .catch((err: unknown) => requestLogger.error({ err, userId: user.id }, 'Audit entry could not be queued'));
 
     return NextResponse.json({
       url: session.url
     });
 
-  } catch (error: any) {
-    logger.error({ err: error }, 'Creating the portal session failed');
+  } catch (error: unknown) {
+    requestLogger.error({ err: error }, 'Creating the portal session failed');
+    // The thrown message can carry Stripe internals, and the billing page shows
+    // `error` to the user: development only (D-2, as C-1 did for the siblings).
+    const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json(
-      { error: error.message || 'Failed to create portal session' },
+      {
+        success: false,
+        error: 'Failed to create portal session',
+        details: process.env.NODE_ENV === 'development' ? message : undefined
+      },
       { status: 500 }
     );
   }

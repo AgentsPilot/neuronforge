@@ -407,6 +407,7 @@ export type {
   // User subscription (free-tier grant) types
   UserSubscriptionGrantState,
   UserSubscriptionBillingSummary,
+  UserSubscriptionStripeBillingRefs,
   FreeTierNewRowValues,
   FreeTierNewRow,
   FreeTierGrantPatch,

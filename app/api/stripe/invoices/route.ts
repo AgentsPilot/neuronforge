@@ -2,82 +2,106 @@
 // API route to fetch Stripe invoices for the authenticated user
 
 import { NextRequest, NextResponse } from 'next/server';
-import { createServerClient } from '@supabase/ssr';
-import { cookies } from 'next/headers';
-import { createClient } from '@supabase/supabase-js';
+import { z } from 'zod';
 import type Stripe from 'stripe';
+import { getUser } from '@/lib/auth';
 import { getBusinessOsStripeClient } from '@/lib/business-os/billing/stripeClient';
+import { pilotCreditPricingFrom } from '@/lib/credits/pilotCreditPricing';
 import { createLogger } from '@/lib/logger';
+import { ConfigRepository } from '@/lib/repositories/ConfigRepository';
+import { UserSubscriptionRepository } from '@/lib/repositories/UserSubscriptionRepository';
+import { createAuthenticatedServerClient } from '@/lib/supabaseServerAuth';
 
 const logger = createLogger({ module: 'StripeInvoicesAPI' });
 
 // Force dynamic rendering
 export const dynamic = 'force-dynamic';
 
-const supabaseAdmin = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!,
-  {
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false
-    }
-  }
-);
+/**
+ * Pagination, from the query string (D-3). An empty parameter counts as absent,
+ * as it always did: `limit=` still means 10.
+ */
+const InvoicesQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(10),
+  starting_after: z
+    .string()
+    .max(255)
+    .regex(/^in_[A-Za-z0-9]+$/)
+    .optional(),
+});
 
 export async function GET(request: NextRequest) {
+  const correlationId = request.headers.get('x-correlation-id') || crypto.randomUUID();
+  const requestLogger = logger.child({ correlationId });
+
   try {
-    // Create Supabase client
-    const cookieStore = await cookies();
-    const supabase = createServerClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      {
-        cookies: {
-          get: (name) => cookieStore.get(name)?.value,
-          set: async () => {},
-          remove: async () => {},
-        },
-      }
-    );
-
-    // Get authenticated user
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-
-    if (authError || !user) {
+    // The account is the verified session user, never a request value.
+    const user = await getUser();
+    if (!user) {
       return NextResponse.json(
-        { error: 'Unauthorized' },
+        { success: false, error: 'Unauthorized' },
         { status: 401 }
       );
     }
 
-    // Get pagination params
     const { searchParams } = new URL(request.url);
-    const limit = parseInt(searchParams.get('limit') || '10');
-    const starting_after = searchParams.get('starting_after') || undefined;
+    const parsed = InvoicesQuerySchema.safeParse({
+      limit: searchParams.get('limit') || undefined,
+      starting_after: searchParams.get('starting_after') || undefined,
+    });
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Invalid request',
+          details: process.env.NODE_ENV === 'development' ? parsed.error.flatten() : undefined
+        },
+        { status: 400 }
+      );
+    }
+    const { limit, starting_after } = parsed.data;
 
-    logger.info({ userId: user.id, limit, startingAfter: starting_after ?? null }, 'Fetching invoices');
+    requestLogger.info({ userId: user.id, limit, startingAfter: starting_after ?? null }, 'Fetching invoices');
 
-    // Get user's Stripe customer ID
-    const { data: userSub } = await supabaseAdmin
-      .from('user_subscriptions')
-      .select('stripe_customer_id')
-      .eq('user_id', user.id)
-      .single();
+    // Every read on the caller's own RLS client; this route holds no service role.
+    const ownerClient = await createAuthenticatedServerClient();
+    const { data: userSub, error: readError } = await new UserSubscriptionRepository(ownerClient)
+      .findStripeBillingRefs(user.id);
+
+    // A failed read is a failure, not "no invoices" (D-4).
+    if (readError) {
+      requestLogger.error({ err: readError, userId: user.id }, 'Invoices: subscription read failed');
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Failed to fetch invoices',
+          details: process.env.NODE_ENV === 'development' ? readError.message : undefined
+        },
+        { status: 500 }
+      );
+    }
 
     if (!userSub?.stripe_customer_id) {
-      logger.info({ userId: user.id }, 'No Stripe customer found; returning no invoices');
+      requestLogger.info({ userId: user.id }, 'No Stripe customer found; returning no invoices');
       return NextResponse.json({ invoices: [], has_more: false });
     }
 
-    // Get pricing config for credit calculation
-    const { data: configData } = await supabaseAdmin
-      .from('ais_system_config')
-      .select('pilot_credit_cost_usd, tokens_per_pilot_credit')
-      .single();
-
-    const pilotCreditCostUsd = configData?.pilot_credit_cost_usd || 0.00048;
-    const tokensPerPilotCredit = configData?.tokens_per_pilot_credit || 10;
+    // The admin-set Pilot Credit price (D-1: the old read named the keys as
+    // columns of this key/value table, failed, and always used the defaults).
+    // `ais_system_config` is a GLOBAL table with no user_id, so this read is not
+    // user-scoped (CLAUDE.md rule 4 does not apply). Constructed with the owner
+    // client on purpose: ConfigRepository's default is the BROWSER client.
+    // Non-fatal, as in GET /api/billing/summary: on error, the defaults.
+    const configResult = await new ConfigRepository(ownerClient).getSystemConfigs([
+      'pilot_credit_cost_usd',
+      'tokens_per_pilot_credit',
+    ]);
+    if (configResult.error) {
+      requestLogger.warn({ err: configResult.error, userId: user.id }, 'Invoices: pricing config read failed, using defaults');
+    }
+    const pilotCreditCostUsd = pilotCreditPricingFrom(configResult.data).pilot_credit_cost_usd;
+    // Only a positive finite price can be divided by; otherwise no credit figure.
+    const canPriceCredits = Number.isFinite(pilotCreditCostUsd) && pilotCreditCostUsd > 0;
 
     // Created here, not at module load: the SDK throws without a key, and
     // `next build` loads this module while production runs with no Stripe
@@ -86,7 +110,7 @@ export async function GET(request: NextRequest) {
     try {
       stripe = getBusinessOsStripeClient();
     } catch (err) {
-      logger.error({ err, userId: user.id }, 'Invoices: Stripe is not configured');
+      requestLogger.error({ err, userId: user.id }, 'Invoices: Stripe is not configured');
       return NextResponse.json(
         {
           success: false,
@@ -104,13 +128,18 @@ export async function GET(request: NextRequest) {
       starting_after
     });
 
-    logger.info({ userId: user.id, count: invoices.data.length, hasMore: invoices.has_more }, 'Invoices fetched');
+    requestLogger.info({ userId: user.id, count: invoices.data.length, hasMore: invoices.has_more }, 'Invoices fetched');
 
     // Transform invoices for frontend
     const formattedInvoices = await Promise.all(invoices.data.map(async (invoice) => {
       let pilotCredits = null;
 
-      // Try to get credits from subscription metadata
+      // Try to get credits from subscription metadata.
+      // `any` (CLAUDE.md rule 6): `invoice.subscription` does not exist on the
+      // pinned Stripe API version, so this branch never runs today. Known bug,
+      // left as is on purpose: legacy Stripe follow-up Q-3 (due before P-12)
+      // replaces it with `subscriptionMetadataFromInvoice`
+      // (lib/payments/invoiceSubscription.ts), with no Stripe call per invoice.
       if ((invoice as any).subscription) {
         try {
           const subscription = await stripe.subscriptions.retrieve((invoice as any).subscription as string);
@@ -119,12 +148,12 @@ export async function GET(request: NextRequest) {
             pilotCredits = creditsFromMetadata;
           }
         } catch (err) {
-          logger.warn({ err, invoiceId: invoice.id }, 'Could not fetch the subscription for an invoice');
+          requestLogger.warn({ err, invoiceId: invoice.id }, 'Could not fetch the subscription for an invoice');
         }
       }
 
       // If no credits from subscription, calculate from amount paid
-      if (!pilotCredits && invoice.amount_paid > 0) {
+      if (!pilotCredits && invoice.amount_paid > 0 && canPriceCredits) {
         const amountPaidUsd = invoice.amount_paid / 100;
         pilotCredits = Math.floor(amountPaidUsd / pilotCreditCostUsd);
       }
@@ -154,7 +183,7 @@ export async function GET(request: NextRequest) {
     });
 
   } catch (error: unknown) {
-    logger.error({ err: error }, 'Fetching invoices failed');
+    requestLogger.error({ err: error }, 'Fetching invoices failed');
     // The thrown message can carry Stripe or database internals, and the
     // billing page shows `error` to the user: development only (C-1).
     const message = error instanceof Error ? error.message : String(error);
