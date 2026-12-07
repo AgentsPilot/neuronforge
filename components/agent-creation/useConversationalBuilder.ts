@@ -11,7 +11,6 @@ import { useAuth } from '@/components/UserProvider';
 import { Message, ProjectState, ClarificationQuestion, ClarityAnalysis, RequirementItem, PromptRequestPayload, PromptResponsePayload, ClarificationQuestionRequestPayload, EnhancedPromptRequestPayload } from './types';
 import { useProjectState } from './useProjectState';
 import { useMessageHandlers } from './useMessageHandlers';
-import { isThreadBasedAgentCreationEnabled } from '@/lib/utils/featureFlags';
 import type { ProcessMessageRequest, ProcessMessageResponse } from '@/components/agent-creation/types/agent-prompt-threads';
 
 /**
@@ -53,11 +52,17 @@ export function useConversationalBuilder(params: {
     isRestored: !!restoredState?.agentId,
   });
 
-  // Feature flag: Check if thread-based agent creation is enabled
-  const useThreadFlow = isThreadBasedAgentCreationEnabled();
+  // Thread-based agent creation is always on since
+  // NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION was retired (2026-12-06; it was
+  // on in every environment).
+  // DEPRECATED (flag NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION retired
+  // 2026-12-06): every `!useThreadFlow` / `else` branch in this hook is the
+  // legacy 3-API path, kept until removal. It is pinned rather than extracted
+  // because the legacy functions are still reached from the live path: when the
+  // thread flow throws, the error handler falls back to them. Extracting would
+  // change that behaviour, and this whole hook is already @deprecated.
+  const useThreadFlow: boolean = true;
   const threadId = useRef<string | null>(null);
-
-  console.log('🎛️ Feature flag - useThreadFlow:', useThreadFlow);
 
   // AI Prevention flags
   const hasProcessedInitialPrompt = useRef(false);

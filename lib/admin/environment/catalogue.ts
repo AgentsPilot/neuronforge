@@ -368,12 +368,40 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
   secret('MAINTENANCE_BYPASS_SECRET', 'tokens', 'Signs the cookie that lets an admin past the maintenance page; unset or shorter than 32 characters means no bypass can be issued.', exp('R', 'R', 'O'), { docLink: FLAGS_DOC }),
 
   // 11. Feature switches
-  flag('NEXT_PUBLIC_USE_V6_AGENT_GENERATION', 'features', 'Uses the V6 agent generation pipeline in agent creation.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
-  flag('NEXT_PUBLIC_USE_V6_REVIEW_MODE', 'features', 'With V6 on, shows the review step before compiling; on unless set otherwise.', 'lenient', true, OPTIONAL, { docLink: FLAGS_DOC }),
-  flag('NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION', 'features', 'Offers calibration right after an agent is created.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
-  flag('NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION', 'features', 'Legacy agent-creation route only: the thread-based flow.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
-  flag('NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI', 'features', 'Legacy agent-creation route only: the newer builder UI.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
-  flag('NEXT_PUBLIC_USE_AI_DATA_LAYER', 'features', 'Business OS chat uses the AI data layer with tool calling. One chat route reads this switch strictly, so there only the exact word true turns it on.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
+  /* Retired 2026-12-07 (same workplan, Part 2): no production code read it, and
+     the review step it chose was archived with Pipeline B. Same treatment as the
+     five below. */
+  config('NEXT_PUBLIC_USE_V6_REVIEW_MODE', 'features', 'Retired: no code reads this setting, and the V6 review step it switched was archived; remove it.', 'identifier', OPTIONAL, {
+    docLink: FLAGS_DOC,
+    consumedBy: { by: 'environment-page', note: 'Retired; read only by the admin Environment page, which reports a leftover value.' },
+  }),
+  /* Retired 2026-12-06 (docs/workplans/retire-always-on-feature-flags-workplan.md):
+     five switches that were on everywhere. No code reads them; each former
+     true path is now unconditional. Kept, like SUPABASE_URL, so a leftover
+     value still shows while DevOps removes them from each environment; optional
+     until then, forbidden ('X') in a later slice. Config rather than flag
+     entries because a flag entry must agree with a reader (K-5), and there is
+     none. The marker makes the drift guard fail if code reads one again. */
+  config('NEXT_PUBLIC_USE_V6_AGENT_GENERATION', 'features', 'Retired: agent creation always uses the V6 pipeline and no code reads this setting; remove it.', 'identifier', OPTIONAL, {
+    docLink: FLAGS_DOC,
+    consumedBy: { by: 'environment-page', note: 'Retired; read only by the admin Environment page, which reports a leftover value.' },
+  }),
+  config('NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION', 'features', 'Retired: calibration is always offered right after an agent is created and no code reads this setting; remove it.', 'identifier', OPTIONAL, {
+    docLink: FLAGS_DOC,
+    consumedBy: { by: 'environment-page', note: 'Retired; read only by the admin Environment page, which reports a leftover value.' },
+  }),
+  config('NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION', 'features', 'Retired: the legacy agent-creation route always uses the thread-based flow and no code reads this setting; remove it.', 'identifier', OPTIONAL, {
+    docLink: FLAGS_DOC,
+    consumedBy: { by: 'environment-page', note: 'Retired; read only by the admin Environment page, which reports a leftover value.' },
+  }),
+  config('NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI', 'features', 'Retired: the legacy agent-creation route always uses the newer builder and no code reads this setting; remove it.', 'identifier', OPTIONAL, {
+    docLink: FLAGS_DOC,
+    consumedBy: { by: 'environment-page', note: 'Retired; read only by the admin Environment page, which reports a leftover value.' },
+  }),
+  config('NEXT_PUBLIC_USE_AI_DATA_LAYER', 'features', 'Retired: Business OS chat always uses the AI data layer and no code reads this setting; remove it.', 'identifier', OPTIONAL, {
+    docLink: FLAGS_DOC,
+    consumedBy: { by: 'environment-page', note: 'Retired; read only by the admin Environment page, which reports a leftover value.' },
+  }),
   flag('CALIBRATION_AUTO_RCA_ENABLED', 'features', 'Adds an AI root-cause analysis to failed-calibration admin alerts; only the exact word true turns it on.', 'strict-true', false, OPTIONAL, { docLink: FLAGS_DOC }),
   flag('NEXT_PUBLIC_ENABLE_BUSINESS_DELETE', 'features', 'Draws the customer "delete my business" surface; the server makes its own check.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
   flag('NEXT_PUBLIC_BUSINESS_OS_CREDIT_HISTORY', 'features', 'Shows the owner\'s Credit history on the Credits card.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
