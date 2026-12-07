@@ -104,11 +104,13 @@ describe('judgePage (R10-SA2)', () => {
     expect(judgePage(outcome(200, HTML_CT, `<html>…${marker}…</html>`), marker)).toEqual({ pass: true });
   });
 
-  it.each(PAGE_CHECKS.map((p) => [p.id, p.marker] as const))('%s fails without its marker', (_id, marker) => {
-    expect(judgePage(outcome(200, HTML_CT, '<html><title>NeuronForge</title></html>'), marker)).toEqual({
-      pass: false,
-      reason: `marker not found: ${marker}`,
-    });
+  const ALL_MARKERS = [...PAGE_CHECKS.map((p) => [p.id, p.marker] as const), ['P-4', BOOKING_PAGE_MARKER] as const];
+
+  it.each(ALL_MARKERS)('%s fails without its marker, naming it quoted', (_id, marker) => {
+    const verdict = judgePage(outcome(200, HTML_CT, '<html><title>NeuronForge</title></html>'), marker);
+    expect(verdict).toEqual({ pass: false, reason: `marker not found: '${marker}'` });
+    // SM-1 QA E-4: P-4's marker ends in a space, so an unquoted reason ended in invisible whitespace.
+    expect(verdict.pass ? '' : verdict.reason).not.toMatch(/\s$/);
   });
 
   it('P-4: an unknown business code answers 200 but fails on the marker', () => {

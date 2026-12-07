@@ -128,7 +128,9 @@ export function judgePage(outcome: Extract<HttpOutcome, { kind: 'response' }>, m
   if (status !== 200) return fail(`status ${status}, expected 200`);
   if (!isHtml(contentType)) return fail('the answer is not HTML');
   // The marker is our constant, so naming it reveals nothing about the body.
-  if (body === null || !body.includes(marker)) return fail(`marker not found: ${marker}`);
+  // Quoted because P-4's marker ends in a space (SM-1 QA E-4): unquoted, the
+  // reason would end in invisible whitespace. No marker contains a quote.
+  if (body === null || !body.includes(marker)) return fail(`marker not found: '${marker}'`);
   return PASS;
 }
 

@@ -106,22 +106,24 @@ Releases are **on demand** — whenever there is something worth shipping and th
 
 | # | Step | Who | Done when |
 |---|---|---|---|
-| 1 | **Pick the release commit and cut the release branch** — the `main` commit currently deployed on Staging, read from Staging's version stamp (§5.4); create `release/vYYYY.MM.DD` at that SHA | RM / approver | The branch exists at the SHA Staging reports |
-| 2 | **Smoke test on Staging** — the scripted smoke test (S10.2); it first checks that Staging reports the release SHA | QA agent | Smoke report green and naming the SHA it tested, attached to the release PR |
+| 1 | **Pick the release commit and cut the release branch** — the `main` commit currently deployed on Staging, read from Staging's version stamp (§5.4); create `release/vYYYY.MM.DD` at that SHA; RM opens the release PR `release/vYYYY.MM.DD` → `production` as a **draft**, titled with the version (§5.1), so steps 2–3 have somewhere to record (L18) | RM / approver | The branch exists at the SHA Staging reports; the draft release PR is open |
+| 2 | **Smoke test on Staging** — the scripted smoke test (S10.2); it first checks that Staging reports the release SHA | QA agent | Smoke report green and naming the SHA it tested, posted on the draft release PR |
 | 3 | **Manual check of what changed** — click through each changed feature on Staging | Approver | Approver comments "checked on Staging" on the release PR |
-| 4 | **Open the release PR** `release/vYYYY.MM.DD` → `production`, titled with the version (§5.1); body = auto-generated notes + migration list + flags to flip | RM | PR open, required checks green |
+| 4 | **Mark the release PR ready for review** — body = auto-generated notes + migration list + flags to flip | RM | PR ready for review, required checks green |
 | 5 | **Apply migrations to Production** if the release has any — *before* the code (§7) | Approver | Migration checker passes on Production |
-| 6 | **Approve and merge** the release PR | Approver (Barak or Offir) | Merged; Vercel Production build starts |
-| 7 | **Post-deploy verify** — Production reports the release SHA (§5.4), health endpoint green, smoke test against Production, error tracking quiet for 30 min | QA agent + approver | All four true; otherwise roll back (§6) |
+| 6 | **Approve and merge** the release PR with a **merge commit**; the `production` ruleset accepts no squash or rebase (L19) | Approver (Barak or Offir) | Merged; Vercel Production build starts |
+| 7 | **Post-deploy verify** — Production reports the commit the release PR's merge put on `production`, with the same tree as the release branch (§5.4), health endpoint green, smoke test against Production, error tracking quiet for 30 min | QA agent + approver | All four true; otherwise roll back (§6) |
 | 8 | **Publish** — tag, GitHub Release with notes, move released issues to *Released*, flip any flags listed in the PR | RM | Release published; on-duty person replies to customers whose reported bugs shipped |
 
-**A red Jest gate on the release PR can be expected (step 4).** Its quarantine ratchet compares against `production`, so a quarantine addition or refusal-ceiling raise merged to `main` since the last release turns the Jest gate red on the release PR. The approver reviews it and merges through the pull-request bypass (R2, R3).
+**Smoke test (steps 2 and 7, and the step-3 close check):** the QA agent follows the `release-smoke` procedure in [RELEASE_SMOKE_RUNBOOK.md](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md).
+
+**A red Jest gate on the release PR can be expected (from step 1, when the draft opens; step 4 is where it is reviewed).** Its quarantine ratchet compares against `production`, so a quarantine addition or refusal-ceiling raise merged to `main` since the last release turns the Jest gate red on the release PR. The approver reviews it and merges through the pull-request bypass (R2, R3).
 
 **Do not release** when the approver cannot watch the next 30 minutes, or into a known Sev 1/2 on Staging.
 
 **Why a release branch.** Dev and Staging are one environment, and `main` keeps moving. A release PR straight from `main` would pick up anything merged after step 1 — code nobody tested in steps 2–3. The release branch pins the release to the SHA that was tested, so `main` stays open throughout and later merges simply wait for the next release.
 
-**Hold merges during steps 2–3 only.** Staging can only test what `main` is running, so while the smoke test and the manual check run (typically under an hour), the approver asks the team not to merge to `main`. Both steps start and end by checking that Staging still reports the release SHA. If it moved anyway, delete the release branch, cut a new one at the new SHA, and repeat steps 2–3. From step 4 on, merging to `main` is open again.
+**Hold merges during steps 2–3 only.** Staging can only test what `main` is running, so while the smoke test and the manual check run (typically under an hour), the approver asks the team not to merge to `main`. Both steps start and end by checking that Staging still reports the release SHA. If it moved anyway, delete the release branch (which closes its draft PR), cut a new one at the new SHA, open a new draft release PR, and repeat steps 2–3. From step 4 on, merging to `main` is open again.
 
 ### 5.1 Versioning
 
@@ -290,7 +292,7 @@ Flags are environment variables read through `lib/utils/featureFlags.ts`; the re
 
 ## 12. Decisions record
 
-Taken with the user, 2026-11-25 (L1–L12), 2026-11-26 (L13–L15) and 2026-11-27 (L16–L17).
+Taken with the user, 2026-11-25 (L1–L12), 2026-11-26 (L13–L15), 2026-11-27 (L16–L17) and 2026-12-06 (L18–L19).
 
 | # | Decision | Choice |
 |---|---|---|
@@ -311,6 +313,8 @@ Taken with the user, 2026-11-25 (L1–L12), 2026-11-26 (L13–L15) and 2026-11-2
 | L15 | Hotfix versioning | Hotfix = its own CalVer release; merged back to `main` by PR the same day (§6.1) |
 | L16 | GitHub plan | **GitHub Team** for the private repo. No merge queue (Enterprise-only); `main` requires branches up to date before merging instead (§3) |
 | L17 | Release branch | Release step 1 cuts `release/vYYYY.MM.DD` at the SHA Staging runs; the release PR comes from it, so later merges to `main` cannot slip in. Merges to `main` are held only during steps 2–3 (§5) |
+| L18 | Draft release PR | The release PR is opened as a **draft at step 1** and marked ready for review at step 4, so the smoke reports (steps 2 and 7) and the approver's "checked on Staging" (step 3) are recorded on it as they happen. A draft cannot be merged (§5) |
+| L19 | Merge method into `production` | **Merge commits only** for every PR into `production`, release or hotfix; the `production` ruleset enforces it. Squash or rebase would put commits on `production` that are not on `main` and break the `production...main` view (§5.3). The merge commit is still a new SHA, so step 7 checks its tree equals the release branch's |
 
 ---
 
@@ -321,7 +325,7 @@ Each needs to exist before the process can run. "ClickUp" says whether it maps o
 | # | Preparation | Phase | ClickUp |
 |---|---|---|---|
 | **R1** | **Repo private + GitHub Team before launch** — moved out of HARDEN, because bugs will live in GitHub. Every org member is a paid seat; Actions use exceeds Team's included minutes, so add a payment method and a spending budget | PROD-0 / PROD-3 | Existing **S7.5**, re-phased |
-| **R2** | `production` branch + ruleset: PR required, required checks, 1 approval restricted to Barak/Offir, no direct push, no force-push, no deletion | PROD-3 | Extends **S7.2** |
+| **R2** | `production` branch + ruleset: PR required, required checks, 1 approval restricted to Barak/Offir, no direct push, no force-push, no deletion; **merge commits only** (L19, 2026-12-06, set by Barak) | PROD-3 | Extends **S7.2** |
 | **R3** | **CI runs on PRs into `production`** — every workflow triggers on `branches: [main]` only today, so a release or hotfix PR would get no checks. Add `production` to `pull_request` (and the required checks to its ruleset). **Part 1 done** (PR #742): every workflow triggers on `pull_request: [main, production]`; `push` stays `[main]`; `merge_group` reviewed, no change ([workplan](/docs/workplans/r3-ci-on-production-prs-workplan.md)). **Part 2 — Barak, after R2:** the same required checks on the `production` ruleset, and the first PR into `production` showing them report. **R2 prerequisites:** (a) Barak and Offir as *pull-requests-only* bypass actors on `production`; (b) `production` is created from a `main` commit that already contains Part 1 — a PR run uses the workflow files of the merge ref, so a hotfix cut from an older `production` would get no checks | PROD-3 | New |
 | **R4** | `main` ruleset: 1 required approval, Barak + Offir as bypass actors (keeps the agent flow unblocked, gates outside contributors); **replace the merge queue** with *require branches to be up to date* — switch the queue off before going private (L16) | PROD-3 | New |
 | **R5** | GitHub Issues setup: `bug.yml` + `incident.yml` issue forms, the §8.3 labels, the Project board with the §8.4 columns and automations | PROD-4 | New |
@@ -329,7 +333,7 @@ Each needs to exist before the process can run. "ClickUp" says whether it maps o
 | **R7** | Health endpoint (`/api/health`: app up, database reachable): readiness at `/api/health` (200 when the database answers, 503 when it does not); liveness remains at `/api/system/health` ([workplan](/docs/workplans/r7-health-endpoint-workplan.md)) | PROD-4 | ✅ Done — PR #744, 2026-12-06 (feeds **S8.3**) |
 | **R8** | Uptime monitor on `app.agentspilot.ai/api/health`, alerting admin@ | PROD-4 | New (with S8) |
 | **R9** | Error tracking installed with alerts routed to admin@ → Barak/Offir | PROD-4 | **S8.1 / S8.2** + **S0.18** |
-| **R10** | Scripted smoke test runnable by the QA agent against any base URL (Staging and Production). **SM-1 done** (PR #748): `npm run release:smoke -- --base-url --expect-sha --expect-env` checks the version stamp first (WRONG BUILD stops the run), then `/api/health`, three public pages, four signed-in API routes refusing an anonymous caller, and the stamp again at the end; GET only, no cookie, no secret, safe on Production ([requirement](/docs/requirements/R10_SMOKE_TEST_REQUIREMENT.md), [usage](/scripts/release-smoke/README.md), [workplan](/docs/workplans/r10-release-smoke-sm1-workplan.md)). **Open:** SM-2, the QA procedure that runs it at §5 steps 2 and 7; SM-3, signed-in checks (parked on U-4 and U-5) | PROD-4 | **S10.2** |
+| **R10** | Scripted smoke test runnable by the QA agent against any base URL (Staging and Production). **SM-1 done** (PR #748): `npm run release:smoke -- --base-url --expect-sha --expect-env` checks the version stamp first (WRONG BUILD stops the run), then `/api/health`, three public pages, four signed-in API routes refusing an anonymous caller, and the stamp again at the end; GET only, no cookie, no secret, safe on Production ([requirement](/docs/requirements/R10_SMOKE_TEST_REQUIREMENT.md), [usage](/scripts/release-smoke/README.md), [workplan](/docs/workplans/r10-release-smoke-sm1-workplan.md)). **SM-2 done** (PR #TBD): QA `release-smoke` procedure ([runbook](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md)); step 7 passes the merge commit; the report no longer prints the base URL. **Open:** SM-3, signed-in checks (parked on U-4 and U-5) | PROD-4 | **S10.2** |
 | **R11** | `.github/release.yml` for grouped release notes; RM agent updated to cut the release branch, open release PRs from it, tag CalVer, publish Releases and move issues | PROD-4 | New |
 | **R12** | Agent definitions (TL, QA, RM, Dev) updated: file and reference GitHub issues, `Fixes #<n>` in PRs; CLAUDE.md points here | PROD-4 | New |
 | **R13** | **Staging data hygiene** — after the cutover, Staging holds test data only, so Staging credentials can go to outside contributors | PROD-3 | New |
@@ -349,6 +353,8 @@ Each needs to exist before the process can run. "ClickUp" says whether it maps o
 | Date | Change | Details |
 |---|---|---|
 | 2026-11-25 | Created | First version, from the ALM scoping session with the user: decisions L1–L12, preparations R1–R18 |
+| 2026-12-06 | Draft release PR, merge commits only | Decisions L18 (release PR opened as a draft at step 1, ready for review at step 4; the hold rule's re-cut opens a new draft) and L19 (`production` accepts merge commits only; step 6 merges with one). Barak, 2026-12-06. R2 row notes the merge-method setting |
+| 2026-12-06 | R10 SM-2 | QA `release-smoke` procedure ([runbook](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md)), linked under the §5 step table. §5 step 7 corrected: Production reports the release PR's merge commit on `production` (same tree as the release branch), never the release-branch SHA. The smoke report no longer prints the base URL. R10 row: SM-2 done, SM-3 open |
 | 2026-12-06 | R10 SM-1 | Release smoke `npm run release:smoke` (PR #748): version gate, health, P-1 to P-3 (P-4 optional, Staging only), four anonymous refusals, closing version check; verdicts GREEN, RED, WRONG BUILD. R10 row records SM-2 and SM-3 as open |
 | 2026-12-06 | R7 done | Readiness endpoint `GET /api/health` (PR #744): public, 200 when a service-role HEAD ping of the database answers within 3 s, else 503 with a fixed body; the verdict is cached ~10 s per instance. Liveness stays at `/api/system/health`. R8's monitor is to point at it |
 | 2026-12-06 | R3 Part 1 | Every workflow also triggers on `pull_request` into `production`; `push` unchanged, `merge_group` reviewed. R3 row records Part 2 (Barak, after R2) and two R2 prerequisites; §5 notes the expected Jest-gate red on a release PR |
