@@ -1,6 +1,6 @@
 # Workplan: Identity Sweep Slice A — the repo-wide identity guard and its CI run
 
-> **Last Updated**: 2026-12-06
+> **Last Updated**: 2026-12-07
 
 ## Overview
 
@@ -18,7 +18,7 @@ them (see [Implementation](#implementation-dev--2026-12-06) and
 **Developer:** Dev · **Reviewer:** SA · **Date:** 2026-12-06
 **Branch:** `fix/identity-sweep-slice-a-guard`, cut from `origin/main` 323a30d3
 **Requirement:** none. This is the sweep's Slice A, per SA's Q5 ruling in the sweep workplan
-**Status:** Code Complete, uncommitted; awaiting the user's review of the diff, then SA code review. See [Implementation (Dev)](#implementation-dev--2026-12-06)
+**Status:** ✅ Merged (PR #751, merge commit bd89aef8, 2026-12-06). Blocking proven 2026-12-07; see [After merge](#after-merge-2026-12-07)
 
 ---
 
@@ -47,6 +47,7 @@ them (see [Implementation](#implementation-dev--2026-12-06) and
 - [QA Testing Report](#qa-testing-report)
 - [Post-review changes (Dev) — 2026-12-06](#post-review-changes-dev--2026-12-06)
 - [Commit Info](#commit-info)
+- [After merge (2026-12-07)](#after-merge-2026-12-07)
 - [Change History](#change-history)
 
 ---
@@ -732,7 +733,7 @@ left to prove is that the new step turns that job red on a bad route. A `workflo
 short-lived branch that adds a route reading a user-id header proves this without another PR. The
 run must show the job red at the new step. Delete the branch afterwards and record the run in this
 document. A throwaway PR is still acceptable but not required. Until one of the two is recorded, the
-claim stays "detected, locally and in CI".
+claim stays "detected, locally and in CI". *Recorded 2026-12-07 under [After merge](#after-merge-2026-12-07).*
 
 ### Disclosure check (public repo)
 
@@ -1167,7 +1168,22 @@ restored, `cmp` identical.
 
 ## Commit Info
 
-_(RM)_
+| Item | Value |
+|---|---|
+| Branch | `fix/identity-sweep-slice-a-guard`, cut from `origin/main` 323a30d3 |
+| Commits | `2383d035` shared walker · `9eb0b3a8` identity guard · `3b43ec31` dead-route guard on the walker + CR1 · `a64a5776` agents guard header · `9539f907` runner + script · `9d3a8ad5` CI step · `64fb3d89` docs |
+| PR | #751, into `main`. The user approved the diff and the merge |
+| Merge commit | `bd89aef8`, 2026-12-06 |
+
+---
+
+## After merge (2026-12-07)
+
+| Item | Result |
+|---|---|
+| Step time in CI | The new step took **5 s** on the PR's run (the architect's limit is 30 s). The admin guard step before it took 14 s |
+| Blocking proof | A short-lived branch off `main` 29112aef added one route whose `GET` reads `x-user-id` from the request headers, and nothing else. A `workflow_dispatch` run of the admin authz workflow on that branch left `Admin authz surface guard` **red at the new step**, with `FINDING I1a app/api/zz-identity-guard-proof/route.ts:7 (GET) headers.get('x-user-id')`. The runner reported `expected 4 suites, 4 ran` and 1 failed, 119 passed. The admin guard step stayed green. The branch was deleted without a PR. That check is required on `main`, so a PR carrying such a route cannot merge |
+| Sweep workplan | A13, B7 and B9 ticked in `IDENTITY_SWEEP_WORKPLAN.md` |
 
 ---
 
@@ -1180,3 +1196,5 @@ _(RM)_
 | 2026-12-06 | Implemented (uncommitted) | Shared walker extracted (admin guard 127/127 before and after, walker parity over 5,862 files); identity guard with I1a, I1b, I2, I2c, I3, three PERMANENT I2 entries (cap 3), 68 tests; dead-route guard moved onto the walker (5,368 → 5,376 files) and CR1; agents guard kept (A13); `test:security-guards` runner; second step in the admin authz job. SC-1 built stricter than asked (tied to the read's variable). SC-9 measured: no new finding. Mutation controls M1–M14 (with M11b, M13b) recorded. Commit map written; nothing staged |
 | 2026-12-06 | SA code review | Approved with changes. SC-1 to SC-11 verified; the SC-1 variable-tied check accepted. CR-1: lower the vacuity floors (routes 300, non-route 1,000) and add a message to the required-paths list. CR-2: I3 skips returns that build a Response, plus a fixture. CR-3: `npm run build` before the push. Merge commits 5a and 5b. Optimisations S-1 to S-6 are non-blocking |
 | 2026-12-06 | Post-review changes (uncommitted) | CR-1 floors 300 / 1,000 with emptied-scan messages; CR-2 Response returns skipped by I3, with two fixtures proved red without the fix; QA B1 fixed (a skipped test or suite now fails the runner; reproduction red, exit 1); S-2 bare-call session sources (0 of 520 route files change); QA E8 `.delete(` / `.set(` ignored by I1b; S-3 / S-5 / S-6 text. Commit map: 5a + 5b merged. Runner 4 suites / 120 tests; tsc 0 errors in touched files; build exit 0 with CI's placeholder variables, plain local build fails collecting page data for lack of a `.env` |
+| 2026-12-06 | Committed and merged (RM) | Seven commits; before the push the public-repo scan stopped on the "Disclosure check" paragraph, which was cut to two lines in commit 7. PR #751 merged as `bd89aef8` |
+| 2026-12-07 | After merge | Step time 5 s. Blocking proven by a dispatch run on a short-lived branch (the check went red at the new step on an I1a finding); branch deleted. Commit Info filled in |
