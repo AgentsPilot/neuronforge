@@ -17,8 +17,8 @@ A command-line smoke test the QA agent runs against any base URL, Staging or Pro
 
 | Slice | Scope | Status |
 |---|---|---|
-| SM-1 | Unauthenticated black-box smoke: version gate, health, public pages, anonymous refusals | ⬜ Code complete on `fix/r10-release-smoke`, awaiting SA code review and QA. `npm run release:smoke`; live run against Staging GREEN 2026-12-06 ([workplan](/docs/workplans/r10-release-smoke-sm1-workplan.md)) |
-| SM-2 | QA agent procedure: how QA runs SM-1 at release steps 2 and 7, and where the report goes | ⬜ Not started |
+| SM-1 | Unauthenticated black-box smoke: version gate, health, public pages, anonymous refusals | ✅ Merged, PR #748. `npm run release:smoke`; live run against Staging GREEN 2026-12-06 ([workplan](/docs/workplans/r10-release-smoke-sm1-workplan.md)) |
+| SM-2 | QA agent procedure: how QA runs SM-1 at release steps 2 and 7, and where the report goes | ✅ Done (PR #757): QA keyword `release-smoke`, [RELEASE_SMOKE_RUNBOOK.md](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md); `--json` not built; the report no longer prints the base URL ([workplan](/docs/workplans/r10-release-smoke-sm2-workplan.md)) |
 | SM-3 | Signed-in read-only checks with a dedicated smoke account | ⬜ Blocked on U-4 and U-5 |
 
 SM-1 alone unblocks §5 steps 2 and 7.
@@ -91,8 +91,10 @@ None of them fits R10. R10 is new, black-box and HTTP-only. The useful precedent
 ### Report
 
 - **SM-FR13 — Short text report.** The report gives the base URL, the reported environment, the **SHA tested**, start and end time, and one line per check: name, PASS, FAIL or SKIPPED, HTTP status and duration. It ends with an overall verdict: GREEN, RED or WRONG BUILD.
+  - *SM-2 (SA C-2, 2026-12-06): the base URL is no longer printed, for any environment. The report prints `Target <env> (origin not printed)`, so it can be posted verbatim while the repo is public.*
 - **SM-FR14 — Nothing sensitive printed.** The report never contains response bodies, cookies, response headers or environment values. A failure names the check, the expected result and the status code.
 - **SM-FR15 — Machine-readable option.** `--json` prints the same content as JSON, for attaching to the release PR.
+  - *SM-2 ruling (RS-1, 2026-12-06): not built. The procedure decides on the exit code and the fixed `Verdict:` line, and the release PR wants the text. `--json` stays an unknown option (exit 2).*
 - **SM-FR16 — Exit codes.** 0 means green. 1 means at least one check failed or WRONG BUILD. 2 means the script could not run (bad arguments, target unreachable).
 
 ### Location
@@ -165,6 +167,8 @@ SM-3 notes, for SA and the user to weigh before it starts:
 - [ ] **U-4** SM-3: create a dedicated smoke account on Staging and on Production? It would be on which plan, and must it be excluded from customer counts, metrics and billing? *(account creation is your decision)*
 - [ ] **U-5** SM-3: on Production, is one sign-in per release (a Supabase auth record and an auth audit entry) acceptable, given the "no more than a page view" rule? *(suggested: Staging only, or Production only after you approve)*
 - [x] **U-6** *(added by SA, R10-SA17)* SM-1 checks only the public pages and that signed-in areas refuse anonymous visitors. On Production, nothing checks the signed-in pages until SM-3 exists (step 3 covers them on Staging). Do you accept that for launch? **Barak, 2026-12-06: yes, accepted for launch.** U-4 and U-5 stay parked with SM-3.
+- [x] **U-7** *(added by SA, SM-2 workplan review R-1)* Open the release PR as a **draft at §5 step 1** and mark it ready for review at step 4, so the step-2 and step-3 smoke reports and the approver's "checked on Staging" have somewhere to go? **Barak, 2026-12-06: yes.** DEVELOPMENT_LIFECYCLE §5 and decision L18 updated; QA posts every smoke report on the release PR itself, replacing the RS-4 / C-3 hand-off to RM.
+- [x] **U-8** *(added by SA, SM-2 workplan review R-2)* Restrict the `production` branch to **merge commits only** (no squash, no rebase)? **Barak, 2026-12-06: yes.** Barak changes the `production` ruleset himself. DEVELOPMENT_LIFECYCLE §5 step 6, decision L19 and the R2 row updated. The step-7 tree-equality check (RS-3) stays: the merge commit is still a new SHA.
 
 ---
 
@@ -239,6 +243,7 @@ The comparison rules:
 - **`--expect-env` is REQUIRED in SM-1**, not deferred to SM-2. At release step 7, Production is *meant* to report the same SHA Staging reported at step 2. So a SHA match alone cannot catch the script being pointed at the wrong environment. Only the environment can.
 - Accepted values are `staging` and `production`, plus `local`, which is allowed only with an `http://localhost` base URL. A local `next build` stamps `git rev-parse HEAD` (`next.config.js` `buildCommitSha`), so local runs are meaningful.
 - The script may import `appVersionSchema` and `DEPLOYMENT_ROLE_IDS` from `lib/validation/app-version-schema.ts` (Zod only, client-safe, no server import). Then the smoke and the route cannot disagree about the shape. This file is the **only** app import allowed (R10-SA14).
+- **SA correction (SM-2 workplan review, RS-3, 2026-12-06):** the sentence above, "At release step 7, Production is *meant* to report the same SHA Staging reported at step 2", is wrong. Production's stamp is the commit the release PR's merge put on `production` (`next.config.js` `buildCommitSha()` reads `VERCEL_GIT_COMMIT_SHA`), and every merge method creates a new SHA there. Step 7 passes that merge commit, after checking that its tree equals the release branch's ([runbook](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md) §2; DEVELOPMENT_LIFECYCLE §5 step 7 corrected to match). The ruling stands, and more strongly: `--expect-env` stays required.
 
 **R10-SA6 — Timeouts (SA-6).** Keep it simple:
 - **15 s per request** via `AbortSignal.timeout`.
@@ -347,3 +352,5 @@ After step 3 the approver still has to re-check the stamp, because the §5 hold 
 | 2026-12-06 | User answers | U-1 answered by a read-only probe: Staging is not behind Vercel deployment protection (no bypass needed). Barak: U-2 (c) skip P-4 on Production; U-3 no marketing sign-in check in SM-1; U-6 accepted for launch. U-4/U-5 parked with SM-3. SM-1 to Dev |
 | 2026-12-06 | SM-1 code complete | `scripts/release-smoke/` + `npm run release:smoke`, built to R10-SA1 to R10-SA17 (R10-SA9 not built: U-1). Usage pointer added under §0. Live Staging run GREEN with P-4 SKIPPED; a wrong `--expect-sha` gives WRONG BUILD, exit 1 |
 | 2026-12-06 | SA code review fixes | U-1 approval box ticked (anonymous probe accepted, C-3); SA correction under R10-SA15 (Jest is transpile-only, N-1) |
+| 2026-12-06 | SM-2 | §0: SM-1 merged (PR #748), SM-2 done (PR #757). SA correction under R10-SA5: Production reports the release PR's merge commit, not the release-branch SHA (RS-3). SM-FR13 note: the report no longer prints the base URL (C-2). SM-FR15 ruled not built (RS-1) |
+| 2026-12-06 | User answers U-7, U-8 | Barak: yes to SA's R-1 (draft release PR at step 1, ready at step 4) and R-2 (`production` merge commits only, set by Barak). Recorded as U-7 and U-8; folded into SM-2 |

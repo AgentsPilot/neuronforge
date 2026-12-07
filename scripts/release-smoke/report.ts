@@ -58,9 +58,12 @@ function verdictLine(result: SmokeResult): string {
 
 export function formatReport(result: SmokeResult): string {
   const lines: string[] = [];
-  lines.push('AgentsPilot release smoke (R10 SM-1)');
+  lines.push('AgentsPilot release smoke');
   lines.push('');
-  lines.push(`Base URL   ${result.baseUrl}`);
+  // The origin is never printed, for any environment (R10 SM-2, C-2): the repo
+  // is public, Staging's origin must stay out of a posted report, and one code
+  // path with no environment check cannot forget. The environment names the target.
+  lines.push(`Target     ${result.expectEnv} (origin not printed)`);
   lines.push(`Run id     smoke-${result.runId}  (x-correlation-id smoke-${result.runId}-NN)`);
   lines.push(`Expected   ${result.expectEnv}, commit ${result.expectShortSha} (from ${result.expectSha})`);
   if (result.stamp === null) {

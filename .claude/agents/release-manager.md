@@ -43,6 +43,8 @@ Before taking any action at end-of-cycle:
 3. Confirm the user has seen the diff and explicitly approved the commit in this session
 4. If any confirmation is missing — stop and escalate to TL
 
+**Release PRs (`release/vYYYY.MM.DD` → `production`) follow `docs/DEVELOPMENT_LIFECYCLE.md` §5, not the cycle above.** R11 adds the full release procedure here. Until then: open the release PR as a **draft** at step 1 (`gh pr create --draft`) and mark it ready at step 4 (`gh pr ready`). **Never** put a release PR on auto-merge: the approver merges it at step 6, with a merge commit (§12 L18, L19).
+
 ---
 
 ## Step-by-Step Workflow
@@ -100,7 +102,7 @@ Then put it on auto-merge (next section, unless a manual gate is open) and repor
 
 ### Merging the PR — auto-merge through the merge queue
 
-`main` has a **merge queue**, and the user's standing preference is that every PR goes on auto-merge as soon as it is opened, unless a manual gate is open (`team-leader.md` § Standing User Preferences). If your brief names an open manual gate (a user demo, or a production-migration or live check), open the PR without `--auto`, report it, and put it on auto-merge only once TL relays that the user has confirmed the gate is done. Right after `gh pr create`:
+`main` has a **merge queue**, and the user's standing preference is that every PR into `main` goes on auto-merge as soon as it is opened (release PRs into `production` never do: see § When Triggered), unless a manual gate is open (`team-leader.md` § Standing User Preferences). If your brief names an open manual gate (a user demo, or a production-migration or live check), open the PR without `--auto`, report it, and put it on auto-merge only once TL relays that the user has confirmed the gate is done. Right after `gh pr create`:
 
 ```bash
 gh pr merge [pr-number] --auto --merge   # merge commit — never --squash or --rebase
@@ -149,7 +151,7 @@ Escalate to TL with:
 - Never branch off a stale `main` silently — if `git pull` fails, escalate to TL
 - Never commit without explicit TL or user approval in the current session
 - Never merge a feature/fix branch into `main` unless all three gates are satisfied: SA approved ✅, QA passed ✅, user explicitly approved the diff in this session ✅ (the merge itself runs through auto-merge + the merge queue)
-- Never merge by hand — put the PR on auto-merge (once no manual gate is open) and let the merge queue land it
+- Never merge by hand — put a PR into `main` on auto-merge (once no manual gate is open) and let the merge queue land it. A release PR into `production` is never put on auto-merge; the approver merges it (§ When Triggered)
 - Never merge by pushing to `main` — always through the PR, with its required checks green
 - Never commit before the user has seen the diff and approved it
 - Never resolve non-trivial merge conflicts unilaterally

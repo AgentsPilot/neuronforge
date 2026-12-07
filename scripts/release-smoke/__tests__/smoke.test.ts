@@ -8,6 +8,7 @@
  */
 
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 import { runCli } from '../cli';
@@ -214,7 +215,7 @@ describe('runSmoke: a green run', () => {
   it('P-4 with an unknown business (200, generic title) is RED', async () => {
     const { fetch } = makeFetch(greenRoutes({ '/c/nobody/book': html('<title>Book an Appointment</title>') }));
     const result = await runSmoke({ ...OPTIONS, bookingPath: '/c/nobody/book' }, deps(fetch));
-    expect(result.checks[5]).toMatchObject({ outcome: 'FAIL', reason: 'marker not found: <title>Book with ' });
+    expect(result.checks[5]).toMatchObject({ outcome: 'FAIL', reason: "marker not found: '<title>Book with '" });
     expect(result.verdict).toBe('RED');
   });
 });
@@ -406,9 +407,33 @@ describe('formatReport', () => {
     expect(report).toContain('SHA tested da535b5');
     expect(report).toContain(`smoke-${RUN_ID}`);
     expect(report).toContain('environment staging, commit da535b5, built 2026-12-06T07:00:00.000Z');
-    expect(report).toContain(`Base URL   ${BASE}`);
+    expect(report.split('\n')[0]).toBe('AgentsPilot release smoke');
+    expect(report).toContain('Target     staging (origin not printed)');
     expect(report).toMatch(/^06 {2}P-4 booking page .*SKIPPED/m);
     expect(report).toMatch(/Verdict: GREEN \(exit 0\)\n$/);
+  });
+
+  it('SM-2 C-2: never prints the origin or host, for Staging or Production, on any outcome', async () => {
+    const host = new URL(BASE).host;
+    const production: Partial<SmokeOptions> = { expectEnv: 'production' };
+    const prodStamp = { '/api/version': stamp('da535b5', 'production') };
+    const scenarios: Array<[Record<string, Route>, Partial<SmokeOptions>, string]> = [
+      [greenRoutes(), { bookingPath: '/c/house-demo/book' }, 'staging'],
+      [greenRoutes({ '/api/health': { status: 503, contentType: 'application/json', body: '{}' } }), {}, 'staging'],
+      [greenRoutes(), { expectShortSha: 'abcdef0', expectSha: 'abcdef0' }, 'staging'],
+      [greenRoutes({ '/api/version': 'network' }), {}, 'staging'],
+      [greenRoutes(prodStamp), production, 'production'],
+      [greenRoutes({ ...prodStamp, '/': { status: 302, headers: { location: `${BASE}/login` } } }), production, 'production'],
+      [greenRoutes({ '/api/version': 'timeout' }), production, 'production'],
+    ];
+    for (const [routes, opts, env] of scenarios) {
+      const { fetch } = makeFetch(routes);
+      const report = formatReport(await runSmoke({ ...OPTIONS, ...opts }, deps(fetch, { timeoutMs: 20 })));
+      expect(report).toContain(`Target     ${env} (origin not printed)`);
+      expect(report).not.toContain(host);
+      expect(report).not.toContain('://');
+      expect(report).not.toMatch(/Base URL/);
+    }
   });
 
   it('WRONG BUILD shows "expected X, got Y" and no SHA tested', async () => {
@@ -529,7 +554,9 @@ function extractSpecifiers(src: string): string[] {
   const specs: string[] = [];
   // Static forms take only ' or " (a template literal is not a valid static specifier).
   for (const m of src.matchAll(/\bfrom\s*(['"])([^'"]+)\1/g)) specs.push(m[2]);
-  for (const m of src.matchAll(/^\s*import\s*(['"])([^'"]+)\1/gm)) specs.push(m[2]);
+  // Side-effect imports anywhere, not only at line start (SM-1 QA E-2): `x; import '…';`.
+  // `import type {`, `import {` and `import(` never match, as no quote follows `import`.
+  for (const m of src.matchAll(/\bimport\s*(['"])([^'"]+)\1/g)) specs.push(m[2]);
   for (const m of src.matchAll(/\b(?:import|require)\s*\(\s*(['"`])([^'"`]+)\1/g)) specs.push(m[2]);
   const nonLiteral = src.match(/\b(?:import|require)\s*\(\s*(?!['"`])/g) ?? [];
   specs.push(...nonLiteral.map(() => NON_LITERAL));
@@ -544,6 +571,8 @@ describe('extractSpecifiers: the guard can fail (C-1)', () => {
     ['a template-literal dynamic import', 'const m = await import(`@/lib/supabaseServer`);', '@/lib/supabaseServer'],
     ['a require', "const m = require('@/lib/supabaseServer');", '@/lib/supabaseServer'],
     ['a re-export', "export { x } from '@/lib/repositories';", '@/lib/repositories'],
+    ['a side-effect import after a semicolon (E-2)', "const a = 1; import '@/lib/supabaseServer';", '@/lib/supabaseServer'],
+    ['a side-effect import after a brace (E-2)', "if (x) {} import '@/lib/x';", '@/lib/x'],
   ])('catches %s', (_label, sample, spec) => {
     const specs = extractSpecifiers(sample);
     expect(specs).toEqual([spec]);
@@ -565,10 +594,60 @@ describe('extractSpecifiers: the guard can fail (C-1)', () => {
   });
 });
 
+/** Any JS or TS flavour a bundler or node could load (SM-1 QA E-3). */
+const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
+
+/**
+ * Every source file under `root`, at any depth, as `/`-separated paths
+ * relative to it (SM-1 QA E-3). `__tests__` is skipped at any depth: tests
+ * legitimately import fs and path and are not shipped code.
+ */
+function listSources(root: string, rel = ''): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+    const relPath = rel === '' ? entry.name : `${rel}/${entry.name}`;
+    if (entry.isDirectory()) {
+      if (entry.name !== '__tests__') out.push(...listSources(root, relPath));
+    } else if (SOURCE_FILE.test(entry.name)) {
+      out.push(relPath);
+    }
+  }
+  return out;
+}
+
+describe('listSources: the guard scans every source file (E-3)', () => {
+  it.each(['a.ts', 'a.tsx', 'a.mts', 'a.cts', 'a.js', 'a.jsx', 'a.mjs', 'a.cjs'])('scans %s', (name) => {
+    expect(SOURCE_FILE.test(name)).toBe(true);
+  });
+
+  it.each(['README.md', 'a.json', 'a.ts.map', 'a.d'])('does not scan %s', (name) => {
+    expect(SOURCE_FILE.test(name)).toBe(false);
+  });
+
+  it('recurses into subdirectories and skips __tests__ at any depth', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-smoke-guard-'));
+    try {
+      for (const file of ['top.ts', 'notes.md', 'sub/deep.mjs', 'sub/__tests__/x.test.ts', '__tests__/y.test.ts']) {
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.writeFileSync(path.join(root, file), '');
+      }
+      expect(listSources(root).sort()).toEqual(['sub/deep.mjs', 'top.ts']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('source guard: imports, method, headers, output', () => {
   const dir = path.join(__dirname, '..');
-  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.ts'));
+  const files = listSources(dir);
   const sources = files.map((f) => [f, fs.readFileSync(path.join(dir, f), 'utf8')] as const);
+
+  it('the directory holds only the expected entries (E-3: a new file or folder must update this pin and the guard)', () => {
+    expect(fs.readdirSync(dir).sort()).toEqual(
+      ['README.md', '__tests__', 'args.ts', 'checks.ts', 'cli.ts', 'constants.ts', 'http.ts', 'report.ts', 'run.ts', 'smoke.ts'].sort(),
+    );
+  });
 
   it('finds the modules', () => {
     expect(files.sort()).toEqual(['args.ts', 'checks.ts', 'cli.ts', 'constants.ts', 'http.ts', 'report.ts', 'run.ts', 'smoke.ts']);

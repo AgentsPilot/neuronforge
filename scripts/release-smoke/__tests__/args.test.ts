@@ -55,7 +55,7 @@ describe('parseArgs: required arguments', () => {
     expect(errorOf([...valid(), '--booking-path='])).toMatch(/--booking-path needs a value/);
   });
 
-  it('rejects unknown flags, including --json (deferred to SM-2)', () => {
+  it('rejects unknown flags, including --json (not built: R10-SA11, SM-2 ruling)', () => {
     expect(errorOf([...valid(), '--json'])).toMatch(/Unknown option --json/);
   });
 

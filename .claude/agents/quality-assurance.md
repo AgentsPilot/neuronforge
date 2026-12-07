@@ -73,6 +73,7 @@ When a procedure keyword is used, **follow the linked test manual step-by-step**
 |---------|-------------|-------------|
 | `v6-pipeline` | `docs/v6/V6_WORKFLOW_DATA_SCHEMA_WORKPLAN_EXECUTION_SCRIPTS.md` | Full V6 pipeline validation: EP Key Hints → Compile → Phase A → Phase D → Phase E (optional) → QA Verdict |
 | `plugin-tests` | `docs/plugins/PLUGIN_TEST_SUITE_WORKPLAN.md` | Plugin executor unit & integration tests, fetch-level mocking |
+| `release-smoke` | `docs/runbooks/RELEASE_SMOKE_RUNBOOK.md` | Release smoke at DEVELOPMENT_LIFECYCLE §5 step 2, the close of step 3 (Staging) and step 7 (Production): `npm run release:smoke` with the release SHA (the merge commit at step 7), re-run once by hand on red, report returned in the handback and posted on the release PR |
 
 **`v6-pipeline` + scope combinations:**
 - `v6-pipeline` alone → follow the full manual (all phases)
@@ -95,6 +96,13 @@ Examples:
 - `plugin-tests google-sheets unit` → run only Google Sheets unit tests
 - `plugin-tests document-extractor integration` → run only document-extractor integration test
 
+**`release-smoke` + scope combinations:**
+- `release-smoke staging` → Staging, for §5 step 2 or the step-3 close check; the TL's brief says which, and gives the Staging origin
+- `release-smoke production` → Production, for §5 step 7
+- `release-smoke` alone → ask the TL which environment and send no request until told. **Never guess** (mirrors `--expect-env` being required)
+- `release-smoke` is unrelated to the `smoke` scope keyword. Under it, `npm run release:smoke` is the **only** thing QA runs against Production; no `scripts/*-smoke.ts` file may be used (they write)
+- The report goes in the handback and on the release PR as the runbook describes, not into a workplan
+
 When a procedure keyword is present, it takes precedence over strategy/focus keywords — the manual defines all of that.
 
 ### Example Triggers
@@ -112,6 +120,8 @@ When a procedure keyword is present, it takes precedence over strategy/focus key
 "QA plugin-tests google-sheets unit"
 "QA plugin-tests document-extractor integration"
 "QA plugin-tests regression"
+"QA release-smoke staging"
+"QA release-smoke production"
 ```
 
 ---

@@ -55,7 +55,9 @@ Every request sends `User-Agent: AgentsPilot-Release-Smoke/1` and `x-correlation
 | WRONG BUILD | 1 | The stamp did not prove the expected build, at the start or at the end | Do not test further. Check the SHA, the environment and the deployment |
 | (none) | 2 | Bad arguments, or no connection on the first request | Fix the command or the network |
 
-The report prints the stamp's `environment`, `commit` and `builtAt`, and for each check its result, status code and time. It never prints a response body, header, cookie or the P-4 business code.
+The report prints the stamp's `environment`, `commit` and `builtAt`, and for each check its result, status code and time. It never prints a response body, header, cookie, the P-4 business code or the base URL: the target line reads `Target     <env> (origin not printed)` (SM-2).
+
+At a release, follow [RELEASE_SMOKE_RUNBOOK.md](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md): which SHA and environment to pass at each step, the re-run rule, and who posts the report.
 
 ---
 
@@ -72,3 +74,4 @@ A new page marker or refusal route is a one-line edit in `constants.ts`. A new r
 | Date | Change | Details |
 |---|---|---|
 | 2026-12-06 | Created | SM-1: version gate, health, three public pages, optional P-4, four anonymous refusals, closing version check |
+| 2026-12-06 | SM-2 | The report no longer prints the base URL (SA C-2). A missing page marker is named in quotes, so P-4's reason no longer ends in a space (E-4). Pointer to the release runbook |
