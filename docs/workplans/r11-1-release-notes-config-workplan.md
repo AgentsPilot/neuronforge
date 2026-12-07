@@ -764,6 +764,52 @@ Dry-run filter, grouped CRLF sample: comment line; "## What's Changed 0", "### S
   "release-labelled #739 listed: false"; "Full Changelog line present: true"; leak grep 0
 ```
 
+### D-1 result (pre-merge, live) — QA, 2026-12-07
+
+**Strategy:** C, run as [The dry-run command](#the-dry-run-command) gives it. The filter was saved to a scratch file and diffed against workplan lines 363–377: identical. Target = `feature/r11-1-release-notes-config` head `083e9d9`, which is PR #762's head (OPEN, labelled `internal`). The calls were split into separate commands because the session's shell guard rejected the combined script. The full SHA was passed as a literal instead of `$target`. Nothing else changed. The only write-method call was the generate-notes POST. No commit, push, stash or branch switch.
+
+**Before the POST:** 0 Releases, 0 `r11-1*` tags, 1 tag in total (`v6-merge-2026-04-06`). `.github/release.yml` is **404 on the default branch** and present at the branch head.
+
+**Output of the POST** (`notes_rc=0`; each line exactly as printed, with no note line, login or token):
+
+```text
+<!-- Release notes generated using configuration in .github/release.yml at 083e9d96745bb58b5884774835923eff0a4c199f -->
+## What's Changed	0
+### Security	1
+### Features	1
+### Fixes	1
+### Internal	1
+### Other changes	741
+## New Contributors	1
+headings holding #736: ### Security
+release-labelled #739 listed: false
+Full Changelog line present: true
+```
+
+**After the POST:** 0 Releases, 0 `r11-1*` tags, 1 tag in total, 0 `heads/r11-1-dry*` refs. Nothing was created.
+
+| Check (D-2 pass checks applied as a preview, per the D-1 table) | Result |
+|---|---|
+| 1. The config comment names `.github/release.yml` | true (at the target SHA) |
+| 2. `### Security`, `### Features`, `### Fixes`, `### Internal`, `### Other changes` appear in that order, each with at least 1 | true |
+| 3. `headings holding #736: ### Security` (not Fixes, even though #736 also carries `bug`) | true |
+| 4. `release-labelled #739 listed: false` (the filter matches both the `/pull/739` and the `#739` form; check 3 is the positive control) | true |
+| 5. `Full Changelog line present: true` (the body was not cut short) | true |
+| 6. Both "created" reads print `0` | true |
+
+**RV-2 result: GitHub reads `release.yml` at the target ref.** The comment names the target SHA, and the five groups appear even though `main` has no `release.yml`. A read from the default branch would have given ungrouped notes.
+
+What this means:
+- **The first release is fine.** Its target is a `production` merge commit, and the release PR brings `release.yml` into `production`. The same holds for D-2 and every R11.2 step-4 run, whose target is a release SHA on `main` that already has the file.
+- **R11.3 gap (SA-W7).** A hotfix cut from `production` before the first release has no `release.yml`, so its notes come out ungrouped. The requirement needs the sentence "a hotfix before the first release is cut from a `production` with no `release.yml`, so its notes come out ungrouped" added to R11.3's out-of-scope row. It also needs one Change History row recording this RV-2 result. **Both are owed (Dev)**: this QA pass was limited to editing the workplan.
+
+**Notes, not defects:**
+- `### Internal` holds 1 (the #742 sample). #762 is not yet merged, so it is outside the range. D-2 check 2 expects it there after the merge.
+- `### Other changes` holds 741: every unlabelled PR since April. The run returned in full despite the size, so fallback (b) is not needed.
+- `## What's Changed` is printed with 0: GitHub writes it as the top heading, above the groups.
+
+D-1 blocks nothing. Next: Barak approves the merge, then D-2 on `main`, then W-4.
+
 ### What remains (post-PR, live)
 
 1. RM: W-1 with its read-back (`LABELS OK: 6 of 6`, `TOTAL OK: 14`) closes AC-2. Then W-2 with its pre-check and read-back (`PR LABELS OK: 5 of 5`, `TOTAL OK: 14`), both before the PR opens. Then W-3 (`internal`, read-back prints exactly `internal`).
@@ -804,6 +850,7 @@ Dry-run filter, grouped CRLF sample: comment line; "## What's Changed 0", "### S
 
 | Date | Change | Details |
 |---|---|---|
+| 2026-12-07 | QA: D-1 (pre-merge dry run) | Ran against #762's head 083e9d9. All six preview checks true: groups in order, #736 under `### Security`, #739 not listed, Full Changelog present, 0 Releases and 0 new tags after. RV-2: GitHub reads `release.yml` at the **target ref**. The requirement's Change History row and the R11.3 hotfix note are owed (Dev) |
 | 2026-12-07 | RM: commits, writes, PR | Commits 5be2f2d2 (requirement) and 5cd47185 (R11.1), rebased onto 65734ab1. W-1 and W-2 run on Barak's approval, both read-backs passed (14 labels; 5 of 5 PRs as planned). PR #762 opened with `internal` (W-3 read-back passed), not on auto-merge. `#TBD` replaced with #762 |
 | 2026-12-07 | SA code review | APPROVED; SA-C1 to SA-C4 Low notes (REST add-labels is the call that auto-creates, gated by W-1's read-back; optional stray-label print; release-PR line left to R11.2; requirement approval-box wording) |
 | 2026-12-07 | Code complete | Dev implemented with SA-W1 to SA-W8: `release.yml`, guard T-1 to T-6 (exact lines, RV-4), §5.2/§8.3/R11 row/Change History in the lifecycle doc (CRLF kept), one `--label` line in the RM file, C-1 to C-12 folded into the requirement; GitHub writes W-1 to W-4 with read-backs and rollbacks; dry runs D-1 (mandatory, RV-2) and D-2 (AC-1) with the Security-first and Full-Changelog checks; scratch-tag fallback removed |

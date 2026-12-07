@@ -252,6 +252,7 @@ Requirement IDs are `R11-FRn`. "Approver" means Barak or Offir (L4). "The brief"
 ### R11.3
 
 - [ ] AC-8. The hotfix procedure (R11-FR23) is reviewed by SA. At the first real hotfix: the tag is on its merge commit, its Release lists only the fix, and the merge-back PR (from `merge-back/<slug>`, merged with a merge commit, C-1) is opened the same day and excluded from the next release's notes.
+- **Note from R11.1's dry run D-1 (RV-2, 2026-12-07):** GitHub reads `.github/release.yml` at the target ref, not the default branch. A hotfix cut from `production` before the first release has merged `release.yml` into `production` gets ungrouped notes; R11.3 must say so, or have the first release land before any hotfix.
 
 ### R11.4
 
@@ -414,6 +415,7 @@ Read: DEVELOPMENT_LIFECYCLE.md (with #757's changes), release-manager.md, RELEAS
 
 | Date | Change | Details |
 |---|---|---|
+| 2026-12-07 | R11.1 pre-merge dry run | D-1 on PR #762: all groups present, #736 under Security only, #739 (temporary `release`) left out, Full Changelog line present, nothing created. RV-2: `release.yml` is read at the target ref; the R11.3 hotfix note above follows from it |
 | 2026-12-07 | R11.1 code complete | `.github/release.yml` (Security, Features, Fixes, Internal, Other changes; `release` excluded), the guard `tests/release-notes-config.guard.test.ts` (T-1 to T-6), §5.2 and §8.3 of DEVELOPMENT_LIFECYCLE.md, one `--label` line in the RM file ([workplan](/docs/workplans/r11-1-release-notes-config-workplan.md)). The GitHub writes (labels, sample-PR labels) wait on Barak's approval. RV-2 (which ref GitHub reads `release.yml` from) is recorded here after QA's pre-merge dry run. AC-1 and AC-2 are ticked after the live checks |
 | 2026-12-07 | C-1 to C-12 folded in | By Dev, with SA's ruling RV-7 / SA-W6 on the R11.1 workplan (BA has no Edit tool). §0 and §7 are R11.1 to R11.4; FR3 five new labels plus `bug` reused, one scheme (C-7) and who writes them (C-8); FR4 split by slice; C-9 into FR5; C-10 into FR7; C-5 into FR8 and FR17; C-11 into FR12; C-2 and C-3 into FR13 and FR18; C-12 into FR13 item 5 and FR20; C-1 into FR23; C-4 into FR24; AC-1 "a range ending at `main`", AC-2 five plus `bug`, AC-6 no `@`, AC-8 merge-back branch; ACs grouped by slice. B-2, B-3, B-4, B-6, B-7 and SA-1 to SA-9 marked ruled. No other content change |
 | 2026-12-07 | R11.1 workplan | [r11-1-release-notes-config-workplan.md](/docs/workplans/r11-1-release-notes-config-workplan.md): SA APPROVED WITH CHANGES SA-W1 to SA-W8 (pre-merge dry run mandatory, sample labels before the PR opens, no scratch tag, RM labels every PR it opens) |
