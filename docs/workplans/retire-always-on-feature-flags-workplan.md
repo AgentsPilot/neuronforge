@@ -130,10 +130,28 @@ Historical workplans, requirements, completion reports and `archive/` are left a
 
 | # | Item | Owner |
 |---|---|---|
-| F-1 | Remove the five variables from every Vercel environment (Production, Preview, Development) and from developers' `.env.local`, under the `env-change-protocol` skill. `.env.example` does not list them. | DevOps |
-| F-2 | After F-1, make the five catalogue entries forbidden (`X`) so a leftover value is flagged, as was done for `ADMIN_EMAILS`. | Dev |
+| F-1 | Remove the six retired variables from Vercel and from developers' `.env.local`, under the `env-change-protocol` skill — see [F-1 detail](#f-1-vercel-variables-to-delete) below. `.env.example` does not list them. | DevOps |
+| F-2 | After F-1, make the six catalogue entries forbidden (`X`) so a leftover value is flagged, as was done for `ADMIN_EMAILS`. | Dev |
 | F-3 | Delete the deprecated legacy paths: `legacyV4AgentGeneration.ts` (+ `/api/generate-agent-v4` and `lib/agentkit/v4/` if nothing else needs them), the DEPRECATED comment blocks, the `gateOn` parameter, and the whole `/agents/new/chat` surface. | Dev |
 | F-4 | `console.*` conversion of the three deprecated `/agents/new/chat` files (`useConversationalBuilder.ts` 102, `AgentBuilderParent.tsx` 24, `useThreadManagement.ts` 15) — **the user chose "Skip them" (2026-12-06)**. They stay unconverted until F-3 deletes them; if F-3 is dropped, convert them then. The two live pages were converted in this change. | Dev |
+
+### F-1: Vercel variables to delete
+
+**When:** only after PR #755 is merged **and** the new build is live on each environment. Until then the running code still reads these variables, and deleting one switches its feature off.
+
+| # | Variable | Vercel environments it is set in |
+|---|---|---|
+| 1 | `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION` | Preview, Production |
+| 2 | `NEXT_PUBLIC_USE_AI_DATA_LAYER` | Preview, Production |
+| 3 | `NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI` | Development, Preview, Production |
+| 4 | `NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION` | Development, Preview, Production |
+| 5 | `NEXT_PUBLIC_USE_V6_AGENT_GENERATION` | Development, Preview, Production |
+| 6 | `NEXT_PUBLIC_USE_V6_REVIEW_MODE` | None — confirm it is still absent |
+
+- **Source:** the names-only Vercel inventory of 2026-11-25, which covers one Vercel project. Check any other project (e.g. a separate production project) for the same six names, and re-check for anything added since that date.
+- **Also remove from:** developers' local `.env.local` files (Development-scoped values are usually pulled into them).
+- **After deleting:** redeploy each environment — `NEXT_PUBLIC_` values are baked in at build time. With the PR merged, the code already ignores them, so this is tidying only.
+- **Then:** F-2 marks the six catalogue entries as not allowed, so a re-added one is flagged.
 
 ---
 
@@ -387,3 +405,4 @@ next build (CI placeholder env): EXIT=0, Compiled successfully
 | 2026-12-07 | Part 2 | `NEXT_PUBLIC_USE_V6_REVIEW_MODE` assessed and retired: no live reader, unset on Vercel per the 2026-11-25 names-only inventory. Header status and Commit Info (31d0348d) updated for Part 1. |
 | 2026-12-07 | Part 2 QA | Part 2 QA report added. APPROVED: targeted Jest 19 suites / 529 tests green; gate 0 new failures vs `origin/main`; lint:hooks, ESLint (0 errors, no new warnings), filtered tsc (0 in touched files) and `next build` pass; grep confirms no reader on `main` or the branch. |
 | 2026-12-07 | Commit Info | Header and Part 2 status updated; Commit Info records `376b1bf9` and PR #755 for both parts. |
+| 2026-12-07 | F-1 detail | F-1 and F-2 widened to six variables; added the F-1 list of Vercel variables to delete, with environments, timing and source. |
