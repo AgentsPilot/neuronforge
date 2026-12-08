@@ -992,7 +992,11 @@ const invoiceUnpaid: GapDefinition = {
         }
       }
 
-      /* Who is still working each invoice. See `GapItem.handledBy`. */
+      /* Who is still working each invoice. See `GapItem.handledBy`.
+         An INPUT to the "who handles this" resolver, not the answer (J-R4,
+         Learning Loop Phase A slice 4): this says which sender still has work
+         on the invoice; the gaps route asks `whoHandles` whether that sender
+         can act (switched on, not gated) before the card says "handled". */
       const handledBy = new Map<string, 'chaser' | 'agent'>();
       const agentStoppedAt = new Map<string, { lastDay: number; overdueDays: number }>();
 
@@ -3745,7 +3749,7 @@ const clientReplyWaiting: GapDefinition = {
     safely('client_reply_waiting', async () => {
       const { data: raised } = await supabaseServer
         .from('crm_activities')
-        .select('contact_id, title, description, activity_date, created_at, source_capability, source_thread_id, draft_body, source_draft_id')
+        .select('contact_id, activity_type, title, description, activity_date, created_at, source_capability, source_thread_id, draft_body, source_draft_id')
         .eq('user_id', userId)
         .in('activity_type', ['reply_drafted', 'reply_needs_owner'])
         .gte('created_at', daysAgo(now, 14))
@@ -4014,6 +4018,13 @@ const clientReplyWaiting: GapDefinition = {
            */
           draftBody: str(r.draft_body) || undefined,
           draftId: str(r.source_draft_id) || undefined,
+          /*
+           * Whether the agent ANSWERED (a `reply_drafted` row) or handed the
+           * message over (`reply_needs_owner`). A handed-over row can still carry
+           * a holding reply in `draft_body`, so the draft alone cannot tell the
+           * card which headline is true.
+           */
+          agentDrafted: r.activity_type === 'reply_drafted' || undefined,
           /*
            * When the owner last answered this person FROM THE CARD. The row
            * stays either way; this is what stops it looking untouched.

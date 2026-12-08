@@ -197,8 +197,12 @@ describe('a card that is being handled does not also say nobody is handling it',
    */
   it('derives coverage once, from both the pressed button and the server fact', () => {
     expect(CODE).toContain('const isBeingHandled = Boolean(');
-    expect(CODE).toContain('agentAlreadyWorking ||');
-    expect(CODE).toContain("handedOff?.agents?.length");
+    /* Since SA CR4-1 (Learning Loop Phase A slice 4) the pressed button counts
+       only when the resolver does not say that agent cannot act, and the
+       server names are filtered the same way. Still both sources, once. */
+    expect(CODE).toContain('(agentAlreadyWorking && !agentIdleByResolver) ||');
+    expect(CODE).toContain('handedOffAgents.length > 0');
+    expect(CODE).toContain("const handedOffAgents = (handedOff?.agents ?? [])");
   });
 
   it('changes the left heading away from "if you do nothing" when it is handled', () => {

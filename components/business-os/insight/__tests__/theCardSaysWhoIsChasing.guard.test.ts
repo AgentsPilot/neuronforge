@@ -43,10 +43,16 @@ const CARD = strip(read('components/business-os/insight/InsightAdvisorCard.tsx')
 const AUTOMATIONS = strip(read('lib/business-os/gaps/automations.ts'));
 
 describe('coverage is read from BOTH halves', () => {
-  it('the chaser is found through the process it covers', () => {
-    /* `OPERATIONAL_AUTOMATIONS` already carries it, joined on the same
-       `paired_process_id` the agent is found by. Nothing new is fetched. */
-    expect(CARD).toMatch(/automation\.coversProcess === insight\.paired_process_id/);
+  it('the chaser is found through the job it does', () => {
+    /* `OPERATIONAL_AUTOMATIONS` already carries it. Since Learning Loop Phase A
+       slice 4 the join is "same `jobId`" (the process names its job, per
+       detector for the nudge), not the coarser `coversProcess`. Nothing new is
+       fetched. */
+    expect(CARD).toMatch(
+      /const insightJob = insight\s*\?\s*jobForProcess\(insight\.paired_process_id, insight\.detector_id\)/
+    );
+    expect(CARD).toMatch(/automation => automation\.jobId === insightJob/);
+    expect(CARD).not.toMatch(/coversProcess ===/);
   });
 
   it('and its switch is read, not merely whether the agent is installed', () => {

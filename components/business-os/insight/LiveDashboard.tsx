@@ -36,6 +36,7 @@ import { DailyBriefingCard } from './DailyBriefingCard';
 import { NeedsYouCard, type GapView } from './NeedsYouCard';
 import { YourStaffCard } from './YourStaffCard';
 import { automationForInsight } from '@/lib/business-os/automations/catalog';
+import type { JobHandlers } from '@/lib/business-os/jobs/whoHandles';
 import type { InstalledAgentRow, OperationalItem } from './InsightAdvisorCard';
 import { isOpenStatus } from '@/lib/business-os/insight/openStatuses';
 import { cardThisBelongsInside } from '@/lib/business-os/insight/visible/rollUp';
@@ -259,6 +260,12 @@ interface LiveDashboardProps {
    * is a checkbox people skip.
    */
   automations?: OperationalItem[];
+  /**
+   * Who handles each client job, from `/api/business-os/gaps` (`handlers`).
+   * Passed through to the advisor card, which offers no send where a chaser or
+   * an agent owns the job (J-R6). Absent means unknown, which is the owner.
+   */
+  handlers?: JobHandlers;
   /** Refetch after an action clears something, so the row leaves. */
   onGapsChanged?: () => void;
   greeting?: 'morning' | 'afternoon' | 'evening';
@@ -571,6 +578,7 @@ export function LiveDashboard({
   userName,
   gaps,
   automations,
+  handlers,
   onGapsChanged,
   greeting = 'morning',
   setupItems = [],
@@ -4269,6 +4277,7 @@ export function LiveDashboard({
           onAgentInstalled={refreshInsights}
           installedAutomationIds={installedAutomationIds}
           installedAgents={installedAgents}
+          handlers={handlers}
         />
       ) : (
         <AdvisorIdleCard

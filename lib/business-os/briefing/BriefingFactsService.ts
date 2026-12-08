@@ -419,6 +419,12 @@ export async function buildBriefingFacts(
      * The AUTOMATION SWEEP must keep calling without this flag
      * (`LeadResponseDispatchService`), because hiding work from the thing that
      * does the work would starve the agent of its own queue.
+     *
+     * READS THE RESOLVER (J-R4, Learning Loop Phase A slice 4). With this flag
+     * `findGaps` loads the "who handles this" facts once and withholds a gap
+     * only where `agentHandlingGap` (the resolver's agent half) names a live
+     * agent that can act, the same answer the Needs-you card and the advisor
+     * card are given. Unknown facts withhold nothing.
      * ─────────────────────────────────────────────────────────────────────────
      */
     findGaps(userId, {

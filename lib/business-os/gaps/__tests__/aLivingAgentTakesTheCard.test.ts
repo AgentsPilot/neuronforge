@@ -137,8 +137,13 @@ describe('the automation sweep must keep seeing everything', () => {
     const src = readFileSync(join(process.cwd(), 'lib/business-os/gaps/findGaps.ts'), 'utf-8');
 
     /* Not merely defaulted to false — the read itself is skipped, so an
-       unasked caller pays nothing and cannot be affected. */
-    expect(src).toMatch(/hideWhatAgentsHandle\s*\?\s*await agentCoverage\(userId\)\s*:\s*NO_COVERAGE/);
+       unasked caller pays nothing and cannot be affected. Since Learning Loop
+       Phase A slice 4 the read is the resolver's facts load, which carries
+       the same coverage pass; unasked, there are no facts and no coverage. */
+    expect(src).toMatch(
+      /hideWhatAgentsHandle\s*\?\s*options\.handlerFacts \?\? \(await loadHandlerFacts\(userId\)\)\s*:\s*null/
+    );
+    expect(src).toMatch(/:\s*NO_COVERAGE;/);
   });
 
   it('the owner-facing route is the one that asks', () => {

@@ -36,6 +36,18 @@
  *
  * Kept out of `InsightPrioritizer` so that class stays free of the registries,
  * and kept out of `splitByCoverage` so that stays pure.
+ *
+ * ⚠️ THIS IS THE OFFER AND RANKING JOIN, NOT "WHO OWNS THE JOB".
+ *
+ * Learning Loop Phase A slice 4 gave every chaser, agent and process a
+ * `jobId`, and "who handles this job" is now one resolver
+ * (`lib/business-os/jobs/whoHandles`), which the advisor card reads to decide
+ * whether it may offer a send (J-R6). This module still joins on the agent's
+ * declared `answersDetectors` / `answersProcess`, deliberately unchanged:
+ * moving it onto `jobId` would change which cards are demoted (the ×0.4
+ * covered damp) and what `process_parameters.handled_by` says, and slice 4
+ * must not move ranking. It never read `coversProcess`, so its removal does
+ * not touch it.
  * ─────────────────────────────────────────────────────────────────────────────
  *
  * @module lib/business-os/insight/coverage/coveredDetectors

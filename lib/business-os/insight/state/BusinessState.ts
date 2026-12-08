@@ -48,6 +48,7 @@
 import type { GapResult } from '../../gaps/types';
 import type { BusinessHealth } from '../health/businessHealth';
 import type { LearnedFace } from '../learn/types';
+import type { HandlerFacts } from '../../jobs/whoHandles';
 
 /**
  * What to do when this face could not be read.
@@ -312,6 +313,15 @@ export interface BusinessState {
   readiness: ReadinessFace;
   tempo: TempoFace;
   learned: LearnedFace;
+
+  /**
+   * Who handles each client job, as read for this snapshot (Learning Loop
+   * Phase A slice 4, J-R4). Not a face: it is the INPUT to the one "who
+   * handles this" resolver (`lib/business-os/jobs/whoHandles`), loaded once
+   * here so nothing that reads this state loads it again. It carries its own
+   * `readState`; `unknown` makes every answer "the owner".
+   */
+  handlers: HandlerFacts;
 }
 
 /** Every face on the snapshot, for guards that must cover all of them. */

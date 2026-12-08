@@ -41,6 +41,24 @@ jest.mock('@/lib/business-os/gaps/coverage', () => ({
   NO_COVERAGE: new Map(),
 }));
 
+/*
+ * Since Learning Loop Phase A slice 4 the coverage reaches this function inside
+ * the "who handles this" facts (`loadHandlerFacts`), one load per snapshot.
+ * The seam is rebuilt on the same `agentCoverage` mock, so every expectation
+ * below is unchanged: a rejected coverage read rejects the load, `settle` turns
+ * it into null, and the face reports coverage as unread.
+ */
+jest.mock('@/lib/business-os/jobs/loadHandlerFacts', () => ({
+  loadHandlerFacts: async (...a: unknown[]) => ({
+    readState: 'ok',
+    chasersOn: [],
+    overdueMilestones: null,
+    liveAgents: new Map(),
+    coverageByGap: await agentCoverage(...a),
+    claims: [],
+  }),
+}));
+
 jest.mock('@/lib/business-os/gaps/automations', () => ({
   OPERATIONAL_AUTOMATIONS: [
     { id: 'chase_invoices', column: 'chase_invoices_enabled' },

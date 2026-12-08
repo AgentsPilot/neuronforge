@@ -137,6 +137,40 @@ function relativeWhen(iso: string, language?: string): string {
   return format.format(Math.round(hours / 24), 'day');
 }
 
+/**
+ * Put the caret at the END of the reply when the owner never placed one.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHERE A STRAY SERVICE NAME CAME FROM. Seen live on 2026-12-08: a suggested
+ * reply showed "ייעוץ אישי תודה שפנית אלינו…", the service name rendered as a
+ * link, before the first word. The stored `draft_body` carried no such text
+ * (the agent is forbidden from writing links), so it was inserted HERE, by the
+ * "Add a link" menu: `insertLink` writes at the caret, and a seeded editor the
+ * owner has not clicked into has no caret inside it. `focus()` on a
+ * contentEditable with no selection of its own puts the caret at the very
+ * START, so the link landed ahead of the agent's first sentence.
+ *
+ * A selection the owner made inside the editor is respected as it was. Only
+ * when there is none does this choose one, and the end of the last block is
+ * where a link added to a finished sentence belongs.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function placeCaretIfOutside(node: HTMLElement): void {
+  const selection = window.getSelection();
+  if (!selection) return;
+  if (selection.rangeCount > 0 && node.contains(selection.getRangeAt(0).commonAncestorContainer)) {
+    return;
+  }
+  /* Inside the last paragraph rather than after it, so the link joins that
+     sentence instead of opening a block of its own outside every paragraph. */
+  const target = node.lastElementChild ?? node;
+  const range = document.createRange();
+  range.selectNodeContents(target);
+  range.collapse(false);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
 type Phase =
   | { kind: 'idle' }
   | { kind: 'confirming' }
@@ -253,6 +287,7 @@ export function MailReplyBox({
     const node = editorRef.current;
     if (!node) return;
     node.focus();
+    placeCaretIfOutside(node);
 
     const safeLabel = label
       .replace(/&/g, '&amp;')

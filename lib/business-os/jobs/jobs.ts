@@ -1,0 +1,211 @@
+/**
+ * The jobs a business has done for it, and the key each one is counted by.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ONE JOB, ONE ID, AND NO FOURTH LIST OF SENDERS (J-R1, SA ruling OQ-11 / R-2).
+ *
+ * The same piece of work was done by up to four kinds of sender: a chaser
+ * (`OPERATIONAL_AUTOMATIONS`), an agent (`AUTOMATION_AGENTS`), the advisor's
+ * dispatch (`TRIGGERABLE_PROCESSES`) and a Needs-you button. Each of those
+ * registries already describes its own senders, so this module does NOT list
+ * senders again. It holds the two facts no sender owns:
+ *
+ *   · the vocabulary: one `JobId` per job, written onto each existing entry as
+ *     a required `jobId`, so "same job" is a comparison rather than a
+ *     convention two finds have to agree on;
+ *   · the key: what entity the job is counted on, and the least time between
+ *     two automatic messages for the same job and entity (`JOB_KEYS`).
+ *
+ * The ORDER of senders and their windows are derived in `senderOrder.ts` from
+ * fields that already exist (the owner's milestones, the agent's stop rule).
+ * Nothing here says "chaser first, then agent".
+ *
+ * PURE DATA. No repository import, so the browser (the advisor card) and the
+ * guards can read it, the same rule as `gaps/automations.ts`.
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * @module lib/business-os/jobs/jobs
+ */
+
+import type { OperationalAutomationId } from '@/lib/business-os/gaps/automations';
+import { MIN_HOURS_BETWEEN_REMINDERS } from '@/lib/payments/overdueMilestones';
+
+/**
+ * Every job that contacts a client (the job matrix, requirement §6).
+ *
+ * Jobs that do not contact a client (assessing a refund request, importing
+ * leads, marking a meeting complete) have no id: nothing can double-send them,
+ * and the entries that do them carry `jobId: null` with a reason.
+ */
+export type JobId =
+  | 'invoice_chase'
+  | 'invoice_delivery'
+  | 'quote_follow_up'
+  | 'quote_first_send'
+  | 'lead_enquiry'
+  | 'client_rebook'
+  | 'client_win_back'
+  | 'abandoned_checkout'
+  | 'booking_reminder'
+  | 'intake_chase'
+  | 'client_reply'
+  | 'client_message'
+  | 'booking_cancel'
+  | 'refund';
+
+/** What a job is counted on. One message per job per one of these. */
+export type JobEntityType = 'invoice' | 'proposal' | 'contact' | 'booking' | 'thread' | 'payment';
+
+/**
+ * The least time between two automatic messages for the same job and entity
+ * (J-R3). Read by the gate's claim from slice 5; declared here so the number
+ * has one home.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * NEVER A NEW NUMBER WHERE AN OLD ONE EXISTS.
+ *
+ *   hours            the value, where its source is importable from a pure
+ *                    module (`overdueMilestones`) or where the SA ruled it
+ *                    (W-Q4: no constant existed, so it is declared here once
+ *                    and named as the ruling).
+ *   sender_constant  the constant lives inside a send module (a service that
+ *                    imports the database), which this pure module may not
+ *                    import. Named, not copied: the slice 5 gate is
+ *                    server-side and resolves it from the module itself, so the
+ *                    sender's own floor and the claim's floor cannot drift.
+ *   once_per_entity  one message per entity, ever (the existing per-entity
+ *                    rule of that sender).
+ *   owner_only       no automatic sender is allowed to own this job; owner
+ *                    presses only, agent sends J-checked (ownership, claim).
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export type JobInterval =
+  | { kind: 'hours'; hours: number; source: string }
+  | { kind: 'sender_constant'; constant: string; module: string }
+  | { kind: 'once_per_entity' }
+  | { kind: 'owner_only' };
+
+export interface JobKey {
+  entityType: JobEntityType;
+  minInterval: JobInterval;
+}
+
+/** A week, in hours. W-Q4: rebook and win-back had their "last week" line only
+    inside each agent's find JSON. Declared once here, as the SA ruled. */
+const QUIET_CLIENT_FLOOR_HOURS = 7 * 24;
+
+/** W-Q4: the intake chase had no constant either. A day, as ruled. */
+const INTAKE_FLOOR_HOURS = 24;
+
+export const JOB_KEYS: Readonly<Record<JobId, JobKey>> = {
+  invoice_chase: {
+    entityType: 'invoice',
+    minInterval: {
+      kind: 'hours',
+      hours: MIN_HOURS_BETWEEN_REMINDERS,
+      source: 'lib/payments/overdueMilestones.ts MIN_HOURS_BETWEEN_REMINDERS',
+    },
+  },
+  invoice_delivery: { entityType: 'invoice', minInterval: { kind: 'owner_only' } },
+  quote_follow_up: {
+    entityType: 'proposal',
+    minInterval: {
+      kind: 'sender_constant',
+      constant: 'QUOTE_REMINDER_COOLDOWN_DAYS',
+      module: 'lib/services/ProposalSendService.ts',
+    },
+  },
+  quote_first_send: { entityType: 'proposal', minInterval: { kind: 'owner_only' } },
+  lead_enquiry: {
+    entityType: 'contact',
+    minInterval: {
+      kind: 'sender_constant',
+      constant: 'CHASE_AFTER_MS',
+      module: 'lib/services/LeadResponseDispatchService.ts',
+    },
+  },
+  client_rebook: {
+    entityType: 'contact',
+    minInterval: { kind: 'hours', hours: QUIET_CLIENT_FLOOR_HOURS, source: 'SA ruling W-Q4' },
+  },
+  client_win_back: {
+    entityType: 'contact',
+    minInterval: { kind: 'hours', hours: QUIET_CLIENT_FLOOR_HOURS, source: 'SA ruling W-Q4' },
+  },
+  /* Keyed on the contact where one exists, else on `email:<lowercased address>`
+     (an abandoned checkout may have no contact row yet). */
+  abandoned_checkout: {
+    entityType: 'contact',
+    minInterval: {
+      kind: 'sender_constant',
+      constant: 'ONE_PER_ADDRESS_DAYS',
+      module: 'lib/scheduling/abandonedRecovery.ts',
+    },
+  },
+  booking_reminder: { entityType: 'booking', minInterval: { kind: 'once_per_entity' } },
+  intake_chase: {
+    entityType: 'booking',
+    minInterval: { kind: 'hours', hours: INTAKE_FLOOR_HOURS, source: 'SA ruling W-Q4' },
+  },
+  client_reply: { entityType: 'thread', minInterval: { kind: 'once_per_entity' } },
+  client_message: { entityType: 'contact', minInterval: { kind: 'owner_only' } },
+  booking_cancel: { entityType: 'booking', minInterval: { kind: 'owner_only' } },
+  refund: { entityType: 'payment', minInterval: { kind: 'owner_only' } },
+};
+
+/** Every job id, in declaration order. */
+export const JOB_IDS = Object.keys(JOB_KEYS) as JobId[];
+
+export function isJobId(value: unknown): value is JobId {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(JOB_KEYS, value);
+}
+
+/**
+ * Who sent (or would send) a message, as the gate will record it (R-3, OQ-12).
+ *
+ * `chaser:<id>` an `OPERATIONAL_AUTOMATIONS` entry; `agent:<id>` an installed
+ * catalogue agent; `advisor:<processId>` the advisor's dispatch; `owner` a
+ * person pressing a button.
+ */
+export type SenderId =
+  | `chaser:${OperationalAutomationId}`
+  | `agent:${string}`
+  | `advisor:${string}`
+  | 'owner';
+
+/**
+ * The job each catalogue verb with `risk: 'send'` does.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY THIS MAP IS HERE AND NOT ON THE CATALOGUE ACTION ITSELF.
+ *
+ * The owner's rule is "a jobId on the existing entry", and the catalogue
+ * action is the existing entry. But every field of `SEMANTIC_CATALOG` that is
+ * not a label goes into `CATALOG_VERSION` (`catalog/index.ts`
+ * `computeVersion`), which the chat planner's tool schema, its plan cache and
+ * a boundary snapshot all key on. A job id there would move the planner's
+ * version for a fact the planner never reads. So the verb keeps its shape and
+ * this map names its job, keyed by `<entity>.<verb>`.
+ *
+ * `from_agent`: the verb does whatever job the agent calling it does.
+ * `contacts.invite` is a lead follow-up from `follow_up_new_enquiries`, a
+ * rebook from `rebook_quiet_clients` and a win-back from
+ * `win_back_quiet_clients`; the agent's own `jobId` says which.
+ *
+ * The J-R9 guard holds this map equal to the set of send verbs in the
+ * catalogue, both ways, so a new send verb is a failing test until mapped.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export const CATALOG_SEND_VERB_JOBS: Readonly<Record<string, JobId | 'from_agent'>> = {
+  'contacts.send_portal_door': 'client_reply',
+  'contacts.invite': 'from_agent',
+  'contacts.send': 'client_message',
+  'invoices.remind': 'invoice_chase',
+  'invoices.send': 'invoice_delivery',
+  'abandoned_bookings.remind': 'abandoned_checkout',
+  'proposals.create_and_send': 'quote_first_send',
+  'proposals.send': 'quote_first_send',
+  'proposals.remind': 'quote_follow_up',
+  'bookings.resend_confirmation': 'booking_reminder',
+  'bookings.send_intake': 'intake_chase',
+};

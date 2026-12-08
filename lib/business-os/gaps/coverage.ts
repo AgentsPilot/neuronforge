@@ -151,13 +151,34 @@ export async function agentCoverage(userId: string): Promise<AgentCoverage> {
  * exact signature and the insight module gains the key it actually needs.
  */
 export async function coverageByBoth(userId: string): Promise<CoverageByBoth> {
+  return (await coverageByBothWithState(userId)).coverage;
+}
+
+/**
+ * The same read, saying whether it was readable.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY THE RESOLVER NEEDS THE DIFFERENCE (Learning Loop Phase A slice 4).
+ *
+ * `coverageByBoth` fails open by returning "nothing covered", which is right
+ * for the cards that read it and wrong for the "who handles this" resolver:
+ * "no agent is working this" and "we could not tell" are different answers
+ * there, and from slice 5 the second one must stop an automatic send rather
+ * than let it through. So this returns the same coverage plus `readable`, and
+ * `coverageByBoth` is now this with the flag dropped: one read, two views,
+ * nothing else changed for its callers.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export async function coverageByBothWithState(
+  userId: string
+): Promise<{ coverage: CoverageByBoth; readable: boolean }> {
   try {
     const { data: agents, error } = await agentRepository.findScheduled(userId);
 
     if (error) {
       /* Fails OPEN. We cannot tell what is covered, so nothing is. */
       logger.warn({ err: error, userId }, 'Could not read agents; treating nothing as covered');
-      return NO_COVERAGE_BOTH;
+      return { coverage: NO_COVERAGE_BOTH, readable: false };
     }
 
     const live = (agents ?? []).filter(
@@ -165,7 +186,7 @@ export async function coverageByBoth(userId: string): Promise<CoverageByBoth> {
         agent.status === 'active' &&
         (agent as { schedule_enabled?: boolean | null }).schedule_enabled !== false
     );
-    if (live.length === 0) return NO_COVERAGE_BOTH;
+    if (live.length === 0) return { coverage: NO_COVERAGE_BOTH, readable: true };
 
     const [{ AUTOMATION_AGENTS }, { planInputs, deadLetteredRuns }] = await Promise.all([
       import('@/lib/business-os/automations/catalog'),
@@ -229,10 +250,10 @@ export async function coverageByBoth(userId: string): Promise<CoverageByBoth> {
       }
     }
 
-    return { byGap: out, byAutomation };
+    return { coverage: { byGap: out, byAutomation }, readable: true };
   } catch (err) {
     logger.error({ err, userId }, 'Coverage read failed; treating nothing as covered');
-    return NO_COVERAGE_BOTH;
+    return { coverage: NO_COVERAGE_BOTH, readable: false };
   }
 }
 

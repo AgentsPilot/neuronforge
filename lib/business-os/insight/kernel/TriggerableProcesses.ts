@@ -9,6 +9,7 @@
 
 import type { Guardrail, ParameterDefinition } from '../detectors/types';
 import { COMMON_GUARDRAILS } from '../detectors/types';
+import type { JobId } from '@/lib/business-os/jobs/jobs';
 
 // ===========================
 // Types
@@ -41,6 +42,35 @@ export interface TriggerableProcess {
 
   /** Estimated time saved per execution (minutes) */
   estimatedTimeSavedMinutes: number;
+
+  /**
+   * The job this process does when it sends (Learning Loop Phase A slice 4).
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   *   a JobId       every detector routed here asks for that one job.
+   *   'by_detector' the process serves several jobs and `jobByDetector` says
+   *                 which (SA ruling W-Q3). Only `send_followup_nudge`: a new
+   *                 enquiry, a client to rebook, a client to win back and an
+   *                 abandoned checkout are four jobs with four other senders.
+   *   'none'        the process sends nothing to a client
+   *                 (`draft_reply_templates`, refused by the enqueuer anyway).
+   *
+   * Required, so a new process has to answer. The advisor card asks
+   * `jobForProcess` and then the resolver; it offers no send where a chaser or
+   * an agent owns the job (J-R6).
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  jobId: JobId | 'by_detector' | 'none';
+
+  /**
+   * Per detector, for a process whose `jobId` is `'by_detector'`.
+   *
+   * The J-R9 guard holds its keys EQUAL to the `DETECTOR_TO_PROCESS` keys
+   * routed to the process, both ways, so the two cannot drift. Kept beside the
+   * process rather than replacing `DETECTOR_TO_PROCESS`, which keeps its
+   * `Record<string, string>` shape because the browser reads it.
+   */
+  jobByDetector?: Readonly<Record<string, JobId>>;
 }
 
 // ===========================
@@ -91,6 +121,7 @@ export const TRIGGERABLE_PROCESSES: Record<string, TriggerableProcess> = {
     entityType: 'invoice',
     actionVerb: 'Chase',
     estimatedTimeSavedMinutes: 15,
+    jobId: 'invoice_chase',
   },
 
   send_reminder_sequence: {
@@ -126,6 +157,7 @@ export const TRIGGERABLE_PROCESSES: Record<string, TriggerableProcess> = {
     entityType: 'booking',
     actionVerb: 'Remind',
     estimatedTimeSavedMinutes: 5,
+    jobId: 'booking_reminder',
   },
 
   send_followup_nudge: {
@@ -157,6 +189,35 @@ export const TRIGGERABLE_PROCESSES: Record<string, TriggerableProcess> = {
     entityType: 'enquiry',
     actionVerb: 'Follow up',
     estimatedTimeSavedMinutes: 10,
+    jobId: 'by_detector',
+    /*
+     * One nudge, four jobs (SA ruling W-Q3). Each line names the job whose
+     * other senders this detector's people already have:
+     *
+     *   lead_enquiry       an enquiry nobody answered: `reply_to_enquiries`,
+     *                      `follow_up_new_enquiries`
+     *   client_rebook      someone seen recently with no next step, or who
+     *                      booked the entry service and bought nothing more:
+     *                      `rebook_quiet_clients`
+     *   client_win_back    a lapsed client: `win_back_quiet_clients`
+     *   abandoned_checkout someone who left at the payment step:
+     *                      `abandoned_recovery`, `recover_abandoned_checkouts`
+     *
+     * `conv_service_rate_drop` is the one no agent names. Its people booked
+     * the entry service and paid for nothing after, which is the rebook job's
+     * population (seen recently, no next step), not a stranger's enquiry.
+     */
+    jobByDetector: {
+      crm_cold_leads: 'lead_enquiry',
+      conv_pipeline_stuck: 'client_rebook',
+      conv_no_next_step: 'client_rebook',
+      conv_stage_dropoff: 'client_rebook',
+      conv_service_rate_drop: 'client_rebook',
+      ret_repeat_booking_low: 'client_win_back',
+      crm_engagement_decay: 'client_win_back',
+      pricing_intro_offer_stuck: 'client_win_back',
+      conv_abandoned_bookings: 'abandoned_checkout',
+    },
   },
 
   draft_reply_templates: {
@@ -178,6 +239,8 @@ export const TRIGGERABLE_PROCESSES: Record<string, TriggerableProcess> = {
     entityType: 'template',
     actionVerb: 'Draft',
     estimatedTimeSavedMinutes: 30,
+    /* Suggestions for the owner; nothing reaches a client. */
+    jobId: 'none',
   },
 };
 
@@ -271,6 +334,27 @@ export function getProcessForDetector(detectorId: string): TriggerableProcess | 
   const processId = DETECTOR_TO_PROCESS[detectorId];
   if (!processId) return null;
   return TRIGGERABLE_PROCESSES[processId] || null;
+}
+
+/**
+ * The job an advisor card would be doing if it sent, or null.
+ *
+ * Null when the insight carries no process, the process sends nothing, or the
+ * process serves several jobs and this detector is not routed to it. Null is
+ * the honest answer there: no job means no owner to defer to, and the card
+ * behaves as it did before jobs existed. Browser-safe: pure lookups.
+ */
+export function jobForProcess(
+  processId: string | null | undefined,
+  detectorId: string | null | undefined
+): JobId | null {
+  const process = getProcess(processId);
+  if (!process) return null;
+  if (process.jobId === 'none') return null;
+  if (process.jobId === 'by_detector') {
+    return (detectorId && process.jobByDetector?.[detectorId]) || null;
+  }
+  return process.jobId;
 }
 
 /**

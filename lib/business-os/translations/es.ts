@@ -250,6 +250,10 @@ export const es = {
     'insights.automate.refusedPaused': 'La gestión automática está en pausa por ahora, así que no se configuró nada.',
     'insights.snoozed': 'Oculto durante una semana.',
     'insights.completed.queued': 'En cola para enviarse una vez. Si vuelve a pasar, te lo preguntaré de nuevo.',
+    /* Learning Loop Phase A slice 4 (J-R6). */
+    'jobs.handledBy.chaser': 'Ya se gestiona automáticamente: {name}.',
+    'jobs.handledBy.agent': 'Tu agente lo está gestionando: {name}.',
+    'jobs.handledBy.owner': 'Te está esperando.',
     // End of Learning Loop Phase A, slice 2 block.
     'gaps.via.agent': 'formulario, archivado por el agente',
     'gaps.via.agent_gmail': 'formulario, archivado por el agente desde Gmail',
@@ -276,7 +280,7 @@ export const es = {
     'gaps.reply.draft_label': 'El borrador del agente · puedes editarlo',
     'gaps.reply.draft_note': 'Escrito solo a partir de tu lista de servicios. No se envía nada hasta que lo apruebes.',
     'gaps.reply.suggested_label': 'Un comienzo sugerido · revísalo antes de enviar',
-    'gaps.reply.suggested_note': 'El agente no pudo responder, así que solo acusa recibo y promete que responderás. No indica hora, precio ni disponibilidad: añádelos tú.',
+    'gaps.reply.suggested_note': 'El agente no pudo responder, así que solo acusa recibo y promete que responderás. No indica hora, precio ni disponibilidad: se pueden añadir antes de enviarla.',
     'gaps.reply.placeholder': 'Escribe aquí, y saldrá desde tu propio buzón…',
     'gaps.reply.send': 'Enviar respuesta',
     'gaps.reply.send_draft': 'Enviar el borrador',
@@ -1351,6 +1355,7 @@ export const es = {
     'gaps.card.send_the_reply': 'Enviar la respuesta',
     'gaps.card.clears_without_sending': 'Quita la tarjeta sin enviar nada.',
     'gaps.card.verdict.reply_waiting': 'El agente no pudo responder a esto.',
+    'gaps.card.verdict.reply_drafted': 'El agente escribió una respuesta para que la revises.',
     'gaps.card.last_n_weeks': 'en las últimas {n} semanas',
     'gaps.card.things_going_wrong': 'cosas que siguen fallando, todas con {who}',
     'gaps.card.verdict.needs_a_word': 'Aquí no hay nada roto ni nada que arreglar.',

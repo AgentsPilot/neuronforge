@@ -51,6 +51,8 @@ import { overdueMilestones } from '@/lib/payments/overdueMilestones';
 import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
 import { applicableAutomations, automationEvidence } from '@/lib/business-os/gaps/automationApplies';
 import { leadResponseRepository } from '@/lib/repositories/LeadResponseRepository';
+import { loadHandlerFacts } from '@/lib/business-os/jobs/loadHandlerFacts';
+import { jobHandlers, whoHandles } from '@/lib/business-os/jobs/whoHandles';
 
 const logger = createLogger({ module: 'BusinessGapsAPI' });
 
@@ -367,11 +369,25 @@ export async function GET(request: NextRequest) {
      * it is doing. See `hideWhatAgentsHandle`.
      * ───────────────────────────────────────────────────────────────────────
      */
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * WHO HANDLES EACH JOB, READ ONCE FOR THE WHOLE REQUEST (J-R4).
+     *
+     * The switches, the live agents and their stop rules, in one batched load.
+     * `findGaps` takes its coverage from it, each late invoice's handler is
+     * resolved from it below, and the advisor card receives every job's answer
+     * from it (`handlers` in the payload), so the three cannot disagree.
+     * Unreadable means `unknown`, and unknown means the owner sees the item.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    const handlerFacts = await loadHandlerFacts(user.id);
+
     const all = await findGaps(user.id, {
       named: NAMED_PER_GAP,
       /* Every late invoice is listed, not the first few. See `LATE_INVOICES_LISTED`. */
       namedFor: { invoice_unpaid: LATE_INVOICES_LISTED },
       hideWhatAgentsHandle: true,
+      handlerFacts,
     });
     const mine = ownerGaps(all);
 
@@ -471,7 +487,10 @@ export async function GET(request: NextRequest) {
      * newest and most tempting to act on.
      */
     const automations = await automationsPromise;
-    const autoReplyOn = automations.some(a => a.id === 'reply_to_enquiries' && a.enabled);
+    /* From the resolver (J-R4): the lead chaser is the one able to act on this
+       job. Unknown facts mean it is not, so the enquiry stays on the card. */
+    const autoReplyOn =
+      whoHandles('lead_enquiry', {}, handlerFacts).automatic.chaser === 'reply_to_enquiries';
 
     /*
      * ───────────────────────────────────────────────────────────────────────
@@ -503,6 +522,12 @@ export async function GET(request: NextRequest) {
     /* Computed in `unmannedGapIds` (moved there so it can be tested; it skips
        the switch-only entries with no gap, SA ruling W-Q2 / SR-8). */
     const unmanned = unmannedGapIds(OPERATIONAL_AUTOMATIONS, automations);
+    /* When the resolver could not read who handles what, no chaser is assumed
+       to be on, so every chaser-owned gap comes back to the owner (J-R5:
+       display fails open). Otherwise the owner's own answers, as before. */
+    if (handlerFacts.readState !== 'ok') {
+      for (const gapId of unmannedGapIds(OPERATIONAL_AUTOMATIONS, [])) unmanned.add(gapId);
+    }
 
     /*
      * AND THE ONES THE CHASER HAS FINISHED WITH.
@@ -576,10 +601,20 @@ export async function GET(request: NextRequest) {
      * ───────────────────────────────────────────────────────────────────────
      */
     const invoiceGap = all.find(gap => gap.id === 'invoice_unpaid');
-    const chaserOff = unmanned.has('invoice_unpaid');
-    const invoiceItems = (invoiceGap?.items ?? []).map(item =>
-      chaserOff && item.handledBy === 'chaser' ? { ...item, handledBy: undefined } : item
-    );
+    /*
+     * EACH ROW'S HANDLER FROM THE RESOLVER (J-R4, Learning Loop Phase A
+     * slice 4). The gap's own `handledBy` is the input: it says which sender
+     * still has work on this invoice (queued reminders, the milestone
+     * schedule, the agent's window). The resolver says whether that sender
+     * can act: a chaser switched off cannot (as before), and an agent installed
+     * while `chase_invoices` is off cannot either, because `sendInvoiceChase`
+     * refuses (SA carry S2-D9). Either way the row reads as the owner's.
+     */
+    const invoiceItems = (invoiceGap?.items ?? []).map(item => {
+      const who = whoHandles('invoice_chase', { claim: item.handledBy ?? null }, handlerFacts);
+      const handledBy = who.handler === 'chaser' || who.handler === 'agent' ? who.handler : undefined;
+      return handledBy === item.handledBy ? item : { ...item, handledBy };
+    });
 
     /*
      * "UNDERSTOOD", READ BACK — AND ONLY WHILE SOMEONE IS STILL CHASING.
@@ -995,7 +1030,12 @@ export async function GET(request: NextRequest) {
       }),
     }));
 
-    return NextResponse.json({ success: true, gaps, automations });
+    /*
+     * Every job's answer, for the advisor card (J-R6): it offers no send where
+     * a chaser or an agent owns the job, and names who does. From the same
+     * facts as the rows above, so the two cards cannot disagree.
+     */
+    return NextResponse.json({ success: true, gaps, automations, handlers: jobHandlers(handlerFacts) });
   } catch (error) {
     requestLogger.error({ err: error }, 'Failed to read business gaps');
     return NextResponse.json(
