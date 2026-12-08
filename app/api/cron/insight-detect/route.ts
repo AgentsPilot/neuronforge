@@ -662,7 +662,20 @@ async function runJob(request: NextRequest) {
               }
 
               // Prioritize ALL detections (both correlated and standalone)
-              const prioritized = await prioritizer.getTopInsights(userId, detections, 10, covered);
+              /*
+               * `state?.learned` is the ranking's only source of her history,
+               * outcomes and concerns (learning loop slice 1, A0-R1/R2): the
+               * prioritizer no longer queries them. Already built above, so
+               * nothing is read twice. Undefined when the state failed to
+               * build, which ranks neutral on all three, never negative.
+               */
+              const prioritized = await prioritizer.getTopInsights(
+                userId,
+                detections,
+                10,
+                covered,
+                state?.learned
+              );
 
               /*
                * ─────────────────────────────────────────────────────────────

@@ -48,6 +48,8 @@ import { INBOX_CHANNEL_TAG } from '@/lib/business-os/leads/inboxProviders';
 
 import { verifyCardText } from '@/lib/business-os/insight/verify/verifyCardText';
 import { correlatedDetectorId } from '../correlation/correlatedDetectorId';
+// The one writer and selector of `owner_insight_history` (learning loop slice 1).
+import { OwnerReactionRepository } from '@/lib/repositories/OwnerReactionRepository';
 
 /**
  * How long one viewing counts as the same viewing, for `surface_count`.
@@ -2485,34 +2487,46 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
   }
 
   /**
-   * Log insight interaction to history
+   * Log insight interaction to history.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * DELEGATES TO THE ONE WRITER (learning loop Phase A, slice 1, A0-R9).
+   *
+   * This inserted into `owner_insight_history` itself, inside a try/catch that
+   * could never fire for a database error: supabase-js returns `{ error }`
+   * rather than throwing, so a rejected insert vanished and the learning signal
+   * had holes nobody could see. `OwnerReactionRepository.logInsightAction` now
+   * checks the error, logs it once with `{ err }` and returns it here.
+   *
+   * Still awaited by `updateStatus`, and still unable to throw: the owner's
+   * click must never fail because history did not record (SA, SR-4), and an
+   * un-awaited write can be dropped when the serverless function freezes after
+   * the response. No second log line here on failure: the repository's is the
+   * one (the A0-R9 acceptance test counts them).
+   * ───────────────────────────────────────────────────────────────────────────
    */
   private async logHistory(
     userId: string,
     insightId: string,
     action: InsightHistoryEntry['action'],
     insight: Insight
-  ): Promise<void> {
-    try {
-      // Calculate time to action if applicable
-      let timeToAction: number | undefined;
-      if (insight.last_surfaced_at && (action === 'acted' || action === 'dismissed')) {
-        const surfacedAt = new Date(insight.last_surfaced_at);
-        timeToAction = Math.round((Date.now() - surfacedAt.getTime()) / 1000);
-      }
-
-      await this.supabase.from('owner_insight_history').insert({
-        user_id: userId,
-        insight_id: insightId,
-        action,
-        detector_id: insight.detector_id,
-        category: insight.category,
-        severity: insight.severity,
-        time_to_action_seconds: timeToAction,
-      });
-    } catch (error) {
-      logger.error({ err: error }, 'Failed to log insight history');
+  ): Promise<RepositoryResult<true>> {
+    // Calculate time to action if applicable
+    let timeToAction: number | undefined;
+    if (insight.last_surfaced_at && (action === 'acted' || action === 'dismissed')) {
+      const surfacedAt = new Date(insight.last_surfaced_at);
+      timeToAction = Math.round((Date.now() - surfacedAt.getTime()) / 1000);
     }
+
+    return new OwnerReactionRepository(this.supabase).logInsightAction({
+      userId,
+      insightId,
+      action,
+      detectorId: insight.detector_id,
+      category: insight.category,
+      severity: insight.severity,
+      timeToActionSeconds: timeToAction,
+    });
   }
 
   /**

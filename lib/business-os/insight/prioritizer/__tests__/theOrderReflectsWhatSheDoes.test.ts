@@ -245,17 +245,30 @@ describe('the lift is wired into the ranking, not just defined', () => {
       .replace(/\/\/[^\n]*/g, (m: string) => ' '.repeat(m.length));
 
     expect(src).toMatch(/concernMultiplier\(detection\.category, history\.concerns\)/);
-    expect(src).toContain('loadRecordedConcerns');
+    /*
+     * Since slice 1 of the learning loop the concerns come from the LEARN face
+     * (`learned.onboarding`), not from a query of the prioritizer's own
+     * (`loadRecordedConcerns`, removed by A0-R2).
+     */
+    expect(src).toContain('learned?.onboarding');
+    expect(src).not.toContain('loadRecordedConcerns');
   });
 
   it('reads the two actions that were being dropped', () => {
-    const src = require('fs').readFileSync(
-      require('path').join(__dirname, '..', 'InsightPrioritizer.ts'),
-      'utf8'
-    );
+    /*
+     * The tally moved to the one interpreter, `learn/attention.ts` (A0-R1);
+     * the prioritizer only carries its counts across. Both halves are pinned,
+     * so neither can drop `automated` or `viewed` again.
+     */
+    const fs = require('fs');
+    const path = require('path');
+    const attention = fs.readFileSync(path.join(__dirname, '..', '..', 'learn', 'attention.ts'), 'utf8');
+    const prioritizer = fs.readFileSync(path.join(__dirname, '..', 'InsightPrioritizer.ts'), 'utf8');
 
-    expect(src).toContain("row.action === 'automated'");
-    expect(src).toContain("row.action === 'viewed'");
+    expect(attention).toMatch(/const ACTIONS = \[[^\]]*'automated'[^\]]*\]/);
+    expect(attention).toMatch(/const ACTIONS = \[[^\]]*'viewed'[^\]]*\]/);
+    expect(prioritizer).toContain('automated: entry.automated');
+    expect(prioritizer).toContain('viewed: entry.viewed');
   });
 });
 

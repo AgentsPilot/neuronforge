@@ -26,35 +26,90 @@
  * it, and naming the field for the inference rather than the observation is how
  * a guess becomes a fact two files later.
  *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE ONLY INTERPRETER, AND NO LONGER A QUERY (learning loop Phase A, slice 1)
+ *
+ * There used to be two readers of this table that disagreed: this one (every
+ * row, no window, snoozes dropped, a failed read logged at `warn`) and
+ * `InsightPrioritizer.loadOwnerHistory` (the newest 100 rows, the query error
+ * ignored, snoozes counted its own way). Now:
+ *
+ *   - `OwnerReactionRepository.listSince` is the only SELECT (rule 1, F-6);
+ *   - this function is the only place a row is given a meaning (A0-R1);
+ *   - the prioritizer reads `learned.attention`, never the table.
+ *
+ * The window is 90 days (A0-R5, R-5): time, never a row count. One snooze rule
+ * (A0-R4, A1-R1): a snooze is a dismissal with the sub-reason `snoozed`. A
+ * failed read logs once at `error` and returns `unreadable`, which the ranking
+ * treats as neutral and never as "she ignored everything" (A0-R3).
+ *
+ * Outcome verdicts (A0-R14) are read here too, so the ranking has one source
+ * for "what she did and how it turned out". They are a SECOND read with their
+ * own silence: unreadable verdicts cost the outcome term, not the history.
+ *
  * @module lib/business-os/insight/learn/attention
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
-import type { AttentionPart, DetectorAttention } from './types';
+import { OwnerReactionRepository } from '@/lib/repositories/OwnerReactionRepository';
+import { MeasurementRepository } from '../outcome/MeasurementRepository';
+import type { AttentionPart, DetectorAttention, DetectorOutcomes } from './types';
 
 const logger = createLogger({ module: 'InsightLearnAttention' });
 
+/**
+ * How far back her reactions are read (A0-R5; SA set 90 days in R-5).
+ *
+ * Time, not a row count. The prioritizer's old `.limit(100)` meant a busy
+ * month pushed last quarter out of the ranking and a quiet one kept a year in;
+ * the same owner was judged on different spans depending on how often she
+ * clicked. Ninety days is also the window existing rows are read under after
+ * the no-backfill ruling (OQ-4).
+ */
+export const ATTENTION_WINDOW_DAYS = 90;
+
+const DAY_MS = 86_400_000;
+
 /** The actions the history records. Anything else is counted only in `everShown`. */
-const ACTIONS = ['viewed', 'acted', 'dismissed', 'automated'] as const;
+const ACTIONS = ['viewed', 'acted', 'dismissed', 'snoozed', 'automated'] as const;
 type Action = (typeof ACTIONS)[number];
+
+/**
+ * The readers this function uses. Injected only by tests; production callers
+ * pass nothing and get repositories built on the caller's own client, so the
+ * reads run as whoever built the state (the service role in the detect cron).
+ */
+export interface AttentionReaders {
+  reactions?: Pick<OwnerReactionRepository, 'listSince'>;
+  measurements?: Pick<MeasurementRepository, 'verdictCountsSince'>;
+}
 
 export async function learnAttention(
   supabase: SupabaseClient,
-  userId: string
+  userId: string,
+  now: Date = new Date(),
+  readers: AttentionReaders = {}
 ): Promise<AttentionPart> {
-  type Row = { detector_id: string | null; action: string | null };
+  const reactions = readers.reactions ?? new OwnerReactionRepository(supabase);
+  const measurements = readers.measurements ?? new MeasurementRepository(supabase);
+  const since = new Date(now.getTime() - ATTENTION_WINDOW_DAYS * DAY_MS);
 
-  let rows: Row[];
-  try {
-    const result = await supabase
-      .from('owner_insight_history')
-      .select('detector_id, action')
-      .eq('user_id', userId);
-    if (result.error) throw result.error;
-    rows = (result.data ?? []) as Row[];
-  } catch (err) {
-    logger.warn({ err, userId }, 'Could not read what she has engaged with');
+  const [history, verdicts] = await Promise.all([
+    reactions.listSince(userId, since),
+    /*
+     * Its own failure is its own: `verdictCountsSince` logs and returns null,
+     * and a throw is caught here so it can never take the history down with it.
+     */
+    measurements.verdictCountsSince(userId, since).catch(err => {
+      logger.error({ err, userId }, 'Outcome verdicts threw; ranking without them');
+      return null;
+    }),
+  ]);
+
+  if (history.error || !history.data) {
+    /* `error`, not `warn`: a ranking that silently lost its history is a defect, not noise. */
+    logger.error({ err: history.error, userId }, 'Could not read what she has engaged with');
     return {
       /*
        * Fails to REFUSE. An unreadable history must not read as "she has
@@ -64,9 +119,15 @@ export async function learnAttention(
       read: { state: 'unreadable', onUnknown: 'refuse', reason: 'owner_insight_history unreadable' },
       byDetector: null,
       everShown: null,
+      /*
+       * Not carried either. Outcomes without the history they belong to would
+       * let half the signal move a ranking the other half cannot see.
+       */
+      outcomes: null,
     };
   }
 
+  const rows = history.data;
   const tally = new Map<string, DetectorAttention>();
 
   for (const row of rows) {
@@ -83,11 +144,23 @@ export async function learnAttention(
         viewed: 0,
         acted: 0,
         dismissed: 0,
+        snoozed: 0,
         automated: 0,
         seenAndLeft: 0,
       } satisfies DetectorAttention);
 
-    held[action] += 1;
+    if (action === 'snoozed') {
+      /*
+       * THE ONE SNOOZE RULE (A0-R4, A1-R1). A snooze is a dismissal whose
+       * sub-reason is "not now": counted as `dismissed`, and recorded in
+       * `snoozed` so the sub-reason is not lost. The old two readers disagreed
+       * here (one dropped snoozes, one kept them outside every rate).
+       */
+      held.dismissed += 1;
+      held.snoozed += 1;
+    } else {
+      held[action] += 1;
+    }
     tally.set(detectorId, held);
   }
 
@@ -97,7 +170,8 @@ export async function learnAttention(
      * Views that led to nothing. Floored at zero because the three
      * dispositions are not strictly subsets of `viewed`: a card acted on from
      * the daily email was never marked viewed, and a negative here would be
-     * arithmetic leaking into a count she could read.
+     * arithmetic leaking into a count she could read. `dismissed` already
+     * holds the snoozes, so they are subtracted once.
      */
     seenAndLeft: Math.max(0, entry.viewed - entry.acted - entry.dismissed - entry.automated),
   }));
@@ -110,5 +184,12 @@ export async function learnAttention(
       a.detectorId.localeCompare(b.detectorId)
   );
 
-  return { read: { state: 'ok', onUnknown: 'refuse' }, byDetector, everShown: rows.length };
+  const outcomes: DetectorOutcomes[] | null =
+    verdicts === null
+      ? null
+      : [...verdicts.entries()]
+          .map(([detectorId, counts]) => ({ detectorId, ...counts }))
+          .sort((a, b) => a.detectorId.localeCompare(b.detectorId));
+
+  return { read: { state: 'ok', onUnknown: 'refuse' }, byDetector, everShown: rows.length, outcomes };
 }

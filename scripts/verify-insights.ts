@@ -11,6 +11,7 @@ import dotenv from 'dotenv';
 // Type-only, so it is erased at compile time and does not disturb the dynamic
 // imports below (relative, matching this file's convention for `lib/`).
 import type { InsightRunIds } from '../lib/business-os/insight/repository';
+import type { LearnedFace } from '../lib/business-os/insight/learn/types';
 
 dotenv.config({ path: '.env.local' });
 
@@ -101,7 +102,22 @@ async function runDetection() {
   console.log(`      - Standalone insights: ${correlationSummary.standaloneInsights.length}`);
 
   // Prioritize
-  const prioritized = await prioritizer.getTopInsights(userId, detections, 20);
+  /*
+   * With her history, outcomes and concerns, as the detect cron ranks. Since
+   * slice 1 of the learning loop the prioritizer reads these only from the
+   * LEARN face it is given (A0-R1/R2); without one it ranks neutral. Optional
+   * here: pass `--neutral` AFTER the user id to see the ranking with no learned
+   * signal.
+   */
+  let learned: LearnedFace | undefined;
+  if (!process.argv.includes('--neutral')) {
+    const { buildLearned } = await import('../lib/business-os/insight/learn/buildLearned');
+    const { BusinessProfileRepository } = await import('../lib/repositories/BusinessProfileRepository');
+    const profileResult = await new BusinessProfileRepository(supabase).findByUserId(userId);
+    learned = await buildLearned(supabase, userId, profileResult.data ?? null);
+    console.log(`   🧠 Learned face built (attention: ${learned.attention.read.state})`);
+  }
+  const prioritized = await prioritizer.getTopInsights(userId, detections, 20, undefined, learned);
   console.log(`\n   🎯 Prioritized ${prioritized.length} insights`);
 
   // Save to database

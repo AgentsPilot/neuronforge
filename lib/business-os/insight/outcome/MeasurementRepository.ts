@@ -144,6 +144,17 @@ export interface LastVerdict {
   measuredAt: string | null;
 }
 
+/**
+ * How many of the owner's followed actions on one detector's cards ended in
+ * each verdict. See `verdictCountsSince`.
+ */
+export interface VerdictCounts {
+  improved: number;
+  worsened: number;
+  unchanged: number;
+  unmeasurable: number;
+}
+
 export class MeasurementRepository {
   constructor(private supabase: SupabaseClient) {}
 
@@ -426,6 +437,123 @@ export class MeasurementRepository {
             : Number(r.change_percent),
         measuredAt: r.measured_at ?? null,
       });
+    }
+
+    return out;
+  }
+
+  /**
+   * How the owner's FOLLOWED advice turned out, counted per detector, since a
+   * date. Learning loop Phase A, slice 1 (A0-R14, R-6).
+   *
+   * ─────────────────────────────────────────────────────────────────────────
+   * A SIBLING OF `lastVerdicts`, NOT A CHANGE TO IT.
+   *
+   * `lastVerdicts` keeps the newest verdict per detector because a CARD recalls
+   * one attempt ("last time you did this, it worsened"). Ranking needs the
+   * count: R-6 moves the preference term by 0.05 per verdict up to a cap, so
+   * "improved three times" must be distinguishable from "improved once".
+   * `lastVerdicts` and its card behaviour are untouched.
+   *
+   * ONE VERDICT PER ACTION, NOT PER HORIZON ROW. An insight is measured at
+   * several horizons, and counting each row would let one click count two or
+   * three times. The newest measurement per insight is the one counted.
+   *
+   * ONLY ADVICE SHE FOLLOWED. A verdict on an insight she DISMISSED says the
+   * figure moved without her acting; "it improved after she ignored it" is not
+   * evidence the advice works, and "it worsened after she ignored it" is, if
+   * anything, a reason to raise it more, not less. So `outcome_of = 'dismissed'`
+   * rows are excluded here. A null `outcome_of` reads as `acted`, the same
+   * default `lastVerdicts` applies.
+   *
+   * `unmeasurable` IS COUNTED, and the ranking gives it no weight (A0-R15).
+   * Counting it keeps "we looked and could not tell" visible to a caller
+   * without letting it move anything.
+   *
+   * Returns `null` on a failed read, logged here once at `error`. Null is
+   * "unknown", which the ranking treats as no outcome term at all: neutral,
+   * never negative (A0-R3).
+   * ─────────────────────────────────────────────────────────────────────────
+   */
+  async verdictCountsSince(
+    userId: string,
+    since: Date
+  ): Promise<Map<string, VerdictCounts> | null> {
+    /*
+     * PAGED, AND DISMISSED ROWS LEFT OUT IN THE DATABASE.
+     *
+     * Supabase caps one response at 1,000 rows without saying so, so an
+     * unpaged read would quietly drop the oldest verdicts on a busy account.
+     * Pages of 1,000, at most 10 (the same bound `OwnerReactionRepository`
+     * uses), logged if reached. `outcome_of` is null for older rows, and
+     * `neq` alone would drop those too, hence the `or`. `insight_id` is the
+     * second sort key so a page edge cannot read a row twice or skip one.
+     */
+    const PAGE = 1000;
+    const MAX_PAGES = 10;
+    const data: unknown[] = [];
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const from = page * PAGE;
+      const { data: rows, error } = await this.supabase
+        .from('insight_measurements')
+        .select('insight_id, detector_id, verdict, outcome_of, measured_at')
+        .eq('user_id', userId)
+        .gte('measured_at', since.toISOString())
+        .or('outcome_of.is.null,outcome_of.neq.dismissed')
+        .order('measured_at', { ascending: false })
+        .order('insight_id', { ascending: true })
+        .range(from, from + PAGE - 1);
+
+      if (error) {
+        logger.error(
+          { err: error, userId },
+          'Could not read past outcomes for ranking; ranking without them'
+        );
+        return null;
+      }
+
+      data.push(...(rows ?? []));
+      if (!rows || rows.length < PAGE) break;
+      if (page === MAX_PAGES - 1) {
+        logger.warn({ userId, rows: data.length }, 'Past outcomes hit the page limit; counting the newest only');
+      }
+    }
+
+    const counted = new Set<string>();
+    const out = new Map<string, VerdictCounts>();
+
+    for (const row of data) {
+      const r = row as {
+        insight_id?: string | null;
+        detector_id?: string | null;
+        verdict?: string | null;
+        outcome_of?: string | null;
+      };
+      if (typeof r.detector_id !== 'string' || typeof r.insight_id !== 'string') continue;
+      if ((r.outcome_of ?? 'acted') === 'dismissed') continue;
+
+      /* Newest first, so the first row seen for an insight is its newest horizon. */
+      if (counted.has(r.insight_id)) continue;
+      counted.add(r.insight_id);
+
+      const verdict = r.verdict;
+      if (
+        verdict !== 'improved' &&
+        verdict !== 'worsened' &&
+        verdict !== 'unchanged' &&
+        verdict !== 'unmeasurable'
+      ) {
+        continue;
+      }
+
+      const held = out.get(r.detector_id) ?? {
+        improved: 0,
+        worsened: 0,
+        unchanged: 0,
+        unmeasurable: 0,
+      };
+      held[verdict] += 1;
+      out.set(r.detector_id, held);
     }
 
     return out;

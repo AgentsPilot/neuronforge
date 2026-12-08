@@ -38,6 +38,10 @@ export { ExecutionLogRepository, executionLogRepository } from './ExecutionLogRe
 export { CalibrationSessionRepository } from './CalibrationSessionRepository';
 export { CalibrationHistoryRepository } from './CalibrationHistoryRepository';
 export { InsightRepository } from './InsightRepository';
+// The one selector and writer of `owner_insight_history` (learning loop Phase A,
+// slice 1, R-5). Server-only. `learn/attention.ts` is the one interpreter.
+export { OwnerReactionRepository, ownerReactionRepository } from './OwnerReactionRepository';
+export type { OwnerReactionRow, OwnerInsightAction, LogInsightActionInput } from './types';
 export { UserProfileRepository, userProfileRepository } from './UserProfileRepository';
 export type { UserProfile } from './UserProfileRepository';
 

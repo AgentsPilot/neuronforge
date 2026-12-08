@@ -9,7 +9,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
-import type { Detector, DetectionResult, DetectionRun } from './types';
+import type { Detector, DetectionResult } from './types';
 import { effectiveClaimType } from './types';
 import { getCorrelationEngine } from '../correlation';
 import type { CorrelationSummary } from '../correlation/types';
@@ -551,75 +551,6 @@ export class DetectorEngine {
     }, 'Detector run complete');
 
     return results;
-  }
-
-  /**
-   * Run all detectors for all active users
-   */
-  async runForAllUsers(): Promise<DetectionRun> {
-    const runId = crypto.randomUUID();
-    const startedAt = new Date();
-
-    const run: DetectionRun = {
-      id: runId,
-      startedAt,
-      usersProcessed: 0,
-      detectorsRun: 0,
-      insightsGenerated: 0,
-      errors: 0,
-    };
-
-    logger.info({ runId }, 'Starting detection run');
-
-    try {
-      // Get active users (those with recent business events)
-      const { data: activeUsers, error: usersError } = await this.supabase
-        .from('business_events')
-        .select('user_id')
-        .gte('created_at', new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString())
-        .limit(1000);
-
-      if (usersError) {
-        throw usersError;
-      }
-
-      // Get unique user IDs
-      const userIds = [...new Set(activeUsers?.map((u) => u.user_id) || [])];
-
-      logger.info({ runId, userCount: userIds.length }, 'Processing users');
-
-      // Process each user
-      for (const userId of userIds) {
-        try {
-          const results = await this.runForUser(userId);
-          run.usersProcessed++;
-          run.detectorsRun += this.lastEvaluatedCount;
-          run.insightsGenerated += results.length;
-        } catch (error) {
-          logger.error({ err: error, userId, runId }, 'Failed to process user');
-          run.errors++;
-        }
-      }
-
-      run.completedAt = new Date();
-
-      logger.info(
-        {
-          runId,
-          duration: run.completedAt.getTime() - startedAt.getTime(),
-          ...run,
-        },
-        'Detection run completed'
-      );
-
-      return run;
-
-    } catch (error) {
-      logger.error({ err: error, runId }, 'Detection run failed');
-      run.completedAt = new Date();
-      run.errors++;
-      return run;
-    }
   }
 
   /**
