@@ -21,6 +21,7 @@
  */
 
 import type { MoneyEntry } from './moneyItems';
+import { DEFAULT_MANUAL_METHOD } from './manualMethods';
 
 export interface EntryActionOptions {
   /** Called after any action that changes what a row should say. */
@@ -108,7 +109,7 @@ export function buildEntryActions({ refresh, t, onRefund }: EntryActionOptions) 
       );
     },
 
-    onMarkPaid: (entry: MoneyEntry) =>
+    onMarkPaid: (entry: MoneyEntry, method?: string) =>
       // Through mark-paid rather than a status edit: recording payment must also
       // record the PAYMENT, or the money is invisible to revenue and can never
       // be refunded.
@@ -118,7 +119,17 @@ export function buildEntryActions({ refresh, t, onRefund }: EntryActionOptions) 
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ payment_method: 'bank_transfer' }),
+          /*
+           * HOW it arrived, when the caller asked. This was hardcoded to
+           * `bank_transfer`, so every payment recorded by hand from the money
+           * drawer entered the ledger as a transfer whatever actually
+           * happened — while the contact drawer's modal, posting to this same
+           * route, asked the owner and sent the truth.
+           *
+           * The default is unchanged, so a caller that does not ask behaves
+           * exactly as it did and the server's own default still applies.
+           */
+          body: JSON.stringify({ payment_method: method ?? DEFAULT_MANUAL_METHOD }),
         },
         refresh
       ),

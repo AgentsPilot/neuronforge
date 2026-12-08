@@ -63,6 +63,20 @@ import type {
   RecommendationTypeStats,
 } from './types';
 import type { OwnerReactionRow } from '@/lib/repositories/types';
+/*
+ * What a row MEANS lives in the shared pure module (Phase B, SA ruling SB-4):
+ * the admin measures read the same rows through the same rules, so the A1-R1
+ * mapping, the type rule and the run rules are written once.
+ */
+import {
+  asAction,
+  asReaction,
+  countRun,
+  isCleanApproval,
+  isNegative,
+  readRow,
+  recommendationTypeOf,
+} from './reactionMeaning';
 
 const logger = createLogger({ module: 'InsightLearnAttention' });
 
@@ -79,16 +93,13 @@ export const ATTENTION_WINDOW_DAYS = 90;
 
 const DAY_MS = 86_400_000;
 
-/** The five reactions (D-1, A1-R1). `viewed` is exposure, never one of them. */
-const REACTIONS = ['approved', 'edited', 'dismissed', 'ignored', 'expired'] as const;
-type Reaction = (typeof REACTIONS)[number];
-
 /** How many recent reactions each type carries, newest first (A1-R4). */
 export const RECENT_REACTIONS = 10;
 
-/** The actions the history records. Anything else is counted only in `everShown`. */
-const ACTIONS = ['viewed', 'acted', 'dismissed', 'snoozed', 'automated'] as const;
-type Action = (typeof ACTIONS)[number];
+/*
+ * The reactions and the legacy actions (anything else is counted only in
+ * `everShown`) are declared in `reactionMeaning.ts` (SB-4).
+ */
 
 /**
  * The readers this function uses. Injected only by tests; production callers
@@ -156,7 +167,7 @@ export async function learnAttention(
      * Needs-you rows carry no detector and never reach this tally: their
      * stats live in `byType` only, which ranks nothing (R-6 scope).
      */
-    const reacted = REACTIONS.find(candidate => candidate === row.reaction) as Reaction | undefined;
+    const reacted = asReaction(row.reaction);
     if (reacted) {
       const held = tally.get(detectorId) ?? emptyDetector(detectorId);
       held.fromReactions = held.fromReactions ?? emptyCounts();
@@ -165,7 +176,7 @@ export async function learnAttention(
       continue;
     }
 
-    const action = ACTIONS.find(candidate => candidate === row.action) as Action | undefined;
+    const action = asAction(row.action);
     if (!action) continue;
 
     const held =
@@ -245,31 +256,10 @@ function emptyDetector(detectorId: string): DetectorAttention {
   return { detectorId, viewed: 0, acted: 0, dismissed: 0, snoozed: 0, automated: 0, seenAndLeft: 0 };
 }
 
-/**
- * ONE ROW, ONE MEANING (A1-R1). A row written in the D-1 vocabulary is read as
- * it says; a legacy advisor row (action only, written before slice 6 and still
- * by the advisor card) is mapped at read time, never backfilled (OQ-4):
- * `acted` and `automated` are `approved`, `dismissed` is `dismissed`, `snoozed`
- * is `dismissed` with the sub-reason `snoozed`. `viewed` is exposure.
+/*
+ * `readRow` (ONE ROW, ONE MEANING, A1-R1) moved to `reactionMeaning.ts` with
+ * the type and run rules (Phase B, SB-4), unchanged.
  */
-function readRow(row: OwnerReactionRow): { exposure: true } | { event: ReactionEvent } | null {
-  const reacted = REACTIONS.find(candidate => candidate === row.reaction) as Reaction | undefined;
-  if (reacted) return { event: { reaction: reacted, subReason: row.sub_reason ?? null, at: row.created_at } };
-
-  switch (row.action) {
-    case 'viewed':
-      return { exposure: true };
-    case 'acted':
-    case 'automated':
-      return { event: { reaction: 'approved', subReason: null, at: row.created_at } };
-    case 'dismissed':
-      return { event: { reaction: 'dismissed', subReason: null, at: row.created_at } };
-    case 'snoozed':
-      return { event: { reaction: 'dismissed', subReason: 'snoozed', at: row.created_at } };
-    default:
-      return null;
-  }
-}
 
 /**
  * Counts, the recent reactions in order, and the two current runs, per
@@ -282,13 +272,10 @@ function readRow(row: OwnerReactionRow): { exposure: true } | { event: ReactionE
  * skipped rather than guessed.
  */
 function statsByType(rows: OwnerReactionRow[]): RecommendationTypeStats[] {
-  const byType = new Map<
-    string,
-    RecommendationTypeStats & { negativeOpen: boolean; cleanOpen: boolean }
-  >();
+  const byType = new Map<string, RecommendationTypeStats & { events: ReactionEvent[] }>();
 
   for (const row of rows) {
-    const type = row.recommendation_type ?? row.detector_id;
+    const type = recommendationTypeOf(row);
     if (!type) continue;
 
     const read = readRow(row);
@@ -309,8 +296,7 @@ function statsByType(rows: OwnerReactionRow[]): RecommendationTypeStats[] {
         recent: [],
         negativeRun: 0,
         cleanApprovedRun: 0,
-        negativeOpen: true,
-        cleanOpen: true,
+        events: [],
       };
 
     if ('exposure' in read) {
@@ -319,14 +305,7 @@ function statsByType(rows: OwnerReactionRow[]): RecommendationTypeStats[] {
       const { event } = read;
       stats.counts[event.reaction] += 1;
       if (stats.recent.length < RECENT_REACTIONS) stats.recent.push(event);
-
-      const negative = event.reaction === 'dismissed' || event.reaction === 'expired' || event.reaction === 'ignored';
-      if (stats.negativeOpen && negative) stats.negativeRun += 1;
-      else stats.negativeOpen = false;
-
-      /* "Clean" is approved as it stood: an edit breaks the run (Phase C reads it). */
-      if (stats.cleanOpen && event.reaction === 'approved') stats.cleanApprovedRun += 1;
-      else stats.cleanOpen = false;
+      stats.events.push(event);
     }
 
     byType.set(type, stats);
@@ -339,8 +318,10 @@ function statsByType(rows: OwnerReactionRow[]): RecommendationTypeStats[] {
       counts: stats.counts,
       exposures: stats.exposures,
       recent: stats.recent,
-      negativeRun: stats.negativeRun,
-      cleanApprovedRun: stats.cleanApprovedRun,
+      /* The shared run rules (SB-4), over the type's reactions newest first. */
+      negativeRun: countRun(stats.events, event => isNegative(event.reaction)),
+      /* "Clean" is approved as it stood: an edit breaks the run (Phase C reads it). */
+      cleanApprovedRun: countRun(stats.events, isCleanApproval),
     }))
     .sort((a, b) => a.recommendationType.localeCompare(b.recommendationType));
 }

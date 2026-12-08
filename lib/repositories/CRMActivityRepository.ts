@@ -7,6 +7,8 @@
 
 import { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
+import { readAllPages } from './adminPagedRead';
+import type { AdminEnquiryActivityRow } from './types';
 
 const logger = createLogger({ service: 'CRMActivityRepository' });
 
@@ -57,6 +59,19 @@ export interface CRMActivityRepositoryResult<T> {
  * on again by the other door.
  */
 export const LEAD_ALERT_SENT_ACTIVITY = 'lead_alert_sent';
+
+/**
+ * The activity the receptionist files with an email enquiry (`step5e`; the
+ * same value `alertOwnerOfEmailEnquiry` reads). Learning loop Phase B, measure 6.
+ */
+export const ENQUIRY_RECEIVED_ACTIVITY = 'enquiry_received';
+
+/**
+ * What the learning loop's lead-alert measure reads (Phase B, B2-R10, SA SB-4):
+ * ids, the type and the time. Never `title` or `description` (an email
+ * subject, a person's words). Pinned by `adminReadMethods.guard.test.ts`.
+ */
+export const ADMIN_ENQUIRY_ACTIVITY_COLUMNS = 'id, contact_id, activity_type, created_at';
 
 /** The two activity types a `client_reply_waiting` row is raised from (the gap's own list). */
 export const RAISED_REPLY_TYPES = ['reply_drafted', 'reply_needs_owner'];
@@ -369,6 +384,44 @@ export class CRMActivityRepository {
    * (`lib/business-os/reactions/ageOutReplyWaits.ts`).
    * ───────────────────────────────────────────────────────────────────────────
    */
+
+  /**
+   * ⟨unscoped by design, admin only⟩ The `enquiry_received` and
+   * `lead_alert_sent` activities of ONE admin-selected account created in
+   * `[since, until)`, oldest first (learning loop Phase B, measure 6, B2-R10).
+   *
+   * Its only caller is the admin learning-loop measures route, behind
+   * `requireAdmin` (pinned by `adminReadMethods.guard.test.ts`). Paged at
+   * 1,000; an ERROR at the ceiling, never a partial list. Logs carry the
+   * account id and counts only.
+   */
+  async listAdminEnquiryActivitiesForAccount(
+    accountId: string,
+    window: { since: Date; until: Date }
+  ): Promise<CRMActivityRepositoryResult<AdminEnquiryActivityRow[]>> {
+    const result = await readAllPages<AdminEnquiryActivityRow>('listAdminEnquiryActivitiesForAccount', (from, to) =>
+      this.supabase
+        .from('crm_activities')
+        .select(ADMIN_ENQUIRY_ACTIVITY_COLUMNS)
+        .eq('user_id', accountId) // one admin-selected account (B2-R10)
+        .in('activity_type', [ENQUIRY_RECEIVED_ACTIVITY, LEAD_ALERT_SENT_ACTIVITY])
+        .gte('created_at', window.since.toISOString())
+        .lt('created_at', window.until.toISOString())
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to)
+        .then(answer => ({ data: answer.data as AdminEnquiryActivityRow[] | null, error: answer.error }))
+    );
+    if (result.error || !result.data) {
+      logger.error({ err: result.error, method: 'listAdminEnquiryActivitiesForAccount', accountId }, 'Admin enquiry activity read failed');
+      return { data: null, error: result.error };
+    }
+    logger.info(
+      { method: 'listAdminEnquiryActivitiesForAccount', accountId, rows: result.data.rows.length },
+      'Admin read an account\'s enquiry activities'
+    );
+    return { data: result.data.rows, error: null };
+  }
 
   /**
    * ⟨unscoped-by-design⟩ The raised client replies of EVERY business whose

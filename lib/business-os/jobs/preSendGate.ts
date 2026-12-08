@@ -72,6 +72,7 @@ import { sendersForJob } from './senderOrder';
 import { whoHandles, type HandlerEntity, type HandlerFacts } from './whoHandles';
 import { loadHandlerFacts } from './loadHandlerFacts';
 import { HOLD_DAYS, runHoldChecks } from './holdChecks';
+import { minIntervalFor } from './minInterval';
 
 const logger = createLogger({ module: 'BusinessOS', service: 'PreSendGate' });
 
@@ -162,48 +163,11 @@ export function isHeld(decision: GateDecision): boolean {
 /** Jobs placed by their own timeline rather than by the sender's claim. */
 const TIMELINE_JOBS: ReadonlySet<JobId> = new Set<JobId>(['invoice_chase']);
 
-const HOURS_PER_DAY = 24;
-const MS_PER_HOUR = 3_600_000;
-
-/**
- * The job's least interval as Postgres interval text, or null for "once per
- * entity". A `sender_constant` is resolved from its own module at call time
- * (dynamic import, so the send modules that import this gate never form a load
- * cycle with it): the sender's floor and the claim's floor are one number.
+/*
+ * `minIntervalFor` (the job's least interval as Postgres interval text) moved
+ * to `./minInterval.ts` in learning loop Phase B, unchanged, so the admin
+ * double-contact measure reads the same number the claim uses.
  */
-async function minIntervalFor(jobId: JobId): Promise<string | null> {
-  const interval = JOB_KEYS[jobId].minInterval;
-  switch (interval.kind) {
-    case 'hours':
-      return `${interval.hours} hours`;
-    case 'once_per_entity':
-      return null;
-    case 'owner_only':
-      /* Records the decision, conflicts with nothing. */
-      return '0 seconds';
-    case 'never_automatic':
-      /* Only owner rows are ever written for it, and owner rows never conflict. */
-      return null;
-    case 'sender_constant': {
-      if (interval.constant === 'QUOTE_REMINDER_COOLDOWN_DAYS') {
-        const { QUOTE_REMINDER_COOLDOWN_DAYS } = await import('@/lib/services/ProposalSendService');
-        return `${QUOTE_REMINDER_COOLDOWN_DAYS * HOURS_PER_DAY} hours`;
-      }
-      if (interval.constant === 'CHASE_AFTER_MS') {
-        const { CHASE_AFTER_MS } = await import('@/lib/services/LeadResponseDispatchService');
-        return `${Math.round(CHASE_AFTER_MS / MS_PER_HOUR)} hours`;
-      }
-      if (interval.constant === 'ONE_PER_ADDRESS_DAYS') {
-        const { ONE_PER_ADDRESS_DAYS } = await import('@/lib/scheduling/abandonedRecovery');
-        return `${ONE_PER_ADDRESS_DAYS * HOURS_PER_DAY} hours`;
-      }
-      /* A constant this gate cannot resolve is a wiring fault. Once per entity
-         is the strictest reading, so a missed name sends less, never more. */
-      logger.error({ jobId, constant: interval.constant }, 'Unknown interval constant; claiming once per entity');
-      return null;
-    }
-  }
-}
 
 /**
  * The advisor sending where NO automatic sender handles the job (Learning Loop

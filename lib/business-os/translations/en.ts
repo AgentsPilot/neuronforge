@@ -5389,6 +5389,54 @@ export const en = {
     'payments.copy_payment_link': 'Copy Payment Link',
     'payments.resend': 'Resend Invoice',
     'payments.void_invoice': 'Void Invoice',
+    /*
+     * Money actions named by WHAT HAPPENED, for the drawer's action row.
+     * Separate from the operation names above, which three other screens
+     * still use. See `outcome()` in MoneyEntryActions.
+     */
+    'payments.outcome.send_reminder': 'Send a reminder',
+    'payments.outcome.paid_elsewhere': 'The client paid another way',
+    'payments.outcome.not_collecting': 'We are not collecting this',
+    'payments.outcome.return_money': 'Return the money to the client',
+    'payments.outcome.record_return': 'Record that we returned the money',
+    'payments.cannot_be_undone': 'Final actions',
+    /* The state, said before the controls. Only from facts the entry carries. */
+    'payments.next.draft': 'This invoice has not been sent to the client yet.',
+    'payments.next.late_one': 'The money has not arrived. It was due yesterday.',
+    'payments.next.late_two': 'The money has not arrived. It was due two days ago.',
+    'payments.next.late_many': 'The money has not arrived. It was due {days} days ago.',
+    /* Asked in place, with the consequence over the button that causes it. */
+    'payments.confirm.void_named': '{invoice} will be voided. {amount} comes off what this client owes.',
+    'payments.confirm.void': 'This invoice will be voided. {amount} comes off what this client owes.',
+    'payments.something_else': 'Something else happened',
+    'payments.next_step': 'Next step',
+    /* What the owner reads when an action fails. The server's own wording
+       stays on the tooltip and in the log. */
+    'payments.failed.send': 'The invoice could not be sent. Please try again.',
+    'payments.failed.mark_paid': 'This could not be recorded as paid. Please try again.',
+    'payments.failed.void': 'The invoice could not be cancelled. Please try again.',
+    'payments.failed.link': 'The payment link could not be copied. Please try again.',
+    'payments.failed.pdf': 'The file could not be downloaded. Please try again.',
+    'payments.failed.generic': 'That did not work. Please try again.',
+    /* And what she reads when it worked. Emailing a client is not silent. */
+    'payments.done.send': 'The invoice has been sent to the client.',
+    'payments.done.reminder': 'The reminder has been sent to the client.',
+    'payments.done.mark_paid': 'Recorded as paid.',
+    'payments.done.void': 'The invoice has been cancelled.',
+    'payments.done.link': 'The payment link has been copied.',
+    'payments.done.pdf': 'The file has been downloaded.',
+    'payments.done.generic': 'Done.',
+    'payments.no_invoice_yet': 'No invoice has been raised for this payment yet, so there is nothing to send or mark paid.',
+    /* One line under each option, saying what choosing it will mean. */
+    'payments.hint.paid_elsewhere': 'Cash, a transfer, anything else. We will mark it paid.',
+    'payments.hint.link': 'To send it to the client some other way.',
+    'payments.hint.pdf': 'A file to keep or to forward.',
+    'payments.hint.stripe': 'Opens in a new tab. Nothing changes.',
+    'payments.hint.not_collecting': 'The invoice is cancelled and stops counting as owed.',
+    'payments.hint.return_money': 'Opens the refund window to confirm the amount and the reason.',
+    'payments.confirm.mark_paid_yes': 'Mark it paid',
+    'payments.confirm.keep': 'No, keep it',
+    'payments.confirm.void_yes': 'Yes, void it',
 
     // Voiding an invoice, in the platform dialog rather than a browser confirm.
     'payments.void_title': 'Void this invoice?',

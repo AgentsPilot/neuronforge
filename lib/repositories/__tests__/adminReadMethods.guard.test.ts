@@ -18,6 +18,14 @@
  *   Admin Exchange Rates slice 1e (SA §13.8 SQ-51), the "Rates last checked" tile:
  *     AuditTrailRepository.findLatestAdminExchangeRateSync (its read shape is
  *     pinned in AuditTrailRepository.latestExchangeRateSync.test.ts)
+ *   Learning loop Phase B slice B-1 (B2-R10, SA SB-4), the per-business measures:
+ *     OwnerReactionRepository.listAdminReactionsForAccount
+ *     ClientSendDecisionRepository.listAdminDecisionsForAccount / listAdminEarlierMessagesForEntities
+ *     CRMActivityRepository.listAdminEnquiryActivitiesForAccount
+ *     CRMContactRepository.listAdminContactIdsWithTag
+ *     AuditTrailRepository.listAdminLeadAlertNotSentForAccount
+ *   (their columns are pinned below; account filter, paging at 1,000 and the
+ *   error at the ceiling in learningLoopAdminReaders.test.ts)
  *
  * Two things are pinned: what each reads (columns, scoping, no filter-string
  * search), and WHO may call it — only `app/api/admin/**`, behind requireAdmin.
@@ -483,6 +491,40 @@ describe('UserProfileRepository.findAdminNamesByIds (ADMIN_BOS_CLEANUP slice 4)'
   });
 });
 
+describe('learning loop admin readers: exact columns, counts and keys only (Phase B B-1, SA SB-4)', () => {
+  /* Required lazily so this file's module mocks apply. */
+  const { ADMIN_REACTION_COLUMNS } = jest.requireActual('../OwnerReactionRepository') as typeof import('../OwnerReactionRepository');
+  const { ADMIN_DECISION_COLUMNS, ADMIN_EARLIER_MESSAGE_COLUMNS } = jest.requireActual(
+    '../ClientSendDecisionRepository'
+  ) as typeof import('../ClientSendDecisionRepository');
+  const { ADMIN_ENQUIRY_ACTIVITY_COLUMNS } = jest.requireActual('../CRMActivityRepository') as typeof import('../CRMActivityRepository');
+  const { ADMIN_LEAD_ALERT_NOT_SENT_COLUMNS } = jest.requireActual('../AuditTrailRepository') as typeof import('../AuditTrailRepository');
+
+  it.each([
+    ['listAdminReactionsForAccount', () => ADMIN_REACTION_COLUMNS,
+      'id, created_at, reaction, action, sub_reason, recommendation_type, detector_id, insight_id, gap_id, job_id, draft_outcome, exposure_day, surface'],
+    ['listAdminDecisionsForAccount', () => ADMIN_DECISION_COLUMNS,
+      'id, user_id, created_at, job_id, entity_id, sender, decision, reasons, hold_status, resolved_at, send_failed_at'],
+    ['listAdminEarlierMessagesForEntities', () => ADMIN_EARLIER_MESSAGE_COLUMNS,
+      'id, user_id, created_at, job_id, entity_id, sender, decision, send_failed_at'],
+    ['listAdminEnquiryActivitiesForAccount', () => ADMIN_ENQUIRY_ACTIVITY_COLUMNS, 'id, contact_id, activity_type, created_at'],
+    ['listAdminLeadAlertNotSentForAccount', () => ADMIN_LEAD_ALERT_NOT_SENT_COLUMNS, 'id, created_at, entity_id, reason:details->>reason'],
+  ])('%s selects exactly its pinned columns', (_, columns, expected) => {
+    expect(columns()).toBe(expected);
+    const list = columns().split(',').map((c) => c.trim());
+    for (const forbidden of ['*', 'title', 'description', 'message', 'inputs', 'origin', 'details', 'email', 'name', 'phone']) {
+      expect(list).not.toContain(forbidden);
+    }
+  });
+
+  it('listAdminContactIdsWithTag selects the id only', () => {
+    const source = fs.readFileSync(path.join(process.cwd(), 'lib/repositories/CRMContactRepository.ts'), 'utf8');
+    const body = source.slice(source.indexOf('async listAdminContactIdsWithTag('), source.indexOf('List contacts with filtering'));
+    expect(body).toMatch(/\.select\('id'\)/);
+    expect(body.match(/\.select\(/g)).toHaveLength(1);
+  });
+});
+
 // ─── Who may call them (SA C-7) ───────────────────────────────────────────────
 
 const ROOT = process.cwd();
@@ -507,6 +549,13 @@ const ADMIN_METHODS = [
   'findBatchesByIds',
   // Admin Exchange Rates slice 1e (SA §13.8 SQ-51): the plain exchange-rates GET only.
   'findLatestAdminExchangeRateSync',
+  // Learning loop Phase B slice B-1 (B2-R10, SA SB-4): the per-business measures route only.
+  'listAdminReactionsForAccount',
+  'listAdminDecisionsForAccount',
+  'listAdminEarlierMessagesForEntities',
+  'listAdminEnquiryActivitiesForAccount',
+  'listAdminContactIdsWithTag',
+  'listAdminLeadAlertNotSentForAccount',
 ];
 
 function walk(dir: string, out: string[] = []): string[] {
