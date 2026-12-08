@@ -188,7 +188,16 @@ export interface DetectorAttention {
   detectorId: string;
   viewed: number;
   acted: number;
+  /**
+   * Dismissals, INCLUDING snoozes.
+   *
+   * One snooze rule, held in `learnAttention` (A0-R4, A1-R1): a snooze is a
+   * `dismissed` reaction with the sub-reason `snoozed`. It is counted here and
+   * ALSO in `snoozed` below, which is a subset of this figure, never added to it.
+   */
   dismissed: number;
+  /** The part of `dismissed` that was a snooze. A subset, not an extra count. */
+  snoozed: number;
   /** She turned it over to an agent, which is the strongest kind of acting. */
   automated: number;
   /**
@@ -200,10 +209,39 @@ export interface DetectorAttention {
   seenAndLeft: number;
 }
 
+/**
+ * How her FOLLOWED advice on one detector's cards turned out, inside the window.
+ *
+ * One verdict per action (the newest horizon measured), and only for cards she
+ * acted on or automated: see `MeasurementRepository.verdictCountsSince`.
+ * `unmeasurable` is carried so "we looked and could not tell" stays visible,
+ * and it moves no ranking (A0-R15).
+ */
+export interface DetectorOutcomes {
+  detectorId: string;
+  improved: number;
+  worsened: number;
+  unchanged: number;
+  unmeasurable: number;
+}
+
 export interface AttentionPart extends PartRead {
   byDetector: DetectorAttention[] | null;
-  /** How many cards she has ever been shown, as the denominator for all of it. */
+  /**
+   * How many history rows fell inside the window, as the denominator for all of
+   * it. Since slice 1 of the learning loop this is the 90-day window, not her
+   * whole history (A0-R5).
+   */
   everShown: number | null;
+  /**
+   * Outcome verdicts per detector, inside the same window (A0-R14).
+   *
+   * OPTIONAL and separately nullable, because it is a second read: `null` means
+   * the measurements could not be read, which the ranking treats as no outcome
+   * term (neutral), and it does not make the history itself unreadable.
+   * `undefined` means this part was built without it (a failed part, a fixture).
+   */
+  outcomes?: DetectorOutcomes[] | null;
 }
 
 // ── what onboarding recorded about what she wants ───────────────────────────
@@ -249,6 +287,17 @@ export interface OnboardingPart extends PartRead {
   painPoints: string[] | null;
   goals: string[] | null;
   revenueTier: string | null;
+  /**
+   * What she chose when actually ASKED (`user_preferences.help_priorities`,
+   * stamped by `help_priorities_confirmed_at`), unlike the two fields above.
+   *
+   * Carried here since slice 1 of the learning loop (A0-R2), because the
+   * prioritizer now reads concerns ONLY from this part; before that it read
+   * them itself. `null` means never asked (or unreadable, which ranks the same
+   * way: the lift only ever lifts), `[]` means asked and she chose none.
+   * Optional so a part built before this field existed stays valid.
+   */
+  stated?: string[] | null;
 }
 
 // ── the face ────────────────────────────────────────────────────────────────

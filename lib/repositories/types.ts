@@ -1542,3 +1542,37 @@ export interface IssueReportOutboxRow {
   sent_at: string | null;
   created_at: string;
 }
+
+/**
+ * Learning loop Phase A, slice 1 (BUSINESS_OS_LEARNING_LOOP_PHASE_A_WORKPLAN.md
+ * §6, requirement R-5): one row of `owner_insight_history` as
+ * `OwnerReactionRepository.listSince` returns it. Only the columns the single
+ * interpreter (`learn/attention.ts`) reads. Snake case, as PostgREST returns it.
+ *
+ * Both columns are nullable here although the table declares them NOT NULL
+ * today: slice 6 (M-2) relaxes them for Needs-you reactions, and a reader typed
+ * as non-null would silently miscount those rows the day it lands.
+ */
+export interface OwnerReactionRow {
+  detector_id: string | null;
+  action: string | null;
+  created_at: string;
+}
+
+/** The actions `owner_insight_history.action` accepts (its CHECK, `20260801`). */
+export type OwnerInsightAction = 'viewed' | 'acted' | 'dismissed' | 'snoozed' | 'automated';
+
+/**
+ * What `OwnerReactionRepository.logInsightAction` writes for one advisor card.
+ * Camel case in, an explicit allow-list out: nothing the caller adds reaches
+ * the insert.
+ */
+export interface LogInsightActionInput {
+  userId: string;
+  insightId: string;
+  action: OwnerInsightAction;
+  detectorId: string;
+  category: string;
+  severity: string;
+  timeToActionSeconds?: number;
+}
