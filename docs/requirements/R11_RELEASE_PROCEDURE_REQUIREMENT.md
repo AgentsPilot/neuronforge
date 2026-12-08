@@ -1,10 +1,10 @@
 # Requirement: R11 — Release Procedure (RM agent + grouped release notes)
 
-> **Last Updated**: 2026-12-07
+> **Last Updated**: 2026-12-08
 
 **Created by:** BA
 **Date:** 2026-12-07
-**Status:** SA APPROVED WITH CHANGES (C-1 to C-12, folded into the body on 2026-12-07); Barak answered B-1 and B-5 on 2026-12-07. Slices R11.1 to R11.4; R11.1 code complete, in review
+**Status:** SA APPROVED WITH CHANGES (C-1 to C-12, folded into the body on 2026-12-07); Barak answered B-1 and B-5 on 2026-12-07. Slices R11.1 to R11.4; R11.1 done; R11.2 code complete, in review
 **Tracks:** [DEVELOPMENT_LIFECYCLE.md](/docs/DEVELOPMENT_LIFECYCLE.md) R11 (PROD-4, ClickUp: New)
 
 ## Overview
@@ -34,8 +34,8 @@ R11 turns the release flow in [DEVELOPMENT_LIFECYCLE.md](/docs/DEVELOPMENT_LIFEC
 
 | Slice | Scope | Status |
 |---|---|---|
-| R11.1 | `.github/release.yml`, the five new PR labels (`bug` reused), §8.3 as one label scheme, RM labels every PR it opens; AC-1, AC-2 ([workplan](/docs/workplans/r11-1-release-notes-config-workplan.md)) | 🟡 Code complete, in review; AC-1 and AC-2 are live checks after Barak approves the GitHub writes |
-| R11.2 | The release runbook for §5 steps 1, 4 and 8, after a rollback (C-4), the baseline (C-9), the RM file, the §5 pointer and B-3 wording, a one-line TL pointer, the step-4 label backfill; AC-3 to AC-7 | ⬜ Not started |
+| R11.1 | `.github/release.yml`, the five new PR labels (`bug` reused), §8.3 as one label scheme, RM labels every PR it opens; AC-1, AC-2 ([workplan](/docs/workplans/r11-1-release-notes-config-workplan.md)) | ✅ Done: PR #762 merged 2026-12-08; AC-1 and AC-2 passed live |
+| R11.2 | The release runbook for §5 steps 1, 4 and 8, after a rollback (C-4), the baseline (C-9), the RM file, the §5 pointer and B-3 wording, a one-line TL pointer, the step-4 label backfill; AC-3 to AC-7 ([workplan](/docs/workplans/r11-2-release-runbook-workplan.md)) | 🟡 Code complete, in review. AC-5 and AC-6 close live (first release or R18, after R2) |
 | R11.3 | The hotfix path and the merge-back (C-1), the §6.1 wording; AC-8 | ⬜ Not started |
 | R11.4 | Move released issues to *Released* on the Project board, and hand the list of customer-reported issues that shipped to the on-duty person; AC-9, AC-10 | ⬜ Waits on R1 and R5 |
 
@@ -120,8 +120,8 @@ Requirement IDs are `R11-FRn`. "Approver" means Barak or Offir (L4). "The brief"
 
 - **R11-FR6 — Read the release SHA from Staging.** `GET /api/version` on the Staging origin given in the brief (never written into a file, PR or Release). The stamp must report `environment: staging` and a non-null `commit`. RM resolves the 7-character stamp to the full SHA on `origin/main`. It must resolve to exactly one commit, and that commit must be on `main`. Any other result: stop and tell the TL.
 
-- **R11-FR7 — Pick the version (C-10, rules B-2).** `vYYYY.MM.DD` from the date the branch is cut, in Israel time, computed with `TZ=Asia/Jerusalem` and never the machine's clock, plus `.2`, `.3`, … when that version is taken (§5.1). The version chosen at step 1 is used for the branch, the PR title, the tag and the Release, even if the merge happens on a later day.
-  - A version is taken if a tag, a remote branch or an **open** release PR has it. A closed, unmerged one leaves a gap, and a version is never reused.
+- **R11-FR7 — Pick the version (C-10, rules B-2).** `vYYYY.MM.DD` from the date the branch is cut, in Israel time, computed in the `Asia/Jerusalem` zone with node `Intl` and never the machine's zone (SA ruling RB-1 on the R11.2 workplan: Git Bash's `TZ` falls back to UTC silently), plus `.2`, `.3`, … when that version is taken (§5.1). The version chosen at step 1 is used for the branch, the PR title, the tag and the Release, even if the merge happens on a later day.
+  - A version is taken if a tag, a remote branch or a release PR in **any** state has it (SA ruling RB-2 on the R11.2 workplan). A closed, unmerged one leaves a gap, and a version is never reused.
   - A hotfix while a draft release is open: R11-FR5 stops and the TL decides. If the hotfix goes first, the draft is closed and re-cut after it, so version order follows `production` order.
 
 - **R11-FR8 — Create the branch without touching a shared checkout (C-5):** create `refs/heads/release/vYYYY.MM.DD` through the API (`POST git/refs` at the full SHA), with no local ref, then confirm that the remote branch head equals the release SHA. No branch switch, stash or reset of a shared checkout. Nobody ever commits to the release branch (§3).
@@ -138,7 +138,7 @@ Requirement IDs are `R11-FRn`. "Approver" means Barak or Offir (L4). "The brief"
   - a GREEN step-2 smoke report and a GREEN step-3 close report (QA's comments, runbook §5);
   - the approver's "checked on Staging" comment;
   - the release branch head still equals the release SHA;
-  - **the `production` ruleset is in place (C-11):** a read-only read of the `production` ruleset. If it allows squash or rebase, or requires no approval, stop, because R2 is not done. Only the merge methods and the approval count are printed, never ruleset ids.
+  - **the `production` ruleset is in place (C-11):** a read-only read of the `production` ruleset. If it allows squash or rebase, or requires no approval, stop, because R2 is not done. It also stops when "require branches to be up to date" is on (SA-R2-3 on the R11.2 workplan): from the second release on, only a commit on the release branch could meet it. Only the merge methods, the approval count and that setting are printed, never ruleset ids.
 
   Any missing item: stop and tell the TL. How RM confirms *who* wrote the approver comment without printing an actor field is SA-4.
 
@@ -223,7 +223,7 @@ Requirement IDs are `R11-FRn`. "Approver" means Barak or Offir (L4). "The brief"
 - **Safety:** every RM write against `production` is a read-only check except the tag and the Release, and both happen only after the approver's merge and confirmation.
 - **CI time:** R11 adds no CI job and nothing to the PR critical path. `release.yml` is read only when notes are generated; R11.1's file-only Jest guard runs inside the existing Jest gate.
 - **PR pacing:** a release adds one PR (two for a hotfix, with the merge back) and a few API calls. Moving issues is paced, never a tight loop (github-ops §7).
-- **Portability:** the commands run in Git Bash on Windows and on Linux, with `git` and `gh` only.
+- **Portability:** the commands run in Git Bash on Windows and on Linux, with `git`, `gh` and `node` (SA ruling RB-1 on the R11.2 workplan: node computes the Israel date, because Git Bash's `TZ` falls back to UTC silently).
 
 ---
 
@@ -231,13 +231,13 @@ Requirement IDs are `R11-FRn`. "Approver" means Barak or Offir (L4). "The brief"
 
 ### R11.1
 
-- [ ] AC-1. `.github/release.yml` exists with the R11-FR1 groups and the R11-FR2 exclusion. A generate-notes dry run over a range ending at `main` shows Security, Features, Fixes, Internal and Other, with no `release`-labelled PR. The dry run creates no tag and no Release.
-- [ ] AC-2. The five new R11-FR3 labels exist with descriptions, and `bug` exists unchanged. `bug` is not duplicated.
+- [x] AC-1. `.github/release.yml` exists with the R11-FR1 groups and the R11-FR2 exclusion. A generate-notes dry run over a range ending at `main` shows Security, Features, Fixes, Internal and Other, with no `release`-labelled PR. The dry run creates no tag and no Release.
+- [x] AC-2. The five new R11-FR3 labels exist with descriptions, and `bug` exists unchanged. `bug` is not duplicated.
 
 ### R11.2
 
-- [ ] AC-3. `.claude/agents/release-manager.md` no longer says "R11 adds the full release procedure here". It names RM's trigger points at §5 steps 1, 4 and 8, the hotfix and the rollback, points to the runbook, and contains the R11-FR25 list.
-- [ ] AC-4. SA confirms the runbook does not contradict DEVELOPMENT_LIFECYCLE.md §3, §5, §5.1–§5.4, §6, §6.1, §7 or decisions L8, L10, L13, L15, L17, L18 or L19. Any change those sections need (B-3 at least) is made in the lifecycle doc in the same slice.
+- [x] AC-3. `.claude/agents/release-manager.md` no longer says "R11 adds the full release procedure here". It names RM's trigger points at §5 steps 1, 4 and 8, the hotfix and the rollback, points to the runbook, and contains the R11-FR25 list.
+- [x] AC-4. SA confirms the runbook does not contradict DEVELOPMENT_LIFECYCLE.md §3, §5, §5.1–§5.4, §6, §6.1, §7 or decisions L8, L10, L13, L15, L17, L18 or L19. Any change those sections need (B-3 at least) is made in the lifecycle doc in the same slice.
 - [ ] AC-5. **Live, at the first release or the R18 rehearsal, whichever comes first:**
   - the release branch head equals the SHA Staging reported at step 1;
   - the draft PR is titled with the version, labelled `release`, and has no auto-merge request at any point;
@@ -247,7 +247,7 @@ Requirement IDs are `R11-FRn`. "Approver" means Barak or Offir (L4). "The brief"
   - the release branch is deleted;
   - RM made no push to `production`.
 - [ ] AC-6. `grep -c vercel.app` over the final release PR body and the Release text prints `0`. Neither contains an ID, login or email, and neither contains an `@` (C-2).
-- [ ] AC-7. Negative paths are in the runbook and SA has checked them: RM refuses to tag when the PR is not merged, when step 7 is not confirmed, or when the trees differ. It refuses to cut when another PR into `production` is open or the stamp is not `staging`.
+- [x] AC-7. Negative paths are in the runbook and SA has checked them: RM refuses to tag when the PR is not merged, when step 7 is not confirmed, or when the trees differ. It refuses to cut when another PR into `production` is open or the stamp is not `staging`.
 
 ### R11.3
 
@@ -323,7 +323,7 @@ All nine are ruled in [Rulings on SA-1 to SA-9](#rulings-on-sa-1-to-sa-9); the r
 ## Notes on Integration Points
 
 - **`.claude/agents/release-manager.md`:** the "Release PRs" paragraph under § When Triggered is replaced (R11-FR26). Its § Merging the PR and its rules still describe a merge queue, which R4 removes (§3, L16). R11 does not rewrite that text. It is flagged for R4 or R12, so the RM file does not hold two contradicting merge rules for long.
-- **`.claude/agents/quality-assurance.md` and RELEASE_SMOKE_RUNBOOK.md:** unchanged. QA posts every smoke report on the release PR; RM only reads them at steps 4 and 8. QA's step-7 tree check and RM's step-8 tree check are the same check, run by each for its own step.
+- **`.claude/agents/quality-assurance.md` and RELEASE_SMOKE_RUNBOOK.md:** QA's procedure is unchanged; the report header's SHA format is pinned (R11.2 SA-C4). QA posts every smoke report on the release PR; RM only reads them at steps 4 and 8. QA's step-7 tree check and RM's step-8 tree check are the same check, run by each for its own step.
 - **`.claude/skills/github-ops/SKILL.md`:** RM's reads follow its named-fields rule (§1) and its "did it land" check (§6). It owns no release procedure and needs no change.
 - **DEVELOPMENT_LIFECYCLE.md:** §5 gains a pointer to the runbook. §5 step 8 is reworded per B-3. §5.2's list order follows R11-FR1. The R11 row records the slices.
 - **`.github/`:** before R11.1 there was no `release.yml` and no labels config; R11.1 adds `release.yml`, pinned by `tests/release-notes-config.guard.test.ts`. The workflows trigger on `pull_request: [main, production]` and `push: [main]` (R3 Part 1).
@@ -375,8 +375,8 @@ Read: DEVELOPMENT_LIFECYCLE.md (with #757's changes), release-manager.md, RELEAS
    - Rulesets for `release/*` and tags (SA-6) are branch-protection changes: DO plans them, SA reviews, Barak executes.
 9. **C-9 — Baseline (rules B-7).** At R11.2's first live run, before step 1, tag `production`'s current head with the CalVer date of that head commit. Publish a short Release for it ("Baseline: Production before the release procedure. No notes.") marked *latest*, so the SHA Production runs today maps to a version. The first real release's notes then start there.
 10. **C-10 — CalVer details (rules B-2; R11-FR7).**
-    - Use the cut date in Israel time, computed with `TZ=Asia/Jerusalem` and never the machine's clock. The version is fixed for the branch, PR, tag and Release.
-    - A version is taken if a tag, a remote branch or an **open** release PR has it. A closed, unmerged one leaves a gap, and a version is never reused.
+    - Use the cut date in Israel time, computed with `TZ=Asia/Jerusalem` and never the machine's clock. The version is fixed for the branch, PR, tag and Release. *(Method amended by SA ruling RB-1 on the R11.2 workplan, 2026-12-08: node `Intl` in the `Asia/Jerusalem` zone, see R11-FR7.)*
+    - A version is taken if a tag, a remote branch or an **open** release PR has it. A closed, unmerged one leaves a gap, and a version is never reused. *(Note, 2026-12-08, R11.2 QA: SA ruling RB-2 counts a release PR in **any** state, closed and unmerged included, as "never reused" intends. The runbook's R-3 reads it that way, and R11-FR7 says so.)*
     - A hotfix while a draft release is open: R11-FR5 stops and the TL decides. If the hotfix goes first, the draft is closed and re-cut after it, so version order follows `production` order.
 11. **C-11 — R11-FR12 adds a read-only gate.** Read the `production` ruleset. If it allows squash or rebase, or requires no approval, stop, because R2 is not done. Print only the merge methods and the count, never ruleset ids.
 12. **C-12 — Rules B-3 and B-6.**
@@ -415,6 +415,10 @@ Read: DEVELOPMENT_LIFECYCLE.md (with #757's changes), release-manager.md, RELEAS
 
 | Date | Change | Details |
 |---|---|---|
+| 2026-12-08 | R11.2 QA fixes | QA PASS WITH NOTES. R11-FR7: a release PR in any state takes a version (RB-2); a dated note under C-10, SA's text unchanged. The runbook fails closed on a missing scratch file (QA-B1) and G-8 pins the author filter closed (QA-B2); the RM never-list names the baseline as item 4's one exception |
+| 2026-12-08 | R11.2 SA-C4: smoke report header pinned | RELEASE_SMOKE_RUNBOOK.md §5: the header carries the full 40-character release SHA, and at step 7 the full merge SHA; example headers added for the step-3 close and step 7. Steps 4a and 8a match on them; at step 7 the release SHA is only in the header. The smoke, its output and QA's procedure are unchanged. Guard G-8 asserts both new headers |
+| 2026-12-08 | R11.2 workplan, SA review, code complete | [Workplan](/docs/workplans/r11-2-release-runbook-workplan.md) APPROVED WITH CHANGES SA-R2-1 to SA-R2-11. New [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md); RM file (keywords, gates, never-list); TL pointer; lifecycle §5, §5.1, §6; guard `tests/release-runbook.guard.test.ts`. SA rulings that change this text: **RB-1**, the Israel date is computed with node `Intl` (R11-FR7, the NFR portability line, a note on C-10); **RB-5**, "link" in R11-FR13 items 1 and 7 and R11-FR18 is read as `#<n>`, a plain `base...head` range and the smoke reports named by step and date, because AC-6 and R11-FR25 item 10 forbid IDs and owner names and a URL carries them; **SA-R2-3**, the C-11 gate also refuses the up-to-date rule (R11-FR12), and nothing writes to a release branch after the cut (no Auto-fix, no Update branch). AC-3, AC-4 and AC-7 are ticked after SA's code review and QA; AC-5 and AC-6 stay open for the first live run |
+| 2026-12-08 | R11.1 merged and verified | PR #762 merged to `main`. D-2 on `main`'s head passed all six checks: config comment names `.github/release.yml`; Security, Features, Fixes, Internal, Other changes in order, each at least 1; #736 under Security only; #739 (temporary `release`) left out; Full Changelog line present; no Release or tag created. AC-1 and AC-2 ticked. The temporary `release` label removed from #739 (W-4, read-back: no labels) |
 | 2026-12-07 | R11.1 pre-merge dry run | D-1 on PR #762: all groups present, #736 under Security only, #739 (temporary `release`) left out, Full Changelog line present, nothing created. RV-2: `release.yml` is read at the target ref; the R11.3 hotfix note above follows from it |
 | 2026-12-07 | R11.1 code complete | `.github/release.yml` (Security, Features, Fixes, Internal, Other changes; `release` excluded), the guard `tests/release-notes-config.guard.test.ts` (T-1 to T-6), §5.2 and §8.3 of DEVELOPMENT_LIFECYCLE.md, one `--label` line in the RM file ([workplan](/docs/workplans/r11-1-release-notes-config-workplan.md)). The GitHub writes (labels, sample-PR labels) wait on Barak's approval. RV-2 (which ref GitHub reads `release.yml` from) is recorded here after QA's pre-merge dry run. AC-1 and AC-2 are ticked after the live checks |
 | 2026-12-07 | C-1 to C-12 folded in | By Dev, with SA's ruling RV-7 / SA-W6 on the R11.1 workplan (BA has no Edit tool). §0 and §7 are R11.1 to R11.4; FR3 five new labels plus `bug` reused, one scheme (C-7) and who writes them (C-8); FR4 split by slice; C-9 into FR5; C-10 into FR7; C-5 into FR8 and FR17; C-11 into FR12; C-2 and C-3 into FR13 and FR18; C-12 into FR13 item 5 and FR20; C-1 into FR23; C-4 into FR24; AC-1 "a range ending at `main`", AC-2 five plus `bug`, AC-6 no `@`, AC-8 merge-back branch; ACs grouped by slice. B-2, B-3, B-4, B-6, B-7 and SA-1 to SA-9 marked ruled. No other content change |
