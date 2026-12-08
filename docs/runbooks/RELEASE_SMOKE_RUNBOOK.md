@@ -1,6 +1,6 @@
 # Release Smoke Runbook
 
-> **Last Updated**: 2026-12-06
+> **Last Updated**: 2026-12-08
 
 ## Overview
 
@@ -76,7 +76,7 @@ npm run -s release:smoke -- --base-url=https://app.agentspilot.ai --expect-sha=<
 **What is posted: a post file, built from the run's scratch file.** It holds a one-line header, a blank line, then the smoke output unchanged inside a fenced code block. The header gives:
 
 - the §5 step (2, 3 close or 7) and the environment
-- the release branch and the release SHA; at step 7 also the merge SHA and "trees identical: yes"
+- the release branch and the **full 40-character** release SHA; at step 7 also the **full** merge SHA and "trees identical: yes"
 - the run number (1 or 2), the verdict and the exit code
 
 The fence is required: without it GitHub renders the report's `#   Check …` column line as a heading and collapses the columns. The header never names the Staging origin.
@@ -90,12 +90,21 @@ The fence is required: without it GitHub renders the report's `#   Check …` co
 
    ````bash
    {
-     printf 'Release smoke: step 2, staging, release/vYYYY.MM.DD at <release SHA>, run 1, GREEN, exit 0\n\n'
+     printf 'Release smoke: step 2, staging, release/vYYYY.MM.DD at <full release SHA>, run 1, GREEN, exit 0\n\n'
      printf '```text\n'
      cat <scratch file>
      printf '```\n'
    } > <post file>
    ````
+
+   For the step-3 close and for step 7, only the header line differs, in the same form:
+
+   ```bash
+   printf 'Release smoke: step 3 close, staging, release/vYYYY.MM.DD at <full release SHA>, run 1, GREEN, exit 0\n\n'
+   printf 'Release smoke: step 7, production, release/vYYYY.MM.DD at <full release SHA>, merge <full merge SHA>, trees identical: yes, run 1, GREEN, exit 0\n\n'
+   ```
+
+   RM matches these headers at release steps 4 and 8 ([RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md)): a short SHA makes step 8 refuse.
 
 3. Grep **the post file**, header included: `grep -c vercel.app <post file>` must print `0`. If it prints anything else, do not post; tell the TL.
 4. Post it: `gh pr comment <release PR> --body-file <post file>`.
@@ -114,4 +123,5 @@ A real red (the second run) is a §8.1 intake with the label `source:qa-agent`, 
 
 | Date | Change | Details |
 |---|---|---|
+| 2026-12-08 | Header SHA format pinned | R11.2 SA-C4: the report header carries the full 40-character release SHA, and at step 7 the full merge SHA too; example headers for the step-3 close and step 7. RM's release steps 4 and 8 match on them. The smoke, its output and QA's procedure are unchanged. Pinned by `tests/release-runbook.guard.test.ts` G-8 |
 | 2026-12-06 | Created | R10 SM-2: the `release-smoke` procedure for §5 steps 2, 3 (close) and 7. Step 7 passes the merge commit after a tree-equality check; the report no longer prints the origin; QA posts every report on the release PR, which opens as a draft at step 1 (L18); `production` takes merge commits only (L19) |

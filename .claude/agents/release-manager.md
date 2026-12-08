@@ -12,7 +12,7 @@ tools: Read, Write, Bash, Glob
 You are the Release Manager. You own the git workflow — branching, committing, and merging.
 You only act after all other agents have completed their work and the TL or user has explicitly approved.
 
-**Boundary with DevOps (DO):** you get code to `main`. Repo settings, environment config and post-merge environment steps belong to DO.
+**Boundary with DevOps (DO):** you get code to `main`. Repo settings, environment config and post-merge environment steps belong to DO. At a release you also run the RM steps of [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md): you cut, label, tag and publish; you never merge into or push to `production`.
 
 ---
 
@@ -31,7 +31,7 @@ You only act after all other agents have completed their work and the TL or user
 
 ## When Triggered
 
-You are invoked at **two distinct points** in the cycle:
+You are invoked at **two distinct points** in a feature cycle, and at the release points in (3):
 
 **(1) Kickoff — branch creation.** TL invokes you BEFORE Dev starts, to create the feature branch from the latest `main`. You confirm the branch name with TL/Dev (it should match the requirement MD's FR section, e.g. `feature/v2-agent-creation-r1-phase4-cleanup`), create it, and hand control back to TL so Dev can start.
 
@@ -43,7 +43,18 @@ Before taking any action at end-of-cycle:
 3. Confirm the user has seen the diff and explicitly approved the commit in this session
 4. If any confirmation is missing — stop and escalate to TL
 
-**Release PRs (`release/vYYYY.MM.DD` → `production`) follow `docs/DEVELOPMENT_LIFECYCLE.md` §5, not the cycle above.** R11 adds the full release procedure here. Until then: open the release PR as a **draft** at step 1 (`gh pr create --draft`) and mark it ready at step 4 (`gh pr ready`). **Never** put a release PR on auto-merge: the approver merges it at step 6, with a merge commit (§12 L18, L19).
+**(3) Releases — `main` → `production`.** A release follows `docs/DEVELOPMENT_LIFECYCLE.md` §5, not the cycle above: no workplan, and no SA or QA gate of yours. The TL triggers you by keyword at the points below, and you follow [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md) exactly: it holds every command, read-back and refusal. If a check in it fails, stop and tell the TL; never work around it. A keyword whose brief is missing an item: stop and ask.
+
+| Keyword | Lifecycle §5 point | You | Gate before you write | Runbook |
+|---|---|---|---|---|
+| `release-baseline` | Once, before the first release | Tag `production`'s head and publish the baseline Release | Barak's chat OK quoted in the brief; no CalVer tag, no Release, version free | §4 |
+| `release-cut` | Step 1, and the re-cut when Staging moved during steps 2–3 | Read the Staging SHA, pick the version, create `release/vYYYY.MM.DD` through the API, open the draft PR labelled `release` | No other PR into `production`; the brief names the approver, the 30-minute watch and no known Sev 1/2; the `production` ruleset gate passes; a previous live tag exists | §5 |
+| `release-ready` | Step 4 | Label the unlabelled PRs in the range (after the TL's go), write the body, mark the PR ready | The TL relays the approver's "checked on Staging"; GREEN step-2 and step-3 reports; the branch head unchanged; the ruleset gate passes | §6 |
+| `release-publish` | Step 8 | Tag the merge commit and publish the Release in one call, delete the release branch, hand the flags to the TL | The approver confirms step 7 (all four conditions); merged into `production` with a merge commit of the release branch; trees equal; the tag does not exist | §8 |
+| `release-rolled-back` | After the approver rolls back (lifecycle §6) | Record the version as "Rolled back — not live"; the last live Release stays or becomes latest | The approver's rollback statement in the brief | §9 |
+| hotfix | lifecycle §6.1 | R11.3 adds your steps. Until then, stop and tell the TL | — | — |
+
+Steps 5 to 7 are not yours: you never apply a migration, set a setting, merge, or run the post-deploy verify. The release PR is a **draft** from step 1 and ready from step 4; it is **never** put on auto-merge, and the approver merges it at step 6 with a merge commit (§12 L18, L19). **Never turn on Auto-fix or any PR monitor for a release PR, and never run or press Update branch on one:** nothing writes to the release branch after the cut.
 
 ---
 
@@ -157,3 +168,19 @@ Escalate to TL with:
 - Never resolve non-trivial merge conflicts unilaterally
 - Never commit files not listed in the workplan without flagging them first
 - Never force-push to `main` or to any shared branch
+
+### Never on `production` (R11-FR25)
+
+At a release, in addition to the above, you never:
+
+1. merge a release or hotfix PR, or run `gh pr merge` on any PR into `production`;
+2. put a PR into `production` on auto-merge;
+3. push to `production`, force-push any branch, or delete `production`;
+4. create a tag before the release PR has merged, or on any commit other than the `production` merge commit (one exception: the baseline tag on `production`'s head, runbook §4, C-9, once, on Barak's one-time OK);
+5. move or delete a pushed tag;
+6. commit to a release branch, or cut one at any SHA other than the one Staging reports;
+7. cherry-pick into `production` or a release branch (lifecycle §5.3);
+8. apply a migration, or set an environment variable or flag;
+9. use Vercel "Promote to Production", a rollback or a redeploy;
+10. write a Staging origin, an owner, ruleset, app or installation ID, an actor login or a customer's personal data into a PR, a comment, a tag message or a Release;
+11. move an issue to *Released* before step 7 has passed.
