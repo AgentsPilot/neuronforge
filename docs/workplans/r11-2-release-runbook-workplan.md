@@ -466,7 +466,7 @@ Three commits, one logical change each:
 - ✅ 9. SA code review (AC-4, AC-7): CHANGES REQUIRED SA-C1 to SA-C3, fixed by Dev with N-1; SA re-check APPROVED. SA-C4 (N-2 fold-in) applied by Dev with N-4; waiting for SA's check of that hunk
 - ✅ 10. QA: the guard, D-3, the runbook's read-only blocks run as written, the refusals. PASS WITH NOTES; ✅ QA-B1 and QA-B2 and notes 1 to 7 and 11 fixed by Dev ([QA fixes](#qa-fixes)). QA re-check FAIL (QA-B3, QA-B4); ✅ both fixed by Dev with notes R-1 to R-3 ([QA re-check fixes](#qa-re-check-fixes)). QA re-check 2 PASS; SA's short check asked for three fixes and QA noted two guard gaps, ✅ all five applied by Dev ([Final round](#final-round-sa-short-check-and-qa-re-check-2))
 - ✅ 11. Barak saw the diff on 2026-12-08 and approved the commit and the PR ("Yes, open the PR")
-- ⬜ 12. RM: commits A, B, C; PR labelled `internal`; `#TBD` filled; AC-3, AC-4, AC-7 ticked
+- ✅ 12. RM: commits A `caa4707c`, B `71d4ebd8`, C `1bfbe8cf`; PR #770 labelled `internal`; `#TBD` filled (commit D); AC-3, AC-4, AC-7 ticked
 - ⬜ 13. Later, live: the baseline on Barak's chat OK; AC-5 and AC-6 at the first release or R18, once R2 is set
 
 ---
@@ -1246,6 +1246,15 @@ The scan covered the runbook and the guard in full, and the requirement and RM f
 ## Commit Info
 
 *(RM)*
+
+| Item | Value |
+|---|---|
+| Branch | `feature/r11-2-release-runbook`, cut from `main` at `9fcc15f8` |
+| Commit A | `caa4707c` docs(workplans): record the R11.1 merge and live checks |
+| Commit B | `71d4ebd8` docs(requirements): R11 status after the R11.1 merge and R11.2 |
+| Commit C | `1bfbe8cf` docs(release): release runbook for steps 1, 4 and 8 (R11.2) |
+| Commit D | docs: fill in the R11.2 PR number (this record and the lifecycle R11 row) |
+| PR | #770 into `main`, label `internal`; opened on Barak's chat OK of 2026-12-08 ("Yes, open the PR"). Not on auto-merge: that approval covers commit, push and PR only |
 
 ---
 
