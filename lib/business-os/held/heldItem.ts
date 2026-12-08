@@ -73,6 +73,7 @@ export function heldItemFrom(row: HeldSendRow, name: string | null | undefined):
   const channel = text(message.channel);
   const amount = amountOf(inputs.amount);
   const currency = text(inputs.currency);
+  const usual = amountOf(inputs.median);
 
   const held: HeldItemFacts = {
     decisionId: row.id,
@@ -86,6 +87,8 @@ export function heldItemFrom(row: HeldSendRow, name: string | null | undefined):
     releasable: state === 'held' && canRelease(row.job_id),
     editable: state === 'held' && canEdit(row.job_id, channel),
     ...(channel ? { channel } : {}),
+    /* The usual amount, only beside the reason that names it (slice 8). */
+    ...(usual !== undefined && (row.reasons ?? []).includes('amount_over_normal') ? { usual } : {}),
     ...(text(message.subject) ?? text(message.invoiceNumber) ?? text(message.title)
       ? { subject: text(message.subject) ?? text(message.invoiceNumber) ?? text(message.title) }
       : {}),

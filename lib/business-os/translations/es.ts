@@ -1596,6 +1596,11 @@ export const es = {
     'held.fact.expires': 'No se envía si no das el visto bueno antes del',
     'held.sender.automatic': 'Un envío automático',
     'held.reason.generic': 'Conviene revisarlo antes de que salga.',
+    'held.reason.amount_over_normal': 'Es más del doble de lo que sueles cobrar.',
+    'held.reason.amount_over_normal_usual': 'Más del doble de tu importe habitual de {usual}.',
+    'held.reason.never_paid': 'Este cliente todavía no te ha pagado nunca.',
+    'held.reason.not_enough_history': 'Aún no hay suficiente historial: menos de {count} facturas pagadas o pagos en esta moneda.',
+    'held.reason.check_unreadable': 'No pudimos comprobarlo, así que espera tu visto bueno.',
     'held.notConfirmed': 'No pudimos confirmar el envío. Puede que haya salido: compruébalo antes de volver a enviarlo.',
     'held.unreadable': 'No se pudo comprobar ahora. No se envió nada. Inténtalo de nuevo.',
     'held.dismiss': 'Entendido',
@@ -4821,6 +4826,9 @@ export const es = {
     'payments.paid_one': 'pagado',
     'payments.payments_lower': 'pagos',
     'payments.period': 'Pago',
+    /* Una línea del calendario. "Pago 2" por sí solo no dice si el plan
+       terminó o le quedan cuatro periodos. */
+    'payments.period_of': 'Pago {number} de {count}',
     'payments.payment': 'Pago',
     'payments.installment_payment': 'Pago {n} de {count}',
     'payments.payment_plan': 'Plan de pagos',

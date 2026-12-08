@@ -1,12 +1,14 @@
 /**
- * An in-memory stand-in for `claim_client_send` (migration 20261145), for the
- * gate tests. It follows the function's body rule for rule, so a test that
- * passes here asserts the same decisions the database would take:
+ * An in-memory stand-in for `claim_client_send` (migrations 20261145 and
+ * 20261150), for the gate tests. It follows the function's body rule for rule,
+ * so a test that passes here asserts the same decisions the database would take:
  *
  *   owner, refuse  always recorded as asked
  *   pass, hold     refused `duplicate_within:<job>` when a pass or owner row
  *                  with no send_failed_at exists inside the interval (null
- *                  interval = once per entity), or a live hold exists
+ *                  interval = once per entity), or a live hold exists, or a
+ *                  hold the owner rejected or that expired was answered inside
+ *                  the interval (20261150, C7-1)
  *
  * Not a test file (no `.test.`), so Jest does not run it on its own.
  */
@@ -25,6 +27,8 @@ export interface FakeRow {
   holdStatus: string | null;
   sendFailedAt: number | null;
   createdAt: number;
+  /** When a hold was answered (released, rejected, expired, superseded). */
+  resolvedAt: number | null;
 }
 
 function intervalMs(text: string | null): number | null {
@@ -53,7 +57,11 @@ export function createDecisionStoreFake() {
             ((r.decision === 'pass' || r.decision === 'owner') &&
               r.sendFailedAt === null &&
               (span === null || r.createdAt > clock - span)) ||
-            r.holdStatus === 'held'
+            r.holdStatus === 'held' ||
+            /* 20261150 (C7-1): a declined hold claims for the interval from its answer. */
+            (r.decision === 'hold' &&
+              (r.holdStatus === 'rejected' || r.holdStatus === 'expired') &&
+              (span === null || (r.resolvedAt ?? r.createdAt) > clock - span))
         )
         .sort((a, b) => b.createdAt - a.createdAt)[0];
       if (conflict) {
@@ -75,6 +83,7 @@ export function createDecisionStoreFake() {
       holdStatus: decision === 'hold' ? 'held' : null,
       sendFailedAt: null,
       createdAt: clock,
+      resolvedAt: null,
     };
     rows.push(row);
     return {
@@ -98,6 +107,14 @@ export function createDecisionStoreFake() {
       return { data: Boolean(row), error: null };
     },
     supersedeLiveHolds: async () => ({ data: 0, error: null }),
+    /** The owner's answer to a hold, or its expiry (slice 7's conditional transitions), now. */
+    resolveHold: (id: string, status: 'released' | 'rejected' | 'expired' | 'superseded') => {
+      const row = rows.find(r => r.id === id && r.holdStatus === 'held');
+      if (!row) return false;
+      row.holdStatus = status;
+      row.resolvedAt = clock;
+      return true;
+    },
     advanceHours: (hours: number) => {
       clock += hours * 3_600_000;
     },

@@ -49,6 +49,12 @@ jest.mock('@/lib/repositories/LeadResponseRepository', () => ({ leadResponseRepo
 jest.mock('@/lib/repositories/PaymentReminderRepository', () => ({ paymentReminderRepository: {} }));
 jest.mock('@/lib/business-os/jobs/loadHandlerFacts', () => ({ loadHandlerFacts: jest.fn() }));
 jest.mock('@/lib/services/ProposalSendService', () => ({ QUOTE_REMINDER_COOLDOWN_DAYS: 7 }));
+/* Slice 8 fills HOLD_CHECKS with the money checks; each test here registers
+   its own fixture check instead. The real checks' reads are stubbed anyway,
+   so nothing can reach the network (G8). */
+jest.mock('@/lib/business-os/jobs/sendCheckFacts', () => ({
+  loadMoneyCheckFacts: jest.fn(async () => ({ paidInvoices: 'unreadable', paidBefore: 'unreadable' })),
+}));
 
 import { HELD_FOR_APPROVAL, isHeld, mayProceed, preSendGate, refusalReason } from '@/lib/business-os/jobs/preSendGate';
 import { HOLD_CHECKS, HOLD_DAYS } from '@/lib/business-os/jobs/holdChecks';
@@ -94,9 +100,12 @@ afterAll(() => {
 });
 
 describe('1. the gate can hold (slice 7 slot)', () => {
-  it('slice 7 registers no check: nothing is held in production', () => {
+  it('slice 8 registers the money checks on the two money jobs only (OQ-5)', () => {
     const src = readFileSync(join(process.cwd(), 'lib/business-os/jobs/holdChecks.ts'), 'utf8');
-    expect(src).toMatch(/export const HOLD_CHECKS: Partial<Record<JobId, HoldCheck>> = \{\};/);
+    const registry = /export const HOLD_CHECKS: Partial<Record<JobId, HoldCheck>> = \{([^}]*)\};/.exec(src);
+    expect(registry).not.toBeNull();
+    const keys = [...(registry?.[1] ?? '').matchAll(/(\w+):\s*moneyCheck/g)].map(match => match[1]).sort();
+    expect(keys).toEqual(['invoice_chase', 'quote_follow_up']);
   });
 
   it('a check\'s reason becomes ONE hold row with the message and three days; the send does not proceed', async () => {

@@ -22,14 +22,20 @@
  *   3. claim     `claim_client_send` (J-R3): a pass row written BEFORE the send.
  *                A live claim for the same job and entity inside the job's
  *                interval turns it into `refuse duplicate_within:<job>`.
- *   4. checks    the A3 rule checks (`holdChecks.ts`). From slice 7 the gate
- *                CAN hold: a check's reason turns the claim into a `hold`
- *                row (the held item, A2-R1/R2), carrying the message, three
- *                days to live, and the sender sends nothing. Slice 7 registers
- *                no check, so nothing is held until slice 8. The checks run
- *                BEFORE the claim is written, so the claim row is the pass or
- *                the hold, never both.
+ *   4. checks    the A3 rule checks (`holdChecks.ts`, slice 8: the money jobs
+ *                `invoice_chase` and `quote_follow_up` only, OQ-5). A check's
+ *                reason turns the claim into a `hold` row (the held item,
+ *                A2-R1/R2), carrying the message, three days to live, and the
+ *                sender sends nothing. The checks run BEFORE the claim is
+ *                written, so the claim row is the pass or the hold, never
+ *                both. What a check saw (amount, currency, median, sample
+ *                size, paid-before) is stored on the decision (A3-R8).
  *   5. pass
+ *
+ * A REJECTED OR EXPIRED HOLD STILL CLAIMS (C7-1, migration 20261150). Inside
+ * the job's interval from the owner's answer (or the expiry), the claim RPC
+ * refuses the next automatic send for the same entity `duplicate_within`, so
+ * an owner who said Don't send is not asked again the next run.
  *
  * WHO OWNS AN ENTITY. Only the invoice job has a derived timeline
  * (`senderOrder.invoiceChaseOrder`), so the gate places an invoice by its age.
@@ -65,7 +71,7 @@ import { JOB_KEYS, type GateSender, type JobEntityType, type JobId, type SenderI
 import { sendersForJob } from './senderOrder';
 import { whoHandles, type HandlerEntity, type HandlerFacts } from './whoHandles';
 import { loadHandlerFacts } from './loadHandlerFacts';
-import { HOLD_DAYS, holdReasonsFor } from './holdChecks';
+import { HOLD_DAYS, runHoldChecks } from './holdChecks';
 
 const logger = createLogger({ module: 'BusinessOS', service: 'PreSendGate' });
 
@@ -107,6 +113,12 @@ export interface PreSendGateInput {
   message?: Record<string, unknown> | null;
   amount?: number | null;
   currency?: string | null;
+  /**
+   * Every amount the message asks for, the anchor first, when it names more
+   * than one (the collection agent's statement, SA CR8-1). The A3 check looks
+   * at each in its own currency; they are never summed.
+   */
+  amounts?: ReadonlyArray<{ amount: number | null; currency: string | null }> | null;
   /** Loaded once per run by the caller (`createHandlerFactsCache`). Loaded here when absent. */
   facts?: HandlerFacts;
 }
@@ -288,7 +300,8 @@ export async function preSendGate(input: PreSendGateInput): Promise<GateDecision
 
     /* 2a. Cannot tell who handles it: no automatic send, and the row waits. */
     if (facts.readState !== 'ok') {
-      const refused = await record('refuse', ['resolver_unreadable'], { read_state: facts.readState }, null);
+      /* The checks are not reached here either (S8-D2, SA): the row says so. */
+      const refused = await record('refuse', ['resolver_unreadable'], { read_state: facts.readState, checks: 'not_reached' }, null);
       return {
         verdict: 'refuse',
         decisionId: refused.data?.decisionId ?? null,
@@ -316,7 +329,10 @@ export async function preSendGate(input: PreSendGateInput): Promise<GateDecision
     const isTheOwner = (answer.handler === 'chaser' || answer.handler === 'agent') && answer.sender === sender;
     if (!isTheOwner && !advisorStandsInForTheOwner(jobId, sender, answer.handler)) {
       const reason = `owned_by:${answer.sender ?? 'owner'}`;
-      const refused = await record('refuse', [reason], ownershipInputs, null);
+      /* The checks are not run for a send that is not this sender's to make:
+         the row still carries the amount, currency, the job's owner and the
+         sender (A3-R8), and says the checks were not reached. */
+      const refused = await record('refuse', [reason], { ...ownershipInputs, checks: 'not_reached' }, null);
       return { verdict: 'refuse', decisionId: refused.data?.decisionId ?? null, reasons: [reason], defer: false };
     }
   } else {
@@ -324,15 +340,17 @@ export async function preSendGate(input: PreSendGateInput): Promise<GateDecision
   }
 
   /*
-   * 4. The A3 checks (slice 7 slot, slice 8 checks), asked BEFORE the claim so
+   * 4. The A3 checks (slice 8: the money jobs only), asked BEFORE the claim so
    *    the one row written is the pass or the hold. `owner_only` jobs have no
-   *    automatic owner to check. A check that cannot answer sends nothing and
-   *    the row waits (D-4: silence never means yes).
+   *    automatic owner to check. A check that cannot READ its facts holds
+   *    (`check_unreadable`, inside the check); one that THROWS sends nothing
+   *    and the row waits (D-4: silence never means yes).
    */
   let holdReasons: string[] = [];
+  let checkInputs: Record<string, unknown> = {};
   if (!ownerOnly) {
     try {
-      holdReasons = await holdReasonsFor({
+      ({ reasons: holdReasons, inputs: checkInputs } = await runHoldChecks({
         userId,
         jobId,
         entityId: entity.id,
@@ -340,18 +358,21 @@ export async function preSendGate(input: PreSendGateInput): Promise<GateDecision
         sender,
         amount: input.amount ?? null,
         currency: input.currency ?? null,
-      });
+        amounts: input.amounts ?? null,
+      }));
     } catch (err) {
       logger.error({ err, userId, jobId, sender }, 'A hold check could not answer; nothing is sent this run');
       return { verdict: 'refuse', decisionId: null, reasons: ['checks_unavailable'], defer: true };
     }
   }
 
-  /* 3. J-R3: the claim, written before the send (a hold claims the entity too). */
+  /* 3. J-R3: the claim, written before the send (a hold claims the entity too).
+        The check's inputs ride on the row whatever it becomes: pass, hold, or
+        the RPC's own `duplicate_within` refusal (A3-R8). */
   const claimed = await record(
     holdReasons.length > 0 ? 'hold' : 'pass',
     holdReasons.length > 0 ? holdReasons : ownerOnly ? ['no_automatic_owner'] : [],
-    ownershipInputs,
+    { ...ownershipInputs, ...checkInputs },
     await minIntervalFor(jobId)
   );
 

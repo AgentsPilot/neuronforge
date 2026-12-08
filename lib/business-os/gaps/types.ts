@@ -936,6 +936,12 @@ export interface HeldItemFacts {
   channel?: string;
   /** What the message was about, as stored on the hold: its subject, an invoice number, a quote title. */
   subject?: string;
+  /**
+   * The usual amount the check compared with (the median of paid invoices in
+   * the same currency, slice 8), when it held for `amount_over_normal`. In the
+   * row's own currency: the check never compares across currencies.
+   */
+  usual?: number;
 }
 
 export interface GapDefinition {
