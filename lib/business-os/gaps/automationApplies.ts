@@ -63,10 +63,15 @@ export async function automationApplies(
  *
  * The cache is what makes this one read rather than one per entry.
  */
-export async function applicableAutomations(
+/*
+ * Generic so a caller that narrowed its list (`hasGap`) gets the same narrowed
+ * type back. Every existing caller passes `OperationalAutomation[]` and is
+ * unchanged.
+ */
+export async function applicableAutomations<T extends OperationalAutomation>(
   userId: string,
-  automations: OperationalAutomation[]
-): Promise<OperationalAutomation[]> {
+  automations: T[]
+): Promise<T[]> {
   const cache = new Map<string, Promise<boolean>>();
   const verdicts = await Promise.all(
     automations.map(automation => automationApplies(userId, automation, cache))

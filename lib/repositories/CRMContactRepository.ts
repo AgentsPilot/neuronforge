@@ -434,6 +434,44 @@ export class CRMContactRepository {
   }
 
   /**
+   * Every contact id this owner holds for one address, oldest first.
+   *
+   * `crm_contacts` has no unique constraint on (user_id, email), so one person
+   * can be several rows: a website lead and, later, the same person filed again
+   * by the mailbox agent. A question about the PERSON ("were they already
+   * alerted on?") has to ask about all of them, which `findByEmail` cannot,
+   * because it returns the oldest row only.
+   *
+   * Same case-insensitive, escaped match as `findByEmail`. The address is not
+   * logged (it is a client's personal data). `data: []` means none; an `error`
+   * means "could not tell", and the caller decides what that costs.
+   */
+  async findIdsByEmail(
+    email: string,
+    userId: string
+  ): Promise<CRMContactRepositoryResult<string[]>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('crm_contacts')
+        .select('id')
+        .ilike('email', emailLikePattern(email))
+        .eq('user_id', userId)
+        .order('created_at', { ascending: true })
+        .limit(50);
+
+      if (error) throw error;
+
+      return {
+        data: (data ?? []).map(row => String((row as { id: string }).id)),
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to list CRM contact ids by email');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
    * List contacts with filtering and pagination
    */
   async list(

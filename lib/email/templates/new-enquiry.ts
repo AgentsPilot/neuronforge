@@ -51,6 +51,13 @@ export interface NewEnquiryEmailData {
   /** Which event this is. Decides the subject and the lead-in, nothing else. */
   kind: 'enquiry' | 'quote' | 'cancelled' | 'moved';
 
+  /**
+   * Which door the lead came through. Absent or `website` renders exactly as
+   * before. `email` adds one detail row naming the source (Learning Loop
+   * Phase A, A4: the alert matches website lead alerts apart from this label).
+   */
+  channel?: 'website' | 'email';
+
   contactName: string;
   contactEmail?: string | null;
   phone?: string | null;
@@ -121,6 +128,11 @@ export function generateNewEnquiryEmail(data: NewEnquiryEmailData): {
    * its arguments directly.
    */
   const rows: string[] = [];
+  /* First, because it changes how the rest reads: the owner should know this
+     came in by email, not from their website form. Fixed copy, no client text. */
+  if (data.channel === 'email') {
+    rows.push(emailDetailRow(t.sourceLabel[locale], escapeHtml(t.sourceEmail[locale]), data.branding));
+  }
   rows.push(emailDetailRow(t.nameLabel[locale], escapeHtml(name), data.branding));
 
   if (data.contactEmail) {

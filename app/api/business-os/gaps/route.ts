@@ -46,6 +46,9 @@ import { findGaps, ownerGaps } from '@/lib/business-os/gaps/findGaps';
 import { crmActivityRepository } from '@/lib/repositories/CRMActivityRepository';
 import { INVOICE_CHASE_ACKNOWLEDGED } from '@/lib/business-os/activityText';
 import { OPERATIONAL_AUTOMATIONS, offerIsEarned } from '@/lib/business-os/gaps/automations';
+import { unmannedGapIds } from '@/lib/business-os/gaps/unmanned';
+import { overdueMilestones } from '@/lib/payments/overdueMilestones';
+import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
 import { applicableAutomations, automationEvidence } from '@/lib/business-os/gaps/automationApplies';
 import { leadResponseRepository } from '@/lib/repositories/LeadResponseRepository';
 
@@ -264,6 +267,24 @@ async function operationalAutomations(
     log.warn({ err }, 'Owner alert switch unreadable; showing it as on');
   }
 
+  /*
+   * The invoice chaser's late-reminder days, so its card can state the
+   * schedule rather than describe it (OQ-13 b, Learning Loop Phase A slice 2).
+   *
+   * Its own read, like the two above: one unknown column takes a select down.
+   * Through the repository (CLAUDE.md rule 1), not the direct reads this
+   * function already holds. `overdueMilestones` owns the default when the
+   * column is empty. Unreadable means the card shows the hint alone, which
+   * describes the schedule in words and claims no days it cannot know.
+   */
+  let chaseOverdueDays: number[] | undefined;
+  const reminderDays = await businessProfileRepository.getOverdueReminderDays(userId);
+  if (reminderDays.error) {
+    log.warn({ err: reminderDays.error }, 'Invoice reminder days unreadable; the card shows the hint alone');
+  } else {
+    chaseOverdueDays = overdueMilestones(reminderDays.data);
+  }
+
   const waitingByGap = new Map(all.map(gap => [gap.id, gap.count]));
 
   /*
@@ -296,9 +317,15 @@ async function operationalAutomations(
     id: automation.id,
     enabled: Boolean(approvals[automation.column]),
     declined: declined.has(automation.id),
-    waiting: waitingByGap.get(automation.gapId) ?? 0,
+    /* A switch that clears no gap (`gapId: null`) has nothing waiting. */
+    waiting: automation.gapId === null ? 0 : waitingByGap.get(automation.gapId) ?? 0,
     labelKey: automation.labelKey,
     hintKey: automation.hintKey,
+    /* The owner's own late-reminder days, for the invoice chaser only. */
+    schedule:
+      automation.id === 'chase_invoices' && chaseOverdueDays && chaseOverdueDays.length > 0
+        ? { overdueDays: chaseOverdueDays }
+        : undefined,
     /*
      * Present only for the automation that has settings. The card renders its
      * extra controls off the presence of this object, so the other three keep
@@ -473,11 +500,9 @@ export async function GET(request: NextRequest) {
      * is client-blocked for its own reasons and stays where it is.
      * ───────────────────────────────────────────────────────────────────────
      */
-    const unmanned = new Set(
-      OPERATIONAL_AUTOMATIONS.filter(
-        automation => !automations.some(a => a.id === automation.id && a.enabled)
-      ).flatMap(automation => [automation.gapId, ...(automation.alsoGapIds ?? [])])
-    );
+    /* Computed in `unmannedGapIds` (moved there so it can be tested; it skips
+       the switch-only entries with no gap, SA ruling W-Q2 / SR-8). */
+    const unmanned = unmannedGapIds(OPERATIONAL_AUTOMATIONS, automations);
 
     /*
      * AND THE ONES THE CHASER HAS FINISHED WITH.

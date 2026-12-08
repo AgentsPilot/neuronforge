@@ -37,7 +37,7 @@ exports[`T3-S: the request each Step 3 call site puts on the wire (AC-2) chat/pl
       "max_tokens": 1500,
       "messages": [
         {
-          "content": "sha256:f999aa8ae0f584d5de0a91631e99e10b116e3e33f83bad568938e3afaf3ad75d (len 36341)",
+          "content": "sha256:5d710be3af45feb8c3168ee4c425387bf58d5d9e21a564d2009107612f5bf8ac (len 36386)",
           "role": "system",
         },
         {
@@ -49,7 +49,7 @@ Request: show my contacts",
         },
       ],
       "model": "gpt-4o-mini",
-      "prompt_cache_key": "bizchat-planner-ef7cc3e45c59",
+      "prompt_cache_key": "bizchat-planner-b405308f743c",
       "temperature": 0,
       "tool_choice": "required",
       "tools": [
@@ -88,6 +88,7 @@ Request: show my contacts",
                         "description": "Required for op=mutate. One of the actions listed for the entity (a:) — this list spans all offered entities, so pick one shown for YOUR entity.",
                         "enum": [
                           "add",
+                          "alert_owner_of_enquiry",
                           "cancel",
                           "capture_enquiry",
                           "clear_availability",

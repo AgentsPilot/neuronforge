@@ -32,6 +32,7 @@ import { resolveEmailBranding } from '@/lib/email/branding';
 import { generateBookingRecoveryEmail } from '@/lib/email/templates/booking-recovery';
 import type { Locale } from '@/lib/i18n/config';
 import { emailLikePattern } from '@/lib/utils/emailMatch';
+import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
 
 const logger = createLogger({ module: 'abandonedRecovery' });
 
@@ -48,6 +49,8 @@ interface RecoverableAttempt {
   timezone: string | null;
   page_url: string | null;
   locale: string | null;
+  /** Read by the sweep only, to keep oldest-first across its chunks. */
+  created_at?: string | null;
 }
 
 /**
@@ -198,25 +201,74 @@ async function refreshRecoveryStamp(
   if (error) log.warn({ err: error, attemptId }, 'Could not refresh the recovery stamp');
 }
 
+/**
+ * Businesses per attempts read: keeps the request URL short however many
+ * businesses have the switch on (each id is ~37 characters).
+ */
+const CONSENT_CHUNK = 200;
+
 export async function sendAbandonedRecoveries(
   log: typeof logger = logger
 ): Promise<number> {
-  const { data: rows, error } = await supabaseServer
-    .from('abandoned_bookings')
-    .select('id, user_id, service_id, first_name, email, start_time, timezone, page_url, locale')
-    /* The partial index's own condition, so this is an index scan. */
-    .eq('status', 'abandoned')
-    .is('recovery_email_sent_at', null)
-    .order('created_at', { ascending: true })
-    .limit(MAX_PER_RUN);
-
-  if (error) {
-    log.error({ err: error }, 'Could not read the attempts awaiting recovery');
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * ONLY BUSINESSES THAT SAID YES (OQ-15, Learning Loop Phase A, SA SR-7).
+   *
+   * This sweep emailed every business's unfinished checkouts with no switch
+   * anywhere. `abandoned_recovery_enabled` (migration 20261144) is that switch:
+   * existing businesses keep it on, new ones start off.
+   *
+   * Read ONCE per run, before any attempt, and the attempts are then asked for
+   * only those businesses. Filtering after the capped read below would let a
+   * switched-off business's oldest attempts fill all fifty places for ever,
+   * because nothing ever stamps them, and starve every business that is on.
+   *
+   *   no profile row  not listed, so off (the sweep's `.eq(column, true)`)
+   *   unreadable      nothing is sent this run, logged at `error`; nothing is
+   *                   stamped, so the next half-hourly run tries again
+   *
+   * An attempt of a switched-off business is left UNSTAMPED. The stamp means
+   * "the one automatic recovery has been spent", and the
+   * `recover_abandoned_checkouts` agent reads it as its hand-off. Stamping a
+   * row nobody mailed would tell the agent the sweep had written, and hand it
+   * a person who was never contacted.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const consent = await businessProfileRepository.listUserIdsWithSwitchOn('abandoned_recovery_enabled');
+  if (consent.error || !consent.data) {
+    log.error({ err: consent.error }, 'Recovery switch unreadable; sending nothing this run');
     return 0;
   }
+  if (consent.data.length === 0) return 0;
 
-  const attempts = (rows ?? []) as RecoverableAttempt[];
+  const attempts: RecoverableAttempt[] = [];
+  for (let i = 0; i < consent.data.length && attempts.length < MAX_PER_RUN; i += CONSENT_CHUNK) {
+    const businesses = consent.data.slice(i, i + CONSENT_CHUNK);
+
+    const { data: rows, error } = await supabaseServer
+      .from('abandoned_bookings')
+      .select('id, user_id, service_id, first_name, email, start_time, timezone, page_url, locale, created_at')
+      /* The partial index's own condition, so this is an index scan. */
+      .eq('status', 'abandoned')
+      .is('recovery_email_sent_at', null)
+      .in('user_id', businesses)
+      .order('created_at', { ascending: true })
+      .limit(MAX_PER_RUN - attempts.length);
+
+    if (error) {
+      log.error({ err: error }, 'Could not read the attempts awaiting recovery');
+      return 0;
+    }
+
+    attempts.push(...((rows ?? []) as RecoverableAttempt[]));
+  }
+
   if (attempts.length === 0) return 0;
+
+  /* Oldest first across every chunk, as the single read used to order them. */
+  attempts.sort(
+    (a, b) => Date.parse(a.created_at ?? '') - Date.parse(b.created_at ?? '')
+  );
 
   let sent = 0;
 

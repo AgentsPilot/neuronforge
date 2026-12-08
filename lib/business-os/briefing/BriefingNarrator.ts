@@ -1748,15 +1748,19 @@ const FALLBACK: Record<BriefingLanguage, FallbackPhrases> = {
       }.`,
     allReady: n => (n === 1 ? 'הפגישה מוכנה.' : `כל ${n} הפגישות מוכנות.`),
     someReady: n => (n === 1 ? 'פגישה אחת מוכנה.' : `${n} פגישות מוכנות.`),
-    awaitingIntake: name => `${name} לא השלים את הטופס.`,
-    awaitingPayment: name => `${name} עדיין לא שילם.`,
+    awaitingIntake: name => `${name}: הטופס עדיין לא הוחזר.`,
+    /* Gender-neutral (owner's standing rule for Hebrew copy): "לא שילם" is
+       masculine. Learning Loop Phase A slice 2, SA code review CR-2. The
+       subject words below keep 'לא שילם' as a needle: that list detects the
+       model's own phrasing, it is not this line. */
+    awaitingPayment: name => `${name}: התשלום עדיין לא התקבל.`,
     names: (people, total) => joinNames(people, total, hebrewAnd, k => `עוד ${k}`),
     awaitingIntakeMany: (named, n) =>
       named ? `${named} לא החזירו את הטפסים.` : `${n} לקוחות לא החזירו את הטפסים.`,
     awaitingPaymentMany: (named, n) =>
       named ? `${named} עדיין לא שילמו על היום.` : `${n} מהפגישות היום עדיין לא שולמו.`,
     cancelledMany: n => `${n} פגישות בוטלו ונפתחו חלונות פנויים.`,
-    noShow: name => `${name} לא הגיע.`,
+    noShow: name => `${name}: לא הייתה הגעה לפגישה.`,
     noShowMany: n => `${n} אנשים לא הגיעו.`,
     syncFailures: n =>
       n === 1 ? 'פגישה אחת לא הגיעה ליומן שלך.' : `${n} פגישות לא הגיעו ליומן שלך.`,

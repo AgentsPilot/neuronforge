@@ -280,7 +280,14 @@ describe('a handled card has one ending, not two', () => {
    * ───────────────────────────────────────────────────────────────────────────
    */
   it('the secondary is not rendered once an agent has the job', () => {
-    expect(CARD).toMatch(/\{!agentAlreadyWorking && \(\s*<button\s+onClick=\{handleDismiss\}/);
+    /*
+     * The secondary's handler changed in Learning Loop Phase A (A0-R10):
+     * "Not now" snoozes for a week and "Got it" still dismisses. What this
+     * pins is unchanged: the button sits behind `!agentAlreadyWorking`.
+     */
+    expect(CARD).toMatch(
+      /\{!agentAlreadyWorking && \(\s*<button\s+onClick=\{isResolved \|\| !canRun \? handleDismiss : handleSnooze\}/
+    );
   });
 
   it('and the primary is the ending that records the truth', () => {

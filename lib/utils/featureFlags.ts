@@ -263,6 +263,31 @@ export function isIssueReportingEnabled(): boolean {
 }
 
 /**
+ * Business OS insight hypotheses (Learning Loop Phase A, slice 3; requirement
+ * A0-R12 / A0-R13, owner decision OQ-7): may the weekly
+ * `/api/cron/insight-hypotheses` run ask the model for new findings?
+ *
+ * **SERVER-ONLY. Default off, and off means PAUSED.** Unset, blank or anything
+ * unrecognised is off; `true` / `1` (trimmed, any case) turn it back on. No
+ * `NEXT_PUBLIC_` prefix: only the cron reads it.
+ *
+ * Why it is off: the run wrote findings into `insight_hypotheses` for a person
+ * to review, and no reviewer screen exists, so nobody ever did. Two runs
+ * produced the same rejected tautology. The owner chose to pause generation
+ * and keep the code and the stored rows, so it can be switched back on once a
+ * reviewer screen exists (OQ-7).
+ *
+ * While off the cron still runs on its schedule (so its run record shows the
+ * pause), reads nothing, calls no model and writes nothing. Switching it on is
+ * an environment change under `env-change-protocol`.
+ *
+ * @returns {boolean} True only when `INSIGHT_HYPOTHESES_ENABLED` is `true` / `1`
+ */
+export function isInsightHypothesesEnabled(): boolean {
+  return parseBooleanFlag(process.env.INSIGHT_HYPOTHESES_ENABLED, false);
+}
+
+/**
  * Get all feature flags status.
  *
  * ⚠️ **Debug helper only — it has NO production consumer**, by design. Nothing

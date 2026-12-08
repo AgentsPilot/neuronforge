@@ -443,6 +443,99 @@ Every apply follows `supabase-ops` §4: DO or the main session runs the pre-chec
 - [ ] After the migration: an existing business shows both new switches on; a business created after shows them off; turning either off stops that sender (unit tests plus a manual check on the designated test account, never the chat eval account).
 - [ ] Three docs updated, each with a Change History row.
 
+### Slice 2 implementation notes
+
+**Dev, 2026-12-07.** Branch `fix/learning-loop-slices-2-3` (shared with slice 3, built in parallel in the same folder; the workplan's proposed name was `feature/learning-loop-a2-honest-cards`). Not committed. Per the owner rule, no `tsc`, build or Jest was run: every test below is written and **unrun**. Migration 20261144 is written and **not applied** (ENV-1, user pastes after SA code review and diff approval). No slice 3 file was touched.
+
+**SRs and rulings applied:** W-Q1 (slice 2, 20261144), W-Q2 (`gapId: GapId | null`, every reader skips `null` through `hasGap` or an inline null test), W-Q11 part 1 (enqueuer refuses `chase_overdue_invoices`; dispatch untouched), SR-7 (no profile row reads off; unreadable sends nothing and logs at `error`; read once per run; pre-check rows 5 and 6), SR-8 (detector parity, sweep never enqueues, unmanned set unchanged), SR-14 (20261144 text test, SR-7 no-row and unreadable, SR-8 parity, W-Q11 enqueue refusal), OQ-3 (snooze wired, Zod bounds, modal and GET `[id]` untouched and recorded as unreachable, retained).
+
+**Files changed**
+
+| File | Change |
+|---|---|
+| `lib/business-os/gaps/automations.ts` | `gapId: GapId \| null`; two entries `abandoned_recovery`, `intake_reminder` (columns `abandoned_recovery_enabled`, `intake_reminder_enabled`, `covers: []`, no `sweepQueues`); `hasGap` type guard; stale `chase_invoices` comment rewritten (OQ-13 c) |
+| `lib/business-os/gaps/unmanned.ts` (new) | `unmannedGapIds`, moved unchanged from the gaps route so it can be tested, plus the null skip |
+| `lib/business-os/gaps/automationApplies.ts` | `applicableAutomations` made generic (type only), so a narrowed list stays narrowed |
+| `app/api/business-os/gaps/route.ts` | Unmanned set from `unmannedGapIds`; `waiting: 0` for a null gap; `schedule.overdueDays` for `chase_invoices`, read through `BusinessProfileRepository.getOverdueReminderDays` (S2-D5) |
+| `lib/business-os/insight/detectors/catalog/SysAutomationUnadoptedDetector.ts` | `.filter(hasGap)` before the unanswered filter (SR-8) |
+| `lib/services/LeadResponseDispatchService.ts` | Sweep skips `gapId === null` (already skipped by no `sweepQueues`; the line narrows the type) |
+| `lib/repositories/BusinessProfileRepository.ts` | `listUserIdsWithSwitchOn(column)` ⟨unscoped-by-design⟩, paged, error never `[]`; `getOverdueReminderDays(userId)`; `ClientSenderSwitchColumn` union |
+| `lib/services/IntakeReminderService.ts` | Consent read once per run; bookings queried only for consenting businesses (chunked `.in`); unreadable sends nothing, stamps nothing |
+| `lib/scheduling/abandonedRecovery.ts` | Same for `sendAbandonedRecoveries`; a switched-off business's attempt is never stamped (the stamp is the agent's hand-off). `sendOneRecovery` (agent path) unchanged |
+| `components/business-os/insight/YourStaffCard.tsx` | `CHASER_ROLE` for the two entries (scheduler); `chaserHint` adds the owner's late-reminder days to the invoice chaser's hint |
+| `components/business-os/insight/InsightAdvisorCard.tsx` | `canAutomate` requires `standingRulesMayRun()`; old path refuses in words (paused, or server refusal); "Not now" snoozes a week (`handleSnooze`); no run button on the four cash detectors without an agent (`ADVISOR_DOES_NOT_CHASE`); completed state no longer says "I'll keep watching"; declining an agent offer that ran nothing returns to the question; `OperationalItem.schedule` |
+| `app/api/business-os/insights/route.ts` | `automate`: 409 `automation_paused`, no row, no status change, before any other check; `snoozeUntil` refined to future and at most 30 days |
+| `app/api/business-os/automations/route.ts` | Same 409 on POST (second writer of `insight_automations`, S2-D3) |
+| `lib/business-os/insight/act/actionCeilings.ts` | `STANDING_RULE_ACTION`, `standingRulesMayRun()` (pure) |
+| `lib/business-os/insight/automation/AutomationManager.ts` | `static standingRuleWouldRun()` wrapping it; `runAutomation` untouched |
+| `lib/business-os/insight/automation/InsightActionEnqueuer.ts` | `ADVISOR_MAY_NOT_QUEUE` refusal after the entity check (W-Q11) |
+| `lib/business-os/gaps/definitions.ts` | F-1: selects `chase_invoices_enabled`, `chaseOn = … === true` |
+| `lib/business-os/gaps/needsYouPresenter.ts` | F-1 stale comment |
+| `components/business-os/insight/NeedsYouCard.tsx` | A0-R20 header comment |
+| `lib/business-os/translations/{en,he,es}.ts` | One contiguous block each, after `automation.chase_intake_hint`, 8 keys |
+| `docs/architecture/BUSINESS_OS_INSIGHTS_MODULE.md`, `docs/workplans/BUSINESS_OS_INSIGHT_HEART_PLAN.md`, `docs/workplans/MY_ADVISOR_REMAINING_WORK.md` | A0-R17, A0-R18, A0-R19, each with a Change History row |
+| `.gitattributes` | LF lines for the four 20261144 files |
+| Existing tests updated for ruled behaviour changes | `theChaseReachesWhatItNames.test.ts` (W-Q11), `theCardSaysWhoIsChasing.guard.test.ts` (secondary handler), `automationRegistry.guard.test.ts` and `theAutomationCardNamesWhatIsWaiting.guard.test.ts` (null gap), `automationApplies.test.ts` (ungated `abandoned_recovery`) |
+
+**Migration files:** `supabase/migrations/20261144_chaser_switches_abandoned_and_intake.sql`, `supabase/SQL Scripts/20261144_chaser_switches_abandoned_and_intake_rollback.sql`, `scripts/precheck-chaser-switches-abandoned-intake.sql` (6 rows; rows 5 and 6 are the SR-7 count, must be 0), `scripts/check-chaser-switches-abandoned-intake-migration.sql` (5 gates + 1 info row; gates read FAIL before the apply). Timing: **before merge**; the slice 2 code fails closed without the columns (both senders would send nothing), so the apply must come first.
+
+**Tests added (unrun)**
+
+| File | Covers |
+|---|---|
+| `supabase/migrations/__tests__/chaser-switches-abandoned-intake.migration.test.ts` | Both defaults, add-then-flip order, one transaction, only `business_profiles`, comments, shape-only post-condition, paste safety, LF lines, rollback, pre-check SR-7 rows, checker can fail |
+| `app/api/business-os/insights/__tests__/automateRefused.test.ts` | 409 and no row at the real rung; unchanged write with the rung open; 401, 400, 404; `run` on the four cash detectors queues nothing (W-Q11) |
+| `app/api/business-os/insights/__tests__/snoozeBounds.test.ts` | Week accepted; 30 days accepted; 31 days, past, non-datetime and missing refused; 401, 404 |
+| `components/business-os/insight/__tests__/noFalseDone.guard.test.ts` | Real rung refuses; `canAutomate` gated; old path refuses in words before posting; no keep-watching key; decline after nothing ran returns to default; "Not now" snoozes a week; cash detectors withheld |
+| `lib/business-os/gaps/__tests__/invoiceUnpaidReadsTheSendingSwitch.test.ts` | F-1 behaviour through `findGaps` (off, missing, no row, on) and source |
+| `lib/scheduling/__tests__/abandonedRecoveryRespectsSwitch.test.ts` | SR-7: on, off, no row, unreadable (one error line, nothing read or stamped), read once |
+| `lib/services/__tests__/intakeReminderRespectsSwitch.test.ts` | SR-7, same five cases |
+| `lib/business-os/gaps/__tests__/switchOnlyEntriesChangeNothing.test.ts` | SR-8: detector before/after identical (registry loaded with and without the two entries), sweep can never enqueue, unmanned set equal for all 256 switch states |
+| `lib/business-os/insight/automation/__tests__/advisorNeverChasesAnInvoice.test.ts` | W-Q11 refusal for all four detectors; wiring fault still first; other processes still queue; dispatch kept |
+| `lib/business-os/briefing/__tests__/bookingAndInvoiceNameTheMoneyOnce.test.ts` | A0-R24 / A0.11 in en, he, es |
+| `lib/repositories/__tests__/BusinessProfileRepository.senderSwitches.test.ts` | Both new repository methods |
+
+**A0-R24 assessment (task 2.8).** `BriefingFactsService` "awaiting payment" (bookings today that are confirmed, unpaid, with payment due up front) and the invoice money (`money.owed`, from `payment_invoices`) **can** describe the same money: an invoice raised for a booking that is still unpaid on the appointment day. But only one of them carries a figure. `awaitingPayment` is `{ name, timeLocal }` in the facts, in the prompt shape (`toPromptShape`) and in the composer (`phrase.awaitingPayment(name)`); the amount appears only in the `money.owed` line. So the briefing already names that money once, and the booking line says only that the person has not paid. **No behaviour change**; `bookingAndInvoiceNameTheMoneyOnce.test.ts` pins it so a later change that adds an amount to the booking line fails.
+
+**Task 2.10, not done (needs a read).** The read-only count must run through DO or the main session (`supabase-ops` §1); Dev holds no database tool here. Query (counts only, no ids):
+
+```sql
+begin read only;
+select count(*) as rows_total,
+       count(*) filter (where is_active) as rows_active,
+       count(distinct created_from_insight_id) as insights_closed_by_a_rule,
+       min(created_at) as first_written,
+       max(created_at) as last_written
+from public.insight_automations;
+commit;
+```
+
+Proposal: code comments record 0 rows; if that still holds, nothing to do. If not: **leave** the rows (each is skipped by rung on every run and its `next_check_at` advances, so none can send), and list the insights they closed as `automated` for the owner, because those cards claimed handling that never happened; reopening them is the owner's call. Nothing deleted.
+
+**Deviations and decisions for SA code review**
+
+| # | What | Why |
+|---|---|---|
+| S2-D1 | Translation keys: `automation.abandoned_recovery` / `_hint`, `automation.intake_reminder` / `_hint`, `automation.chase_invoices_schedule` instead of the proposed `automations.*.title` / `.schedule`; "Not now" reuses the existing `insight.action.secondary`; `insights.automate.refusedPaused` and `insights.snoozed` as proposed; one new key `insights.completed.queued`. Hebrew title for the recovery switch is passive (`תזכורת על קביעת תור שלא הושלמה`), not the proposed `למי שלא השלים` (masculine) | The registry reads `labelKey` / `hintKey` in the `automation.*` namespace; "Not now" was already translated in all three languages. Owner approves the copy |
+| S2-D2 | "Not now" changed from dismiss to snooze (7 days); "Got it" still dismisses | The secondary already read "Not now" and dismissed for good. A second button with the same label would be worse. Nothing the loop learns from is lost: the row is `snoozed`, and `learnAttention` counts a snooze inside `dismissed` (A0-R4) |
+| S2-D3 | `app/api/business-os/automations/route.ts` POST also refuses with 409 | A second writer of `insight_automations` (via `createFromInsight` / `create`). No screen calls it, but A0-R8 is about the row, not the route |
+| S2-D4 | The insights route imports `standingRulesMayRun` from `actionCeilings.ts` directly; `AutomationManager.standingRuleWouldRun()` wraps the same function and is used by the automations route | Importing `AutomationManager` would pull the whole `DetectorEngine` into the insights route for one boolean (cold-compile cost). One function either way |
+| S2-D5 | Task 2.6: the hint already describes the full arc (before-due, the account's days, the collection agent), and `chaseInvoicesHint.guard.test.ts` forbids a hard-coded day list. The owner's own late-reminder days now ride beside it: the gaps route sends `schedule.overdueDays` for `chase_invoices`, the team card appends `automation.chase_invoices_schedule` | Names the real days without a copy that goes stale |
+| S2-D6 | `abandoned_recovery` has no `requires`; `intake_reminder` requires `intake_reaches_client` | The recovery sweep does not ask `takes_bookings`, so a requirement could hide the switch while the sender runs (the state OQ-15 ends). The intake sender does check intake reach, so the two agree |
+| S2-D7 | Senders list consenting businesses first, then read rows `.in('user_id', chunk)` | Filtering after the capped read would let switched-off businesses fill the cap for ever (nothing stamps them) and starve the ones that are on. The abandoned cron route is unchanged; only the library function moved |
+| S2-D8 | Completed-state copy changed from "I'll keep watching this for you" to "Queued to go out once. If it comes up again, I will ask you again."; declining an agent offer that ran nothing returns to the question instead of "Done" | Both were false claims (A0-R6). `insight.completed.subtitle` is left in the dictionaries, unused |
+| S2-D9 | The `automated` state after an AGENT install keeps its copy | An agent install is accepted by the scheduler, so it is a true claim. The gated-agent case (installed with the chaser off) is the resolver's job in slice 4 (A0-R6 resolver part) |
+| S2-D10 | The `recover_abandoned_checkouts` agent goes quiet when `abandoned_recovery` is off; not marked `pairedAgentRelation: 'gates'` | Its find takes only attempts the sweep stamped, so fewer sends, never more. The guard allows one `'gates'` entry and the mechanism is the find, not the sender. Slice 4's resolver is the place to show it |
+| S2-D11 | One overdue invoice: the advisor's cash card keeps "Handle it for me" where an agent is offered (it installs the collection agent) | It hands the job to one sender; it does not chase an invoice. Only the per-invoice `run` is withheld. SA to confirm this meets "exactly one surface offers a chase action" |
+
+**Flagged, not changed**
+- `BriefingNarrator.ts` Hebrew `awaitingPayment` reads `${name} עדיין לא שילם.`, a masculine form; outside this slice's copy. Proposal: `${name}: התשלום עדיין לא התקבל.` for owner approval.
+- Deprecated direct `supabaseServer` calls remain in touched files (gaps route, `definitions.ts`, `IntakeReminderService`, `abandonedRecovery`, insights and automations routes). None added: every new read goes through `BusinessProfileRepository`. `abandonedRecovery.stamp` updates by `id` without a `user_id` filter (existing, rule 4); left as is.
+- `InsightDetailModal`'s "mute" snooze (unreachable) would now be refused if it ever sent a date beyond 30 days; it sends none today (the hook defaults to tomorrow 09:00).
+- `console.*`: 0 in every product file touched.
+
+**Not done in slice 2:** task 2.10 (the read above), ENV-1 (after SA code review and the user's diff approval), and running the tests, typecheck and ship drill (QA, main session, RM).
+
 ---
 
 ## 8. Slice 3: Hypotheses pause and A4 email enquiry alert
@@ -485,6 +578,53 @@ Every apply follows `supabase-ops` §4: DO or the main session runs the pre-chec
 - [ ] The alert matches website lead alerts apart from the source label, in en, he and es.
 - [ ] No `lead_responses` row and no LLM call result from an email enquiry.
 - [ ] No new `insight_hypotheses` row after the change (probe above).
+
+### Slice 3 implementation notes
+
+**Dev, 2026-12-07.** Branch `fix/learning-loop-slices-2-3` (shared with slice 2, in the main workspace). Code complete, awaiting SA code review. No test was run (owner rule: no `tsc`, build or Jest); the generator `scripts/generate-business-os-plugin.ts` was run because the workplan requires the JSON to be generated, not hand-edited. Nothing was run against any database.
+
+**What was built**
+
+| Part | Where |
+|---|---|
+| Hypotheses pause | `isInsightHypothesesEnabled()` (`INSIGHT_HYPOTHESES_ENABLED`, server-only, absent = paused) in `lib/utils/featureFlags.ts`; early return after auth in `app/api/cron/insight-hypotheses/route.ts` (200, `paused: true`, zero counts, one `info` line, no read, no model, no write); `paused` count on the job in `lib/cron/bosCronJobs.ts` so the run record shows it; catalogue entry, `.env.example`, `docs/feature_flags.md` 1.27.0 |
+| Alert-only path | `LeadAlertInput.channel` (`'website'` default, `'email'` = alert only) and `notifyOwnerOfEmailEnquiry` in `lib/services/LeadAlertService.ts`: same email plus a "Source: Email enquiry" row, then returns. No `queueLeadReply` (so no `recommendLeadReply`, no `runAiAction`, no `enqueue`), no event-rail write |
+| Website path claim (W-Q7) | `notifyOwnerOfLead` writes the `lead_alert_sent` claim after a successful send, for `enquiry` and `quote`, awaited, failure logged only |
+| Verb | `contacts.alert_owner_of_enquiry` in `lib/business-os/catalog/catalog.ts` (`risk: 'write'`, no confirmation, `writesRow: false`, `needsTarget: false`, `contact_id` optional); handler in `MutateExecutor.ts` delegating to `lib/business-os/leads/alertOwnerOfEmailEnquiry.ts`; plugin action `alert_owner_of_enquiry_contacts` |
+| Claim | `CRMActivityRepository.claimLeadAlert` (select-then-insert, user-scoped, across every contact row of the person) and `CRMContactRepository.findIdsByEmail` |
+| Plans | `step5h` appended to the `step5c` branch of both receptionist plans, after `step5f`; `step5d` byte-identical (pinned by SHA-256) |
+| Refresh | `lib/business-os/automations/planRefresh.ts` + `scripts/refresh-installed-agent-plans.ts` + `AgentRepository.findLiveByTagForOperator` (⟨unscoped-by-design⟩, operator only, paged) |
+
+**Findings and deviations (for SA)**
+
+| # | Finding or deviation | Why |
+|---|---|---|
+| S3-1 | Task 3.1: `create_contacts` → `crmContactRepository.create` is a plain insert, and `crm_contacts` has no unique address. It **always creates a new row**, so it cannot report "created" versus "found". Applied the W-Q7 fallback: the handler alerts only when the contact's activities are exactly its creation, the `enquiry_received` flag and (at most) an earlier alert claim; anything else is `known_contact`. Because a re-filed message becomes a **new** contact row, the claim checks **every contact with the same address** (`findIdsByEmail`), not just the row; otherwise A4-R3 and W-Q7 could never hold | Per-contact claim alone would let a duplicate row alert twice |
+| S3-2 | No `refreshInstalledPlan` export from `install.ts`. That file is slice 2's in this parallel run. `planRefresh.ts` carries the same three writes as the private `refreshPlan` (steps, then `planVersion` and `plan_refreshed_at`). **Follow-up once both slices merge:** make `refreshPlan` delegate to `refreshOneInstall`, so there is one definition | Avoid editing a slice 2 file |
+| S3-3 | The handler's logic lives in `lib/business-os/leads/alertOwnerOfEmailEnquiry.ts`, and the `MutateExecutor` handler is a thin door (the `send_portal_door` shape). The test sits at the planned path `lib/business-os/bizql/mutate/__tests__/alertOwnerOfEnquiry.test.ts` and exercises that function, plus a source check of the door | Testable without mocking the whole executor |
+| S3-4 | The generated plugin JSON was **already stale** before this slice: catalog fields added since its last generation (`stage_entered_at`, `updated_at`, `refunded_amount`, booking cancellation fields, and others) were missing from `output_fields`, `filters` and `group_by`. Regenerating adds them (purely additive: checked that no action loses a field). The diff is therefore larger than the one action. If SA prefers the slice to carry only its own action, the alternative is a separate regeneration PR first | The workplan forbids hand-editing; the generator's output is the whole file |
+| S3-5 | Adding a verb changes the chat planner's tool schema. Three tests need attention: `chatActionMap.invariant.test.ts` count 115 → **116** (updated, with a comment); `lib/business-os/llm/__tests__/__snapshots__/callParams.boundary.step3.test.ts.snap` (action enum and the catalog digest move; QA regenerates with `-u` and checks only those moved); `cronAuth.failClosed.test.ts` (the hypotheses positive control now sets `INSIGHT_HYPOTHESES_ENABLED=true`). The chat golden set's plan cache is invalidated by the schema change, so the next `eval:chat` is cold | Precedent: `send_portal_door` is also visible to chat |
+| S3-6 | Translations: the source label lives in `lib/email/templates/translations.ts` (`newEnquiry.sourceLabel` / `sourceEmail`), because that is the only file the alert template reads; the verb label is in the catalog; the timeline sentence (`lead_alert_sent`) is in `lib/business-os/activityText.ts`. No key was added to `lib/business-os/translations/*`. Hebrew verb label is gender-neutral: "התראה לעסק על פנייה חדשה במייל" rather than the proposed "עדכון בעל העסק…" | The template does not read the Business OS translation files; avoids the shared files |
+| S3-7 | The new step is **last** in the branch (after `step5f`), not directly after `step5e` | The mailbox label in `step5f` is what stops a message being triaged twice; nothing in the alert step can now stop it being written |
+| S3-8 | A definite non-send (`disabled`, `no_owner_email`, `send_failed`) **deletes** the claim row, so the timeline never says the owner was told when they were not. An unknown outcome (`threw`) keeps it (W-Q5 reasoning) | Honest timeline; one alert at most |
+| S3-9 | The email path writes **no** business event (`enquiry.received` / `form.submitted`) | Emitting would feed the advisor's detectors a new input; alert only means nothing else changes |
+| S3-10 | `console.*` count: 0 in every product file touched. `scripts/refresh-installed-agent-plans.ts` prints 10 lines to the terminal, as a CLI tool (SA D-6 precedent) | |
+| S3-11 | Entitlements: nothing imports `lib/business-os/entitlements/` in product code; `chatActionMap.ts` needed no change (`contacts` resolves through `ENTITY_DOMAIN` to `crm.core`). Only the invariant test's count changed. `npm run test:bos-entitlements` **not run**: QA runs it | Skill checklist |
+
+**Tests written (none run)**
+
+`app/api/cron/insight-hypotheses/__tests__/paused.test.ts`; `lib/services/__tests__/leadAlertAlertOnly.test.ts`; `lib/business-os/bizql/mutate/__tests__/alertOwnerOfEnquiry.test.ts`; `lib/business-os/automations/__tests__/receptionistAlertsOnce.guard.test.ts`; `lib/business-os/automations/__tests__/planRefresh.test.ts` (SR-10: dry run writes nothing, each row its own plan, second run no change, eval account excluded); `lib/repositories/__tests__/CRMActivityRepository.claimLeadAlert.test.ts` (also `findIdsByEmail`); `lib/repositories/__tests__/AgentRepository.findLiveByTagForOperator.test.ts`. Extended: `lib/utils/__tests__/featureFlags.test.ts`, `lib/admin/environment/__tests__/catalogue.test.ts`, `app/api/cron/__tests__/cronAuth.failClosed.test.ts`, `chatActionMap.invariant.test.ts`.
+
+**Post-deploy steps (ENV-2 to ENV-4), in order**
+
+1. **ENV-2, before merge (read tier):** confirm `INSIGHT_HYPOTHESES_ENABLED` is absent in Vercel Production (and Preview).
+2. **Deploy is Ready** on production (the new verb must be live before any plan calls it).
+3. **ENV-4 probe, before writing (must be non-zero):** a read-only count of live agents tagged `business-os-automation:draft_client_replies` or `…_outlook` whose `agent_config->'business_os_automation'->>'planVersion'` is not the new fingerprint, or whose `pilot_steps::text` lacks `step5h`.
+4. **Dry run:** `npx tsx --import ./scripts/env-preload.ts scripts/refresh-installed-agent-plans.ts --automation draft_client_replies,draft_client_replies_outlook` (writes nothing; lists agents behind, by id).
+5. **Test account first:** the same command with `--user <designated test account uuid> --apply`. Probe that account: its receptionist's `pilot_steps` contains `step5h` and its `planVersion` matches. Re-run the same command: it must report `updated 0`.
+6. **All accounts:** the same command with `--all-accounts --apply` (the chat eval account stays excluded). Re-run it: `updated 0`. Re-run the probe in step 3: expected 0.
+7. **ENV-3, after the first Sunday 04:30 UTC run:** count `insight_hypotheses` rows with `created_at` after the deploy time (expected 0), and check the `insight-hypotheses` run record shows `paused: 1`.
+8. **QA acceptance** on the test account: one stranger email filed → exactly one owner alert, no draft, no `lead_responses` row; a second run → no second alert.
 
 ---
 
@@ -790,30 +930,31 @@ Each has Dev's default. Items marked **(contradiction)** are places where the re
 - ✅ 1.9 Re-count `console.*` in touched files (0 in product code; `scripts/verify-insights.ts` has 44, flagged in notes)
 
 ### Slice 2
-- ⬜ 2.1 SA rules W-Q1 and W-Q2
-- ⬜ 2.2 Migration 20261144 + rollback + pre-check + checker; migration text test
-- ⬜ 2.3 Advisor card: no automate at the paused rung, honest refusal, "Not now", no per-invoice chase on the four cash detectors
-- ⬜ 2.4 Insights route: refuse before write (409), snooze Zod bounds; integration tests
-- ⬜ 2.5 F-1 in `definitions.ts` and `needsYouPresenter.ts`; stale comments in `automations.ts`
-- ⬜ 2.6 `chase_invoices` full-schedule hint
-- ⬜ 2.7 Two new switch entries, `YourStaffCard.tsx`, senders respect them
-- ⬜ 2.8 A0-R24 assessment written into the workplan, then the briefing change
-- ⬜ 2.9 `NeedsYouCard.tsx` header comment (A0-R20)
-- ⬜ 2.10 Read-only count of refused `insight_automations` rows with a proposal
-- ⬜ 2.11 Translations en/he/es
-- ⬜ 2.12 Docs: module doc, heart plan, remaining work, each with Change History
+- ✅ 2.1 SA rules W-Q1 and W-Q2 (ruled in the SA Workplan Review; applied: slice 2, 20261144, `gapId: GapId | null`)
+- ✅ 2.2 Migration 20261144 + rollback + pre-check (with the SR-7 count) + checker; migration text test (SR-14)
+- ✅ 2.3 Advisor card: no automate at the paused rung, honest refusal, "Not now", no per-invoice chase on the four cash detectors
+- ✅ 2.4 Insights route: refuse before write (409), snooze Zod bounds; integration tests (plus the second writer, `automations/route.ts`, see S2-D3)
+- ✅ 2.5 F-1 in `definitions.ts` and `needsYouPresenter.ts`; stale comments in `automations.ts`
+- ✅ 2.6 `chase_invoices` full-schedule hint (the hint already describes the arc; the owner's late-reminder days now ride beside it, see S2-D5)
+- ✅ 2.7 Two new switch entries, `YourStaffCard.tsx`, senders respect them (SR-7, SR-8)
+- ✅ 2.8 A0-R24 assessment written into the workplan (no briefing change needed; pinned by a test, see notes)
+- ✅ 2.9 `NeedsYouCard.tsx` header comment (A0-R20)
+- ✅ 2.10 Read-only count of refused `insight_automations` rows: run by the main session 2026-12-08 in production, 0 rows total, 0 active, 0 insights closed by a rule. Nothing to do.
+- ✅ 2.11 Translations en/he/es
+- ✅ 2.12 Docs: module doc, heart plan, remaining work, each with Change History
 - ⬜ 2.13 ENV-1 after SA code review and the user's diff approval
+- ✅ 2.14 Re-count `console.*` in touched files (0 in every product file touched)
 
 ### Slice 3
-- ⬜ 3.1 Verify `create_contacts` on an existing address; claim shape on `crm_activities`; SA rules W-Q7
-- ⬜ 3.2 `isInsightHypothesesEnabled()` + cron early return + docs/feature_flags.md + test
-- ⬜ 3.3 Alert-only path in `LeadAlertService` + tests (no LLM, no enqueue)
-- ⬜ 3.4 Catalog verb + `MutateExecutor` handler (ownership pre-check, claim, alert) + tests
-- ⬜ 3.5 Regenerate the plugin JSON; drift and honesty tests; `npm run test:bos-entitlements`
-- ⬜ 3.6 New step in both receptionist plans; guard test
-- ⬜ 3.7 `refreshInstalledPlan` export + `scripts/refresh-installed-agent-plans.ts` (dry run default)
-- ⬜ 3.8 Translations en/he/es
-- ⬜ 3.9 ENV-2 before merge; ENV-3 and ENV-4 after deploy
+- ✅ 3.1 Verify `create_contacts` on an existing address; claim shape on `crm_activities`; SA rules W-Q7 (finding S3-1: it always inserts; W-Q7 fallback applied)
+- ✅ 3.2 `isInsightHypothesesEnabled()` + cron early return + docs/feature_flags.md + test
+- ✅ 3.3 Alert-only path in `LeadAlertService` + tests (no LLM, no enqueue)
+- ✅ 3.4 Catalog verb + `MutateExecutor` handler (ownership pre-check, claim, alert) + tests (logic in `alertOwnerOfEmailEnquiry.ts`, S3-3)
+- ✅ 3.5 Regenerate the plugin JSON (generator run; S3-4). ⬜ Drift, honesty and `npm run test:bos-entitlements` not run (owner rule: no Jest); QA runs them, plus the step3 snapshot update (S3-5)
+- ✅ 3.6 New step in both receptionist plans; guard test
+- ✅ 3.7 `scripts/refresh-installed-agent-plans.ts` (dry run default) over `planRefresh.ts`; no `install.ts` export (slice 2 owns that file, S3-2)
+- ✅ 3.8 Translations en/he/es (email template, catalog label, timeline sentence; no `lib/business-os/translations` keys needed, S3-6)
+- ⬜ 3.9 ENV-2 before merge; ENV-3 and ENV-4 after deploy (see [Slice 3 implementation notes](#slice-3-implementation-notes))
 
 ### Slice 4
 - ⬜ 4.1 `lib/business-os/jobs/` (`jobs.ts`, `senderOrder.ts`, `whoHandles.ts`, `loadHandlerFacts.ts`)
@@ -1048,6 +1189,143 @@ QA runs the five new files, the two existing suites that this slice changes (`th
 
 ---
 
+## SA Code Review — Slice 3
+
+**Reviewed by SA, 2026-12-07.** Branch `fix/learning-loop-slices-2-3`, uncommitted working tree, slice 3 files only (the files listed in [Slice 3 implementation notes](#slice-3-implementation-notes)). Slice 2's files in the same tree are reviewed separately. I reviewed by reading. Owner rule: no `tsc`, build or Jest. The one thing I ran was the plugin generator, to check that its output matches the tree (it does, byte for byte, see below). None of the new tests has ever run.
+
+**Verdict:** ✅ **Approved with changes.** There is one required change (CR3-1, the one plan-refresh definition). SA has made it, together with the guard test that has to follow it. Nothing is left for Dev before QA.
+
+### What was checked
+
+| Check | Result |
+|---|---|
+| Receptionist plans | ✅ `step5h` is the last step of the `step5c` (`triage.is_enquiry`) branch in both variants, after `step5d` → `step5e` → `step5f`. The `{{filed_contact.row.id}}` reference resolves from `step5d`'s `output_variable`. `step5d` is unchanged (the diff touches only the appended object, and the guard pins it by SHA-256). The two variants carry the same step. The mailbox label (`step5f`) is written before the alert step runs, and the handler returns every outcome as data, so the alert cannot stop the label. The one way the step could fail is an unknown action, if a plan were refreshed before the deploy. ENV-4's order (deploy Ready, then refresh) covers that |
+| Action routing | ✅ `alert_owner_of_enquiry_contacts` resolves through `parseActionName` (`entity.actions[verb]`) to `MutateExecutor`'s `contacts.alert_owner_of_enquiry`. That handler is a thin door to `alertOwnerOfEmailEnquiry` and passes `ctx.userId`, never an id from the payload |
+| Tenant isolation (`tenant-isolation-guard`) | ✅ The order is: Zod uuid, then `findById(contactId, userId)`, then the activity read (user-scoped), then `findIdsByEmail` (user-scoped), then the claim (user-scoped select, insert payload built from explicit fields, `user_id` taken from auth), then the send, then the claim release (`delete(id, userId)`). A foreign id returns `access_denied` before any read, claim or send, and the test asserts that. The workplan specified a skip returned as data, not a throw, and I accept that. On the website path the `contactId` is created server-side by the route, so it is not caller-supplied |
+| Operator read `findLiveByTagForOperator` | ✅ Marked ⟨unscoped-by-design⟩, with the reason documented per rule 4. It is paged with a unique tie-break (`created_at`, `id`). Its only caller is `refreshInstalledPlans`, and the only caller of that is the script (grepped across `lib`, `app`, `components`, `hooks`, `scripts`). Every write that follows is scoped to the row's own `user_id` (skill Step 6) |
+| SR-10, the refresh script | ✅ Dry run is the default. `--apply` is refused without `--user` or `--all-accounts`, and `--user` together with `--all-accounts` is refused. Each row's plan comes from its own `agent_config.business_os_automation.id`, and a tag that disagrees with the config is skipped. The chat eval account is excluded unless it is the named `--user`, and its uuid matches `tests/business-os-chat/seed-fixture.ts`. Output names agents by id only. A row already at the current fingerprint is never written, so a second `--apply` reports `updated 0`. There are tests for each of these |
+| `claimLeadAlert` | ✅ Select-then-insert over every contact row of the person, which W-Q7 accepted for an owner-facing alert. A read error means "could not tell", and then nothing is sent. The claim is released only on `disabled`, `no_owner_email` or `send_failed`, and only when this call wrote it. `threw` keeps the claim (W-Q5 reasoning) |
+| `LeadAlertService` | ✅ The email path returns right after `sendEmail`, so it never reaches `queueLeadReply`, `recommendLeadReply`, `runAiAction`, `leadResponseRepository.enqueue` or the event rail. It still reads `lead_alert_email_enabled` first. The website path renders exactly as before (the `channel` row appears only for `email`). Its only addition is the awaited, non-blocking claim after the send, for `enquiry` and `quote` only |
+| Hypotheses pause | ✅ The reader is named `isInsightHypothesesEnabled()`, not `use…`. It uses `parseBooleanFlag(..., false)`, so an absent flag means paused. The early return comes after auth and before any read, inside `withCronRunRecord`, and returns a 200 with `paused: true`, which `bosCronJobs.ts` records as a count. The flag is added to the catalogue (with a reader test), `.env.example` and `docs/FEATURE_FLAGS.md` 1.27.0. The `cronAuth.failClosed` positive control sets the flag |
+| Plugin JSON (owner: catch-up ships here) | ✅ **Generator-exact and purely additive.** I re-ran `scripts/generate-business-os-plugin.ts`, and its output is byte-identical to the tree (116 actions, catalog `5d4d3cb65e52f45f`). A structural comparison against `HEAD` finds **0 removals and 0 narrowings**: no action, field or enum value removed, and nothing added to any `required` list. That leaves 126 additions: the new action, plus the catalog fields that were never generated, added to `output_fields`, the `filters` and `order_by` enums, `group_by` and `output_schema`. The 20 changed `filters.description` strings are supersets: every old field segment is still there, and the only change is new segments |
+| Entitlements (`business-os-entitlements` checklist) | ✅ No slice 3 file imports `lib/business-os/entitlements/`. There is no tier or capability literal and no lifecycle or matrix change. `contacts` resolves through `ENTITY_DOMAIN` to `crm.core`, so `chatActionMap.ts` is unchanged. The invariant count moves from 115 to 116, with a comment. `npm run test:bos-entitlements` still has to run (QA) |
+| Translations, copy | ✅ Present in en, he and es. The Hebrew is gender-neutral ("התראה לעסק על פנייה חדשה במייל", "נשלחה התראה במייל על הפנייה החדשה", "פנייה במייל"). There is no em dash in any new user-facing string. The em dashes in the generated plugin descriptions are the generator's internal template, which only the agent reads |
+| Rules 1 to 6, Pino | ✅ All new database access goes through repositories, and every new query carries `user_id` except the documented operator read. Every error log uses `{ err }`. No product file in the slice has a `console.*` call. Casts are narrow and explicit, and there is no implicit `any` |
+
+### Rulings on S3-1 to S3-11
+
+| # | Ruling |
+|---|---|
+| S3-1 | **Accepted.** `create_contacts` always inserts, so the W-Q7 fallback applies. Checking every row with the same address is what makes A4-R3 hold at all. **Known limit, accepted for Phase A:** "known" is judged on the new row only. A person who already has an older contact row (for example a client who books but never emailed) and no `lead_alert_sent` claim gets one "email enquiry" alert the first time they reach the stranger branch. Website leads from before this deploy are the same case. That is one extra email to the owner and never anything to a client, which is what W-Q7 anticipated. If the pilot finds it noisy, the fix is to treat any older row in `personContactIds` as `known_contact`. Recorded under the suggestions below |
+| S3-2 | **Overruled: consolidate now (CR3-1).** `install.ts` is **not** in this tree's diff (slice 2 does not touch it), so the reason for deferring does not hold, and the owner asks for one system per job. Done by SA: `refreshPlan` keeps its fingerprint check and delegates the write to `refreshOneInstall`. The workplan's `refreshInstalledPlan` export is no longer needed, because the operator path already has the shared function |
+| S3-3 | **Accepted.** The door in `MutateExecutor` follows the `send_portal_door` shape, and the logic sits in one testable function |
+| S3-4 | **Accepted (owner decision).** Verified generator-exact and purely additive (table above). The planner's tool schema grows by these fields as well as the verb. S3-5's cold-cache note applies |
+| S3-5 | **Accepted, with a condition for QA.** Regenerate `callParams.boundary.step3.test.ts.snap` with `-u`, and confirm in the QA report that only the action enum (plus the new fields from S3-4) and the catalog digest moved. The next `eval:chat` is cold, so compare with `--no-cache` |
+| S3-6 | **Accepted.** The template reads only `lib/email/templates/translations.ts`, so that is the right home. The Hebrew neutral wording is better than the workplan's proposal |
+| S3-7 | **Accepted.** Last in the branch is safer than right after `step5e`, and R-8 ("after step5d") still holds |
+| S3-8 | **Accepted.** It matches W-Q5: release the claim only on a definite non-send. One caveat: a `threw` raised before the send (for example a failed profile read) keeps the claim, so that person is never alerted. That is the conservative direction, which I accept |
+| S3-9 | **Accepted.** Alert only means no new input reaches the advisor |
+| S3-10 | **Accepted.** The script is a CLI that prints to a terminal (D-6 precedent). There is no `console.*` in product code |
+| S3-11 | **Accepted.** The checklist holds by reading. QA runs `npm run test:bos-entitlements` on the final diff |
+
+### Required changes
+
+| # | File:line | Change | Status |
+|---|---|---|---|
+| CR3-1 | `lib/business-os/automations/install.ts:2088` (`refreshPlan`), `lib/business-os/automations/planRefresh.ts:121` (`refreshOneInstall`) | There were two copies of the plan-refresh write. Now `refreshPlan` delegates to `refreshOneInstall` after its fingerprint check, which is unchanged. `refreshOneInstall` now also returns the repository `error`, so the install path keeps its `{ err }` error log, and it now also logs a failed fingerprint write, which it used to ignore silently. The planRefresh header's deviation note is replaced with a "one definition" note. Follow-on: `aCorrectedPlanReachesRunningAgents.guard.test.ts` pinned `updatePilotSteps(` inside `refreshPlan`'s body. It now asserts that `refreshPlan` calls `refreshOneInstall(`, that the shared body calls `updatePilotSteps(`, and that **neither** body touches the owner's fields. The existing install-path tests (`oneAgentTwoMailboxes`, `aMispointedMailAgentRepointsItself`) mock both repository methods with `{ error: null }`, so they are unaffected | ✅ made by SA |
+
+### Optimisation suggestions (non-blocking)
+
+- **Timeline badge.** `CRMContactDrawer.tsx:1952` shows the raw `activity_type` when no `crm.activity.type.<type>` key exists, so the new claim row's badge reads `lead_alert_sent`. The row's title, the sentence, is translated, and `enquiry_received` and `portal_door_sent` already have the same gap. A follow-up should add the three badge keys in en, he and es. That belongs in a pass over the translation files after slice 2 merges, because slice 2 is editing them now.
+- **S3-1 limit.** If owners report alerts about people they already know, treat any older row in `personContactIds` as `known_contact`. It is a single condition in `alertOwnerOfEmailEnquiry.ts`, step 3.
+- `LeadAlertService.ts` still reads `business_profiles`, `user_preferences` and `auth.admin` through `supabaseServer` directly. That predates this slice (rule 1) and the slice did not widen it. Leave it until someone is in that file for another reason.
+
+### Code approved for QA: **Yes**
+
+QA runs the seven new test files and the four extended ones, plus `aCorrectedPlanReachesRunningAgents.guard.test.ts` (changed by CR3-1) and the install-path suites (`oneAgentTwoMailboxes`, `aMispointedMailAgentRepointsItself`). QA also runs the plugin drift and `catalogIsHonest` tests, `npm run test:bos-entitlements`, and the S3-5 snapshot, with only the expected movement. Slice 3's acceptance list (§8) follows, on a deployed agent after the ENV-4 refresh.
+
+---
+
+## SA Code Review — Slice 2
+
+**Reviewed by SA, 2026-12-07.** Branch `fix/learning-loop-slices-2-3`, uncommitted working tree. Only slice 2's files (the table in the slice 2 implementation notes) were reviewed. I reviewed by reading only (owner rule: no `tsc`, build or Jest). The eleven new test files have **never been run**, so QA's first run is also their first execution.
+
+**Verdict:** ✅ **Approved with changes.** There are two required changes, and SA has already made both (CR2-1, CR2-2). Nothing is left for Dev before QA. ENV-1 (the 20261144 apply) stays gated as listed under "Conditions on the apply" below.
+
+### What was checked
+
+| Check | Result |
+|---|---|
+| Migration number | ✅ `20261144` is the only file with that number in `supabase/migrations/` and is not on `origin/main`. It was reserved in §5. The name has eight digits and no suffix (`supabase-ops` §3) |
+| 20261144 DDL | ✅ One `BEGIN; … COMMIT;`. `ADD COLUMN IF NOT EXISTS … boolean NOT NULL DEFAULT true` for both columns, then `ALTER COLUMN … SET DEFAULT false` for both, in that order. A constant default needs no table rewrite. Both column comments state the consent reasoning. Only `business_profiles` is touched. A post-condition `DO` block raises if either column is not `boolean NOT NULL DEFAULT false`. A re-run is harmless: the add is skipped, so an owner's later "off" is never reset, and the default is set again |
+| Paste safety (`paste-safety.md`) | ✅ All four files are ASCII. The word "into" does not appear. No psql meta-commands. Each of the four files has its own `text eol=lf` line in `.gitattributes`, and the `SQL Scripts` path escapes its space with `[[:space:]]` as the existing lines do. The text test pins LF |
+| Pre-check | ✅ Six rows. Rows 1 to 4 prove the expected shape: the table and `user_id` exist, and neither column exists yet. Rows 5 and 6 are SR-7's count of businesses with an abandoned checkout, or an intake form sent, in the last 90 days and no profile row. The detail column shows counts only, never ids |
+| Checker | ✅ Five gates and one information row. Rows 1 to 5 read `FAIL` before the apply: the columns are absent and the comment count is 0. Row 6 reads the data through `query_to_xml` only when both columns exist, so the pre-apply run raises nothing. This follows the precedent in `check-issue-report-acknowledgement-migration.sql`. It reads `pg_get_expr(adbin)` = `'false'`, which matches the migration's own post-condition |
+| Rollback | ✅ Drops only the two columns. It records "No known undo for data" once an owner has used a switch, and says to roll the code back first |
+| Fail-closed before the apply | ✅ **Acceptable.** The timing is **before merge**, and the deployed code never names these columns, so the only period when the columns are missing and the new code is live is a mistake in the order. Vercel runs crons only on the production deployment, so a preview build of this branch sends nothing either way. The other readers that build a select from the registry degrade safely without the columns. The gaps route drops an unknown column and retries (`gaps/route.ts` :84 to :104). `InsightRepository.countOperationalAutomations` returns 0 with a `warn` |
+| No legitimate send lost after the apply | ✅ An unreadable switch logs at `error`, sends nothing and stamps nothing, so the next run picks the same rows up. The intake reminder's window runs from 24 h to 2 h before the appointment and the cron is hourly, so one failed run does not lose a reminder. Abandoned attempts stay unstamped and are retried every half hour. Existing businesses read `true`. The one way a business could lose a send it gets today is having no profile row, and pre-check rows 5 and 6 must read 0 before the apply |
+| `listUserIdsWithSwitchOn` (`BusinessProfileRepository.ts` :724) | ✅ Unscoped by design, and documented in the method as `⟨unscoped-by-design⟩` under CLAUDE.md rule 4. Under `tenant-isolation-guard`, it takes no caller-supplied id. The column comes from the closed `ClientSenderSwitchColumn` union, never from a request, and the method returns user ids only. Each sender then reads rows `.in('user_id', consenting)` and sends per row using that row's own `user_id`, so no business's id is ever applied to another's row. The method pages by `user_id` with a stable order. It returns an error, never `[]`, both on a failed page and past the 20-page guard. Called only from the two crons, never from a client module |
+| Senders (S2-D7) | ✅ Consent is read once per run and the rows are read per chunk of 200 businesses. A switched-off business can no longer fill the per-run cap. `sendOneRecovery` (the agent path) is unchanged |
+| No false "Done" | ✅ `canAutomate` (`InsightAdvisorCard.tsx` :805) requires `standingRulesMayRun()`, so the old automate path is never offered at the paused rung. A stale page that still reaches `handleAutomate` refuses in words before posting, and a server refusal gives `automation.install_failed`, not `automated`. The completed state no longer says "I'll keep watching" (`insights.completed.queued`, :3430). Declining an agent offer when nothing ran returns the card to `default`. The `automated` state after an AGENT install stays (S2-D9) |
+| 409 on both writers | ✅ `insights/route.ts` :470: after auth, Zod and the user-scoped 404, and before any other check, write or status change. `automations/route.ts` :105: after auth and Zod, before `AutomationManager` is constructed. Both ask the same pure function, which uses the same action (`enqueue_insight_actions`) that `runAutomation` refuses by (`AutomationManager.ts` :277), so the check before the write and the skip at run time cannot disagree |
+| Snooze bounds | ✅ Zod refines `snoozeUntil` to strictly in the future and at most 30 days ahead, at parse time. The card sends now plus 7 days. `useInsights.runAction` passes the card's `snoozeUntil` through, and its "tomorrow 09:00" default applies only when none is given |
+| W-Q11 consistency | ✅ **Consistent with the ruling as staged.** In slice 2 the enqueuer refuses new `chase_overdue_invoices` rows (`InsightActionEnqueuer.ts` :168), after the entity check, and the `chase_invoice` dispatch is untouched. Rows queued earlier still drain, and each of those was queued by an owner's press. Slice 5a then refuses such a row at `sendInvoiceChase` (W-Q11 part 3). Slice 2 does not need to do that part. The only two callers of `enqueueInsightActions` are the insights route `run` and `AutomationManager.runAutomation`, and the second is refused by rung |
+| F-1 | ✅ `definitions.ts` :847 selects `chase_invoices_enabled` and reads it `=== true`. A missing or unreadable row now says "nothing is coming", never a promised reminder. The presenter comment is corrected |
+| Nothing new sent automatically, nothing old stopped | ✅ Every change in this slice reduces sends or keeps them: new businesses default off, the advisor's chase enqueue is refused, and an off switch is never stamped. Existing businesses keep both senders on. The `recover_abandoned_checkouts` agent only gets quieter with the switch off (S2-D10) |
+| SR-8 | ✅ `SysAutomationUnadoptedDetector` filters `hasGap` first. The sweep skips them twice (no `sweepQueues`, then `gapId === null`). `unmannedGapIds` skips `null`, and it is a byte-for-byte move plus that skip. The toggle route (`automations/operational/route.ts`) writes the column from the registry id and reads no `gapId`. No `offerOnEvidence` is set, so both switches are always shown. `buildBusinessState.operationalEnabled` gains the two ids, and nothing outside its own file reads that field |
+| Translations | ✅ Eight keys in one block, in each of en, he and es. They are used by `labelKey`, `hintKey` and the card. No em dash in any new string. The Hebrew is gender-neutral (passive or impersonal forms). `automation.install_failed`, `insight.action.secondary` and `insight.action.acknowledge` already exist in all three |
+| Rules 1 to 6 | ✅ Every new read goes through `BusinessProfileRepository` (rule 1). The direct `supabaseServer` reads already in these files are flagged and not widened. Zod is on both routes (rule 2). Pino with `{ err }` everywhere, and `console.*` is 0 in every touched product file (rule 3). The unscoped read is documented (rule 4). No model name (rule 5). By reading, the casts are explicit and narrow, and `applicableAutomations` became generic without widening its type (rule 6) |
+| No client import of repositories | ✅ The card imports only `actionCeilings.ts`, which has no imports, and the `automations.ts` registry, which has type-only imports. `sonner` is already used by `NeedsYouCard.tsx` |
+| Entitlements | ✅ No slice 2 file imports from `lib/business-os/entitlements/` |
+| Docs (A0-R17 to A0-R19) | ✅ All three docs are updated, each with a Change History row. The detector count of 50 matches `new *Detector(` in `DetectorEngine.ts` |
+| Task 2.10 | ✅ **Closed.** The main session ran the read-only count in production: `insight_automations` has 0 rows. No refused rows exist, so there is nothing to leave, mark or clean. The code comments that say "0 rows" stay true |
+
+### Rulings on S2-D1 to S2-D11
+
+| # | Ruling |
+|---|---|
+| S2-D1 | **Accepted.** The registry reads `labelKey` and `hintKey` in the `automation.*` namespace, so the proposed `automations.*.title` keys would have needed a second lookup. Reusing `insight.action.secondary` for "Not now" is right. The passive Hebrew title is required by the owner's gender-neutral rule. The owner approves the final copy |
+| S2-D2 | **Accepted.** One label with one meaning: "Not now" snoozes and "Got it" dismisses. The onClick condition and the label condition are the same expression (`isResolved \|\| !canRun`), so they cannot disagree. Learning loses nothing (A0-R4) |
+| S2-D3 | **Accepted, and required in substance.** A0-R8 is about the row, so the second writer has to refuse too |
+| S2-D4 | **Accepted.** One function, two import paths, both pure. Keeping `DetectorEngine` out of the insights route's bundle is a fair reason |
+| S2-D5 | **Accepted.** `chaseInvoicesHint.guard.test.ts` forbids a hard-coded day list, and the route reads the real days through the repository. Unreadable days fall back to the hint alone, which claims nothing |
+| S2-D6 | **Accepted.** A switch hidden while its sender runs is the exact state OQ-15 ends, so `abandoned_recovery` must not depend on `takes_bookings`. `intake_reminder` and its sender agree on `intake_reaches_client` |
+| S2-D7 | **Accepted.** Filtering after the capped read would starve consenting businesses. See the optimisation note on fairness across chunks |
+| S2-D8 | **Accepted.** Both were false claims under A0-R6. Leaving the unused `insight.completed.subtitle` in the dictionaries is right (surgical edits) |
+| S2-D9 | **Accepted.** An agent install is accepted by the scheduler. **Carried to slice 4:** the resolver must cover the gated-agent case (an agent installed while its chaser is off) |
+| S2-D10 | **Accepted.** Fewer sends, never more. **Carried to slice 4:** the resolver must show that `recover_abandoned_checkouts` finds nothing while `abandoned_recovery` is off, so the team card does not show the agent as working |
+| S2-D11 | **Accepted: it meets "exactly one surface offers a chase action".** A0-R22 forbids a *per-invoice action that duplicates a Needs-you action or a J sender*. Installing the collection agent is neither. It names which J sender owns the tail, the same install the team card offers. It acts on no named invoice, and the press only opens the offer (cadence first), never a send. The per-invoice chase is offered only on Needs-you. Under A0.10 the advisor card has zero per-invoice chase actions: `run` is withheld on the four detectors, and the server refuses it in any case. Condition: once the agent is installed (`agentAlreadyWorking`), the card offers no install, which is already true. The first run of the agent after install is the agent's own send, which slice 5a gates (W-Q8: days 8 to 14 belong to the chaser) |
+
+### Required changes
+
+| # | File:line | Change | Status |
+|---|---|---|---|
+| CR2-1 | `components/business-os/insight/InsightAdvisorCard.tsx` :265 to :282 | The JSDoc for `ADVISOR_DOES_NOT_CHASE` sat above the JSDoc for `NOT_NOW_DAYS`, so it attached to nothing and the set had no doc. **Moved it above the set.** The code is unchanged, and the guard's regexes on both consts still match | ✅ made by SA |
+| CR2-2 | `lib/business-os/briefing/BriefingNarrator.ts` :1756 | Hebrew `awaitingPayment` read `${name} עדיין לא שילם.`, which is masculine. That breaks the owner's standing rule that Hebrew is gender-neutral, and the line sits beside this slice's A0-R24 work. **Changed to `${name}: התשלום עדיין לא התקבל.`**, as Dev proposed. No test pins the old text. `SUBJECT_WORDS.he.awaitingPayment` keeps its `'לא שילם'` needle on purpose: that list detects the model's own wording, and adding `'לא התקבל'` there would wrongly drop an owed-money line. The owner may still reword | ✅ made by SA |
+
+### Conditions on the apply (ENV-1)
+
+1. The user has approved the diff.
+2. Pre-check rows 1 to 6 all read `ok`, which means rows 5 and 6 read `businesses: 0`. Any other value sends the slice back to SA (SR-7) and nothing is applied.
+3. The checker is run once before the paste, and rows 1 to 5 read `FAIL`.
+4. The user pastes **only** the migration, before the PR merges. Then the checker runs: 6 rows, gates 1 to 5 `ok`, and row 6 `ok` right after the apply.
+
+### Optimisation suggestions (non-blocking)
+
+- **Fairness across chunks** (`abandonedRecovery.ts` :245, `IntakeReminderService.ts` :122). Once the cap fills on chunk 1, chunks 2 and later are not read that run, so "oldest first across every chunk" holds only within what was read. With fewer than 200 consenting businesses there is one chunk and the order is exactly as before. Abandoned attempts that fail to send stay unstamped, so a persistently failing business in chunk 1 could delay chunk 2 once there are more than 200 businesses. If that day comes, read every chunk with the remaining limit and sort before slicing, or rotate the starting chunk.
+- **One source for the four cash detectors.** `ADVISOR_DOES_NOT_CHASE` (card) copies `DETECTOR_TO_PROCESS` by hand, while the server refuses by process (`chase_overdue_invoices`). `insight.paired_process_id === 'chase_overdue_invoices'` on the card would match the server exactly and could not drift if a fifth detector is routed there.
+- **Internal ids in a user-visible error.** The enqueuer's refusal text (`InsightActionEnqueuer.ts` :176) reaches the client as the 400 `error` from `run`. The card no longer offers that path, but a stale page would show `chase_overdue_invoices …`. Next time the file is touched, give the route a plain sentence and keep the ids in the log.
+- **Expected change for QA to record.** `InsightRepository.countOperationalAutomations` (:2029) now also counts the two new switches. For existing businesses the "running automations" journey number rises by up to 2 after the apply. That is honest, because both senders do run, and the team card shows the same set. QA should note it so it is not taken for a regression.
+- **More masculine Hebrew in the same composer, outside this slice.** `awaitingIntake` (`${name} לא השלים את הטופס.`, :1751) and `noShow` (`${name} לא הגיע.`, :1763) have the same problem as CR2-2. Neutral proposals for the owner: `${name}: הטופס עדיין לא הושלם.` and `${name}: לא הייתה הגעה לפגישה.` Fix them together in a follow-up so the composer is consistent.
+- `abandonedRecovery.stamp` updates by `id` without `user_id` (existing). The id comes from the sweep's own service-role read, not from a caller, so there is no tenant risk. Add `.eq('user_id', …)` when the function is next changed, as `refreshRecoveryStamp` already does.
+- On the four cash cards with no agent, the only button is "Got it" (dismiss for good). If owners lose money trends this way, consider "Not now" (snooze) there instead. That is a product call for after the pilot.
+
+### Code approved for QA: **Yes**
+
+QA runs the eleven new test files and the five existing ones this slice changes (`theChaseReachesWhatItNames`, `theCardSaysWhoIsChasing.guard`, `automationRegistry.guard`, `theAutomationCardNamesWhatIsWaiting.guard`, `automationApplies`), plus `chaseInvoicesHint.guard`, the translation parity test and any briefing suite that renders Hebrew (CR2-2). Slice 2's acceptance list (§7) follows. The manual check of the new switches runs on the designated test account, never the chat eval account, after ENV-1.
+
+---
+
 ## SA Review Notes
 
 **Reviewed by SA, 2026-12-07**
@@ -1057,6 +1335,8 @@ QA runs the five new files, the two existing suites that this slice changes (`th
 1. All 14 §15 questions and the Developer's six points are ruled in the SA Workplan Review. [SA: resolved]
 2. SR-1 to SR-14 are required. Each must be in its slice's task list before that slice's code starts. [SA: pending, Dev]
 3. Slice 1 code review: Approved with changes. CR-1, a unique tie-break on the paged history read, was made by SA. D-1 to D-7 are accepted, and D-3's 3-reaction floor is carried to slice 6, task 6.7. See [SA Code Review — Slice 1](#sa-code-review--slice-1). [SA: resolved]
+4. Slice 3 code review: Approved with changes. CR3-1, made by SA: one plan-refresh write (`install.ts` `refreshPlan` delegates to `planRefresh.ts` `refreshOneInstall`), with the guard test following it. S3-2 is overruled and S3-1 and S3-3 to S3-11 are accepted. The plugin JSON was re-generated, is byte-identical to the tree and is purely additive. See [SA Code Review — Slice 3](#sa-code-review--slice-3). [SA: resolved]
+5. Slice 2 code review: Approved with changes. CR2-1 (a misplaced JSDoc in the advisor card) and CR2-2 (gender-neutral Hebrew in the briefing's `awaitingPayment`) were made by SA. S2-D1 to S2-D11 are accepted. S2-D11: the agent install on a cash card is not a per-invoice chase. S2-D9 and S2-D10 are carried to slice 4's resolver. Task 2.10 is closed (0 rows). ENV-1 waits for diff approval and for pre-check rows 5 and 6 to read 0. See [SA Code Review — Slice 2](#sa-code-review--slice-2). [SA: resolved]
 
 ### Adjusted items (marked by SA)
 - §2.2, §3.3, §3.4, §3.6, §4, §5 (20261146, 20261148, M-1, M-2, M-3), slice 1 file table, §14 ENV-5 to ENV-7, risk R-7: updated in place, marked "(SA)".
@@ -1082,6 +1362,8 @@ QA runs the five new files, the two existing suites that this slice changes (`th
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-07 | SA code review, slice 2: Approved with changes | Reviewed by reading only (no runs). 20261144, its rollback, pre-check and checker meet `supabase-ops`: number unique, add-then-flip in one transaction, paste-safe, LF pinned, checker gates read FAIL before the apply. Failing closed without the columns is accepted, because the apply comes before merge. An unreadable switch sends nothing this run and loses nothing after the apply. `listUserIdsWithSwitchOn` is unscoped by design and documented. The 409 is on both writers, snooze is bounded, F-1 is fixed, and W-Q11 is consistent with slice 5a. S2-D1 to S2-D11 are accepted. S2-D11: installing the collection agent is not a per-invoice chase. S2-D9 and S2-D10 are carried to slice 4. CR2-1 (JSDoc placement) and CR2-2 (gender-neutral Hebrew `awaitingPayment`) were made by SA. Task 2.10 closed: 0 `insight_automations` rows. Code approved for QA |
+| 2026-12-07 | SA code review, slice 3: Approved with changes | Reviewed by reading, plus one re-run of the plugin generator: its output is byte-identical to the tree, with 0 removals or narrowings against `HEAD` and 126 additions (the new action and catalog fields that were never generated). S3-2 is overruled. CR3-1, made by SA: `install.ts` `refreshPlan` now delegates its write to `planRefresh.ts` `refreshOneInstall`, which also returns the error, so there is one plan-refresh definition. `aCorrectedPlanReachesRunningAgents.guard.test.ts` now follows the delegation. S3-1 and S3-3 to S3-11 are accepted, and S3-1's known-person limit is recorded. Tenant isolation, SR-10, the hypotheses pause, entitlements and translations were checked. Code approved for QA |
 | 2026-12-07 | SA code review, slice 1: Approved with changes | Reviewed by reading only (no runs). D-1 to D-7 accepted: verdicts are counted once per insight, dismissed control-group rows are excluded, and the window is 90 days. The 3-reaction floor is deferred to slice 6, task 6.7. CR-1, made by SA: the paged `listSince` now tie-breaks on `id`, so a page edge cannot repeat or drop rows. Code approved for QA |
 | 2026-12-07 | Slice 1 code complete (Dev) | One reader of owner history: `OwnerReactionRepository` (`listSince`, `logInsightAction`), `learnAttention` through it with a 90-day window and one snooze rule, prioritizer reads only `state.learned` (history, outcomes, concerns incl. stated priorities), R-6 outcome shift, `logHistory` delegates and stays awaited (SR-4), `runForAllUsers` removed. Five test files written, not run. Deviations D-1 to D-7 for SA code review |
 | 2026-12-07 | SA workplan review: Approved with changes | Ruled all 14 §15 questions and the Developer's six points. Confirmed 20261144-20261149 free and timed. Slice 5 split into 5a and 5b. 14 required changes, among them: held-send reactions carry `gap_id`, or a cascade delete fails the `num_nonnulls` CHECK; the owner path supersedes only after success; `send_failed_at` replaces a `hold_status` value; a business with no profile row reads as off for the OQ-15 switches; one Needs-you action map; the gate takes only user-scoped entities; the refresh script maps each row to its own plan. Advisor `chase_invoice` is refused at enqueue and at the gate. Generated cleanup migrations apply right after the deploy is Ready |

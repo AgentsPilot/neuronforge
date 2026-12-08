@@ -18,17 +18,20 @@
  * carries the action for its own kind, and the services behind all five already
  * existed: this card is wiring, not a new capability.
  *
- * ⚠️ ONE REGISTRY IS NOT ONE ANSWER. This comment used to claim the card and
- * the morning summary "cannot disagree about what is outstanding". They can,
- * and did. The card asks for `hideWhatAgentsHandle: true`; the briefing calls
- * `findGaps` without it (`BriefingFactsService.ts`) and imports neither
- * coverage module. So an item an agent is handling is hidden here and narrated
- * there, and the owner is told to do by hand what a robot is already doing —
- * the same shape as the weekly verdict defect fixed on 2026-12-04.
+ * ⚠️ ONE REGISTRY IS NOT ONE ANSWER. This comment once claimed the card and
+ * the morning summary "cannot disagree about what is outstanding". They could,
+ * and did: the card asked for `hideWhatAgentsHandle: true` and the briefing
+ * called `findGaps` without it, so an item an agent was handling was hidden
+ * here and narrated there. That is fixed: the briefing now passes
+ * `hideWhatAgentsHandle: true` as well (`BriefingFactsService.ts`, the
+ * `findGaps` call in `buildBriefingFacts`), the same fix as the weekly verdict
+ * on 2026-12-04. Corrected for Learning Loop Phase A (A0-R20).
  *
- * Reading one registry guarantees the COUNTS match. It guarantees nothing
- * about which rows each surface chooses to show, and that is where the two
- * surfaces diverge.
+ * The lesson stands. Reading one registry guarantees the COUNTS match; it
+ * guarantees nothing about which rows each surface chooses to show. The two
+ * agree on agent-handled rows because both ask for the same flag, not because
+ * they share `findGaps`. The briefing may still NARRATE a Needs-you item
+ * (decision N1); only this card offers the action on it (A0-R22, A0-R23).
  *
  * NOTHING APPEARS HERE THAT THE OWNER CANNOT DO
  *

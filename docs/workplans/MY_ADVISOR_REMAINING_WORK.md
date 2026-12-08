@@ -1,6 +1,8 @@
 # My Advisor — what is left to finish
 
-> **Last Updated**: 2026-12-06
+> **Last Updated**: 2026-12-07
+>
+> **Next:** the learning loop is [Learning Loop Phase A](/docs/requirements/BUSINESS_OS_LEARNING_LOOP_PHASE_A_REQUIREMENT.md) ([workplan](/docs/workplans/BUSINESS_OS_LEARNING_LOOP_PHASE_A_WORKPLAN.md)).
 
 ## Overview
 
@@ -290,9 +292,18 @@ installed `assess_refund_requests` ("Refund requests") on account `5f63adbd` at
 that owner's next dashboard load. The header is corrected and the script now
 says so at runtime.
 
-**Open for a decision:** whether a function named `buildBusinessState` should be
+~~**Open for a decision:** whether a function named `buildBusinessState` should be
 able to install an agent, or whether the write belongs behind an explicit
-opt-in so read-only callers can assemble state without changing it.
+opt-in so read-only callers can assemble state without changing it.~~
+
+✅ **Done.** `buildBusinessState` now calls
+`installedAutomations(userId, { ensureEssentials: false })`
+(`lib/business-os/insight/state/buildBusinessState.ts`, the `installedAutomations`
+read in its `settle` list, ~line 242), so assembling state installs nothing. The
+agents list and the refund flow still install the essential agents. Marked done
+for [Learning Loop Phase A](/docs/requirements/BUSINESS_OS_LEARNING_LOOP_PHASE_A_REQUIREMENT.md)
+(A0-R19), whose [workplan](/docs/workplans/BUSINESS_OS_LEARNING_LOOP_PHASE_A_WORKPLAN.md)
+carries the learning-loop work that follows on from this plan.
 
 ---
 
@@ -300,6 +311,7 @@ opt-in so read-only callers can assemble state without changing it.
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-07 | `ensureEssentials: false` marked done; link to Learning Loop Phase A | A0-R19 (Phase A slice 2). The open decision under "`buildBusinessState` WRITES" was taken in code: the state assembler reads the agents with `ensureEssentials: false` (`buildBusinessState.ts` ~:242) and installs nothing. Added a pointer to the Phase A requirement and workplan, where the learning loop continues |
 | 2026-12-06 | She can be asked what she wants help with, and the DDL is applied | V5's answer was that the lever is the INPUT, not the multiplier: `pain_points` and `goals` are extraction output, one of nine accounts carries any, and nobody had ever asked her. So `user_preferences.help_priorities` and `help_priorities_confirmed_at` were added and **APPLIED to the live project on 2026-12-06** — verified 0 of 2 columns before and 2 of 2 after, 23 to 25 columns, 14 rows unchanged, both nullable with NO default so every existing row still reads NULL for "never asked" rather than `{}` for "chose none". The real risk was never the DDL but PostgREST refusing a whole select for an unknown column, so the app's own client selected both columns afterwards: no error, both null, the reader live rather than degrading. `STATED_LIFT = 1.35` sits above the 1.25 for two inferred lists because being asked is a bigger difference than being guessed about twice, and her answer does not stack on the guess. Still lift-only and still under half a severity band. Rollback is in the migration header. **The question itself is not built**: a control she can answer that then fails to write is worse than none, and it is the next slice now the column exists |
 | 2026-12-06 | The plural debt is cleared: 0 of 50 detectors say "1 things" | The 22 pinned in the morning are done, so all 34 that were wrong now read correctly at one in both languages and the guard's ceiling is 0 rather than "may only shrink". Two passes on purpose: the first took the 12 that fire at one on real data because those were reaching owners that day, the second cleared the rest once the shape was proven. Keeping the list in between is what made the second pass safe — every entry was asserted to be STILL wrong, so a fix could not land without delisting it, which is also how the second pass found its own errors. Six cases survived the first sweep and only the guard caught them, including three ENGLISH descriptions ("1 parts of your business", "approximately 1 hours", "Across 1 clients") that the earlier regex pass had missed because the English titles were fixed and the descriptions were not. One self-inflicted break too: a ternary whose false branch swallowed the sentence's shared tail and left the template unclosed |
 | 2026-12-06 | V5 and V6 answered; the concern lift is real and nearly inert | V5 run live on the only account with recorded concerns. The lift applies exactly as designed (`cash_flow` ×1.15 from `payment_collection`, `operations` ×1.25 for matching both a pain point and a goal) and the figures are untouched, which is the half that mattered. But the ORDER did not move: three of four findings share `cash_flow`, and a uniform multiplier cannot reorder items that share it. The one cross-category pair sat 6.7 points apart against a differential worth about 6, so it came a point short. A concern lift can therefore only reorder findings of DIFFERENT categories already close together, and on an account dominated by one category it does nothing — a consequence of keying on category rather than detector id, chosen deliberately so 50 detectors do not become 50 entries that rot. Recorded rather than changed. V6 done: full `tsc` at 8 GB with the exit code captured as 2 rather than a crash, which is the distinction the ship drill asks for because an OOM prints a V8 trace and no diagnostics; 1,811 errors repo-wide, none on a line this work touched |

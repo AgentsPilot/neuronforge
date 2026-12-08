@@ -6,6 +6,8 @@ import { useLanguage, type CurrencyCode } from '@/lib/business-os/LanguageContex
 /* The registry, for the one field that joins an insight to the standing
    automation doing the same work — see `nextStep` below. */
 import { OPERATIONAL_AUTOMATIONS } from '@/lib/business-os/gaps/automations';
+import { standingRulesMayRun } from '@/lib/business-os/insight/act/actionCeilings';
+import { toast } from 'sonner';
 import { automationForInsight } from '@/lib/business-os/automations/catalog';
 import type { ScheduleInterval } from '@/lib/business-os/schedule/interval';
 import {
@@ -72,6 +74,14 @@ export interface OperationalItem {
    * settings needs no change here.
    */
   settings?: OperationalSettings;
+  /**
+   * The automation's real schedule, where the gaps route can read it.
+   *
+   * Only the invoice chaser sends one: the owner's own late-reminder days, so
+   * the team card can name them beside the hint (OQ-13 b, Learning Loop
+   * Phase A). Absent everywhere else, and absent when unreadable.
+   */
+  schedule?: { overdueDays: number[] };
   /**
    * Notifications to the OWNER that ride along on this card without being part
    * of the automation.
@@ -252,6 +262,25 @@ interface InsightAdvisorCardProps {
   installedAutomationIds?: string[];
 }
 
+/**
+ * How long "Not now" hides a card: a week, the SA's default (OQ-3). The route
+ * accepts up to 30 days ahead and nothing in the past.
+ */
+const NOT_NOW_DAYS = 7;
+
+/**
+ * The cash detectors whose card names a trend and never chases an invoice
+ * itself (A0-R22, SA ruling W-Q11). Each concludes `chase_overdue_invoices`;
+ * the per-invoice chase belongs to Needs-you, the schedule to the invoice
+ * chaser, the tail to the collection agent. See `runWouldChaseAnInvoice`.
+ */
+const ADVISOR_DOES_NOT_CHASE: ReadonlySet<string> = new Set([
+  'cash_ar_overdue',
+  'cash_ar_aging',
+  'cash_booking_unpaid',
+  'cash_revenue_at_risk',
+]);
+
 // ===========================
 // Category badge colors
 // ===========================
@@ -342,6 +371,9 @@ export function InsightAdvisorCard({
   /** In flight, so a double press cannot become two agents. See `handleAutomate`. */
   const installing = useRef(false);
 
+  /** A one-off run was accepted on THIS card. See `handleDeclineAutomate`. */
+  const ranThisCard = useRef(false);
+
   const [autoValue, setAutoValue] = useState(
     (automationConfig?.suggestedParams?.days_threshold as number) || 14
   );
@@ -390,6 +422,7 @@ export function InsightAdvisorCard({
     setCardState('default');
     setRunningStep(0);
     setInstallRefusal(null);
+    ranThisCard.current = false;
     /* Both answers, so a new card opens on ITS automation's defaults rather
        than on the last one's. Only the stop rule was cleared before, which
        left a cadence chosen for a different agent in place. */
@@ -757,7 +790,19 @@ export function InsightAdvisorCard({
   const categoryColor = CATEGORY_COLORS[displayCategory] || '#F97316';
   const stepKeys = insight ? (RUNNING_STEP_KEYS[insight.detector_id] || RUNNING_STEP_KEYS.default) : RUNNING_STEP_KEYS.default;
   const steps = stepKeys.map(key => t(key));
-  const canAutomate = insight?.eligible_for_automation && automationConfig;
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE OLD "AUTOMATE" PATH, ONLY WHERE THE RUNG WOULD RUN IT (A0-R7).
+   *
+   * This path writes an `insight_automations` standing rule. Every such rule is
+   * skipped by rung while the act stage is paused (`standingRulesMayRun`), so
+   * offering it made a promise nothing keeps: the card said "I'll keep an eye
+   * on this" over a row that never ran. At the paused rung it is not offered at
+   * all. An AGENT install (`offeredAgent`) is a different path, accepted by the
+   * scheduler, and is unaffected.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const canAutomate = insight?.eligible_for_automation && automationConfig && standingRulesMayRun();
 
   /*
    * Whether "handle it for me" can do anything.
@@ -766,8 +811,25 @@ export function InsightAdvisorCard({
    * implements, and offering to run one was how the card came to report success
    * for work that never started.
    */
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * NO PER-INVOICE CHASE FROM THE ADVISOR (A0-R22, SA ruling W-Q11).
+   *
+   * Without an agent to offer, "Handle it for me" falls to `handleRun`, which
+   * queues a chase for THESE invoices. On the four cash detectors that is a
+   * second surface chasing the same invoice the Needs-you card already offers
+   * to chase, and a fourth sender beside the chaser and the collection agent.
+   * The server now refuses that enqueue too (`InsightActionEnqueuer`), so the
+   * button would only fail. The card names the trend; Needs-you owns the
+   * action. The agent install stays: it hands the job to one sender, it does
+   * not chase an invoice itself.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const runWouldChaseAnInvoice =
+    !offeredAgent && ADVISOR_DOES_NOT_CHASE.has(insight?.detector_id ?? '');
+
   const canRun =
-    !isResolved && (!!insight?.paired_process_id || !!offeredAgent);
+    !isResolved && !runWouldChaseAnInvoice && (!!insight?.paired_process_id || !!offeredAgent);
 
   // Get eyebrow text based on stage
   const getEyebrowText = () => {
@@ -940,6 +1002,9 @@ export function InsightAdvisorCard({
 
     const ran = await onAction('run', insight.id);
 
+    /* Remembered for `handleDeclineAutomate`: a "Done" is only true after this. */
+    if (ran !== false) ranThisCard.current = true;
+
     if (ran === false) {
       refused = true;
       clearInterval(interval);
@@ -1086,9 +1151,34 @@ export function InsightAdvisorCard({
      * rule, and the insight was still `new` the next morning.
      * ───────────────────────────────────────────────────────────────────────
      */
+      /*
+       * ─────────────────────────────────────────────────────────────────────
+       * AND IT SAYS SO IN WORDS (A0-R7).
+       *
+       * The refusal above stopped the false "Done", and then said nothing: the
+       * press did nothing visible. While the act stage is paused the server
+       * refuses every standing rule (409, nothing written), so this path is not
+       * offered then (`canAutomate`) and is checked again here in case a stale
+       * page still shows it. Either way the owner reads why nothing happened.
+       * ─────────────────────────────────────────────────────────────────────
+       */
+      const pausedRefusal =
+        t('insights.automate.refusedPaused') ||
+        'Automatic handling is paused for now, so nothing was set up.';
+
+      if (!standingRulesMayRun()) {
+        setInstallRefusal(pausedRefusal);
+        return;
+      }
+
       const done = await onAutomate(insight.id, { days_threshold: autoValue });
 
-      if (done === false) return;
+      if (done === false) {
+        setInstallRefusal(
+          t('automation.install_failed') || 'I could not switch that on. Try again in a moment.'
+        );
+        return;
+      }
 
       setCardState('automated');
     } finally {
@@ -1139,7 +1229,13 @@ export function InsightAdvisorCard({
 
   // Handle decline automate
   const handleDeclineAutomate = useCallback(() => {
-    setCardState('completed');
+    /*
+     * "Keep asking me" after a one-off actually ran ends on that run's result.
+     * From an agent offer, nothing ran at all (the primary opens the offer
+     * without queuing anything), so the card goes back to its question instead
+     * of showing a "Done" for work that never happened (A0-R6).
+     */
+    setCardState(ranThisCard.current ? 'completed' : 'default');
     onDeclineAutomate();
   }, [onDeclineAutomate]);
 
@@ -1148,6 +1244,29 @@ export function InsightAdvisorCard({
     if (!insight) return;
     await onAction('dismiss', insight.id);
   }, [insight, onAction]);
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * "NOT NOW" MEANS NOT NOW (A0-R10, SA ruling OQ-3).
+   *
+   * The secondary button has always been labelled "Not now", and it called
+   * `handleDismiss`: status `dismissed`, gone for good, under a label that
+   * promised a deferral. Snooze existed only in a modal no screen renders.
+   *
+   * Now it posts the existing `snooze` action for a week, the SA's default.
+   * The card leaves the carousel until `snoozed_until` and comes back if the
+   * problem is still there. Nothing the learning loop reads is lost: the
+   * history row is `snoozed`, and `learnAttention` counts a snooze inside
+   * `dismissed` (one snooze rule, A0-R4). "Got it" on a card with nothing to
+   * do still dismisses, because there it is a genuine ending.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const handleSnooze = useCallback(async () => {
+    if (!insight) return;
+    const snoozeUntil = new Date(Date.now() + NOT_NOW_DAYS * 86_400_000).toISOString();
+    const ok = await onAction('snooze', insight.id, { snoozeUntil });
+    if (ok !== false) toast.success(t('insights.snoozed') || 'Hidden for a week.');
+  }, [insight, onAction, t]);
 
   // Step automation threshold
   const stepAutoValue = (delta: number) => {
@@ -3098,12 +3217,16 @@ export function InsightAdvisorCard({
 
               So the choice is removed rather than relabelled. An owner with
               an agent on the job has one thing to say, and the primary says
-              it. Everywhere else the secondary is unchanged — on an offer it
-              is a real decline.
+              it. Everywhere else the secondary stays: on an open card it is
+              "Not now", which since Learning Loop Phase A snoozes for a week
+              (`handleSnooze`) instead of dismissing; on a card with nothing to
+              do it is "Got it", which dismisses.
               ───────────────────────────────────────────────────────────────── */}
             {!agentAlreadyWorking && (
             <button
-              onClick={handleDismiss}
+              /* "Not now" snoozes for a week; "Got it" (a resolved card, or one
+                 with nothing to do) still dismisses. See `handleSnooze`. */
+              onClick={isResolved || !canRun ? handleDismiss : handleSnooze}
               /*
                * ─────────────────────────────────────────────────────────────
                * THE SAME SECONDARY AS THE NEEDS-YOU CARD: TEXT, NOT A BOX.
@@ -3296,7 +3419,15 @@ export function InsightAdvisorCard({
                   margin: 0,
                 }}
               >
-                {t('insight.completed.subtitle') || 'I\'ll keep watching this for you.'}
+                {/*
+                  NOT "I'll keep watching this for you" (A0-R6). This state
+                  follows a one-off: these items were queued once, and nothing
+                  watches them afterwards. The detector raising the card again
+                  is what brings it back, so that is what the line says.
+                  `insight.completed.subtitle` is left in the dictionaries,
+                  unused, so no other reader breaks.
+                */}
+                {t('insights.completed.queued') || 'Queued to go out once. If it comes up again, I will ask you again.'}
               </p>
             </div>
           </div>

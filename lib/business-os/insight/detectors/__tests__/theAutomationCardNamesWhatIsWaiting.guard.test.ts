@@ -89,7 +89,9 @@ describe('every automation on offer has an entity for its queue', () => {
     body.indexOf('/** One automation the owner has never answered about')
   );
 
-  it.each(OPERATIONAL_AUTOMATIONS.map(a => [a.id, a.gapId] as const))(
+  /* Only entries that clear a gap: the switch-only ones (`gapId: null`, OQ-15)
+     are never offered by this card (SA ruling W-Q2, SR-8). */
+  it.each(OPERATIONAL_AUTOMATIONS.filter(a => a.gapId !== null).map(a => [a.id, a.gapId] as const))(
     '%s (%s) has one',
     (_id, gapId) => {
       expect(block).toContain(`${gapId}:`);

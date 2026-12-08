@@ -1267,7 +1267,9 @@ function describeGap(
          * NO SCHEDULE AT ALL means the reminders are switched OFF, which is a
          * different fact from a schedule that has run out — and the owner can
          * do something about this one. `chaseDays` is absent only when
-         * `payment_reminder_enabled` is false; see `invoice_unpaid.find`.
+         * `chase_invoices_enabled` is off (the switch the sender reads, since
+         * Learning Loop Phase A F-1; it used to be `payment_reminder_enabled`,
+         * which gates nothing); see `invoice_unpaid.find`.
          *
          * The first draft said "no milestone is left" here, which blamed a
          * spent schedule for a switch nobody had turned on.

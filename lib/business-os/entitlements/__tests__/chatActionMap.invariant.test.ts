@@ -107,8 +107,14 @@ describe('the mapping is total', () => {
      *                    client a page where they decide. It cannot carry a
      *                    message: the door comes from a closed list and the
      *                    words from a table with no free-text field.
+     *
+     * 116 from 2026-12-07, Learning Loop Phase A slice 3:
+     * `contacts.alert_owner_of_enquiry`. The receptionist files a stranger's
+     * email as an enquiry and this tells the OWNER, alert only: no model call,
+     * no invite, nothing to the client. Resolved by `ENTITY_DOMAIN`
+     * (`crm.core`), like the other contact doors; no override needed.
      */
-    expect(pluginActions).toHaveLength(115);
+    expect(pluginActions).toHaveLength(116);
     expect(pluginActions.filter((action) => !derived.includes(action))).toEqual([]);
     expect(derived.filter((action) => !pluginActions.includes(action))).toEqual([]);
   });

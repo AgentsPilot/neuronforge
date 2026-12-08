@@ -205,6 +205,37 @@ export function mayActUnprompted(action: string): boolean {
   return RUNG_ORDER[permittedRung(action)] >= RUNG_ORDER['act_within_limit'];
 }
 
+/**
+ * The action a standing advisor rule performs on each run.
+ *
+ * An `insight_automations` row is "run this detector on a clock and queue
+ * client messages from what it finds", with no person present on any run.
+ * `AutomationManager.runAutomation` refuses it by this rung.
+ */
+export const STANDING_RULE_ACTION = 'enqueue_insight_actions';
+
+/**
+ * Would a standing advisor rule ever run, at the rung in force today?
+ *
+ * ───────────────────────────────────────────────────────────────────────────
+ * Today: no. `enqueue_insight_actions` is capped at `act_on_approval` for
+ * ever, and a standing rule acts with nobody watching, so every
+ * `insight_automations` row is skipped on every run.
+ *
+ * Asked BEFORE such a row is written (Learning Loop Phase A, A0-R7 / A0-R8):
+ * the insights route refuses the `automate` action with 409 and writes
+ * nothing, and the advisor card does not offer the old "automate" path at
+ * all. Before this, the card wrote a row the rung would always refuse and then
+ * told the owner "I'll keep an eye on this", which was untrue.
+ *
+ * Pure and dependency-free, so the browser card and the server route ask the
+ * same function.
+ * ───────────────────────────────────────────────────────────────────────────
+ */
+export function standingRulesMayRun(): boolean {
+  return mayActUnprompted(STANDING_RULE_ACTION);
+}
+
 /** The key for the sentence a person reads before approving. */
 export function scopeKeyFor(action: string): string | null {
   return ACTION_CEILINGS[action]?.scopeKey ?? null;

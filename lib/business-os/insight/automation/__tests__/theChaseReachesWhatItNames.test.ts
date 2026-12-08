@@ -79,25 +79,32 @@ describe('a count labelled one way and ids of another kind', () => {
       detectorId: d.detectorId,
     });
 
-  it('queues the chase, because the ids are invoices', async () => {
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * SUPERSEDED BY SA RULING W-Q11 (Learning Loop Phase A, slice 2).
+   *
+   * These two used to assert that the chase was QUEUED once the ids were read
+   * as invoices. The advisor no longer queues `chase_overdue_invoices` at all
+   * (A0-R22, J-R6): Needs-you and the invoice chaser own it. The type routing
+   * this suite pins still runs first, so a correctly declared detection now
+   * gets past the wiring check and stops at the ownership refusal, and still
+   * writes nothing. `advisorNeverChasesAnInvoice.test.ts` pins the refusal.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  it('gets past the wiring check when the ids are invoices, and stops at the ownership refusal', async () => {
     const result = await run(detection());
 
-    expect(result.skipped).toBeNull();
-    expect(result.queued).toBeGreaterThan(0);
+    expect(result.queued).toBe(0);
+    expect(result.skipped).not.toContain('needs invoice');
+    expect(result.skipped).toContain('not queued by the advisor');
   });
 
-  it('writes the ids into the column their own kind belongs in', async () => {
+  it('writes nothing, in either column', async () => {
     await run(detection());
 
-    /*
-     * `TARGET_COLUMN` is picked from the same resolved type. Routing on the
-     * count's label would have put invoice ids in `contact_id`, which is the
-     * second half of the same bug.
-     */
-    const rows = enqueue.mock.calls.map(([arg]) => arg as Record<string, unknown>);
-    expect(rows.length).toBeGreaterThan(0);
-    expect(rows.every(r => Boolean(r.invoice_id))).toBe(true);
-    expect(rows.some(r => Boolean(r.contact_id))).toBe(false);
+    /* `TARGET_COLUMN` would have picked `invoice_id` from the resolved type;
+       nothing reaches it now. */
+    expect(enqueue).not.toHaveBeenCalled();
   });
 
   it('is refused without the declaration, which is what used to happen', async () => {
@@ -139,7 +146,10 @@ describe('the ordinary case, where the count and the ids are one kind', () => {
       detectorId: 'cash_ar_overdue',
     });
 
-    expect(result.skipped).toBeNull();
-    expect(result.queued).toBeGreaterThan(0);
+    /* Routed correctly (it passes the type check), then refused by W-Q11:
+       the advisor does not chase invoices. */
+    expect(result.skipped).not.toContain('needs invoice');
+    expect(result.skipped).toContain('not queued by the advisor');
+    expect(result.queued).toBe(0);
   });
 });
