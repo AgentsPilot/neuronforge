@@ -44,6 +44,8 @@ import {
 import { crmActivityRepository } from '@/lib/repositories/CRMActivityRepository';
 import { refundRequestRepository } from '@/lib/repositories/RefundRequestRepository';
 import { senderForRun } from '@/lib/business-os/jobs/senderForRun';
+import type { GateSender, JobId } from '@/lib/business-os/jobs/jobs';
+import { automationById as catalogueAgentById } from '@/lib/business-os/automations/catalog';
 import { isStrangerEmailEnquiry } from '@/lib/business-os/leads/emailEnquiry';
 import { stillAStranger } from '@/lib/business-os/leads/stillAStranger';
 import {
@@ -302,6 +304,20 @@ async function findTheHour(
   };
 }
 
+/**
+ * The job a `contacts.invite` does, from who is sending (`from_agent` in
+ * `CATALOG_SEND_VERB_JOBS`, Learning Loop Phase A 5b). A catalogue agent's own
+ * `jobId`; anything else (the owner from chat, a user-built agent) answers an
+ * enquiry. A user-built agent owns no job, so the gate refuses it (S5a-D1).
+ */
+function inviteJobFor(sender: GateSender): JobId {
+  if (sender.startsWith('agent:')) {
+    const jobId = catalogueAgentById(sender.slice('agent:'.length))?.jobId;
+    if (jobId) return jobId;
+  }
+  return 'lead_enquiry';
+}
+
 const HANDLERS: Record<string, Record<string, Handler>> = {
   contacts: {
     /**
@@ -363,6 +379,9 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
         door: door as Parameters<typeof sendPortalDoor>[0]['door'],
         bookingId: typeof row.booking_id === 'string' ? row.booking_id : null,
         threadId: typeof row.thread_id === 'string' ? row.thread_id : null,
+        /* S-28 (Phase A 5b): the receptionist of the run, or the owner from chat. */
+        sender: await senderForRun(ctx),
+        ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
       });
 
       if (!result.sent && result.reason === 'send_failed') {
@@ -510,9 +529,12 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
      * `ContactLifecycleService`.
      */
     delete: async (q, _data, ctx) =>
-      removeContact({ contactId: requireTargetId(q), userId: ctx.userId }) as Promise<
-        RepoResult<unknown>
-      >,
+      (await removeContact({
+        contactId: requireTargetId(q),
+        userId: ctx.userId,
+        /* Phase A 5b: each booking it removes tells the client through the gate. */
+        sender: await senderForRun(ctx),
+      })) as unknown as RepoResult<unknown>,
 
     /*
      * The statement: open invoices and payments for one client.
@@ -561,10 +583,17 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
 
       const { sendBookingLink } = await import('@/lib/services/LeadBookingLinkService');
 
+      /* Who is sending (Learning Loop Phase A 5a): an agent run's own agent,
+         or the owner from chat. Read from the run, never from the plan. */
+      const sender = await senderForRun(ctx);
       const outcome = await sendBookingLink(contactId, ctx.userId, {
-        /* Who is sending (Learning Loop Phase A 5a): an agent run's own agent,
-           or the owner from chat. Read from the run, never from the plan. */
-        sender: await senderForRun(ctx),
+        sender,
+        /* The job the agent does (`contacts.invite` is `from_agent`): a lead
+           follow-up, a rebook or a win-back, read from the catalogue entry of
+           the sending agent. The owner from chat, or an agent with no catalogue
+           entry, answers an enquiry (Phase A 5b, S-14 to S-16). */
+        jobId: inviteJobFor(sender),
+        origin: { action: 'contacts.invite', ...(ctx.agentId ? { agentId: ctx.agentId } : {}) },
         opening: typeof data?.opening === 'string' ? data.opening : undefined,
         /*
          * The plan's claim that this message is about the same kind of work
@@ -589,8 +618,25 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
         return { data: { sent: false, skipped: true, contactId, reason: 'owner_only:email_enquiry' }, error: null };
       }
 
+      /* The gate stopped it, or could not tell who handles it: data, not an
+         error (A2-R3). Nothing is stamped, so a deferred one is asked again on
+         the next run (SR-11). */
+      if (!outcome.ok && (outcome.reason === 'gate_refused' || outcome.reason === 'gate_deferred')) {
+        return {
+          data: { sent: false, skipped: true, contactId, reason: outcome.detail ?? outcome.reason },
+          error: null,
+        };
+      }
+
       if (!outcome.ok) {
         return { data: null, error: new Error(`Could not send the invite: ${outcome.reason}`) };
+      }
+
+      /* F-3 HONESTY (5b): the per-contact claim found an invitation already
+         sent, so nothing went now. Reported as skipped, never as `sent: true`,
+         so the run's own report does not count a send that did not happen. */
+      if (outcome.alreadySent) {
+        return { data: { sent: false, skipped: true, contactId, reason: 'already_sent' }, error: null };
       }
 
       return { data: { sent: true, contactId }, error: null };
@@ -617,7 +663,7 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
        * stranger who emailed in. The contact was read user-scoped just above;
        * the gate's `email_enquiry` job refuses every sender but the owner and
        * records it. The owner composing a message in chat is not refused here.
-       * The rest of this verb's gating is slice 5b.
+       * Every other send of this verb passes the job gate in `performEmail` (5b).
        */
       if (
         ctx.consumer === 'kernel' &&
@@ -674,8 +720,19 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
            * which means it needs a recorded opt-in.
            */
           kind: { kind: 'marketing', ownerUserId: ctx.userId, contactId },
+          /* S-30 / S-31 (Phase A 5b): the contact was read user-scoped above. */
+          gate: {
+            userId: ctx.userId,
+            sender: await senderForRun(ctx),
+            contactId,
+            origin: { action: 'contacts.send', ...(ctx.agentId ? { agentId: ctx.agentId } : {}) },
+          },
         }
       );
+
+      if (!outcome.ok && outcome.skipped) {
+        return { data: { sent: false, skipped: true, contactId, reason: outcome.error ?? null }, error: null };
+      }
 
       if (!outcome.ok) {
         return { data: null, error: new Error(outcome.error || 'Email was not sent') };
@@ -713,7 +770,8 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
       const attemptId = requireTargetId(q);
       const { sendOneRecovery } = await import('@/lib/scheduling/abandonedRecovery');
 
-      const outcome = await sendOneRecovery(attemptId, ctx.userId);
+      /* S-27 (Phase A 5b): the agent of the run, or the owner from chat. */
+      const outcome = await sendOneRecovery(attemptId, ctx.userId, await senderForRun(ctx));
 
       /*
        * A GUARD THAT FIRED IS NOT A FAILURE — the same fix as the invoice
@@ -1045,7 +1103,9 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
           proposalId: outcome.proposal.id,
           title: outcome.proposal.title,
           total: outcome.proposal.total,
-          sent: true,
+          /* A gate refusal is data, never a claimed send (S5a-D15, 5b). */
+          sent: !outcome.skipped,
+          ...(outcome.skipped ? { skipped: true, reason: outcome.skipped } : {}),
         } as Record<string, unknown>,
         error: null,
       };
@@ -1123,6 +1183,7 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
           // Surfaced rather than hidden: "it was already sent" is the honest
           // answer to a second attempt, and the confirmation line can say so.
           alreadySent: outcome.alreadySent,
+          ...(outcome.skipped ? { skipped: true, reason: outcome.skipped } : {}),
         } as Record<string, unknown>,
         error: null,
       };
@@ -2236,10 +2297,36 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
       const bookingId = requireTargetId(q);
       const { BookingEmailService } = await import('@/lib/services/BookingEmailService');
 
+      /*
+       * S-21 (Learning Loop Phase A 5b, SA CR5b-1: `booking_confirmation`, an
+       * `owner_only` job). The booking is read user-scoped BEFORE the gate (SA
+       * SR-12): a foreign id is `access_denied` and neither the gate nor the
+       * transport is reached. The gate records the resend (owner or agent) and
+       * refuses nothing, so an agent's resend goes out as today, and the
+       * standing meeting reminder is neither blocked nor closed. No supersede.
+       */
+      const { data: owned } = await schedulingBookingRepository.findById(bookingId, ctx.userId);
+      if (!owned) return { data: null, error: new Error('access_denied') };
+
+      const { preSendGate, mayProceed, refusalReason } = await import('@/lib/business-os/jobs/preSendGate');
+      const gate = await preSendGate({
+        userId: ctx.userId,
+        jobId: 'booking_confirmation',
+        entity: { type: 'booking', id: bookingId },
+        contactId: owned.contact_id ?? null,
+        sender: await senderForRun(ctx),
+        origin: { action: 'bookings.resend_confirmation', ...(ctx.agentId ? { agentId: ctx.agentId } : {}) },
+      });
+      if (!mayProceed(gate)) {
+        /* A decision, not an error (A2-R3). */
+        return { data: { bookingId, sent: false, skipped: true, reason: refusalReason(gate) }, error: null };
+      }
+
       const result = await BookingEmailService.sendBookingConfirmation(bookingId, ctx.userId, {
         // A resend is about the appointment, not a fresh request for money.
         skipInvoice: true,
       });
+
 
       /*
        * `sent`, not `success` — and this was not merely a type error.
@@ -2271,6 +2358,8 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
       const result = await cancelBooking({
         bookingId: requireTargetId(q),
         userId: ctx.userId,
+        /* N-7 (Phase A 5b): the owner from chat, or the agent of the run. */
+        sender: await senderForRun(ctx),
         reason: (data.cancellation_reason as string) ?? undefined,
       });
 
@@ -2328,13 +2417,13 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
     // with it — an invoice left behind is an orphan that is still owed.
     delete: async (q, _data, ctx) => {
       const { deleteBooking } = await import('@/lib/services/BookingLifecycleService');
-      const result = await deleteBooking({ bookingId: requireTargetId(q), userId: ctx.userId });
+      const result = await deleteBooking({ bookingId: requireTargetId(q), userId: ctx.userId, sender: await senderForRun(ctx) });
       return { data: result.data as unknown as QueryRow, error: result.error };
     },
 
     send_intake: async (q, _data, ctx) => {
       const { sendIntakeForm } = await import('@/lib/services/BookingLifecycleService');
-      const result = await sendIntakeForm({ bookingId: requireTargetId(q), userId: ctx.userId });
+      const result = await sendIntakeForm({ bookingId: requireTargetId(q), userId: ctx.userId, sender: await senderForRun(ctx) });
       return { data: result.data as unknown as QueryRow, error: result.error };
     },
 
@@ -2402,6 +2491,8 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
         notes: data.notes as string | undefined,
         // So a booking made from the chat is traceable to the chat.
         bookingSource: 'chat',
+        /* N-7 (Phase A 5b): who is booking, for any intake request it sends. */
+        sender: await senderForRun(ctx),
       });
 
       /*

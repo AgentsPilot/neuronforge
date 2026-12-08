@@ -41,6 +41,7 @@ import { getUser } from '@/lib/auth';
 import { createLogger } from '@/lib/logger';
 import { sendInvoiceChase } from '@/lib/services/InsightActionDispatchService';
 import { jobForNeedsYouAction } from '@/lib/business-os/gaps/actions';
+import { readNeedsYouContext, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
 
 const logger = createLogger({ module: 'InvoiceChaseAPI' });
 
@@ -60,6 +61,12 @@ export async function POST(
     }
 
     const { id: invoiceId } = paramsSchema.parse(await params);
+
+    /* Learning Loop Phase A slice 6: the Needs-you row this press answers, if any (SR-9). */
+    const reacting = readNeedsYouContext(await request.json().catch(() => null));
+    if (!reacting.ok) {
+      return NextResponse.json({ success: false, error: 'Invalid input' }, { status: 400 });
+    }
 
     /*
      * `askedByAPerson` bypasses the consent gate and nothing else.
@@ -131,6 +138,16 @@ export async function POST(
         { status: outcome.skipped ? 409 : 500 }
       );
     }
+
+    /* The owner's reaction (A1-R5), after the send succeeded; never changes this answer (A1-R10). */
+    await recordNeedsYouReaction({
+      userId: user.id,
+      context: reacting.context,
+      pressed: 'chase_payment',
+      entityType: 'payment_invoice',
+      entityId: invoiceId,
+      logger: requestLogger,
+    });
 
     requestLogger.info({ userId: user.id, invoiceId, job: pressJob }, 'Invoice chase sent');
 

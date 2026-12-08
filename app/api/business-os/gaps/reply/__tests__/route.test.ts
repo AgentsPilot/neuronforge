@@ -24,6 +24,20 @@ const findDraftBody = jest.fn();
 const findInvoice = jest.fn();
 
 jest.mock('@/lib/auth', () => ({ getUser: jest.fn() }));
+/* Learning Loop Phase A 5b/6: the owner send now passes the one pre-send gate,
+   reads the contact user-scoped and records a Needs-you reaction. This file is
+   about the reply itself; those seams are proven in their own suites, and a
+   unit test must not reach the network. */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
+jest.mock('@/lib/repositories/CRMContactRepository', () => ({
+  crmContactRepository: { findById: jest.fn(async () => ({ data: { id: 'contact' }, error: null })) },
+}));
+jest.mock('@/lib/business-os/reactions/recordNeedsYouReaction', () => ({
+  ...jest.requireActual('@/lib/business-os/reactions/recordNeedsYouReaction'),
+  recordNeedsYouReaction: jest.fn(async () => undefined),
+}));
 jest.mock('@/lib/server/plugin-executer-v2', () => ({
   PluginExecuterV2: { getInstance: jest.fn(async () => ({ execute })) },
 }));

@@ -120,6 +120,7 @@ export async function POST(
      * choice is the button they just pressed.
      */
     const sent = await notifyRefund({
+      sender: 'owner', // Phase A 5b, S-33: the owner's refund notice, recorded through the gate
       userId: user.id,
       transactionId: transaction.id as string,
       refundAmount: refundedAmount,

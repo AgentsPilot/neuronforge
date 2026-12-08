@@ -110,6 +110,8 @@ interface StaffAgent {
   blocked: boolean;
   /** Live, but its chaser is off, so it sends nothing (C4-1, Learning Loop Phase A 5a). The chaser's id. */
   idleBecauseChaserOff?: string | null;
+  /** Sends refused this week because someone else handles the job (Phase A 5b, 5.11). */
+  skippedThisWeek?: number;
   requires?: string | null;
   missingPlugins: string[];
   stopped: {
@@ -576,6 +578,14 @@ export function YourStaffCard({
             .sort()[0];
           line = next && when(next) ? t('staff.say.next').replace('{when}', when(next)!) : t('staff.say.caught_up');
         }
+
+        /*
+         * WHAT THE TEAM LEFT TO SOMEONE ELSE (Learning Loop Phase A 5b, 5.11,
+         * A2-R3). A send the gate refused is a run that behaved, not a failure;
+         * saying how many keeps a quiet agent from reading as a broken one.
+         */
+        const skipped = live.reduce((sum, a) => sum + (a.skippedThisWeek ?? 0), 0);
+        if (skipped > 0) line = `${line} · ${count('staff.skipped', skipped)}`;
       }
 
       /* Duties: chasers first (they act the moment something happens), then

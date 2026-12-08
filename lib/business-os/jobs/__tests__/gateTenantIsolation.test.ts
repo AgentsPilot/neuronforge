@@ -103,7 +103,7 @@ describe('a foreign id fails closed before the gate and the transport', () => {
   });
 
   it('sendBookingLink: a foreign contact, even from the owner\'s button', async () => {
-    const outcome = await sendBookingLink('foreign-contact', USER, { trigger: 'owner' });
+    const outcome = await sendBookingLink('foreign-contact', USER, { trigger: 'owner', sender: 'owner', jobId: 'lead_enquiry' });
     expect(outcome).toEqual({ ok: false, reason: 'not_found' });
     expect(mockGate).not.toHaveBeenCalled();
     expect(mockSendEmail).not.toHaveBeenCalled();

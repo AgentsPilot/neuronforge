@@ -91,3 +91,13 @@ scripts/precheck-client-send-decisions.sql text eol=lf
 scripts/check-client-send-decisions-migration.sql text eol=lf
 scripts/precheck-test-account-cleanup-client-send-decisions.sql text eol=lf
 scripts/check-test-account-cleanup-client-send-decisions-migration.sql text eol=lf
+
+# Learning Loop Phase A slice 6 (M-2): migration 20261147, its rollback, the pre-check and the checker
+# are pasted in the SQL editor or run read-only and must stay LF on every checkout; the text test pins LF.
+# (20261148 and its rollback are covered by the operator_test_account_cleanup lines above.)
+supabase/migrations/20261147_owner_reactions_widen_history.sql text eol=lf
+supabase/SQL[[:space:]]Scripts/20261147_owner_reactions_widen_history_rollback.sql text eol=lf
+scripts/precheck-owner-reactions-widen-history.sql text eol=lf
+scripts/check-owner-reactions-widen-history-migration.sql text eol=lf
+scripts/precheck-test-account-cleanup-owner-reactions.sql text eol=lf
+scripts/check-test-account-cleanup-owner-reactions-migration.sql text eol=lf

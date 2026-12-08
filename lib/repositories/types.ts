@@ -1557,6 +1557,20 @@ export interface OwnerReactionRow {
   detector_id: string | null;
   action: string | null;
   created_at: string;
+  /*
+   * Slice 6 (M-2, migration 20261147): the reaction columns. Optional on the
+   * type so a fixture of an advisor row written before M-2 still type-checks;
+   * the repository always selects them, and they read `null` on those rows.
+   */
+  reaction?: OwnerReaction | null;
+  sub_reason?: string | null;
+  recommendation_type?: string | null;
+  job_id?: string | null;
+  gap_id?: string | null;
+  action_id?: string | null;
+  draft_outcome?: string | null;
+  created_by_sender?: string | null;
+  surface?: string | null;
 }
 
 /** The actions `owner_insight_history.action` accepts (its CHECK, `20260801`). */
@@ -1575,6 +1589,70 @@ export interface LogInsightActionInput {
   category: string;
   severity: string;
   timeToActionSeconds?: number;
+}
+
+/*
+ * Learning loop Phase A, slice 6 (A1, migration 20261147): the reaction half of
+ * the same table. One vocabulary (D-1, A1-R1), one store (R-1), one writer
+ * (`OwnerReactionRepository`).
+ */
+
+/** The five reactions (`owner_insight_history.reaction` CHECK, 20261147). `viewed` is exposure, never a reaction. */
+export type OwnerReaction = 'approved' | 'edited' | 'dismissed' | 'ignored' | 'expired';
+
+/** Where the owner reacted (`owner_insight_history.surface` CHECK, 20261147). */
+export type OwnerReactionSurface = 'advisor' | 'needs_you' | 'briefing' | 'system';
+
+/** `draftOutcome.ts`'s vocabulary, kept as detail beside the reaction (A1-R9). */
+export type OwnerReactionDraftOutcome = 'sent_as_drafted' | 'edited' | 'no_draft' | 'unknown';
+
+/**
+ * One owner reaction to a Needs-you item or a held send (A1-R3, A1-R6).
+ *
+ * `gapId` is required: a Needs-you reaction always names its gap, and a
+ * reaction to a held send carries the held-item gap id too (SA SR-2), so a row
+ * never depends on `sendDecisionId` alone (that link is ON DELETE SET NULL).
+ * `userId` is the authenticated owner, or the processed row's own `user_id` in
+ * a cron; never a payload value.
+ */
+export interface RecordReactionInput {
+  userId: string;
+  reaction: OwnerReaction;
+  recommendationType: string;
+  gapId: string;
+  surface: OwnerReactionSurface;
+  jobId?: string | null;
+  actionId?: string | null;
+  subReason?: string | null;
+  entityType?: string | null;
+  entityId?: string | null;
+  contactId?: string | null;
+  createdBySender?: string | null;
+  draftOutcome?: OwnerReactionDraftOutcome | null;
+  sendDecisionId?: string | null;
+  /** Only with `reaction: 'dismissed'` ("Not now", A1-R7); the CHECK refuses it otherwise. */
+  hiddenUntil?: string | null;
+}
+
+/** One Needs-you row the owner was shown today (W-Q10): the rate denominator. */
+export interface NeedsYouExposureInput {
+  gapId: string;
+  recommendationType: string;
+  jobId: string | null;
+  actionId: string | null;
+  entityType: string;
+  /** Never null: the row's entity, else its contact, so the day's UNIQUE can dedupe it. */
+  entityId: string;
+  contactId: string | null;
+  createdBySender: string | null;
+}
+
+/** A row the owner put away with "Not now", still hidden at the time of the read. */
+export interface ActiveHideRow {
+  gap_id: string;
+  entity_id: string | null;
+  contact_id: string | null;
+  hidden_until: string;
 }
 
 // ============================================================================

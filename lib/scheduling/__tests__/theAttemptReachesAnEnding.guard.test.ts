@@ -80,9 +80,24 @@ describe('an attempt reaches an ending', () => {
      */
     const recovery = read('lib/scheduling/abandonedRecovery.ts');
     const loop = recovery.slice(recovery.indexOf('for (const attempt of attempts)'));
-    const stampAt = loop.indexOf('await stamp(attempt.id');
-    const bailAt = loop.indexOf('if (!attempt.email) continue;');
-    expect(stampAt).toBeGreaterThan(-1);
-    expect(bailAt).toBeGreaterThan(stampAt);
+
+    /* No address: stamped, then skipped. */
+    const noEmail = loop.slice(loop.indexOf('if (!attempt.email) {'));
+    const noEmailStamp = noEmail.indexOf('await stamp(attempt.id');
+    const noEmailContinue = noEmail.indexOf('continue;');
+    expect(noEmailStamp).toBeGreaterThan(-1);
+    expect(noEmailContinue).toBeGreaterThan(noEmailStamp);
+
+    /*
+     * With an address: the stamp goes on in `beforeSend`, which the send
+     * function runs after the pre-send gate and BEFORE the transport
+     * (Learning Loop Phase A 5b, S-26). A refusal is stamped after; only a
+     * deferral is left unstamped so the next run asks again (SA SR-11).
+     */
+    expect(loop).toMatch(/beforeSend: async \(\) => \{\s*await stamp\(attempt\.id/);
+    expect(loop).toMatch(/if \(!stamped\) await stamp\(attempt\.id/);
+    const deliver = recovery.slice(recovery.indexOf('if (gateInput.beforeSend) await gateInput.beforeSend();'));
+    expect(deliver.indexOf('await gateInput.beforeSend()')).toBeGreaterThan(-1);
+    expect(deliver.indexOf('await sendEmail(')).toBeGreaterThan(deliver.indexOf('await gateInput.beforeSend()'));
   });
 });

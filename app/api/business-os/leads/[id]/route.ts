@@ -22,6 +22,7 @@ import { createLogger } from '@/lib/logger';
 import { leadResponseRepository } from '@/lib/repositories/LeadResponseRepository';
 import { dispatchLeadResponses } from '@/lib/services/LeadResponseDispatchService';
 import { z } from 'zod';
+import { needsYouFieldSchema, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
 
 const logger = createLogger({ module: 'LeadResponseControlAPI' });
 
@@ -49,6 +50,8 @@ const SEND_NOW_BATCH = 5;
 const ControlSchema = z.object({
   action: z.enum(['cancel', 'send_now']),
   kind: z.enum(['invite', 'chase']).default('invite'),
+  /* Learning Loop Phase A slice 6: the Needs-you row this press answers, if any (SR-9). */
+  ...needsYouFieldSchema,
 });
 
 interface RouteParams {
@@ -67,7 +70,22 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     }
 
     const body = await request.json().catch(() => ({}));
-    const { action, kind } = ControlSchema.parse(body);
+    const { action, kind, needsYou } = ControlSchema.parse(body);
+    /*
+     * The owner's reaction (A1-R5), only after the queue said yes: a press that
+     * lost the race to the runner changed nothing and records nothing. The
+     * contact is the one this owner's own queue row matched (user-scoped).
+     */
+    const recordPress = () =>
+      recordNeedsYouReaction({
+        userId: user.id,
+        context: needsYou,
+        pressed: action === 'cancel' ? 'stop_queued_reply' : 'hurry_queued_reply',
+        entityType: 'crm_contact',
+        entityId: contactId,
+        contactId,
+        logger: requestLogger,
+      });
 
     if (action === 'cancel') {
       // Every clause is scoped: contact, kind, user, and still-pending.
@@ -76,6 +94,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
         return NextResponse.json({ success: false, reason: 'already_sending' });
       }
       requestLogger.info({ kind }, 'Queued reply cancelled by the owner');
+      await recordPress();
       return NextResponse.json({ success: true });
     }
 
@@ -110,6 +129,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       requestLogger.warn({ err }, 'Immediate drain failed; the cron will pick it up');
     }
 
+    await recordPress();
     return NextResponse.json({ success: true });
   } catch (error) {
     if (error instanceof z.ZodError) {

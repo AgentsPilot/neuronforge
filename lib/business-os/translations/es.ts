@@ -869,6 +869,8 @@ export const es = {
     'staff.say.stopped_ours': '{name} se detuvo por un fallo nuestro. Lo estamos arreglando.',
     'staff.say.did_nothing': 'Revisé, y no hacía falta nada.',
     'staff.say.caught_up': 'Todo al día.',
+    'staff.skipped_one': '1 omitido: otro lo gestiona',
+    'staff.skipped_other': '{n} omitidos: otro lo gestiona',
     'staff.say.next': 'Próxima ronda: {when}.',
     'staff.did.chase_overdue_invoices_one': 'Recordé 1 factura vencida.',
     'staff.did.chase_overdue_invoices_other': 'Recordé {n} facturas vencidas.',
@@ -1562,6 +1564,9 @@ export const es = {
     'gaps.due_now': 'en cualquier momento',
     'gaps.due_in': 'en {n} min',
     'gaps.refused.generic': 'No se pudo completar.',
+    /* Learning Loop Phase A slice 6 (A1-R7): "Not now" on every Needs-you row. */
+    'needsYou.notNow': 'Ahora no',
+    'needsYou.hiddenUntilTomorrow': 'Se ocultará hasta mañana.',
     'gaps.refused.no_contact_email': 'No dejaron un correo.',
     'gaps.refused.no_client_email': 'No dejaron un correo.',
     'gaps.refused.already_reminded': 'Ya se le recordó esta semana. Un recordatorio por semana por presupuesto.',
@@ -5165,6 +5170,21 @@ export const es = {
     'payments.refund.status.canceled': 'Cancelado',
     'payments.refund.group_notice': 'Esto devuelve los {count} pagos en su totalidad. Para devolver parte del dinero, elige un solo pago abajo.',
     'payments.refund.pick_payment': 'O devuelve parte de un pago',
+    /* Qué cargo es cada fila, cuando un plan cobró el dinero por partes. */
+    'payments.refund.installment_of': 'Pago {number} de {count}',
+    /* Las cuatro preguntas, en el orden en que se hacen. */
+    'payments.refund.step.amount': 'Cuánto',
+    'payments.refund.step.reason': 'Motivo',
+    'payments.refund.step.else': 'Qué más',
+    'payments.refund.step.check': 'Revisar',
+    /* El cargo que el CLIENTE indicó en su formulario. */
+    'payments.refund.their_payment': 'El pago por el que preguntaron',
+    /* La misma fila en el resumen, donde puede haberlo elegido el titular. */
+    'payments.refund.the_payment': 'El pago',
+    'payments.refund.nothing_yet': 'Todavía no ha pasado nada',
+    'payments.refund.cannot_undo_short': 'Esto no se puede deshacer',
+    /* La fila del importe en el resumen, en un reembolso parcial. */
+    'payments.refund.amount_of_max': '{amount} de {max}',
     'payments.refund.group_notice_partial': 'Algunos pagos no pueden devolverse automáticamente. Devuélvelos desde su propia fila de pago.',
     'payments.refund.group_notice_manual': 'Los pagos recibidos a mano —efectivo, transferencia o cheque— deben devolverse a mano y registrarse en su propia fila de pago.',
     'payments.plan.cancel_title': 'Detener este plan de pagos',

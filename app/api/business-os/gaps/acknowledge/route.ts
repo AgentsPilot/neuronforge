@@ -31,12 +31,15 @@ import { paymentInvoiceRepository } from '@/lib/repositories/PaymentRepository';
 import { crmActivityRepository } from '@/lib/repositories/CRMActivityRepository';
 import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
 import { activitySentence, INVOICE_CHASE_ACKNOWLEDGED } from '@/lib/business-os/activityText';
+import { needsYouFieldSchema, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
 
 const logger = createLogger({ module: 'API', service: 'AcknowledgeLateInvoice' });
 const auditTrail = AuditTrailService.getInstance();
 
 const bodySchema = z.object({
   invoiceId: z.string().uuid(),
+  /* Learning Loop Phase A slice 6: the Needs-you row this press answers (SR-9). */
+  ...needsYouFieldSchema,
 });
 
 export async function POST(request: NextRequest) {
@@ -61,7 +64,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { invoiceId } = parsed.data;
+    const { invoiceId, needsYou } = parsed.data;
 
     const { data: invoice, error: invoiceError } = await paymentInvoiceRepository.findById(
       invoiceId,
@@ -117,6 +120,17 @@ export async function POST(request: NextRequest) {
         request,
       })
       .catch(err => requestLogger.error({ err }, 'Audit failed (non-blocking)'));
+
+    /* The owner's reaction (A1-R5), after the acknowledgement; never changes this answer (A1-R10). */
+    await recordNeedsYouReaction({
+      userId: user.id,
+      context: needsYou,
+      pressed: 'acknowledge_chase',
+      entityType: 'payment_invoice',
+      entityId: invoiceId,
+      contactId: invoice.contact_id,
+      logger: requestLogger,
+    });
 
     requestLogger.info({ invoiceId }, 'Late invoice acknowledged while the platform chases it');
 

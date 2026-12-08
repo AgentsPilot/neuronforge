@@ -35,6 +35,7 @@ import { paymentReminderRepository } from '@/lib/repositories/PaymentReminderRep
 import { crmActivityRepository } from '@/lib/repositories/CRMActivityRepository';
 import { paymentInvoiceRepository } from '@/lib/repositories/PaymentRepository';
 import { crmContactRepository } from '@/lib/repositories/CRMContactRepository';
+import { clientSendDecisionRepository } from '@/lib/repositories/ClientSendDecisionRepository';
 import { actedOnSince, recentRuns, type InstalledAutomation } from './install';
 
 const logger = createLogger({ module: 'team-week' });
@@ -56,16 +57,28 @@ export async function tasksDoneThisWeek(
   const since = new Date(now.getTime() - WEEK_MS);
 
   /* The owner's own hand-built agents are not the team. */
-  const agentIds = installed
-    .filter(a => a.family !== 'own' && !COUNTED_ELSEWHERE.has(a.automationId))
-    .map(a => a.agentId);
+  const counted = installed.filter(a => a.family !== 'own' && !COUNTED_ELSEWHERE.has(a.automationId));
+  const agentIds = counted.map(a => a.agentId);
 
-  const [sends, reminders, drafts, agentWork] = await Promise.all([
+  const [sends, reminders, drafts, agentWork, refused] = await Promise.all([
     leadResponseRepository.countSentSince(userId, since),
     paymentReminderRepository.countAutomaticEmailsSince(userId, since),
     crmActivityRepository.countByTypesSince(userId, ['reply_drafted'], since),
     actedOnSince(agentIds, userId, since),
+    /*
+     * SKIPPED IS NOT DONE (Learning Loop Phase A 5b, task 5.11, A2-R3). An
+     * agent's round counts every item it reached, and an item the gate refused
+     * (someone else handles it) is one of them. Its run still succeeds, and
+     * the team card shows the skips on their own line; here they are taken
+     * back out, so "done for you" counts only what was done.
+     */
+    clientSendDecisionRepository.countRefusedBySendersSince(
+      userId,
+      counted.map(a => `agent:${a.automationId}`),
+      since
+    ),
   ]);
+  const skipped = Object.values(refused.data ?? {}).reduce((sum, n) => sum + n, 0);
 
   for (const [source, result] of [
     ['lead_responses', sends],
@@ -75,7 +88,7 @@ export async function tasksDoneThisWeek(
     if (result.error) logger.warn({ err: result.error, userId, source }, 'Weekly team count read failed');
   }
 
-  return (sends.data ?? 0) + (reminders.data ?? 0) + (drafts.data ?? 0) + agentWork;
+  return (sends.data ?? 0) + (reminders.data ?? 0) + (drafts.data ?? 0) + Math.max(0, agentWork - skipped);
 }
 
 /**

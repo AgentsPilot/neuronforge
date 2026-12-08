@@ -69,7 +69,17 @@ export const QUOTE_REMINDER_COOLDOWN_DAYS = 7;
 const QUOTE_REMINDER_ACTIVITY = 'proposal_reminder';
 
 export type SendProposalOutcome =
-  | { ok: true; proposal: Proposal; alreadySent: boolean }
+  | {
+      ok: true;
+      proposal: Proposal;
+      alreadySent: boolean;
+      /**
+       * The pre-send gate stopped it, with its reason (Phase A 5b, SA S5a-D15).
+       * Nothing was sent and the quote was not marked sent. Its own outcome,
+       * never `alreadySent`, so nobody is told a quote went that did not.
+       */
+      skipped?: string;
+    }
   /** The quote exists but cannot be sent — say which, so the caller can explain. */
   | { ok: false; reason: 'not_found' | 'no_client_email'; proposal?: Proposal };
 
@@ -127,9 +137,10 @@ export async function sendProposal(
   });
   if (!mayProceed(gate)) {
     /* Unreachable for an `owner_only` job today; kept so a future rule on this
-       job cannot send past a refusal. Reported as already handled, never sent. */
+       job cannot send past a refusal. Its own outcome (SA S5a-D15, 5b): not
+       sent, not marked sent, and never reported as already sent. */
     log.info({ reasons: gate.reasons }, 'Quote send stopped by the pre-send gate');
-    return { ok: true, proposal: existing.data, alreadySent: true };
+    return { ok: true, proposal: existing.data, alreadySent: false, skipped: refusalReason(gate) };
   }
 
   /*
@@ -202,7 +213,16 @@ export type ResendProposalOutcome =
   | { ok: true; proposal: Proposal }
   | {
       ok: false;
-      reason: 'not_found' | 'no_client_email' | 'not_sent_yet' | 'already_opened' | 'already_answered';
+      reason:
+        | 'not_found'
+        | 'no_client_email'
+        | 'not_sent_yet'
+        | 'already_opened'
+        | 'already_answered'
+        /* The pre-send gate stopped it (Phase A 5b). Unreachable for the
+           owner, who is recorded and never refused; named so no other sender
+           is ever told it went. */
+        | 'gate_refused';
     };
 
 /**
@@ -225,7 +245,10 @@ const RESENDABLE = ['sent'];
 
 export async function resendProposal(
   proposalId: string,
-  userId: string
+  userId: string,
+  /* Who is sending (Learning Loop Phase A 5b, S-43, SA ruling on S5a-D13):
+     the owner pressing Resend. Required, no default (OQ-12). */
+  sender: GateSender
 ): Promise<ResendProposalOutcome> {
   const log = logger.child({ proposalId, userId, action: 'resend' });
 
@@ -258,6 +281,22 @@ export async function resendProposal(
 
   if (!contact?.email) return { ok: false, reason: 'no_client_email' };
 
+  /*
+   * THE ONE GATE (Learning Loop Phase A 5b, S-43). `quote_first_send` is
+   * `owner_only`: the owner's resend is recorded as an `owner` row and never
+   * refused. After this function's own refusals, before the transport. The
+   * quote and contact were read user-scoped above (SA SR-12).
+   */
+  const gate = await preSendGate({
+    userId,
+    jobId: 'quote_first_send',
+    entity: { type: 'proposal', id: proposalId },
+    contactId: (proposal.contact_id as string | null) ?? null,
+    sender,
+    origin: { action: 'proposals.resend' },
+  });
+  if (!mayProceed(gate)) return { ok: false, reason: 'gate_refused' };
+
   await deliverProposalEmail(proposal, contact, userId, log, {
     /* The chain was settled by the first send. Re-running it would retire a
        row that may since have been superseded by something else entirely. */
@@ -266,6 +305,11 @@ export async function resendProposal(
        quotes where there was one. */
     activityType: 'proposal_resent',
   });
+
+  /* After the owner's resend went: close live holds for the quote (SR-6). */
+  if (sender === 'owner') {
+    await supersedeAfterOwnerSend({ userId, jobId: 'quote_first_send', entityId: proposalId, decisionId: gate.decisionId });
+  }
 
   log.info('Proposal resent');
   return { ok: true, proposal };

@@ -2071,6 +2071,21 @@ export const he = {
     'payments.refund.status.canceled': 'בוטל',
     'payments.refund.group_notice': 'יוחזרו כל {count} התשלומים במלואם. כדי להחזיר חלק מהכסף, בחרו תשלום בודד למטה.',
     'payments.refund.pick_payment': 'או החזירו חלק מתשלום אחד',
+    /* איזה חיוב זה, כשתוכנית תשלומים גבתה את הכסף במנות. */
+    'payments.refund.installment_of': 'תשלום {number} מתוך {count}',
+    /* ארבע השאלות, לפי סדר השאלה. */
+    'payments.refund.step.amount': 'כמה',
+    'payments.refund.step.reason': 'סיבה',
+    'payments.refund.step.else': 'מה עוד',
+    'payments.refund.step.check': 'בדיקה',
+    /* התשלום שהלקוח עצמו ציין בטופס. */
+    'payments.refund.their_payment': 'התשלום שעליו ביקשו',
+    /* אותה שורה בסיכום, שם ייתכן שבעל העסק בחר אותו בעצמו. */
+    'payments.refund.the_payment': 'התשלום',
+    'payments.refund.nothing_yet': 'עדיין לא קרה דבר',
+    'payments.refund.cannot_undo_short': 'אי אפשר לבטל את זה',
+    /* שורת הסכום בסיכום, בהחזר חלקי. */
+    'payments.refund.amount_of_max': '{amount} מתוך {max}',
     'payments.refund.group_notice_partial': 'חלק מהתשלומים כאן לא ניתן להחזיר אוטומטית. החזירו אותם בשורת התשלום שלהם.',
     'payments.refund.group_notice_manual': 'תשלומים שהתקבלו ידנית — מזומן, העברה או צ׳ק — יש להחזיר ידנית ולרשום זאת בשורת התשלום שלהם.',
     'payments.plan.cancel_title': 'עצירת תוכנית התשלומים',
@@ -4102,6 +4117,8 @@ export const he = {
     'staff.say.stopped_ours': '{name} נעצר בגלל תקלה אצלנו. אנחנו מטפלים בזה.',
     'staff.say.did_nothing': 'בדקתי, ולא היה צורך לעשות דבר.',
     'staff.say.caught_up': 'הכול מטופל.',
+    'staff.skipped_one': 'אחד דולג: מישהו אחר מטפל בזה',
+    'staff.skipped_other': '{n} דולגו: מישהו אחר מטפל בזה',
     'staff.say.next': 'ההרצה הבאה: {when}.',
     'staff.did.chase_overdue_invoices_one': 'שלחתי תזכורת על חשבונית אחת באיחור.',
     'staff.did.chase_overdue_invoices_other': 'שלחתי תזכורות על {n} חשבוניות באיחור.',
@@ -4796,6 +4813,9 @@ export const he = {
     'gaps.due_now': 'בקרוב מאוד',
     'gaps.due_in': 'בעוד {n} דק׳',
     'gaps.refused.generic': 'זה לא עבר.',
+    /* Learning Loop Phase A slice 6 (A1-R7): "Not now" on every Needs-you row. */
+    'needsYou.notNow': 'לא עכשיו',
+    'needsYou.hiddenUntilTomorrow': 'יוסתר עד מחר.',
     'gaps.refused.no_contact_email': 'לא הושאר אימייל.',
     'gaps.refused.no_client_email': 'לא הושאר אימייל.',
     'gaps.refused.already_reminded': 'כבר נשלחה תזכורת השבוע. תזכורת אחת בשבוע לכל הצעת מחיר.',

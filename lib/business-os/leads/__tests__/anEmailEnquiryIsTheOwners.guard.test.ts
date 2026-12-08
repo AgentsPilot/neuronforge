@@ -152,7 +152,10 @@ describe('3. nothing automatic reaches an email enquiry (OQ-14)', () => {
 describe('4. the owner\'s press is an owner send', () => {
   it('sendBookingLink records an owner press as the owner, through the gate', () => {
     const text = read('lib/services/LeadBookingLinkService.ts');
-    expect(text).toContain("sender: options.sender ?? (options.trigger === 'owner' ? 'owner' : 'agent:unidentified'),");
+    /* 5b: the sender is required, so the press arrives as 'owner' and the
+       gate records it as such (S5a-D16 closed). */
+    expect(text).toMatch(/\n  sender: GateSender;/);
+    expect(text).toContain("jobId: 'email_enquiry',\n      entity: { type: 'contact', id: contact.id },\n      contactId: contact.id,\n      sender: options.sender,");
   });
 });
 

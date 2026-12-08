@@ -547,6 +547,7 @@ inbound_review AS (
     ('organization_members', 'organization_members_org_id_fkey', 'user_id'),
     ('owner_insight_history', 'owner_insight_history_business_fk', 'user_id'),
     ('owner_insight_history', 'owner_insight_history_insight_id_fkey', 'user_id'),
+    ('owner_insight_history', 'owner_insight_history_send_decision_id_fkey', 'user_id'),
     ('payment_automation_executions', 'payment_automation_executions_business_fk', 'user_id'),
     ('payment_automation_executions', 'payment_automation_executions_rule_id_fkey', 'user_id'),
     ('payment_automation_executions', 'payment_automation_executions_trigger_event_id_fkey', 'user_id'),

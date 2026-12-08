@@ -42,6 +42,7 @@ import { schedulingBookingRepository } from '@/lib/repositories/SchedulingReposi
 import { crmActivityRepository } from '@/lib/repositories/CRMActivityRepository';
 import { activitySentence, activityMoment } from '@/lib/business-os/activityText';
 import { supabaseServer } from '@/lib/supabaseServer';
+import { readNeedsYouContext, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
 
 const logger = createLogger({ module: 'API', service: 'KeepPaymentAfterCancellation' });
 const auditTrail = AuditTrailService.getInstance();
@@ -60,6 +61,12 @@ export async function POST(
     }
 
     const { id: bookingId } = await params;
+
+    /* Learning Loop Phase A slice 6: the Needs-you row this press answers, if any (SR-9). */
+    const reacting = readNeedsYouContext(await request.json().catch(() => null));
+    if (!reacting.ok) {
+      return NextResponse.json({ success: false, error: 'Invalid request' }, { status: 400 });
+    }
 
     const { data: booking, error } = await schedulingBookingRepository.findById(bookingId, user.id);
 
@@ -118,6 +125,17 @@ export async function POST(
         request,
       })
       .catch(err => requestLogger.error({ err }, 'Audit failed (non-blocking)'));
+
+    /* The owner's reaction (A1-R5), after the decision was recorded; never changes this answer (A1-R10). */
+    await recordNeedsYouReaction({
+      userId: user.id,
+      context: reacting.context,
+      pressed: 'keep_payment',
+      entityType: 'scheduling_booking',
+      entityId: bookingId,
+      contactId: booking.contact_id,
+      logger: requestLogger,
+    });
 
     requestLogger.info({ bookingId }, 'Payment kept after a client cancellation');
 

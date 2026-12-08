@@ -50,7 +50,7 @@ it('a stranger who emailed in is refused for an automatic invite (OQ-14)', async
   mockStillAStranger.mockResolvedValue(true);
   mockGate.mockResolvedValue({ verdict: 'refuse', decisionId: 'd-1', reasons: ['owner_only:email_enquiry'], defer: false });
 
-  const outcome = await sendBookingLink('c-1', USER, { trigger: 'automated', reminder: true, sender: 'agent:rebook_quiet_clients' });
+  const outcome = await sendBookingLink('c-1', USER, { trigger: 'automated', reminder: true, sender: 'agent:rebook_quiet_clients', jobId: 'client_rebook' });
 
   expect(outcome).toEqual({ ok: false, reason: 'owner_only' });
   expect(mockGate).toHaveBeenCalledWith(expect.objectContaining({ jobId: 'email_enquiry', sender: 'agent:rebook_quiet_clients' }));
@@ -59,7 +59,7 @@ it('a stranger who emailed in is refused for an automatic invite (OQ-14)', async
 it('the same tagged contact, now a client, is invited like any client', async () => {
   mockStillAStranger.mockResolvedValue(false);
 
-  const outcome = await sendBookingLink('c-1', USER, { trigger: 'automated', reminder: true, sender: 'agent:rebook_quiet_clients' });
+  const outcome = await sendBookingLink('c-1', USER, { trigger: 'automated', reminder: true, sender: 'agent:rebook_quiet_clients', jobId: 'client_rebook' });
 
   expect(mockStillAStranger).toHaveBeenCalledWith(USER, 'c-1');
   expect(mockGate).not.toHaveBeenCalled();
@@ -69,7 +69,7 @@ it('the same tagged contact, now a client, is invited like any client', async ()
 it('the owner\'s press is an owner send, and is never asked whether they are a stranger', async () => {
   mockGate.mockResolvedValue({ verdict: 'owner', decisionId: 'd-2', reasons: ['owner_press'], defer: false });
 
-  await sendBookingLink('c-1', USER, { trigger: 'owner' });
+  await sendBookingLink('c-1', USER, { trigger: 'owner', sender: 'owner', jobId: 'lead_enquiry' });
 
   expect(mockStillAStranger).not.toHaveBeenCalled();
   expect(mockGate).toHaveBeenCalledWith(expect.objectContaining({ jobId: 'email_enquiry', sender: 'owner' }));

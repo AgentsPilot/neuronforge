@@ -34,6 +34,7 @@ import { z } from 'zod';
 import { getUser } from '@/lib/auth';
 import { createLogger } from '@/lib/logger';
 import { BookingEmailService } from '@/lib/services/BookingEmailService';
+import { preSendGate } from '@/lib/business-os/jobs/preSendGate';
 import { AuditTrailService } from '@/lib/services/AuditTrailService';
 import { schedulingBookingRepository } from '@/lib/repositories/SchedulingRepository';
 
@@ -155,6 +156,19 @@ export async function POST(
     let notifyError: string | null = null;
 
     try {
+      /*
+       * N-6 (Learning Loop Phase A 5b): the owner's cancellation notice,
+       * recorded through the one gate. `booking_cancel` is `owner_only`:
+       * never held, never refused.
+       */
+      await preSendGate({
+        userId: user.id,
+        jobId: 'booking_cancel',
+        entity: { type: 'booking', id: bookingId },
+        contactId: null,
+        sender: 'owner',
+        origin: { route: 'scheduling/bookings/[id]/meeting-cancel' },
+      });
       const mail = await BookingEmailService.sendCancellationEmail(bookingId, user.id, undefined, {
         meetingOnly: { proposalContinues },
         /* The door left open, not an instruction: they may well not want

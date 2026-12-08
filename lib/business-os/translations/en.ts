@@ -939,6 +939,9 @@ export const en = {
     'staff.say.stopped_ours': '{name} stopped on a fault on our side. We are fixing it.',
     'staff.say.did_nothing': 'I checked, and nothing needed doing.',
     'staff.say.caught_up': 'All caught up.',
+    /* Phase A 5b, 5.11: sends the gate left to someone else, this week. */
+    'staff.skipped_one': '1 skipped: someone else handles it',
+    'staff.skipped_other': '{n} skipped: someone else handles it',
     'staff.say.next': 'Next round {when}.',
     'staff.did.chase_overdue_invoices_one': 'I chased 1 late invoice.',
     'staff.did.chase_overdue_invoices_other': 'I chased {n} late invoices.',
@@ -1642,6 +1645,9 @@ export const en = {
     'gaps.due_now': 'any moment',
     'gaps.due_in': 'in {n} min',
     'gaps.refused.generic': 'That did not go through.',
+    /* Learning Loop Phase A slice 6 (A1-R7): "Not now" on every Needs-you row. */
+    'needsYou.notNow': 'Not now',
+    'needsYou.hiddenUntilTomorrow': 'This will be hidden until tomorrow.',
     'gaps.refused.no_contact_email': 'They left no email address.',
     'gaps.refused.no_client_email': 'They left no email address.',
     'gaps.refused.already_reminded': 'They were already reminded this week. One reminder a week per quote.',
@@ -5511,6 +5517,28 @@ export const en = {
        client had asked for. The choice is offered in the dialog now. */
     'payments.refund.group_notice': 'This returns all {count} payments in full. To return part of the money, pick a single payment below.',
     'payments.refund.pick_payment': 'Or return part of one payment',
+    /*
+     * WHICH CHARGE A ROW IS, when a payment plan took the money in stages.
+     *
+     * Without it the picker shows two identical-looking card payments a week
+     * apart and the owner has to guess what they are. The figures come from
+     * the payment's own `metadata`, written when the plan charged it.
+     */
+    'payments.refund.installment_of': 'Payment {number} of {count}',
+    /* The four questions, in the order they are asked. */
+    'payments.refund.step.amount': 'How much',
+    'payments.refund.step.reason': 'Reason',
+    'payments.refund.step.else': 'What else',
+    'payments.refund.step.check': 'Check it',
+    /* The charge the CLIENT named on their own form. */
+    'payments.refund.their_payment': 'The payment they asked about',
+    /* The same row on the read-back, where the owner may have picked it
+       themselves — so it must not claim the client chose it. */
+    'payments.refund.the_payment': 'The payment',
+    'payments.refund.nothing_yet': 'Nothing has happened yet',
+    'payments.refund.cannot_undo_short': 'This cannot be undone',
+    /* The read-back's amount row on a partial refund. */
+    'payments.refund.amount_of_max': '{amount} of {max}',
     'payments.refund.group_notice_partial': 'Some payments here cannot be returned automatically. Refund those from their own payment row.',
     'payments.refund.group_notice_manual': 'Payments taken by hand — cash, a transfer, a cheque — have to be given back by hand and recorded on their own payment row.',
     'payments.plan.cancel_title': 'Stop this payment plan',

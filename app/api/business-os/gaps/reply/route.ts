@@ -53,6 +53,9 @@ import { supabaseServer } from '@/lib/supabaseServer';
 import { renderHtml, renderText, isEmpty as blocksAreEmpty } from '@/lib/business-os/mail/replyBody';
 import { draftOutcomeOf, type DraftOutcome } from '@/lib/business-os/mail/draftOutcome';
 import { paymentInvoiceRepository } from '@/lib/repositories/PaymentRepository';
+import { crmContactRepository } from '@/lib/repositories/CRMContactRepository';
+import { preSendGate, recordSendFailed, supersedeAfterOwnerSend, type GateDecision } from '@/lib/business-os/jobs/preSendGate';
+import { needsYouFieldSchema, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
 
 const logger = createLogger({ module: 'GapReplyAPI' });
 const auditTrail = AuditTrailService.getInstance();
@@ -115,6 +118,8 @@ const replySchema = z
     subject: z.string().max(500).optional(),
     /** Which mailbox answered. Only Gmail can reply today; see below. */
     provider: z.enum(['google-mail', 'outlook']).default('google-mail'),
+    /* Learning Loop Phase A slice 6: the Needs-you row this answer comes from, if any (SR-9). */
+    ...needsYouFieldSchema,
   })
   .refine(
     data =>
@@ -146,7 +151,7 @@ export async function POST(request: NextRequest) {
     }
 
     const validated = replySchema.parse(await request.json());
-    const { action, contactId, entityId, threadId, draftId, body, blocks, subject, provider } = validated;
+    const { action, contactId, entityId, threadId, draftId, body, blocks, subject, provider, needsYou } = validated;
 
     /*
      * OUTLOOK CANNOT REPLY FROM HERE YET, and it says so rather than failing
@@ -206,6 +211,30 @@ export async function POST(request: NextRequest) {
      * to the contact the card shows, and must still be unpaid.
      * ─────────────────────────────────────────────────────────────────────────
      */
+    /*
+     * THE ONE GATE (Learning Loop Phase A 5b, S-29). The owner answering a
+     * client is the owner acting: recorded as an `owner` row of the
+     * `client_reply` job, never held, never refused; after it went, live holds
+     * for the conversation are superseded (SR-6). The contact is read
+     * user-scoped (SA SR-12): one that is not this business's is not recorded
+     * against the decision, and the send itself is unchanged. A `write` has no
+     * thread, so it is keyed on the invoice it is about.
+     */
+    let replyGate: GateDecision | null = null;
+    let replyEntity: string | null = null;
+    const ownerSend = async (entityId: string) => {
+      const { data: owned } = await crmContactRepository.findById(contactId, user.id);
+      replyEntity = entityId;
+      replyGate = await preSendGate({
+        userId: user.id,
+        jobId: 'client_reply',
+        entity: { type: 'thread', id: entityId },
+        contactId: owned ? contactId : null,
+        sender: 'owner',
+        origin: { route: 'business-os/gaps/reply', action },
+      });
+    };
+
     let writeInvoiceId: string | undefined;
     let writeSubject: string | undefined;
     if (action === 'write') {
@@ -229,6 +258,7 @@ export async function POST(request: NextRequest) {
 
       writeInvoiceId = invoice.id;
       writeSubject = (subject || invoice.invoice_number || 'Invoice').slice(0, 200);
+      await ownerSend(`invoice:${invoice.id}`);
       const written = await executer.execute(user.id, provider, 'send_email', {
         recipients: { to: [to] },
         content: { subject: writeSubject, body: plain, ...(html ? { html_body: html } : {}) },
@@ -238,6 +268,8 @@ export async function POST(request: NextRequest) {
       const suppressed =
         (written?.data as { allowlist_suppressed?: unknown } | undefined)?.allowlist_suppressed === true;
       if (!written?.success || suppressed) {
+        /* Refused before any transport: the claim must not block a retry (W-Q5). */
+        if (suppressed && replyGate) await recordSendFailed(replyGate, user.id);
         requestLogger.warn({ userId: user.id, contactId, suppressed }, 'Message not sent; nothing recorded');
         return NextResponse.json(
           suppressed
@@ -256,6 +288,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === 'send') {
+      await ownerSend(threadId as string);
       const sent = await executer.execute(user.id, provider, 'reply_to_email', {
         thread_id: threadId,
         content: { body: plain, ...(html ? { html_body: html } : {}) },
@@ -276,6 +309,8 @@ export async function POST(request: NextRequest) {
        */
       const suppressed = (sent?.data as { allowlist_suppressed?: unknown } | undefined)?.allowlist_suppressed === true;
       if (!sent?.success || suppressed) {
+        /* Refused before any transport: the claim must not block a retry (W-Q5). */
+        if (suppressed && replyGate) await recordSendFailed(replyGate, user.id);
         requestLogger.warn({ userId: user.id, contactId, suppressed }, 'Reply not sent; draft and timeline left as they were');
         return NextResponse.json(
           suppressed
@@ -292,6 +327,17 @@ export async function POST(request: NextRequest) {
       // The id lives on the result's data (it was read off the result itself, which never has it).
       sentMessageId = (sent.data as { message_id?: string } | undefined)?.message_id;
       requestLogger.info({ userId: user.id, contactId, sentMessageId }, 'Reply sent into the client thread');
+    }
+
+    /* The owner's message went (both branches return above on a failure). */
+    const recordedGate = replyGate as GateDecision | null;
+    if (recordedGate && replyEntity) {
+      await supersedeAfterOwnerSend({
+        userId: user.id,
+        jobId: 'client_reply',
+        entityId: replyEntity,
+        decisionId: recordedGate.decisionId,
+      });
     }
 
     /*
@@ -455,6 +501,31 @@ export async function POST(request: NextRequest) {
         );
       }
       settled = true;
+    }
+
+    /*
+     * THE OWNER'S REACTION (Learning Loop Phase A slice 6, A1-R5, A1-R8, A1-R9),
+     * recorded after every step above succeeded, and only for a press from a
+     * Needs-you row (SR-9). A sent reply maps `draftOutcome` onto approved /
+     * edited and keeps the outcome as detail; discarding the agent's draft is
+     * `dismissed` / `draft_discarded`; "handled" is `approved`. The contact is
+     * carried only when it is this owner's (a user-scoped read); the thread or
+     * invoice is the one this request already acted on. Never changes the
+     * answer below (A1-R10).
+     */
+    if (needsYou) {
+      const { data: ownedContact } = await crmContactRepository.findById(contactId, user.id);
+      await recordNeedsYouReaction({
+        userId: user.id,
+        context: needsYou,
+        pressed:
+          action === 'discard' ? 'discard_draft' : action === 'handled' ? 'reply_handled' : 'answer_client',
+        entityType: action === 'write' ? 'payment_invoice' : 'mail_thread',
+        entityId: action === 'write' ? (writeInvoiceId ?? null) : (threadId ?? null),
+        contactId: ownedContact ? contactId : null,
+        draftOutcome,
+        logger: requestLogger,
+      });
     }
 
     auditTrail

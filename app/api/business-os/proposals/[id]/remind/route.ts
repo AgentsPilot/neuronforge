@@ -23,6 +23,7 @@ import { getUser } from '@/lib/auth';
 import { createLogger } from '@/lib/logger';
 import { sendQuoteReminder } from '@/lib/services/ProposalSendService';
 import { jobForNeedsYouAction } from '@/lib/business-os/gaps/actions';
+import { readNeedsYouContext, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
 import { AuditTrailService } from '@/lib/services/AuditTrailService';
 
 const logger = createLogger({ module: 'ProposalRemindAPI' });
@@ -40,6 +41,12 @@ export async function POST(
     const user = await getUser();
     if (!user) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
+
+    /* Learning Loop Phase A slice 6: the Needs-you row this press answers, if any (SR-9). */
+    const reacting = readNeedsYouContext(await request.json().catch(() => null));
+    if (!reacting.ok) {
+      return NextResponse.json({ success: false, error: 'Invalid input' }, { status: 400 });
     }
 
     /*
@@ -107,6 +114,16 @@ export async function POST(
         request,
       })
       .catch(err => requestLogger.error({ err }, 'Audit failed'));
+
+    /* The owner's reaction (A1-R5), after the send succeeded; never changes this answer (A1-R10). */
+    await recordNeedsYouReaction({
+      userId: user.id,
+      context: reacting.context,
+      pressed: 'chase_quote',
+      entityType: 'proposal',
+      entityId: id,
+      logger: requestLogger,
+    });
 
     return NextResponse.json({ success: true, data: { sent: true } });
   } catch (error) {

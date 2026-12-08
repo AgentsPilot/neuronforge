@@ -277,7 +277,10 @@ export class CRMPluginExecutor extends BasePluginExecutor {
         this.requireParam(params.id, 'id');
         // Via the service — see `ContactLifecycleService`: a contact with any
         // booking cannot be deleted directly, and money refuses the delete.
-        return this.unwrap(await removeContact({ contactId: params.id, userId }));
+        // A plugin call from an agent run (Phase A 5b). `booking_cancel` is
+        // `owner_only`: the gate records the notice and refuses nothing, so
+        // the run is named, not identified (no run identity reaches here).
+        return this.unwrap(await removeContact({ contactId: params.id, userId, sender: 'agent:unidentified' }));
 
       // ---------------- TASKS ----------------
       case 'add_task':

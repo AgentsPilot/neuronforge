@@ -238,19 +238,30 @@ export const INITIAL_FUNCTION_MIGRATION = '20261041_operator_test_account_cleanu
  * FUNCTION_REQUIRED_TABLES. Apply right after the 5a deploy is Ready, in the
  * same sitting (SA ruling W-Q14).
  */
-export const FUNCTION_MIGRATION = '20261146_operator_test_account_cleanup_client_send_decisions';
+/*
+ * 20261148 (Learning Loop Phase A slice 6, M-2b): 20261147 widens
+ * owner_insight_history (already in step A through its purge descriptor) and
+ * adds owner_insight_history_send_decision_id_fkey, a link to
+ * client_send_decisions ON DELETE SET NULL. That link points at a table the
+ * plan empties, so it is reviewed here for G-18 with owner column user_id,
+ * beside owner_insight_history_insight_id_fkey (SA: required, not optional).
+ * Nothing else in the plan changes: no table joins or leaves a step. The SET
+ * NULL cannot fail the delete, because 20261147 requires every row naming a
+ * decision to carry its gap id too (SR-2). Chained on 20261146. Apply right
+ * after the slice 6 deploy is Ready, in the same sitting (as 20261146).
+ */
+export const FUNCTION_MIGRATION = '20261148_operator_test_account_cleanup_owner_reactions';
 /** The applied migration whose function the rollback restores, byte for byte. */
-export const PREVIOUS_FUNCTION_MIGRATION = '20261140_operator_test_account_cleanup_issue_report_outbox';
+export const PREVIOUS_FUNCTION_MIGRATION = '20261146_operator_test_account_cleanup_client_send_decisions';
 /**
  * What this migration changes, for its header (comment lines, no semicolons or
  * apostrophes: the file must stay paste-safe). Rewritten with each new
  * FUNCTION_MIGRATION; the applied files keep their own.
  */
 export const FUNCTION_MIGRATION_PURPOSE: ReadonlyArray<string> = [
-  'Adds client_send_decisions, created by 20261145, to step A in both modes through its purge descriptor',
-  'Its user_id link to the login becomes a tenancy key the plan knows, so G-10 accepts it',
-  'Its client_send_decisions_business_fk link to business_profiles is reviewed for G-18 with owner column user_id',
-  'Step A skips the table while it is absent, so this file does not refuse before 20261145',
+  'Reviews owner_insight_history_send_decision_id_fkey, added by 20261147, for G-18 with owner column user_id',
+  'It links owner_insight_history to client_send_decisions ON DELETE SET NULL, and both are already in step A',
+  'No table joins or leaves a step, and the delete order is unchanged',
   'Nothing else in the plan changes. Same 8 argument signature as 20261104',
 ];
 /**
@@ -259,10 +270,10 @@ export const FUNCTION_MIGRATION_PURPOSE: ReadonlyArray<string> = [
  * each new FUNCTION_MIGRATION.
  */
 export const ROLLBACK_CONSEQUENCE: ReadonlyArray<string> = [
-  'The restored 20261140 function does not know client_send_decisions',
-  'While that table exists, G-10 and G-18 refuse every check, delete and anonymise on its two links (fails closed)',
-  'So run the 20261145 rollback right after this file, or keep this function',
-  'Redeploy a build that pins the 20261140 stamp after running this file'
+  'The restored 20261146 function does not review owner_insight_history_send_decision_id_fkey',
+  'While that link exists, G-18 refuses every check, delete and anonymise on it (fails closed)',
+  'So run the 20261147 rollback right after this file, or keep this function',
+  'Redeploy a build that pins the 20261146 stamp after running this file'
 ];
 export const MIGRATION_FILE = `supabase/migrations/${FUNCTION_MIGRATION}.sql`;
 export const ROLLBACK_FILE = `supabase/SQL Scripts/${FUNCTION_MIGRATION}_rollback.sql`;
@@ -654,6 +665,9 @@ export const INBOUND_FOREIGN_KEYS: ReadonlyArray<readonly [string, string, strin
   ['organization_members', 'organization_members_org_id_fkey', 'user_id'],
   ['owner_insight_history', 'owner_insight_history_business_fk', 'user_id'],
   ['owner_insight_history', 'owner_insight_history_insight_id_fkey', 'user_id'],
+  /* The held send a reaction answers (20261147, Learning Loop Phase A slice 6).
+     ON DELETE SET NULL; owned through the row's own user_id. */
+  ['owner_insight_history', 'owner_insight_history_send_decision_id_fkey', 'user_id'],
   ['payment_automation_executions', 'payment_automation_executions_business_fk', 'user_id'],
   ['payment_automation_executions', 'payment_automation_executions_rule_id_fkey', 'user_id'],
   ['payment_automation_executions', 'payment_automation_executions_trigger_event_id_fkey', 'user_id'],

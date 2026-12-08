@@ -42,6 +42,15 @@ export { InsightRepository } from './InsightRepository';
 // slice 1, R-5). Server-only. `learn/attention.ts` is the one interpreter.
 export { OwnerReactionRepository, ownerReactionRepository } from './OwnerReactionRepository';
 export type { OwnerReactionRow, OwnerInsightAction, LogInsightActionInput } from './types';
+// Slice 6 (A1, 20261147): the reaction write methods and the "Not now" read.
+export type {
+  OwnerReaction,
+  OwnerReactionSurface,
+  OwnerReactionDraftOutcome,
+  RecordReactionInput,
+  NeedsYouExposureInput,
+  ActiveHideRow,
+} from './types';
 export { ClientSendDecisionRepository, clientSendDecisionRepository } from './ClientSendDecisionRepository';
 export type {
   ClientSendDecisionRow,

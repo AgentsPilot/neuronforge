@@ -51,7 +51,12 @@ export type JobId =
   | 'client_win_back'
   | 'abandoned_checkout'
   | 'booking_reminder'
+  /* The confirmation of a booking, resent by the owner or a run (SA CR5b-1).
+     A statement of the booking, never the reminder before the meeting. */
+  | 'booking_confirmation'
   | 'intake_chase'
+  /* A booking's FIRST intake request (SA CR5b-2). Asking is not chasing. */
+  | 'intake_first_request'
   | 'client_reply'
   | 'client_message'
   | 'booking_cancel'
@@ -158,10 +163,20 @@ export const JOB_KEYS: Readonly<Record<JobId, JobKey>> = {
     },
   },
   booking_reminder: { entityType: 'booking', minInterval: { kind: 'once_per_entity' } },
+  /* SA CR5b-1: the confirmation of a booking, resent by the owner or a run.
+     Recorded, refuses nothing, and never part of `booking_reminder`, so a
+     resend can neither block nor close the standing meeting reminder. No job
+     may be added to `booking_reminder` without SA. */
+  booking_confirmation: { entityType: 'booking', minInterval: { kind: 'owner_only' } },
   intake_chase: {
     entityType: 'booking',
     minInterval: { kind: 'hours', hours: INTAKE_FLOOR_HOURS, source: 'SA ruling W-Q4' },
   },
+  /* SA CR5b-2: the first intake request of a booking (no `intake_sent_at`
+     yet), whoever sends it. Recorded, refuses nothing, and never a claim on
+     `intake_chase`, so the day-before reminder still goes for a booking made
+     for tomorrow. `sendIntakeFormRequest` picks the job from that fact. */
+  intake_first_request: { entityType: 'booking', minInterval: { kind: 'owner_only' } },
   client_reply: { entityType: 'thread', minInterval: { kind: 'once_per_entity' } },
   client_message: { entityType: 'contact', minInterval: { kind: 'owner_only' } },
   booking_cancel: { entityType: 'booking', minInterval: { kind: 'owner_only' } },
@@ -221,7 +236,7 @@ export const CATALOG_SEND_VERB_JOBS: Readonly<Record<string, JobId | 'from_agent
   'proposals.create_and_send': 'quote_first_send',
   'proposals.send': 'quote_first_send',
   'proposals.remind': 'quote_follow_up',
-  'bookings.resend_confirmation': 'booking_reminder',
+  'bookings.resend_confirmation': 'booking_confirmation',
   'bookings.send_intake': 'intake_chase',
 };
 
@@ -245,10 +260,36 @@ export type SystemSender =
   | 'system:proposal_accepted'
   | 'system:stage_billing'
   | 'system:abandoned_proposal_invoice'
-  | 'system:legacy_invoice_chase';
+  | 'system:legacy_invoice_chase'
+  /* Learning Loop Phase A 5b: the account-closure path cancels every booking
+     and tells each client (`cancelBookingsForClosure`). `booking_cancel` is
+     `owner_only`, so it is recorded and refused nothing. */
+  | 'system:account_closure';
 
 /** Every value the gate's required `sender` argument accepts. */
 export type GateSender = SenderId | SystemSender;
+
+/**
+ * The CLIENT's own act, answered at that moment (Learning Loop Phase A 5b).
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * A shared send function of a job is sometimes also reached by the client
+ * themselves: a booking they just made on the website asks for its intake form
+ * at once, a client cancelling from their own portal is told it is cancelled.
+ * Those are the bypass guard's "answers the client's own action at that moment"
+ * class: no job is done for the business, no automatic sender competes, and
+ * recording them as a claim would refuse a chase that goes out today (the
+ * day-before intake reminder inside 24 hours of a website booking).
+ *
+ * So the shared function still takes a REQUIRED sender (OQ-12, nobody can
+ * forget to say who is sending), and this one value means "the gate is not
+ * asked". It is never a `GateSender`: `preSendGate` cannot receive it.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export type ClientActSender = 'client:own_action';
+
+/** A required `sender` on a shared function the client can also reach. */
+export type SendFunctionSender = GateSender | ClientActSender;
 
 /**
  * Catalogue verbs that are NOT `risk: 'send'` but still email a client as a
@@ -262,7 +303,7 @@ export type GateSender = SenderId | SystemSender;
  *   JobId     the email does that job (the cancellation notice is the
  *             `booking_cancel` job, the invoice a completed session raises is
  *             `invoice_delivery`, the intake request a new booking sends is
- *             `intake_chase`).
+ *             `intake_first_request`, SA CR5b-2).
  *   'notice'  a notice of the owner's own act that no automatic sender also
  *             does (the reschedule notice, the payment receipt). It enters the
  *             bypass guard's allow-list, not the gate (SA ruling on N-1 to N-6).
@@ -271,15 +312,17 @@ export type GateSender = SenderId | SystemSender;
  * a field on the catalogue action would move `CATALOG_VERSION`. The J-R9 guard
  * holds this map equal, both ways, to the `MutateExecutor` handlers that reach
  * `BookingLifecycleService`, `BookingEmailService`, the email transport, the
- * session billing or the payment settlement. The gate wiring for these verbs
- * is slice 5b; the declaration and its guard are 5a.
+ * session billing or the payment settlement. The declaration and its guard are
+ * 5a; in 5b each verb hands `senderForRun(ctx)` to the shared function, whose
+ * own gate records it (`cancelBooking`, `deleteBooking` and the intake request
+ * inside `createBooking`; `bookings.complete` reaches `sendInvoice`).
  * ─────────────────────────────────────────────────────────────────────────────
  */
 export const CATALOG_SIDE_EFFECT_SENDS: Readonly<Record<string, JobId | 'notice'>> = {
   'bookings.cancel': 'booking_cancel',
   'bookings.delete': 'booking_cancel',
   'bookings.complete': 'invoice_delivery',
-  'bookings.create': 'intake_chase',
+  'bookings.create': 'intake_first_request',
   'bookings.reschedule': 'notice',
   'invoices.mark_paid': 'notice',
 };

@@ -880,6 +880,7 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
      */
     const created = await createBooking({
       userId: user.id,
+      sender: 'owner',
       serviceId: container.service_id,
       contactId: container.contact_id,
       startTime: start.toISOString(),

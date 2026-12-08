@@ -52,6 +52,9 @@ import type { CurrencyCode } from '@/lib/business-os/LanguageContext';
 // One definition, in the registry that owns the vocabulary. Declared here too,
 // the two would drift the first time an action was added.
 import type { GapAction, GapId, GapItem } from '@/lib/business-os/gaps/types';
+/* Learning Loop Phase A slice 6 (A1): a press names its row so the route records the reaction. */
+import { needsYouContext } from '@/lib/business-os/gaps/reactionContext';
+import { rowActionFor } from '@/lib/business-os/gaps/actions';
 import { RefundModal } from '@/components/payments/RefundModal';
 import { ExtendQuoteDialog } from './ExtendQuoteDialog';
 import { RefundGapBlock } from '@/components/business-os/insight/RefundGapBlock';
@@ -374,6 +377,11 @@ export interface GapItemView {
    * are the real ones — they carry the literal unions the drawer badge shares
    * — so the weaker copy is gone rather than the typed one.
    */
+  /**
+   * Who put this row on the list (A1-R6), from the gaps route. Echoed back on
+   * a press inside `needsYou`, so the reaction carries the creating sender.
+   */
+  createdBy?: string | null;
 }
 
 export interface GapView {
@@ -581,13 +589,14 @@ const ACTION_ICON: Record<string, typeof Send> = {
  * showing "Send booking link" on one where money is held hides the debt.
  */
 function actionFor(gap: GapView, item: GapItemView): GapAction {
-  if (gap.id !== 'booking_cancelled') return gap.action;
   /*
-   * A live plan takes precedence over an empty balance. Offering "send booking
-   * link" on a booking whose client is still being charged answers the wrong
-   * question entirely — the money is what needs a decision.
+   * The rule lives in ONE pure function (`rowActionFor`, SA CR6-1), read by
+   * the gaps GET too, so the day's exposure of a row and the owner's press on
+   * it record the same recommendation type (A1-R2). A live plan takes
+   * precedence over an empty balance: offering "send booking link" on a
+   * booking whose client is still being charged answers the wrong question.
    */
-  return moneyHeld(item) || item.planLive ? 'refund' : 'send_booking_link';
+  return rowActionFor(gap.id, gap.action, { value: item.value, planLive: item.planLive });
 }
 
 function moneyHeld(item: GapItemView): boolean {
@@ -1096,6 +1105,17 @@ function rowKey(gap: GapView, item: GapItemView): string {
   return `${gap.id}:${item.contactId}:${item.entityId ?? ''}`;
 }
 
+/**
+ * The Needs-you row a press comes from, spread into its request body
+ * (Learning Loop Phase A slice 6, SA ruling SR-9). The route records the
+ * owner's reaction only when this is present, so a press from any other screen
+ * is never counted as an answer to a recommendation. The browser names the
+ * row; it never writes the reaction (A1-R10).
+ */
+function reactionOf(gap: GapView, item: GapItemView) {
+  return needsYouContext(gap.id as GapId, actionFor(gap, item) ?? undefined, item.createdBy);
+}
+
 export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProps) {
   const { t, isRTL, formatCurrency, language, timeZoneOptions } = useLanguage();
 
@@ -1238,6 +1258,8 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
     proposalId: string;
     name: string;
     lapsedOn: string | null;
+    /* The row it came from, so the extend records the reaction (slice 6, SR-9). */
+    needsYou?: ReturnType<typeof reactionOf>['needsYou'];
   } | null>(null);
 
   const setRow = (key: string, state: RowState) => setRows(prev => ({ ...prev, [key]: state }));
@@ -1340,6 +1362,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
            * key: it is exactly "this client's one open ask about this booking".
            */
           client_request_id: `gap-refund-${item.requestId ?? item.entityId}`,
+          ...reactionOf(gap, item),
         }),
       });
       const payload = await response.json();
@@ -1479,6 +1502,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
           requestId: item.requestId,
           decision,
           ...(decision === 'declined' && approved ? { message: approved } : {}),
+          ...reactionOf(gap, item),
         }),
       });
       const payload = await response.json();
@@ -1505,6 +1529,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
           contactId: item.contactId,
           threadId: item.threadId ?? undefined,
           subject: item.subject ?? undefined,
+          ...reactionOf(gap, item),
         }),
       });
       const data = await response.json();
@@ -1543,7 +1568,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
       const response = await fetch('/api/business-os/gaps/acknowledge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ invoiceId: item.entityId }),
+        body: JSON.stringify({ invoiceId: item.entityId, ...reactionOf(gap, item) }),
       });
       const data = await response.json();
 
@@ -1553,6 +1578,38 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         return;
       }
       setRow(key, { kind: 'refused', message: data?.error || t('gaps.refused.generic') });
+    } catch {
+      setRow(key, { kind: 'refused', message: t('gaps.refused.generic') });
+    }
+  };
+
+  /*
+   * "Not now" (Learning Loop Phase A slice 6, A1-R7). The server records the
+   * dismissal and the hour the row comes back; the row leaves this session's
+   * list the same way a handled mail row does, and the gaps route keeps it out
+   * until then.
+   */
+  const notNow = async (gap: GapView, item: GapItemView) => {
+    const key = rowKey(gap, item);
+    setRow(key, { kind: 'working' });
+    try {
+      const response = await fetch('/api/business-os/gaps/hide', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contactId: item.contactId,
+          ...(item.entityId ? { entityId: item.entityId } : {}),
+          ...reactionOf(gap, item),
+        }),
+      });
+      const data = await response.json();
+      if (data?.success) {
+        setRow(key, { kind: 'done' });
+        setTimeout(() => setClearedRows(prev => new Set(prev).add(key)), 700);
+        return;
+      }
+      /* The hide route's refusals are English server strings, never owner copy (SA code review). */
+      setRow(key, { kind: 'refused', message: t('gaps.refused.generic') });
     } catch {
       setRow(key, { kind: 'refused', message: t('gaps.refused.generic') });
     }
@@ -1622,7 +1679,21 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
       const response = await fetch(`/api/business-os/leads/${item.contactId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, kind: 'invite' }),
+        /* A queued reply only ever sits on an enquiry row (slice 6, SR-9). */
+        /* The enquiry row's OWN action, so the press and the row's exposure share a type (CR6-1). */
+        body: JSON.stringify({
+          action,
+          kind: 'invite',
+          ...needsYouContext(
+            'enquiry_unanswered',
+            rowActionFor(
+              'enquiry_unanswered',
+              gaps.find(g => g.id === 'enquiry_unanswered')?.action ?? null,
+              { value: item.value, planLive: item.planLive }
+            ) ?? undefined,
+            item.createdBy
+          ),
+        }),
       });
       const data = await response.json();
 
@@ -1669,7 +1740,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
       const response = await fetch(`/api/scheduling/bookings/${item.entityId}/keep-payment`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ ...reactionOf(gap, item) }),
       });
       const data = await response.json();
 
@@ -1692,7 +1763,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
     try {
       const response = await fetch(
         `/api/scheduling/bookings/${item.entityId}/keep-after-refund`,
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...reactionOf(gap, item) }) }
       );
       const data = await response.json();
 
@@ -1933,6 +2004,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         name: item.name,
         /* The day it lapsed, which the gap carries as `eventAt`. */
         lapsedOn: item.eventAt ?? null,
+        needsYou: reactionOf(gap, item).needsYou,
       });
       return;
     }
@@ -1976,7 +2048,10 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
          * invent a reason, which is why the calendar and the booking modal ask
          * instead.
          */
-        body: JSON.stringify(action === 'cancel_booking' ? { reason_code: 'refunded' } : {}),
+        body: JSON.stringify({
+          ...(action === 'cancel_booking' ? { reason_code: 'refunded' } : {}),
+          ...reactionOf(gap, item),
+        }),
       });
       const data = await response.json();
 
@@ -2126,6 +2201,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         <MailReplyBox
           contactId={item.contactId}
           writeAbout={item.entityId}
+          needsYou={reactionOf(gap, item).needsYou}
           subject={
             item.invoiceNumber
               ? t('gaps.write.subject').replace('{n}', item.invoiceNumber)
@@ -2153,6 +2229,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         contactId={item.contactId}
         threadId={item.threadId}
         draftId={item.draftId}
+        needsYou={reactionOf(gap, item).needsYou}
         /* While declining, the box holds the message the client will be told. */
         draftBody={declining ? (draftHeld ?? '') : (item.draftBody ?? item.refundClientDraft)}
         /*
@@ -2288,7 +2365,8 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         const response = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
+          /* The row this press answers (slice 6, SR-9). */
+          body: JSON.stringify({ ...body, ...reactionOf(gap, item) }),
         });
         const data = await response.json();
         if (data?.success) {
@@ -2602,6 +2680,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
           proposalId: item.entityId,
           name: item.name,
           lapsedOn: item.eventAt ?? null,
+          needsYou: reactionOf(gap, item).needsYou,
         });
         return;
       }
@@ -2806,7 +2885,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         /* The band the owner should look at next. Set only once the message
            exists, which is the moment the work moves down there. */
         replyAccent={declining && Boolean(draftHeld)}
-        secondaries={card.secondaries.filter(s => canRun(s.action)).map(s => ({
+        secondaries={[...card.secondaries.filter(s => canRun(s.action)).map(s => ({
           label: s.label,
           /* THIS row is working, not the card. `answerRefund` fetches the
              message on the first press; until it lands the row spins and the
@@ -2831,7 +2910,26 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
           draft: s.draft,
           commit: s.commit,
           onCommit: (value: string) => commit(s.action, value),
-        }))}
+        })),
+          /*
+           * "NOT NOW" ON EVERY ROW (Learning Loop Phase A slice 6, A1-R7).
+           *
+           * The generic skip the card never had. Recorded on the server as a
+           * dismissal and hidden until the start of the owner's next business
+           * day, then the row comes back by itself: put away, never dropped.
+           * A `confirm` panel, so the owner reads how long before it goes.
+           */
+          {
+            label: t('needsYou.notNow') !== 'needsYou.notNow' ? t('needsYou.notNow') : 'Not now',
+            kind: 'confirm' as const,
+            note:
+              t('needsYou.hiddenUntilTomorrow') !== 'needsYou.hiddenUntilTomorrow'
+                ? t('needsYou.hiddenUntilTomorrow')
+                : 'This will be hidden until tomorrow.',
+            commit: t('needsYou.notNow') !== 'needsYou.notNow' ? t('needsYou.notNow') : 'Not now',
+            onCommit: () => void notNow(gap, item),
+          },
+        ]}
         links={[
           {
             label: t('gaps.lead.open_contact') || 'Open the client',
@@ -3562,6 +3660,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
               contactId={lead.item.contactId}
               threadId={lead.item.threadId}
               draftId={lead.item.draftId}
+              needsYou={leadGap ? reactionOf(leadGap, lead.item as GapItemView).needsYou : undefined}
               /*
                  THE AGENT'S REPLY, WHEREVER IT CAME FROM.
 
@@ -4209,6 +4308,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                               contactId={item.contactId}
                               threadId={item.threadId}
                               draftId={item.draftId}
+                              needsYou={reactionOf(gap, item).needsYou}
                               /* The same pairing as the lead row above. */
                               draftBody={item.draftBody ?? item.refundClientDraft}
                               subject={item.subject}
@@ -5141,6 +5241,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         <ExtendQuoteDialog
           proposalId={extending.proposalId}
           contactName={extending.name}
+          needsYou={extending.needsYou}
           /* Formatted here, not in the dialog. It was passed raw, so the sentence
              read "It ran out on 2026-10-15" — a database value in front of an
              owner, in the wrong language. `startedOn` is this card's date voice and

@@ -91,6 +91,15 @@ export interface HandlerEntity {
    * the entity is with; the resolver then checks that sender can act.
    */
   claim?: 'chaser' | 'agent' | null;
+  /**
+   * WHICH chaser or agent made the claim, where the caller knows (the gate
+   * does: it is the sender). A job can have two senders of one kind: the
+   * intake job has `chase_intake` and `intake_reminder`, the client-reply job
+   * the Gmail and the Outlook receptionist. Without this the resolver would
+   * name the first one that can act, and refuse the other one's own row
+   * (Learning Loop Phase A 5b). Ignored unless it is a sender of this job.
+   */
+  claimant?: SenderId;
   /** Days into the job's clock (days past due for an invoice). */
   ageDays?: number;
   /** When the job's clock started (an invoice's due date), so `until` can be
@@ -182,6 +191,23 @@ export function whoHandles(jobId: JobId, entity: HandlerEntity, facts: HandlerFa
    * agent claim with the agent gated, stopped or starved, is the owner's.
    */
   if (entity.claim !== undefined) {
+    /* The named claimant first, when it is this job's and can act. */
+    const [claimantKind, claimantId] = (entity.claimant ?? '').split(':', 2);
+    if (entity.claim === 'chaser' && claimantKind === 'chaser') {
+      const named = chasers.find(entry => entry.id === claimantId && facts.chasersOn.includes(entry.id));
+      if (named) return { ...asOwner(), handler: 'chaser', sender: `chaser:${named.id}` };
+    }
+    if (entity.claim === 'agent' && claimantKind === 'agent') {
+      const named = agents.find(entry => entry.id === claimantId && agentCanAct(entry, facts));
+      if (named) {
+        return {
+          ...asOwner(),
+          handler: 'agent',
+          sender: `agent:${named.id}`,
+          until: untilDate(entity.since, facts.liveAgents.get(named.id) ?? null),
+        };
+      }
+    }
     if (entity.claim === 'chaser' && chaser) return asChaser();
     if (entity.claim === 'agent' && agent) return asAgent();
     return asOwner();

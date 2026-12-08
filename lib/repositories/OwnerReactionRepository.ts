@@ -18,9 +18,15 @@
 // what it returns. Selecting and interpreting are kept apart on purpose: the
 // meaning of a snooze is decided once, in the interpreter, not in a query.
 //
-// `listActiveHides` is NOT here yet. It needs the `hidden_until` column, which
-// arrives with M-2 in slice 6, and a method shipped ahead of its column would
-// need a schema-ready flag (SA, SR-3).
+// Slice 6 (A1, M-2 = migration 20261147) widened the table into the ONE
+// reaction store (SA ruling R-1): advisor actions and Needs-you reactions live
+// side by side, told apart by `insight_id` / `gap_id` / `send_decision_id`
+// (a CHECK requires one of them). This file gained the write methods
+// (`recordReaction`, `recordExposures`) and the second read R-5 allows,
+// `listActiveHides`, which only FILTERS rows the owner put away with "Not
+// now"; it gives no reaction a meaning (`learnAttention` still does that).
+// The method arrives together with its column, so there is no schema-ready
+// flag (SA, SR-3): migration 20261147 is applied before this code merges.
 //
 // SERVER ONLY. Never import this from a 'use client' module (CLAUDE.md rule 1).
 // ─────────────────────────────────────────────────────────────────────────────
@@ -29,10 +35,21 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabaseServer as defaultSupabase } from '@/lib/supabaseServer';
 import { createLogger, type Logger } from '@/lib/logger';
 import type {
+  ActiveHideRow,
   AgentRepositoryResult as RepositoryResult,
   LogInsightActionInput,
+  NeedsYouExposureInput,
   OwnerReactionRow,
+  RecordReactionInput,
 } from './types';
+
+/**
+ * What `listSince` reads. The reaction columns arrived with 20261147 (slice
+ * 6); `learnAttention` maps legacy advisor rows (action only) and new reaction
+ * rows through one vocabulary (A1-R1, OQ-4: no backfill, mapped at read time).
+ */
+const HISTORY_COLUMNS =
+  'detector_id, action, created_at, reaction, sub_reason, recommendation_type, job_id, gap_id, action_id, draft_outcome, created_by_sender, surface';
 
 /**
  * Rows per page when reading a window.
@@ -85,7 +102,7 @@ export class OwnerReactionRepository {
         const from = page * PAGE_SIZE;
         const { data, error } = await this.supabase
           .from('owner_insight_history')
-          .select('detector_id, action, created_at')
+          .select(HISTORY_COLUMNS)
           .eq('user_id', userId) // mandatory: CLAUDE.md rule 4
           .gte('created_at', since.toISOString())
           .order('created_at', { ascending: false })
@@ -159,6 +176,152 @@ export class OwnerReactionRepository {
       return { data: true, error: null };
     } catch (error) {
       methodLogger.error({ err: error }, 'Failed to record the owner action on an insight');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Record one owner reaction to a Needs-you item or a held send (A1-R3 to
+   * A1-R10, slice 6).
+   *
+   * Same contract as `logInsightAction` (A0-R9, SA SR-4): the insert error is
+   * CHECKED, logged here exactly once at `error` with `{ err }`, and returned;
+   * the method never throws. The caller awaits it AFTER its action succeeded
+   * and never lets the result change its response: a reaction is the learning
+   * record of an act, never a condition of it (A1-R10).
+   *
+   * Built from an explicit allow-list. `user_id` is set last, from the
+   * caller's authenticated context (or the processed row's own `user_id` in a
+   * cron), never from a payload (`tenant-isolation-guard`).
+   */
+  async recordReaction(input: RecordReactionInput): Promise<RepositoryResult<true>> {
+    const methodLogger = this.logger.child({
+      method: 'recordReaction',
+      userId: input.userId,
+      gapId: input.gapId,
+      reaction: input.reaction,
+      recommendationType: input.recommendationType,
+    });
+
+    try {
+      const row = {
+        reaction: input.reaction,
+        recommendation_type: input.recommendationType,
+        gap_id: input.gapId,
+        surface: input.surface,
+        job_id: input.jobId ?? null,
+        action_id: input.actionId ?? null,
+        sub_reason: input.subReason ?? null,
+        entity_type: input.entityType ?? null,
+        entity_id: input.entityId ?? null,
+        contact_id: input.contactId ?? null,
+        created_by_sender: input.createdBySender ?? null,
+        draft_outcome: input.draftOutcome ?? null,
+        send_decision_id: input.sendDecisionId ?? null,
+        hidden_until: input.hiddenUntil ?? null,
+        user_id: input.userId, // last, from the authenticated context (tenant-isolation-guard)
+      };
+
+      const { error } = await this.supabase.from('owner_insight_history').insert(row);
+
+      if (error) throw error;
+      return { data: true, error: null };
+    } catch (error) {
+      methodLogger.error({ err: error }, 'Failed to record the owner reaction');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Record that these Needs-you rows were shown today (SA ruling W-Q10).
+   *
+   * ONE batched insert per request. A row already recorded for the same
+   * (user, gap, entity, business-local day) is skipped by the database
+   * (`ignoreDuplicates` against the UNIQUE index on those four columns), so a
+   * dashboard reloaded twenty times writes one row per item per day. These
+   * rows are `action = 'viewed'` with no reaction: exposure only (A1-R1).
+   *
+   * Never throws; a failure is logged once and returned. The gaps route awaits
+   * it after the payload is built and never lets it fail the GET.
+   */
+  async recordExposures(
+    userId: string,
+    exposureDay: string,
+    rows: NeedsYouExposureInput[]
+  ): Promise<RepositoryResult<number>> {
+    if (rows.length === 0) return { data: 0, error: null };
+
+    try {
+      const payload = rows.map(row => ({
+        action: 'viewed',
+        surface: 'needs_you',
+        exposure_day: exposureDay,
+        gap_id: row.gapId,
+        recommendation_type: row.recommendationType,
+        job_id: row.jobId,
+        action_id: row.actionId,
+        entity_type: row.entityType,
+        entity_id: row.entityId,
+        contact_id: row.contactId,
+        created_by_sender: row.createdBySender,
+        user_id: userId, // last, from the authenticated context
+      }));
+
+      const { error } = await this.supabase.from('owner_insight_history').upsert(payload, {
+        onConflict: 'user_id,gap_id,entity_id,exposure_day',
+        ignoreDuplicates: true,
+      });
+
+      if (error) throw error;
+      return { data: payload.length, error: null };
+    } catch (error) {
+      this.logger.error(
+        { err: error, method: 'recordExposures', userId, rows: rows.length },
+        'Failed to record which Needs-you rows were shown'
+      );
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The rows this owner put away with "Not now" that are still hidden at `now`
+   * (A1-R7, R-5's second read).
+   *
+   * It FILTERS, it does not interpret: the gaps route drops these rows from
+   * Needs-you until `hidden_until`, and nothing ranks on them. User-scoped,
+   * paged like `listSince` (a single read is never wider than 1000 rows).
+   * Returns `{ data: null, error }` on a failed page and does not log: the
+   * caller logs once and shows every row (failing open, never hiding work).
+   */
+  async listActiveHides(userId: string, now: Date): Promise<RepositoryResult<ActiveHideRow[]>> {
+    try {
+      const rows: ActiveHideRow[] = [];
+
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const from = page * PAGE_SIZE;
+        const { data, error } = await this.supabase
+          .from('owner_insight_history')
+          .select('gap_id, entity_id, contact_id, hidden_until')
+          .eq('user_id', userId) // mandatory: CLAUDE.md rule 4
+          .gt('hidden_until', now.toISOString())
+          .order('hidden_until', { ascending: false })
+          .order('id', { ascending: false }) // a total order for offset paging (slice 1 CR-1)
+          .range(from, from + PAGE_SIZE - 1);
+
+        if (error) throw error;
+
+        const batch = (data ?? []) as ActiveHideRow[];
+        rows.push(...batch);
+
+        if (batch.length < PAGE_SIZE) return { data: rows, error: null };
+      }
+
+      this.logger.warn(
+        { method: 'listActiveHides', userId, rows: rows.length, maxPages: MAX_PAGES },
+        'Active hides exceeded the page guard; using the latest ones only'
+      );
+      return { data: rows, error: null };
+    } catch (error) {
       return { data: null, error: error as Error };
     }
   }

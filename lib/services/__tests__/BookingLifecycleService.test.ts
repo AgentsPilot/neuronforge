@@ -65,6 +65,17 @@ const mockFindCancellationState = jest.fn();
 const mockLinkPaymentPlan = jest.fn();
 const mockFindSaleMode = jest.fn();
 
+/* Learning Loop Phase A 5b: the send now passes the one pre-send gate. This
+   file is about what the send does once it may send; the gate's decisions are
+   proven in lib/business-os/jobs/__tests__. */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
+jest.mock('@/lib/business-os/jobs/loadHandlerFacts', () => ({
+  createHandlerFactsCache: () => async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+  loadHandlerFacts: async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+}));
+
 jest.mock('@/lib/repositories/SchedulingRepository', () => ({
   schedulingBookingRepository: {
     cancel: (...args: unknown[]) => mockCancel(...args),
@@ -251,7 +262,7 @@ beforeEach(() => {
 
 describe('cancelBooking', () => {
   it('cancels, clears the calendar and tells the client', async () => {
-    const result = await cancelBooking({
+    const result = await cancelBooking({ sender: 'owner',
       bookingId: BOOKING_ID,
       userId: USER_ID,
       reason: 'client is ill',
@@ -311,7 +322,7 @@ describe('cancelBooking', () => {
 
   it('records the reason on the audit entry', async () => {
     // Under `metadata` it was silently dropped: AuditLogInput has no such field.
-    await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID, reason: 'double booked' });
+    await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID, reason: 'double booked' });
 
     expect(mockAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -327,7 +338,7 @@ describe('cancelBooking', () => {
     it('does not tell the client a booking was cancelled', async () => {
       mockCancel.mockResolvedValue({ data: null, error: new Error('db down') });
 
-      const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+      const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
       expect(result.error).toEqual(new Error('db down'));
       expect(result.data).toBeNull();
@@ -340,7 +351,7 @@ describe('cancelBooking', () => {
     it('reports a missing booking without side effects', async () => {
       mockCancel.mockResolvedValue({ data: null, error: null });
 
-      const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+      const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
       expect(result.error?.message).toBe('Booking not found');
       expect(mockSendCancellationEmail).not.toHaveBeenCalled();
@@ -353,7 +364,7 @@ describe('cancelBooking', () => {
       // Reported, not thrown — a try/catch alone would call this a success.
       mockDeleteCalendarEvent.mockResolvedValue({ success: false, error: 'token expired' });
 
-      const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+      const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
       expect(result.error).toBeNull();
       expect(result.data?.calendarEventRemoved).toBe(false);
@@ -363,7 +374,7 @@ describe('cancelBooking', () => {
     it('still cancels, and says the client was not notified', async () => {
       mockSendCancellationEmail.mockResolvedValue({ sent: false, error: 'no email on file' });
 
-      const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+      const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
       expect(result.error).toBeNull();
       expect(result.data?.clientNotified).toBe(false);
@@ -373,7 +384,7 @@ describe('cancelBooking', () => {
       mockDeleteCalendarEvent.mockRejectedValue(new Error('network'));
       mockSendCancellationEmail.mockRejectedValue(new Error('smtp'));
 
-      const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+      const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
       expect(result.error).toBeNull();
       expect(result.data?.calendarEventRemoved).toBe(false);
@@ -384,7 +395,7 @@ describe('cancelBooking', () => {
       // The name is for the audit line only; losing it must not lose the cancel.
       mockFindContact.mockResolvedValue({ data: null, error: new Error('gone') });
 
-      const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+      const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
       expect(result.error).toBeNull();
       expect(result.data?.clientNotified).toBe(true);
@@ -400,7 +411,7 @@ describe('cancelBooking', () => {
       error: null,
     });
 
-    const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(mockDeleteCalendarEvent).not.toHaveBeenCalled();
     expect(result.data?.calendarEventRemoved).toBe(false);
@@ -409,7 +420,7 @@ describe('cancelBooking', () => {
   });
 
   it('cancels without a reason', async () => {
-    await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(mockCancel).toHaveBeenCalledWith(BOOKING_ID, USER_ID, undefined, {
       code: null,
@@ -438,7 +449,7 @@ describe('cancelBooking', () => {
      * would contradict an email saying the business has ceased operating, and
      * would point at a page that is about to stop existing.
      */
-    await cancelBooking({
+    await cancelBooking({ sender: 'owner',
       bookingId: BOOKING_ID,
       userId: USER_ID,
       reason: 'This business has ceased operating',
@@ -481,7 +492,7 @@ describe('cancelBooking and the invoices', () => {
       error: null,
     });
 
-    const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.data?.invoicesCancelled).toBe(3);
     // None of them was ever paid, so nothing is being held.
@@ -504,7 +515,7 @@ describe('cancelBooking and the invoices', () => {
       error: null,
     });
 
-    await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     // Voiding it would rewrite the record of money that actually moved.
     expect(mockVoidInvoice).not.toHaveBeenCalled();
@@ -528,7 +539,7 @@ describe('cancelBooking and the invoices', () => {
       error: null,
     });
 
-    const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.data?.invoicesCancelled).toBe(0);
     expect(result.data?.amountHeld).toBe(250);
@@ -547,7 +558,7 @@ describe('cancelBooking and the invoices', () => {
       error: null,
     });
 
-    const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.data?.amountHeld).toBe(180);
     expect(result.data?.heldCurrency).toBe('USD');
@@ -560,7 +571,7 @@ describe('cancelBooking and the invoices', () => {
       error: null,
     });
 
-    await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(mockFindSettled).toHaveBeenCalledWith(BOOKING_ID, ['inv-1'], USER_ID);
   });
@@ -571,7 +582,7 @@ describe('cancelBooking and the invoices', () => {
       error: null,
     });
 
-    expect((await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID })).data?.amountHeld).toBe(200);
+    expect((await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID })).data?.amountHeld).toBe(200);
   });
 
   /*
@@ -586,7 +597,7 @@ describe('cancelBooking and the invoices', () => {
     });
     mockFindSettled.mockResolvedValue({ data: [], error: null });
 
-    const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.data?.amountHeld).toBe(0);
     expect(result.data?.heldCurrency).toBeNull();
@@ -598,7 +609,7 @@ describe('cancelBooking and the invoices', () => {
       error: null,
     });
 
-    expect((await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID })).data?.amountHeld).toBe(0);
+    expect((await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID })).data?.amountHeld).toBe(0);
   });
 
   /* A payment that never went through is not money the business is holding. */
@@ -608,7 +619,7 @@ describe('cancelBooking and the invoices', () => {
       error: null,
     });
 
-    expect((await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID })).data?.amountHeld).toBe(0);
+    expect((await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID })).data?.amountHeld).toBe(0);
   });
 
   /*
@@ -619,7 +630,7 @@ describe('cancelBooking and the invoices', () => {
   it('still cancels the booking when the invoices cannot be read', async () => {
     mockFindInvoices.mockRejectedValue(new Error('database down'));
 
-    const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.error).toBeNull();
     expect(result.data?.booking).toEqual(booking());
@@ -645,7 +656,7 @@ describe('the email does not contradict the reason', () => {
   it.each(['service_discontinued', 'rescheduled', 'duplicate', 'test_booking'])(
     'does not invite them back after %s',
     async code => {
-      await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID, cancelReason: code });
+      await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID, cancelReason: code });
       expect(rebookingOffered()).toBe(false);
     }
   );
@@ -658,7 +669,7 @@ describe('the email does not contradict the reason', () => {
        * not turn up is someone a business may well want to see again, and that is
        * the owner's call rather than a lookup table's.
        */
-      await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID, cancelReason: code });
+      await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID, cancelReason: code });
       expect(rebookingOffered()).not.toBe(false);
     }
   );
@@ -666,7 +677,7 @@ describe('the email does not contradict the reason', () => {
   it('lets an explicit choice win over the reason', async () => {
     // The closing-business path has thought about it and is better informed than
     // any table here.
-    await cancelBooking({
+    await cancelBooking({ sender: 'owner',
       bookingId: BOOKING_ID,
       userId: USER_ID,
       cancelReason: 'client_cancelled',
@@ -676,7 +687,7 @@ describe('the email does not contradict the reason', () => {
   });
 
   it('leaves it undefined when there is no code, so nothing changes for old callers', async () => {
-    await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
     expect(rebookingOffered()).toBeUndefined();
   });
 });
@@ -711,7 +722,7 @@ describe('cancelBooking on a package', () => {
       error: null,
     }));
 
-    const result = await cancelBooking({ bookingId: 'container-1', userId: 'user-1' });
+    const result = await cancelBooking({ sender: 'owner', bookingId: 'container-1', userId: 'user-1' });
 
     // Two of the four: a meeting already held is a record, and one already
     // cancelled is done. Rewriting either would erase what happened.
@@ -730,7 +741,7 @@ describe('cancelBooking on a package', () => {
       error: null,
     }));
 
-    await cancelBooking({ bookingId: 'container-1', userId: 'user-1' });
+    await cancelBooking({ sender: 'owner', bookingId: 'container-1', userId: 'user-1' });
 
     // The other order leaves a cancelled purchase whose appointments are all
     // still live and still reminding the client.
@@ -745,7 +756,7 @@ describe('cancelBooking on a package', () => {
     }));
     mockCancel.mockResolvedValue({ data: null, error: new Error('db down') });
 
-    const result = await cancelBooking({ bookingId: 'container-1', userId: 'user-1' });
+    const result = await cancelBooking({ sender: 'owner', bookingId: 'container-1', userId: 'user-1' });
 
     expect(result.error).toBeTruthy();
     // One attempt, for the meeting. The purchase was never touched.
@@ -766,7 +777,7 @@ describe('cancelBooking on a package', () => {
       error: null,
     }));
 
-    await cancelBooking({ bookingId: 'container-1', userId: 'user-1' });
+    await cancelBooking({ sender: 'owner', bookingId: 'container-1', userId: 'user-1' });
 
     /*
      * One email, not four: six separate cancellations arriving together is six
@@ -804,7 +815,7 @@ describe('cancelBooking on a package', () => {
       error: null,
     }));
 
-    await cancelBooking({ bookingId: 'container-1', userId: 'user-1' });
+    await cancelBooking({ sender: 'owner', bookingId: 'container-1', userId: 'user-1' });
 
     const [, , , options] = mockSendCancellationEmail.mock.calls[0];
 
@@ -844,7 +855,7 @@ describe('cancelBooking on a package', () => {
       error: null,
     }));
 
-    await cancelBooking({ bookingId: 'container-1', userId: 'user-1' });
+    await cancelBooking({ sender: 'owner', bookingId: 'container-1', userId: 'user-1' });
 
     const [, , , options] = mockSendCancellationEmail.mock.calls[0];
     expect(options.paidAmount).toBe(83.33);
@@ -857,7 +868,7 @@ describe('cancelBooking on a package', () => {
       error: null,
     }));
 
-    await cancelBooking({
+    await cancelBooking({ sender: 'owner',
       bookingId: 'container-1',
       userId: 'user-1',
       reason: 'Client moved away',
@@ -902,7 +913,7 @@ describe('a booking with a payment plan still charging', () => {
       error: null,
     });
 
-    const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.data!.planLive).toBe(true);
     expect(result.data!.periodsRemaining).toBe(7);
@@ -920,7 +931,7 @@ describe('a booking with a payment plan still charging', () => {
       error: null,
     });
 
-    const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.data!.planLive).toBe(true);
     expect(result.data!.periodsRemaining).toBeNull();
@@ -934,7 +945,7 @@ describe('a booking with a payment plan still charging', () => {
       error: null,
     });
 
-    const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.data!.periodsRemaining).toBe(0);
   });
@@ -944,7 +955,7 @@ describe('a booking with a payment plan still charging', () => {
     // the cancellation the owner asked for.
     mockFindLivePlan.mockResolvedValue({ data: null, error: new Error('plan unreadable') });
 
-    const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.error).toBeNull();
     expect(result.data!.planLive).toBe(false);
@@ -967,7 +978,7 @@ describe('the quote stages of a cancelled booking', () => {
       error: null,
     });
 
-    const result = await cancelBooking({
+    const result = await cancelBooking({ sender: 'owner',
       bookingId: BOOKING_ID,
       userId: USER_ID,
       cancelReason: 'client_not_paying',
@@ -993,7 +1004,7 @@ describe('the quotes behind a cancelled booking', () => {
     mockFindSaleMode.mockResolvedValue({ data: { sale_mode: 'proposal' }, error: null });
     mockWithdrawOpenQuotes.mockResolvedValue({ data: ['quote-1', 'quote-2'], error: null });
 
-    await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(mockWithdrawOpenQuotes).toHaveBeenCalledWith(BOOKING_ID, USER_ID);
   });
@@ -1004,7 +1015,7 @@ describe('the quotes behind a cancelled booking', () => {
     mockCancel.mockResolvedValue({ data: booking({ service_id: 'service-1' }), error: null });
     mockFindSaleMode.mockResolvedValue({ data: { sale_mode: 'direct' }, error: null });
 
-    await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(mockFindSaleMode).toHaveBeenCalledWith('service-1', USER_ID);
     expect(mockWithdrawOpenQuotes).not.toHaveBeenCalled();
@@ -1029,7 +1040,7 @@ describe('the quotes behind a cancelled booking', () => {
     delete (withoutService as { service_id?: string }).service_id;
     mockCancel.mockResolvedValue({ data: withoutService, error: null });
 
-    const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.error).toBeNull();
     expect(mockFindSaleMode).not.toHaveBeenCalled();
@@ -1055,7 +1066,7 @@ describe('the quotes behind a cancelled booking', () => {
       error: null,
     });
 
-    await cancelBooking({
+    await cancelBooking({ sender: 'owner',
       bookingId: BOOKING_ID,
       userId: USER_ID,
       cancelReason: 'client_not_paying',
@@ -1087,7 +1098,7 @@ describe('cancelling the package a quote sold', () => {
       error: null,
     });
 
-    await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(mockFindCancellationState).toHaveBeenCalledWith('package-1', USER_ID);
     // The package itself is never re-cancelled; only the booking asked for.
@@ -1117,7 +1128,7 @@ describe('deleting a booking with a payment plan attached', () => {
       error: null,
     });
 
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.data).toBeNull();
     expect(result.error).toBeInstanceOf(BookingHasPlanError);
@@ -1133,7 +1144,7 @@ describe('deleting a booking with a payment plan attached', () => {
       error: null,
     });
 
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.error).toBeInstanceOf(BookingHasPlanError);
     // Refused, but the owner is told it is finished rather than still charging.
@@ -1145,7 +1156,7 @@ describe('deleting a booking with a payment plan attached', () => {
     // calendar and the email are already gone.
     mockFindAnyPlan.mockResolvedValue({ data: null, error: new Error('plan unreadable') });
 
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.data).toBeNull();
     expect(result.error).toBeInstanceOf(Error);
