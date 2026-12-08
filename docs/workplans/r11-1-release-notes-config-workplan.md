@@ -1,6 +1,6 @@
 # Workplan: R11.1 — Release-notes config and PR labels
 
-> **Last Updated**: 2026-12-07
+> **Last Updated**: 2026-12-08
 
 ## Overview
 
@@ -11,7 +11,7 @@
 **Previous slice:** none (first R11 slice). Builds on R10 SM-2 (PR #757, merged)
 **Branch:** `feature/r11-1-release-notes-config`, cut by RM from `origin/main` after #757 merged (7d44b595); its base is ec964c96 (#758's merge, which followed)
 **Date:** 2026-12-07
-**Status:** PR #762 open, labelled `internal`, not on auto-merge. W-1 to W-3 done and read back. D-1 (QA) next; merge waits on Barak
+**Status:** ✅ Complete. PR #762 merged to `main` 2026-12-08 (merge commit 9fcc15f8). W-1 to W-4 done and read back; D-1 and D-2 passed; AC-1 and AC-2 ticked
 
 ## Contents
 
@@ -522,8 +522,8 @@ Every file read is split on `/\r?\n/` (the lifecycle doc is CRLF on Windows chec
 - ✅ 3. RM runs W-1 with its read-back, then W-2 with its pre-check and read-back, **before the PR opens** (SA-W1); results pasted into the QA report (AC-2). Both read-backs passed; results in [Commit Info](#commit-info)
 - ✅ 9. SA code review; QA; Barak sees the diff
 - ✅ 10. RM commits (the requirement as its own commit), pushes, opens the PR with `--label internal` (W-3) and checks it, replaces `#TBD`. PR #762
-- [ ] 8. **Mandatory:** QA runs D-1 against the branch head; RV-2 recorded here and in the requirement's Change History (SA-W7); the R11.3 note added if GitHub reads at the target
-- [ ] 11. After the merge: QA runs D-2 (AC-1); RM runs W-4 and its check; AC-1 and AC-2 ticked in the requirement, or AC-1 moved to R11.2 under fallback (b)
+- ✅ 8. **Mandatory:** QA runs D-1 against the branch head; RV-2 recorded here and in the requirement's Change History (SA-W7); the R11.3 note added if GitHub reads at the target
+- ✅ 11. After the merge: QA runs D-2 (AC-1); RM runs W-4 and its check; AC-1 and AC-2 ticked in the requirement, or AC-1 moved to R11.2 under fallback (b)
 
 ---
 
@@ -801,7 +801,7 @@ Full Changelog line present: true
 
 What this means:
 - **The first release is fine.** Its target is a `production` merge commit, and the release PR brings `release.yml` into `production`. The same holds for D-2 and every R11.2 step-4 run, whose target is a release SHA on `main` that already has the file.
-- **R11.3 gap (SA-W7).** A hotfix cut from `production` before the first release has no `release.yml`, so its notes come out ungrouped. The requirement needs the sentence "a hotfix before the first release is cut from a `production` with no `release.yml`, so its notes come out ungrouped" added to R11.3's out-of-scope row. It also needs one Change History row recording this RV-2 result. **Both are owed (Dev)**: this QA pass was limited to editing the workplan.
+- **R11.3 gap (SA-W7).** A hotfix cut from `production` before the first release has no `release.yml`, so its notes come out ungrouped. The requirement needs the sentence "a hotfix before the first release is cut from a `production` with no `release.yml`, so its notes come out ungrouped" added to R11.3's out-of-scope row. It also needs one Change History row recording this RV-2 result. Both were added in commit 7f13376f.
 
 **Notes, not defects:**
 - `### Internal` holds 1 (the #742 sample). #762 is not yet merged, so it is outside the range. D-2 check 2 expects it there after the merge.
@@ -840,9 +840,31 @@ D-1 blocks nothing. Next: Barak approves the merge, then D-2 on `main`, then W-4
 | W-1 | Before: 9 default labels. The five `gh label create` calls ran without `--force` and all succeeded. Read-back: `LABELS OK: 6 of 6 match`, `TOTAL OK: 14 (9 defaults + 5 new)`, exit 0 |
 | W-2 | Pre-check: all five `#n OK: merged, no labels, title starts as planned`, exit 0. Five POST calls. Read-back: `PR LABELS OK: 5 of 5`, `TOTAL OK: 14`, exit 0. Labels now: #731 `bug`, #736 `bug,security`, #739 `release` (temporary), #742 `internal`, #744 `feature` |
 | W-3 | #762 opened with `--label internal`. Read-back prints exactly `internal` |
-| W-4 | **Not run.** It runs after the merge and D-2 |
+| W-4 | Run 2026-12-08 after D-2 passed. `release` removed from #739; read-back: no labels |
 
-**Next:** QA runs D-1 against #762's head. Merging needs Barak's separate approval. After the merge: QA runs D-2, then RM runs W-4.
+**Merge:** Barak approved merging when green. #762 went through the merge queue and merged 2026-12-08 07:17 UTC as 9fcc15f8.
+
+### D-2 (post-merge dry run), 2026-12-08
+
+QA ran the dry-run command against `main`'s head 9fcc15f (the #762 merge), one call at a time because the shell guard rejected the combined script. Output, as printed by the filter (no note lines):
+
+```text
+<!-- Release notes generated using configuration in .github/release.yml at 9fcc15f8d98e712b0631705da3d08875dd94d179 -->
+## What's Changed	0
+### Security	1
+### Features	1
+### Fixes	1
+### Internal	2
+### Other changes	744
+## New Contributors	1
+headings holding #736: ### Security
+release-labelled #739 listed: false
+Full Changelog line present: true
+releases: 0
+r11-1 tags: 0
+```
+
+All six D-2 checks pass, so **AC-1 passes** in R11.1; fallback (b) not needed. `### Internal` holds 2: the #742 sample and #762 itself. `### Other changes` holds 744 unlabelled PRs since the April tag; R11.2's baseline tag (C-9) fixes that range for real releases.
 
 ---
 
@@ -850,7 +872,8 @@ D-1 blocks nothing. Next: Barak approves the merge, then D-2 on `main`, then W-4
 
 | Date | Change | Details |
 |---|---|---|
-| 2026-12-07 | QA: D-1 (pre-merge dry run) | Ran against #762's head 083e9d9. All six preview checks true: groups in order, #736 under `### Security`, #739 not listed, Full Changelog present, 0 Releases and 0 new tags after. RV-2: GitHub reads `release.yml` at the **target ref**. The requirement's Change History row and the R11.3 hotfix note are owed (Dev) |
+| 2026-12-08 | Merged and closed | #762 merged via the merge queue (9fcc15f8). QA: D-2 on `main` passed all six checks (AC-1). RM: W-4 removed `release` from #739, read-back no labels. AC-1 and AC-2 ticked in the requirement; the stale "owed" lines corrected |
+| 2026-12-07 | QA: D-1 (pre-merge dry run) | Ran against #762's head 083e9d9. All six preview checks true: groups in order, #736 under `### Security`, #739 not listed, Full Changelog present, 0 Releases and 0 new tags after. RV-2: GitHub reads `release.yml` at the **target ref**. The requirement's Change History row and the R11.3 hotfix note were added in 7f13376f |
 | 2026-12-07 | RM: commits, writes, PR | Commits 5be2f2d2 (requirement) and 5cd47185 (R11.1), rebased onto 65734ab1. W-1 and W-2 run on Barak's approval, both read-backs passed (14 labels; 5 of 5 PRs as planned). PR #762 opened with `internal` (W-3 read-back passed), not on auto-merge. `#TBD` replaced with #762 |
 | 2026-12-07 | SA code review | APPROVED; SA-C1 to SA-C4 Low notes (REST add-labels is the call that auto-creates, gated by W-1's read-back; optional stray-label print; release-PR line left to R11.2; requirement approval-box wording) |
 | 2026-12-07 | Code complete | Dev implemented with SA-W1 to SA-W8: `release.yml`, guard T-1 to T-6 (exact lines, RV-4), §5.2/§8.3/R11 row/Change History in the lifecycle doc (CRLF kept), one `--label` line in the RM file, C-1 to C-12 folded into the requirement; GitHub writes W-1 to W-4 with read-backs and rollbacks; dry runs D-1 (mandatory, RV-2) and D-2 (AC-1) with the Security-first and Full-Changelog checks; scratch-tag fallback removed |
