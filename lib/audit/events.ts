@@ -481,6 +481,15 @@ export const AUDIT_EVENTS = {
   BOS_HELD_SEND_RELEASED_EDITED: 'BOS_HELD_SEND_RELEASED_EDITED',
   BOS_HELD_SEND_REJECTED: 'BOS_HELD_SEND_REJECTED',
   BOS_HELD_SEND_EXPIRED: 'BOS_HELD_SEND_EXPIRED',
+  // Learning Loop Phase B, G-1 (SA ruling SB-6): an email enquiry alert to the
+  // owner that was NOT sent, one row per run of alertOwnerOfEmailEnquiry that
+  // did not alert, so the admin "lead alert reach" measure can tell a
+  // legitimate skip from a miss. Entity: crm_contact, id = the contact only
+  // when it was read as this business's (null for no_contact and
+  // access_denied, and for a throw before the ownership read). Details:
+  // { reason } and nothing else: never a name, an address or the subject.
+  // Non-blocking.
+  BOS_LEAD_ALERT_NOT_SENT: 'BOS_LEAD_ALERT_NOT_SENT',
 
   // ==========================================
   // BUSINESS OS AUTOMATION AGENTS (owner-initiated)
@@ -1533,6 +1542,11 @@ export const EVENT_METADATA: Record<string, EventMetadata> = {
   [AUDIT_EVENTS.BOS_HELD_SEND_EXPIRED]: {
     severity: 'info',
     description: 'A client message held for the owner\'s OK expired after three days with no answer; nothing was sent (ids, the job and the sender only)',
+  },
+  // Learning Loop Phase B, G-1: 'info', a record for measurement, not a fault.
+  [AUDIT_EVENTS.BOS_LEAD_ALERT_NOT_SENT]: {
+    severity: 'info',
+    description: 'An email enquiry alert to the owner was not sent; the reason only, no name, email or subject',
   },
   [AUDIT_EVENTS.BUSINESS_DATA_PURGE_BLOCKED]: {
     severity: 'warning',
