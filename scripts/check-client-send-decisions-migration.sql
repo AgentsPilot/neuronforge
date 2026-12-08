@@ -108,7 +108,7 @@ checks AS (
   SELECT 15, 'public.claim_client_send exists with the reviewed 13 argument signature',
     (SELECT fn.oid FROM fn) IS NOT NULL
   UNION ALL
-  SELECT 16, 'it is SECURITY DEFINER with a fixed search_path',
+  SELECT 16, 'it runs with its owner''s rights (prosecdef) and a fixed search_path',
     coalesce((SELECT body.prosecdef FROM body), false)
     AND coalesce((SELECT pg_catalog.array_to_string(body.proconfig, ',') FROM body), '') LIKE '%search_path=public%'
   UNION ALL

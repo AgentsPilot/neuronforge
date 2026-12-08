@@ -260,7 +260,7 @@ BEGIN
     RAISE EXCEPTION '20261145: public.claim_client_send is missing';
   END IF;
   IF NOT (SELECT p.prosecdef FROM pg_catalog.pg_proc AS p WHERE p.oid = fn) THEN
-    RAISE EXCEPTION '20261145: public.claim_client_send is not SECURITY DEFINER';
+    RAISE EXCEPTION '20261145: public.claim_client_send does not run with its owner''s rights (prosecdef)';
   END IF;
   IF pg_catalog.has_function_privilege('anon', fn, 'EXECUTE')
      OR pg_catalog.has_function_privilege('authenticated', fn, 'EXECUTE') THEN
