@@ -82,6 +82,13 @@ const TIER: Record<string, number> = {
   refund_requested: 2,
   /* Money owed that the client was never asked for: nothing else will catch it. */
   invoice_unsent: 2,
+  /*
+   * A message held for the owner's OK (slice 7, A2-R4): a decision that is
+   * taken away if she does not make it, because in three days it expires and
+   * nothing is sent (D-4). Tier 2 by kind; the deadline (`eventAt`, the
+   * expiry) then orders it among the other closing decisions.
+   */
+  held_for_approval: 2,
   meeting_auto_completed: 4,
   stage_awaiting_completion: 4,
   /*
@@ -116,6 +123,13 @@ function tierOf(task: RankedTask, now: number): number {
    * those must not take the lead spot from something only the owner can do.
    */
   if (item.handledBy) return UNRANKED + 1;
+
+  /*
+   * An expired hold is news, not a task: nothing can be sent from it any more
+   * (D-4). It stays on the card until the briefing names it (OQ-8), under
+   * every errand, beside the patterns that will still be true tomorrow.
+   */
+  if (gapId === 'held_for_approval' && item.held?.state === 'expired') return 5;
 
   /*
    * TIER 1, and the only thing in it.

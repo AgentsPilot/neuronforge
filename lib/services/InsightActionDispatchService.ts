@@ -216,6 +216,13 @@ interface Outcome {
    * its next run asks again (SA SR-11).
    */
   deferred?: true;
+  /**
+   * HELD for the owner's OK (Learning Loop Phase A slice 7, A2-R3): nothing
+   * was sent, and the decision row is now a Needs-you item. Always with
+   * `skipped`, so a run that held a send is reported as successful, never
+   * failed; this flag is what lets the run's output count it as held.
+   */
+  held?: true;
   /** The gate's decision row, when it recorded one. */
   decisionId?: string | null;
 }
@@ -384,6 +391,13 @@ export async function sendInvoiceChase(
     origin?: SendOrigin;
     /** One facts load per run, when the caller has many invoices to ask about. */
     facts?: HandlerFacts;
+    /**
+     * The owner's note above the chase's fixed copy (slice 7, "Edit and send"
+     * on a held chase, section 2.3). Only the held-sends release passes it;
+     * the template escapes it and never lets it replace the amount, the date
+     * or the pay link.
+     */
+    ownerNote?: string;
   }
 ): Promise<Outcome> {
   /*
@@ -813,6 +827,7 @@ export async function sendInvoiceChase(
           branding: context.branding,
           locale: context.locale,
           tone: context.tone,
+          ownerNote: options.ownerNote ?? null,
         });
 
   /*
@@ -836,17 +851,29 @@ export async function sendInvoiceChase(
     origin: options.origin ?? {},
     amount: Number(invoice.amount ?? 0),
     currency: invoice.currency ?? null,
+    /* Stored only if the gate holds it (A2-R1): what the held card shows. */
+    message: {
+      kind: 'invoice_chase',
+      subject,
+      invoiceNumber: invoice.invoice_number ?? null,
+      clientName: invoice.client_name?.trim() || null,
+      dueDate: dueKey,
+      daysOverdue,
+      invoicesNamed: items.length,
+    },
     ...(options.facts ? { facts: options.facts } : {}),
   });
 
   if (!mayProceed(gate)) {
-    /* Data, never an error (A2-R3): another sender owns it, or it already went. */
+    /* Data, never an error (A2-R3): another sender owns it, it already went,
+       or it waits for the owner's OK (slice 7: the run still succeeds). */
     return {
       sent: false,
       skipped: true,
       reason: refusalReason(gate),
       decisionId: gate.decisionId,
       ...(gate.defer ? { deferred: true as const } : {}),
+      ...(gate.verdict === 'hold' ? { held: true as const } : {}),
     };
   }
 

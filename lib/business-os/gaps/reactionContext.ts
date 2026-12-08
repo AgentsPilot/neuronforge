@@ -50,6 +50,7 @@ const GAP_ID_SET: Readonly<Record<GapId, true>> = {
   booking_unbilled: true,
   delivery_unconfirmed: true,
   refund_requested: true,
+  held_for_approval: true,
 };
 
 export const GAP_IDS = Object.keys(GAP_ID_SET) as [GapId, ...GapId[]];
@@ -92,6 +93,8 @@ export interface CreatedByFacts {
   viaProvider?: string | null;
   refundRecommendedAmount?: number | null;
   chaserDone?: boolean | null;
+  /** `held_for_approval` (slice 7): the decision row's own sender. */
+  held?: { sender: string } | null;
 }
 
 /**
@@ -114,5 +117,7 @@ export function createdBySenderFor(gapId: GapId, facts: CreatedByFacts): string 
     return 'agent:assess_refund_requests';
   }
   if (gapId === 'invoice_unpaid' && facts.chaserDone) return 'chaser:chase_invoices';
+  /* The sender the gate recorded on the hold, never one from a press (S6-D7). */
+  if (gapId === 'held_for_approval' && facts.held?.sender) return facts.held.sender;
   return 'system:needs_you';
 }

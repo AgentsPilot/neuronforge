@@ -181,13 +181,17 @@ describe('one selector, one interpreter', () => {
 
   it('reactions are written only through the repository, never by a route of its own (A1-R10)', () => {
     const writing = sources.filter(
-      file => file !== THE_REPOSITORY && /\.(recordReaction|recordExposures)\(/.test(code(read(file)))
+      file => file !== THE_REPOSITORY && /\.(recordReaction|recordExposures|recordAgedOut)\(/.test(code(read(file)))
     );
 
-    /* The shared Needs-you path, the "Not now" route (whose reaction IS its action), and the gaps read. */
+    /* The shared Needs-you path, the "Not now" route (whose reaction IS its action), the gaps read,
+       and (slice 7, A1-R11) the cron's two age-out steps (client replies; enquiries, S7-D10 ruling). The held
+       expiry writes its `ignored` reaction inside its RPC (20261149), not from TypeScript. */
     expect(writing.sort()).toEqual([
       'app/api/business-os/gaps/hide/route.ts',
       'app/api/business-os/gaps/route.ts',
+      'lib/business-os/reactions/ageOutEnquiries.ts',
+      'lib/business-os/reactions/ageOutReplyWaits.ts',
       'lib/business-os/reactions/recordNeedsYouReaction.ts',
     ]);
   });

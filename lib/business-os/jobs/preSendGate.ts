@@ -22,8 +22,13 @@
  *   3. claim     `claim_client_send` (J-R3): a pass row written BEFORE the send.
  *                A live claim for the same job and entity inside the job's
  *                interval turns it into `refuse duplicate_within:<job>`.
- *   4. checks    the A3 rule checks. Switched on in slice 8, not here: in this
- *                slice nothing is ever held.
+ *   4. checks    the A3 rule checks (`holdChecks.ts`). From slice 7 the gate
+ *                CAN hold: a check's reason turns the claim into a `hold`
+ *                row (the held item, A2-R1/R2), carrying the message, three
+ *                days to live, and the sender sends nothing. Slice 7 registers
+ *                no check, so nothing is held until slice 8. The checks run
+ *                BEFORE the claim is written, so the claim row is the pass or
+ *                the hold, never both.
  *   5. pass
  *
  * WHO OWNS AN ENTITY. Only the invoice job has a derived timeline
@@ -60,6 +65,7 @@ import { JOB_KEYS, type GateSender, type JobEntityType, type JobId, type SenderI
 import { sendersForJob } from './senderOrder';
 import { whoHandles, type HandlerEntity, type HandlerFacts } from './whoHandles';
 import { loadHandlerFacts } from './loadHandlerFacts';
+import { HOLD_DAYS, holdReasonsFor } from './holdChecks';
 
 const logger = createLogger({ module: 'BusinessOS', service: 'PreSendGate' });
 
@@ -81,6 +87,8 @@ export interface SendOrigin {
   agentId?: string;
   action?: string;
   route?: string;
+  /** A send the owner released from hold (slice 7): the held decision it answers. */
+  releasedFrom?: string;
 }
 
 export interface PreSendGateInput {
@@ -90,7 +98,12 @@ export interface PreSendGateInput {
   contactId: string | null;
   sender: GateSender;
   origin: SendOrigin;
-  /** The exact message, stored only on a hold (slice 8). */
+  /**
+   * What would be sent, stored only on a hold (A2-R1), so the held item can
+   * show it. Ids, figures and the subject, never a client's address (the
+   * card reads the contact user-scoped). The release rebuilds the message from
+   * the live records at send time, so a figure that changed is never sent stale.
+   */
   message?: Record<string, unknown> | null;
   amount?: number | null;
   currency?: string | null;
@@ -120,7 +133,18 @@ export function mayProceed(decision: GateDecision): boolean {
 
 /** The reason to put on a queue row the gate stopped. */
 export function refusalReason(decision: GateDecision): string {
+  /* A hold is one reason on the queue row, whatever tripped it: the decision
+     row it points at carries the check's own reasons (A2-R3, slice 7). */
+  if (decision.verdict === 'hold') return HELD_FOR_APPROVAL;
   return decision.reasons[0] ?? decision.verdict;
+}
+
+/** The queue row's reason when the gate held its send for the owner (slice 7). */
+export const HELD_FOR_APPROVAL = 'held_for_approval';
+
+/** Did the gate hold this send for the owner's OK? */
+export function isHeld(decision: GateDecision): boolean {
+  return decision.verdict === 'hold';
 }
 
 /** Jobs placed by their own timeline rather than by the sender's claim. */
@@ -213,7 +237,12 @@ export async function preSendGate(input: PreSendGateInput): Promise<GateDecision
     ...(input.currency ? { currency: input.currency } : {}),
     ...(entity.ageDays !== undefined ? { age_days: entity.ageDays } : {}),
   };
-  const record = (decision: 'pass' | 'refuse' | 'owner', reasons: string[], inputs: Record<string, unknown>, minInterval: string | null) =>
+  const record = (
+    decision: 'pass' | 'hold' | 'refuse' | 'owner',
+    reasons: string[],
+    inputs: Record<string, unknown>,
+    minInterval: string | null
+  ) =>
     clientSendDecisionRepository.claim({
       userId,
       jobId,
@@ -225,9 +254,10 @@ export async function preSendGate(input: PreSendGateInput): Promise<GateDecision
       reasons,
       inputs: { ...baseInputs, ...inputs },
       origin: origin as Record<string, unknown>,
-      message: null,
+      /* The message travels only on a hold (A2-R1); a pass is a claim, not a copy. */
+      message: decision === 'hold' ? input.message ?? null : null,
       minInterval,
-      holdDays: null,
+      holdDays: decision === 'hold' ? HOLD_DAYS : null,
     });
 
   /* 1. The owner acting (J-R8). Never held, never refused, and never stopped
@@ -267,14 +297,16 @@ export async function preSendGate(input: PreSendGateInput): Promise<GateDecision
       };
     }
 
+    /* `entityId` so a live hold on this entity makes it the owner's (slice 7, task 7.7). */
     const handlerEntity: HandlerEntity =
       TIMELINE_JOBS.has(jobId) && entity.ageDays !== undefined
-        ? { ageDays: entity.ageDays, since: entity.since }
+        ? { ageDays: entity.ageDays, since: entity.since, entityId: entity.id }
         : {
             claim: claimOf(sender),
             claimant: sender.startsWith('system:') ? undefined : (sender as SenderId),
             ageDays: entity.ageDays,
             since: entity.since,
+            entityId: entity.id,
           };
 
     const answer = whoHandles(jobId, handlerEntity, facts);
@@ -291,8 +323,37 @@ export async function preSendGate(input: PreSendGateInput): Promise<GateDecision
     ownershipInputs = { handler: 'owner_only' };
   }
 
-  /* 3. J-R3: the claim, written before the send. */
-  const claimed = await record('pass', ownerOnly ? ['no_automatic_owner'] : [], ownershipInputs, await minIntervalFor(jobId));
+  /*
+   * 4. The A3 checks (slice 7 slot, slice 8 checks), asked BEFORE the claim so
+   *    the one row written is the pass or the hold. `owner_only` jobs have no
+   *    automatic owner to check. A check that cannot answer sends nothing and
+   *    the row waits (D-4: silence never means yes).
+   */
+  let holdReasons: string[] = [];
+  if (!ownerOnly) {
+    try {
+      holdReasons = await holdReasonsFor({
+        userId,
+        jobId,
+        entityId: entity.id,
+        contactId,
+        sender,
+        amount: input.amount ?? null,
+        currency: input.currency ?? null,
+      });
+    } catch (err) {
+      logger.error({ err, userId, jobId, sender }, 'A hold check could not answer; nothing is sent this run');
+      return { verdict: 'refuse', decisionId: null, reasons: ['checks_unavailable'], defer: true };
+    }
+  }
+
+  /* 3. J-R3: the claim, written before the send (a hold claims the entity too). */
+  const claimed = await record(
+    holdReasons.length > 0 ? 'hold' : 'pass',
+    holdReasons.length > 0 ? holdReasons : ownerOnly ? ['no_automatic_owner'] : [],
+    ownershipInputs,
+    await minIntervalFor(jobId)
+  );
 
   if ((claimed.error || !claimed.data) && ownerOnly) {
     /* Record-only for an owner_only job: there is no automatic owner and no
@@ -317,7 +378,10 @@ export async function preSendGate(input: PreSendGateInput): Promise<GateDecision
     };
   }
 
-  /* 4. The A3 rule checks attach here in slice 8. Nothing is held before then. */
+  /* 4 (recorded). Held: nothing is sent; the owner decides in the app (A2-R3, D-2). */
+  if (holdReasons.length > 0) {
+    return { verdict: 'hold', decisionId: claimed.data.decisionId, reasons: holdReasons, defer: false };
+  }
 
   /* 5. */
   return { verdict: 'pass', decisionId: claimed.data.decisionId, reasons: [], defer: false };

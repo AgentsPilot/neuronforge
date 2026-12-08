@@ -36,6 +36,14 @@ jest.mock('@/lib/repositories/BusinessProfileRepository', () => ({
   },
 }));
 
+/* Slice 7: the facts also carry the live holds. Stubbed, so no test here reaches the network (G8). */
+const mockListLiveHolds = jest.fn();
+jest.mock('@/lib/repositories/ClientSendDecisionRepository', () => ({
+  clientSendDecisionRepository: {
+    listLiveHolds: (...a: unknown[]) => mockListLiveHolds(...a),
+  },
+}));
+
 const mockCoverage = jest.fn();
 jest.mock('@/lib/business-os/gaps/coverage', () => ({
   ...jest.requireActual('@/lib/business-os/gaps/coverage'),
@@ -96,6 +104,8 @@ beforeEach(() => {
   mockLogError.mockReset();
   mockGetChaserSwitches.mockReset();
   mockCoverage.mockReset();
+  mockListLiveHolds.mockReset();
+  mockListLiveHolds.mockResolvedValue({ data: [], error: null });
   mockInvoiceCoverageSeen.length = 0;
 });
 
@@ -118,6 +128,34 @@ describe('loadHandlerFacts', () => {
     expect(facts.liveAgents.get('follow_up_stalled_deals')).toBe(45);
     expect(facts.claims).toEqual([]);
     expect(mockLogError).not.toHaveBeenCalled();
+  });
+
+  it('carries the live holds (slice 7), and a hold makes its entity the owner\'s', async () => {
+    mockGetChaserSwitches.mockResolvedValue({
+      data: { on: ['chase_quotes_enabled'], overdueReminderDays: null },
+      error: null,
+    });
+    mockCoverage.mockResolvedValue(LIVE_COVERAGE);
+    mockListLiveHolds.mockResolvedValue({ data: [{ jobId: 'quote_follow_up', entityId: 'prop-held' }], error: null });
+
+    const facts = await loadHandlerFacts(USER);
+
+    expect(mockListLiveHolds).toHaveBeenCalledWith(USER);
+    expect(facts.claims).toEqual([{ kind: 'hold', jobId: 'quote_follow_up', entityId: 'prop-held' }]);
+    expect(whoHandles('quote_follow_up', { entityId: 'prop-held' }, facts).handler).toBe('owner');
+    expect(whoHandles('quote_follow_up', { entityId: 'prop-other' }, facts).handler).toBe('chaser');
+    expect(whoHandles('quote_follow_up', { claim: 'chaser', entityId: 'prop-held' }, facts).handler).toBe('owner');
+  });
+
+  it('a failed holds read leaves the list empty, not the whole answer unknown', async () => {
+    mockGetChaserSwitches.mockResolvedValue({ data: { on: [], overdueReminderDays: null }, error: null });
+    mockCoverage.mockResolvedValue(LIVE_COVERAGE);
+    mockListLiveHolds.mockResolvedValue({ data: null, error: new Error('timeout') });
+
+    const facts = await loadHandlerFacts(USER);
+
+    expect(facts.readState).toBe('ok');
+    expect(facts.claims).toEqual([]);
   });
 
   it('is unknown when the switches cannot be read, logged once', async () => {

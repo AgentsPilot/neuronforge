@@ -36,6 +36,7 @@ import type { Logger } from '@/lib/logger';
 import {
   NEEDS_YOU_ACTIONS,
   NEEDS_YOU_HANDLER_REACTIONS,
+  heldRecommendationType,
   needsYouRecommendationType,
   type NeedsYouHandlerAction,
 } from '@/lib/business-os/gaps/actions';
@@ -92,6 +93,14 @@ export interface RecordNeedsYouReactionInput {
   draftOutcome?: OwnerReactionDraftOutcome;
   /** The "Not now" route only (A1-R7). */
   hiddenUntil?: string;
+  /**
+   * The held-sends route only (slice 7). The DECISION row's own job and
+   * sender, read user-scoped, never from the press (S6-D7): the type becomes
+   * `<job>:<sender>` (A1-R2), the row names the decision, and the gap is
+   * always `held_for_approval` (SR-2: a reaction to a held send carries its
+   * gap id, so deleting the decision can never leave a row naming nothing).
+   */
+  heldSend?: { decisionId: string; jobId: string; sender: string };
   logger: Logger;
 }
 
@@ -125,21 +134,23 @@ export async function recordNeedsYouReaction(input: RecordNeedsYouReactionInput)
     const jobId = rowJob !== 'none' ? rowJob : pressJob;
     const reaction =
       spec.byDraftOutcome && input.draftOutcome ? reactionForDraftOutcome(input.draftOutcome) : spec.reaction;
+    const held = input.heldSend;
 
     await ownerReactionRepository.recordReaction({
       userId: input.userId,
       reaction,
-      recommendationType,
-      gapId: context.gapId,
+      recommendationType: held ? heldRecommendationType(held.jobId, held.sender) : recommendationType,
+      gapId: held ? 'held_for_approval' : context.gapId,
       surface: 'needs_you',
-      jobId: jobId === 'none' ? null : jobId,
+      jobId: held ? held.jobId : jobId === 'none' ? null : jobId,
       actionId: input.pressed,
       subReason: spec.subReason ?? null,
       entityType: input.entityType,
       entityId: input.entityId,
       contactId: input.contactId ?? null,
-      createdBySender: context.createdBy ?? null,
+      createdBySender: held ? held.sender : context.createdBy ?? null,
       draftOutcome: input.draftOutcome ?? null,
+      ...(held ? { sendDecisionId: held.decisionId } : {}),
       hiddenUntil: input.hiddenUntil ?? null,
     });
     /* The repository logged a failed insert once; the route's answer does not change (A1-R10). */

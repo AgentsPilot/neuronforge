@@ -1,11 +1,11 @@
 # Workplan: Business OS Learning Loop, Phase A
 
-> **Last Updated**: 2026-12-07
+> **Last Updated**: 2026-12-08
 
 **Developer:** Dev
 **Requirement:** [BUSINESS_OS_LEARNING_LOOP_PHASE_A_REQUIREMENT.md](/docs/requirements/BUSINESS_OS_LEARNING_LOOP_PHASE_A_REQUIREMENT.md) (SA review: Approved with changes, 2026-12-07)
 **Date:** 2026-12-07
-**Status:** SA workplan review done: Approved with changes (see [SA Workplan Review](#sa-workplan-review)). Slice 1: Code Complete, awaiting SA code review (see [Slice 1 implementation notes](#slice-1-implementation-notes)); slices 2 to 8 not started. Slice 4: Code Complete, awaiting SA code review (see [Slice 4 implementation notes](#slice-4-implementation-notes)). Slice 5a: Code Complete, awaiting SA code review (see [Slice 5a implementation notes](#slice-5a-implementation-notes)); migrations 20261145 and 20261146 written, not applied. Slice 6: Code Complete, awaiting SA code review (see [Slice 6 implementation notes](#slice-6-implementation-notes)); migrations 20261147 and 20261148 written, not applied
+**Status:** SA workplan review done: Approved with changes (see [SA Workplan Review](#sa-workplan-review)). Slice 1: Code Complete, awaiting SA code review (see [Slice 1 implementation notes](#slice-1-implementation-notes)); slices 2 to 8 not started. Slice 4: Code Complete, awaiting SA code review (see [Slice 4 implementation notes](#slice-4-implementation-notes)). Slice 5a: Code Complete, awaiting SA code review (see [Slice 5a implementation notes](#slice-5a-implementation-notes)); migrations 20261145 and 20261146 written, not applied. Slice 6: Code Complete, awaiting SA code review (see [Slice 6 implementation notes](#slice-6-implementation-notes)); migrations 20261147 and 20261148 written, not applied. Slice 7: Code Complete, awaiting SA code review (see [Slice 7 implementation notes](#slice-7-implementation-notes)); migration 20261149 written, not applied
 **Branch:** one branch per slice, created by RM at each slice's kickoff (proposed names in [§4](#4-slice-overview)). At the time of writing the folder is on `fix/invoice-card-follows-the-chaser`, which is already merged as #756. This workplan file is not code; RM decides which slice's PR carries it (proposal: slice 1).
 
 ## Overview
@@ -1237,6 +1237,121 @@ Owner-approved, ships with slice 4, before slice 5. Seen in production (Hebrew, 
 - [ ] Another user cannot view, approve or expire the item.
 - [ ] Audit rows for approve, edit, reject and expire, non-blocking.
 
+### Slice 7 implementation notes
+
+**Dev, 2026-12-08.** Main workspace, branch `fix/learning-loop-slice-7` (from main with 5b and 6 merged). Not committed. Per the owner rule, no `tsc`, build or Jest was run: every test below is written and **unrun**. No generator run (no new FK or table, see 20261149). Migration written, **not applied**.
+
+**What slice 7 does, in one paragraph.** The hold IS the `client_send_decisions` row (`decision = 'hold'`); there is no second store. From slice 7 the gate CAN hold: step 4 asks the job's check (`jobs/holdChecks.ts`, `HOLD_CHECKS`, empty until slice 8) before the claim, so the one row written is the pass or the hold, carrying the message and three days (`HOLD_DAYS`). A held send is never sent: every sender already stops on `!mayProceed(gate)`, queue rows close `skipped` with the one reason `held_for_approval`, and the two money functions report `{ skipped, held }` so an agent run that held a send succeeds with the held row counted. The resolver reads live holds (`HandlerFacts.claims`, task 7.7): a held entity is the owner's. Held items show in Needs-you as the new `held_for_approval` gap (live holds, plus expired ones the briefing has not named, at most a day) with their own card (`HeldSendCard`: Send, Edit and send, Don't send; expired copy), and in the daily briefing as two groups (waiting in the app; expired, nothing sent), named once and then marked briefed after the email went. One release path for every sender (`POST /api/business-os/held-sends/[id]` + `held/releaseHeldSend.ts`): owner check first, conditional `held` → `released`, re-check still open, the job's own send function with `sender: 'owner'`, revert on failure. Expiry is one SKIP LOCKED claim RPC (20261149) that expires and records one `ignored` reaction per hold, run by the existing `lead-response` cron after the drain, followed by the A1-R11 age-out of `client_reply_waiting` (TypeScript, the gap's exported 14 days, SR-5). Every reaction goes through the one store with `gap_id = 'held_for_approval'` and the decision id (SR-2). Nothing new is sent automatically; nothing holds until slice 8.
+
+**Rulings applied:** R-1 (one store), R-4 (conditional release and reject, one expiry RPC in the existing cron, owner note), SR-2 (held reactions carry the gap id; expiry insert too), SR-4 (reaction awaited after the work, never failing it), SR-5 (age-out is TypeScript with the gap's constant), SR-6 (release order and revert), SR-9 (the card names the row on every press), SR-12 (release re-reads every entity user-scoped), S6-D7 condition (the sender recorded is the decision row's, never the press's), C6-1 (`RefundModal` `needsYou` prop), D-2, D-3, D-4, OQ-8, A1-R2 (held type `<job>:<sender>`), A1-R11, A2-R1 to A2-R9.
+
+**Migration and timing**
+
+| # | File | Timing |
+|---|---|---|
+| 20261149 | `supabase/migrations/20261149_expire_held_sends.sql`; rollback `supabase/SQL Scripts/20261149_expire_held_sends_rollback.sql` (drops the function only); pre-check `scripts/precheck-expire-held-sends.sql` (9 rows: function absent, the 20261145 columns and expiry index, the 20261147 reaction columns, checks and one-reaction index, `service_role`); checker `scripts/check-expire-held-sends-migration.sql` (8 rows, all FAIL before the apply; row 8 pins the body md5 `5759c9c8a8e500617c195ef947c2856e`, carriage returns stripped) | Case 1, additive: a new function no deployed code calls. **Before merge**, after SA code review and the user's diff approval (ENV-8). Without it the slice 7 cron step logs one error per run and expires nothing (holds stay held, nothing is sent). No new FK or table, so the operator cleanup generator is not re-run and no cleanup migration follows |
+
+**Files changed**
+
+| File | Change |
+|---|---|
+| `supabase/migrations/20261149_*`, rollback, `scripts/precheck-expire-held-sends.sql`, `scripts/check-expire-held-sends-migration.sql`, `.gitattributes` | Above; LF pinned per file |
+| `lib/repositories/ClientSendDecisionRepository.ts` | Hold lifecycle: `listForNeedsYou`, `listLiveHolds`, `startRelease`, `revertRelease`, `closeNotOpen`, `reject`, `expireDue` (RPC, unscoped by design), `markBriefed`; all others name `user_id` and are conditional on the state |
+| `lib/repositories/types.ts`, `index.ts` | `HeldSendRow`, `LiveHoldKey`, `ExpiredHeldSend`, `AgedOutInput` |
+| `lib/repositories/OwnerReactionRepository.ts` | `recordAgedOut` (keys already recorded skipped; a 23505 race falls back per row) |
+| `lib/repositories/CRMActivityRepository.ts` | Age-out reads: `listRaisedRepliesBetween` (unscoped by design, read-only, one page), `listRaisedRepliesSince`, `listReplyClosures` (user-scoped) |
+| `lib/business-os/jobs/holdChecks.ts` (new) | `HOLD_DAYS = 3`, `HOLD_CHECKS` (empty), `holdReasonsFor` |
+| `lib/business-os/jobs/preSendGate.ts` | Step 4 before the claim; `hold` recorded with message and three days; a throwing check defers; `refusalReason` gives `held_for_approval` for a hold; `isHeld`; `SendOrigin.releasedFrom`; `entityId` handed to the resolver |
+| `lib/business-os/jobs/whoHandles.ts`, `loadHandlerFacts.ts` | `HandlerFacts.claims` typed (`HandlerClaim`, holds only), filled from `listLiveHolds`; a live hold on the entity answers `owner` first. A failed holds read leaves the list empty (logged), not the whole answer unknown: the claim RPC still refuses a send that meets a live hold |
+| `lib/business-os/gaps/types.ts` | `GapId` `held_for_approval`; `GapItem.held`; `HeldItemFacts` |
+| `lib/business-os/gaps/definitions.ts` | `heldForApproval` definition (one store read, one contact read, user-scoped); `CLIENT_REPLY_WAITING_DAYS` exported and used by the reply gap |
+| `lib/business-os/held/heldItem.ts` (new, pure) | `heldItemFrom`, `canRelease`, `canEdit`, `RELEASABLE_JOBS`, `OWNER_NOTE_MAX` |
+| `lib/business-os/held/releaseHeldSend.ts` (new) | `isStillOpen`, `sendHeldAsOwner` (the job's own send function, as the owner) |
+| `lib/business-os/held/expireHeldSends.ts` (new) | The cron's expiry step: batched, time-boxed, one audit line per expiry |
+| `lib/business-os/held/heldAudit.ts` (new) | Non-blocking audit, entity = the decision's own (invoice, instalment, proposal) |
+| `lib/business-os/reactions/ageOutReplyWaits.ts` (new) | A1-R11: pure `agedOutReplies` and the cron step |
+| `lib/business-os/reactions/recordNeedsYouReaction.ts` | `heldSend` input: type `<job>:<sender>`, gap `held_for_approval`, `sendDecisionId`, the decision's sender |
+| `lib/business-os/gaps/actions.ts` | Handler presses `send_held`, `edit_and_send_held`, `dont_send_held` (recorded by the held route); `heldRecommendationType` |
+| `lib/business-os/gaps/reactionContext.ts` | `held_for_approval` in `GAP_ID_SET`; `createdBySenderFor` reads the hold's sender |
+| `lib/business-os/gaps/needsYouPresenter.ts` | `held_for_approval` case: client, message, amount and currency, sender, reason in plain words, deadline; expired copy |
+| `lib/business-os/gaps/mostUrgent.ts` | Live hold tier 2 (the deadline orders it); expired tier 5 |
+| `app/api/business-os/held-sends/[id]/route.ts` (new) | Send / Edit and send / Don't send |
+| `app/api/business-os/gaps/route.ts` | `held` field on each row; held exposures typed `<job>:<sender>`; the invoice row's resolver call names the invoice (a held invoice reads as the owner's) |
+| `app/api/cron/lead-response/route.ts` | Expiry then age-out after the drain, 45 s budget; the drain's answer unchanged plus two counts |
+| `lib/services/PaymentReminderService.ts` | Gate `message`; `metadata.ownerNote` to the email; `SendReminderParams.reminderType`; `sendReminder` answers `skipped` / `held` |
+| `lib/services/InsightActionDispatchService.ts` | `sendInvoiceChase`: `ownerNote`, gate `message`, `held` |
+| `lib/services/ProposalSendService.ts` | `sendQuoteReminder`: `ownerNote`, gate `message`, `held` |
+| `lib/email/templates/ownerNote.ts` (new), `insight-actions.ts`, `proposal.ts` | Escaped owner paragraph above the fixed copy |
+| `lib/business-os/bizql/mutate/MutateExecutor.ts` | `invoices.remind` and `proposals.remind` data carry `held: true` |
+| `lib/business-os/briefing/BriefingFactsService.ts`, `BriefingNarrator.ts`, `lib/services/DailyBriefingDispatchService.ts` | `heldForApproval` / `heldExpired` groups (`heldGroups`), not a quiet day, statements in en/he/es, figures permitted; expired decisions marked briefed after the email went |
+| `components/business-os/insight/HeldSendCard.tsx` (new), `NeedsYouCard.tsx` | The held card (no "Not now": the item already expires); the host hands held rows to it first; C6-1 on all three refund openings |
+| `components/payments/RefundModal.tsx` | C6-1: optional `needsYou` prop spread in the POST body |
+| `lib/audit/events.ts`, `eventAudience.ts`, `filterOptions.ts` | `BOS_HELD_SEND_RELEASED`, `_RELEASED_EDITED`, `_REJECTED`, `_EXPIRED` |
+| `lib/business-os/translations/{en,he,es}.ts` | `gaps.kind.held_for_approval`, `gaps.lead.say.held_for_approval`, `held.*` (26 keys each) |
+
+**Tests added (unrun)**
+
+| File | Covers |
+|---|---|
+| `supabase/migrations/__tests__/expire-held-sends.migration.test.ts` | Paste safety, one transaction, no definer text in quotes, revoke after create, SKIP LOCKED, the held re-test, only the update and the reaction, the reaction row (SR-2, D-4), ON CONFLICT against the 20261147 index, no age-out in SQL, rollback, read-only pre-check and checker, the md5 pin equals the file's body |
+| `app/api/business-os/held-sends/[id]/__tests__/route.test.ts` | Send / Edit and send / Don't send each one reaction of the right kind for the decision; invoice paid meanwhile; release losing the race; failed send reverts, no reaction; audit and reaction failures never change the answer; 401, 400 (six shapes), 404 for a foreign or non-hold decision |
+| `lib/business-os/held/__tests__/releaseRechecksOpen.test.ts` | `isStillOpen` per job and state; each job's own send function as the owner, with the note, the variant, the reminder type; supersede only after a send |
+| `lib/business-os/held/__tests__/heldTenantIsolation.test.ts` | Every lifecycle method names `user_id`; release and reject conditional; the expiry RPC takes no user id; the route reads ownership first |
+| `lib/business-os/held/__tests__/expiryOnce.test.ts` | Once, one reaction, a second run adds nothing; SKIP LOCKED modelled; release vs expiry resolve to one; batching, budget, failure; cron order; no new cron |
+| `lib/business-os/held/__tests__/heldNotSentByAnyWorker.test.ts` | Real gate with a fixture check: one hold row with message and three days, `held_for_approval` on the queue row, a live hold refuses every automatic sender, the resolver's owner answer, owner never held, `owner_only` unchecked, a throwing check defers; each worker and agent path stops before its transport (source) |
+| `lib/business-os/held/__tests__/heldSendFunctionsSendNothing.test.ts` | `sendQuoteReminder` with a holding gate: no email, no marker, reported held; the stored message; the owner note on release |
+| `lib/business-os/held/__tests__/heldAgentRunSucceeds.test.ts` | Both agent verbs return a held send as data with `held: true` |
+| `lib/business-os/held/__tests__/heldInBriefing.test.ts` | `heldGroups`, not a quiet day, statements in en/he/es, figures permitted, marked briefed only after the email went |
+| `lib/business-os/held/__tests__/heldItem.test.ts` | `heldItemFrom`, `canRelease` / `canEdit` (section 2.3), the presenter's words, `mostUrgent`, one type per held row |
+| `lib/business-os/reactions/__tests__/ageOutReplyWaits.test.ts` | A1-R11 rule (closed, still shown, per thread), the step's scoping and failures, one definition of 14 days, write-once repository |
+
+**Existing tests updated:** `components/business-os/insight/__tests__/everyActionRecordsAReaction.guard.test.ts` (RefundModal forwards the row and every refund opening passes it, C6-1; the held card names its row and posts only to the held route; neither writes a reaction); `lib/business-os/insight/learn/__tests__/oneReaderOfHistory.guard.test.ts` (`recordAgedOut` is a writer; the age-out step is the one new caller); `lib/business-os/jobs/__tests__/failOpenToOwner.test.ts` (stubs the holds read, which now runs inside `loadHandlerFacts`, so no test reaches the network; two new cases); `lib/audit/__tests__/eventAudience.test.ts` (count 252 → 256, Business OS 85 → 89).
+
+**Section 2.3, per template (task 7.3)**
+
+| Sender | Edit in slice 7 |
+|---|---|
+| S-1, S-2 payment reminder, email | yes (`metadata.ownerNote` → `generateChaseInvoiceEmail`) |
+| S-1, S-2 payment reminder, SMS or in-app | hidden (`canEdit`): Send and Don't send remain |
+| S-3, S-4 invoice chase | yes; the release is a person's chase, so it names one invoice (the statement template takes no note, and is never what a release sends) |
+| S-8, S-9 quote reminder | yes (`generateQuoteReminderEmail`) |
+| every other sender | not releasable in Phase A (Don't send only); no check holds them |
+
+**Deviations and decisions for SA code review**
+
+| # | What | Why |
+|---|---|---|
+| S7-D1 | `expire_held_sends` returns the expired rows (`id, user_id, job_id, entity_type, entity_id, sender`), not `int` | The audit of expiry is required; returning the rows avoids a second read. The count is the row count |
+| S7-D2 | The release REBUILDS the message from live records through the job's own send function; the stored `message` is a summary (ids, figures, subject or title, channel, variant), never the HTML | A2-R5 asks the release to re-check and send through the same function, and a figure that changed since the hold must not be sent stale. The stored copy is what the card shows. A held agent statement is released as a person's chase of the one invoice (`askedByAPerson`), as the owner's chase button does |
+| S7-D3 | A held payment reminder is released through `PaymentReminderService.sendReminder` (a new row of the held row's type, same channel), not the chase function; `sendReminder` gained `reminderType` and answers `skipped` | A before-due reminder would be refused "not due" by the chase function. `sendReminder` → `dispatchReminderRow` is that sender's own function and re-checks settlement. The release then calls `supersedeAfterOwnerSend` itself, as the other two functions do inside |
+| S7-D4 | Release is refused once `expires_at` has passed, even if the cron has not run yet; Don't send is allowed then | D-4: at the deadline silence already meant no. Rejecting sends nothing, so it is harmless |
+| S7-D5 | An item whose thing is no longer open closes as `superseded`; the owner's Send still records one `approved` reaction | No better lifecycle value exists in the 20261145 CHECK; her answer was Send, and nothing was sent. A failed send records no reaction (she may press again) |
+| S7-D6 | The held route records the reaction even without a `needsYou` field | The route is only ever a Needs-you surface: a held item exists nowhere else (SR-9's concern, shared routes, does not apply). The card always sends it |
+| S7-D7 | No "Not now" on a held row | A held row already expires in three days; hiding it would only shorten the owner's time to answer. It would also type as `none:held_for_approval` against an exposure typed `<job>:<sender>` (CR6-1) |
+| S7-D8 | A failed live-holds read in `loadHandlerFacts` leaves `claims` empty (logged) instead of making the facts `unknown` | `unknown` defers every automatic send of the business; the claim RPC already refuses a pass or hold that meets a live hold, so no held entity can be sent either way |
+| S7-D9 | A1-R11 age-out is keyed on the conversation (thread, else the activity row), `entity_type` `mail_thread` / `crm_activity`; a row is not aged out while a newer row of the same conversation is still inside the window or a `reply_handled` closed it; lookback 3 days | The requirement counts rows; one conversation is one item on the card. The UNIQUE `(user, gap, entity) WHERE sub_reason = 'aged_out'` means a thread that ages out twice months apart records once (rare; stated) |
+| S7-D10 | Other gaps that drop rows by age, listed and NOT recorded in slice 7: `enquiry_unanswered` (14 days), `meeting_unmarked` (90 days), `meeting_auto_completed` (7 days), `quote_deadline_unanswered` (moves to `quote_expired`, not a drop) | A1-R11 says "Dev lists them"; SR-5 rules the writer for `client_reply_waiting` only. The same step and the same UNIQUE can take each with its own exported constant. SA to rule which, if any, before Phase B |
+| S7-D11 | Expired items are marked briefed after the **email** briefing is sent; the dashboard "My day" card does not mark them | The email is the one definite "named once" event; the card stops showing them a day after expiry whatever happens (OQ-8 cap) |
+| S7-D12 | Workplan keys `held.count` and `held.briefing` are not added; the briefing copy lives in the narrator's phrase table (`heldForApproval`, `heldExpired`) like every other briefing line, and the Needs-you group uses `gaps.kind.held_for_approval` with the card's own count | One home per string. Hebrew forms address nobody |
+| S7-D13 | Audit entity is the decision's own entity (`payment_invoice`, `payment_plan_installment`, `proposal`), details `decision_id`, `job_id`, `sender`, `reasons` | No new `EntityType` (an owner-visibility registration and possibly an owner-policy migration); the trail reads as "the held reminder on this invoice" |
+| S7-D14 | The workplan's "release / reject" repository names are `startRelease` / `revertRelease` / `closeNotOpen` / `reject` | SR-6 needs the revert and the not-open close as their own conditional transitions |
+
+**Flagged, not changed**
+- `console.*`: 0 in every product file touched in slice 7.
+- Deprecated direct `supabaseServer` reads remain in touched files (`definitions.ts` other gaps, `PaymentReminderService` invoice read, `sendInvoiceChase` consent and instalment reads, `sendQuoteReminder` contact and language reads, `DailyBriefingDispatchService` profile read); none added.
+- The module doc (`docs/architecture/BUSINESS_OS_INSIGHTS_MODULE.md`) has no held-send section yet; proposed for the release step with the counts it owns.
+
+**Not done in slice 7:** running tests, typecheck, build (QA, main session); ENV-8; owner copy approval for the 26 `held.*` keys and the briefing phrases.
+
+**QA gate fixes (Dev, 2026-12-08).** QA's full gate: 0 network refusals, 4 suites failing (5 tests). Each fixed and re-run (only these 4 files): 4 passed, 98 tests.
+
+| Suite | Cause | Fix |
+|---|---|---|
+| `bizql/mutate/__tests__/aWorkingGuardIsNotAFailure.test.ts` | The multi-line `held` data object in `invoices.remind` pushed `error: null` past the guard's 120-char window after `chased: false` | Code: `held` spread computed before the return, data back on one line (`MutateExecutor.ts`). Same output shape; guard unchanged |
+| `jobs/__tests__/surfacesAgree.test.ts` | The gaps route's invoice resolver call now names the entity (task 7.7, A2-R4: a held invoice reads as the owner's); the test pinned the slice 4 form | Test: regex now pins the new call (still `'invoice_chase'`, the row's claim, the same `handlerFacts`) and also the `entityId` pass. Stricter, not looser |
+| `repositories/__tests__/SchedulingBookingRepository.webhook.test.ts` | `contactIdsWithBookings` (C7-2) was appended at the end of `SchedulingBookingRepository`, inside the owner-scoped webhook section, which runs to the class end and forbids `try`, logging and an extra `user_id` (SA C-3) | Code: the method moved above the webhook header, unchanged; guard unchanged |
+| `services/__tests__/DailyBriefingDispatchService.staleDate.test.ts` (T-1, T-9) | The post-send `markBriefed` step read `facts.outlook.heldExpired` without a guard; a throw there, after the email went, marked a sent briefing `failed` (so it could be sent again). The test's minimal facts exposed it | Code: the step is optional-chained and wrapped in a try that logs; the briefing's outcome can no longer change after the send (`DailyBriefingDispatchService.ts`). Test unchanged |
+
 ---
 
 ## 13. Slice 8: A3, the two rule checks switched on
@@ -1421,16 +1536,18 @@ Split by SA SR-1. **5a** (money and quote senders, S-1 to S-12, N-1, the store, 
 - ⬜ Tests run (QA; owner rule: Dev runs no Jest, tsc or build)
 
 ### Slice 7
-- ⬜ 7.1 Migration 20261149 + rollback + pre-check + checker + text test
-- ⬜ 7.2 `held_for_approval` gap: types, definitions, presenter, `mostUrgent`, `NeedsYouCard` sets, briefing mapping, `gapFixAction` check
-- ⬜ 7.3 `ownerNote` per template (§2.3); record per template where Edit is hidden
-- ⬜ 7.4 Held-sends route (send, edit and send, don't send) + integration tests + tenant test
-- ⬜ 7.5 Repository `release`, `reject`, `expireDue`, `markBriefed`
-- ⬜ 7.6 Expiry in the `lead-response` cron; A1-R11 age-out
-- ⬜ 7.7 Resolver: a live hold → `owner`
-- ⬜ 7.8 Audit (non-blocking) for approve, edit, reject, expire
-- ⬜ 7.9 Translations en/he/es
-- ⬜ 7.10 ENV-8
+- ✅ 7.0 C6-1 (first task): `RefundModal` `needsYou` prop, spread in the POST body; the card passes `reactionOf(gap, item).needsYou` on all three refund openings; guard extended
+- ✅ 7.1 Migration 20261149 + rollback + pre-check + checker + text test (no generator re-run: no new FK or table)
+- ✅ 7.2 `held_for_approval` gap: types, definitions, presenter, `mostUrgent`, the card (its own `HeldSendCard`, handed held rows first), briefing mapping (`heldGroups`, narrator lines), `gapFixAction` checked: does not apply (it keys on journey readiness gaps)
+- ✅ 7.3 `ownerNote` per template (§2.3); Edit hidden for SMS and in-app reminders (table in the notes)
+- ✅ 7.4 Held-sends route (send, edit and send, don't send) + integration tests + tenant test
+- ✅ 7.5 Repository lifecycle: `startRelease`, `revertRelease`, `closeNotOpen`, `reject`, `expireDue`, `markBriefed`, `listForNeedsYou`, `listLiveHolds` (S7-D14)
+- ✅ 7.6 Expiry in the `lead-response` cron after the drain; A1-R11 age-out with the gap's exported constant (SR-5)
+- ✅ 7.7 Resolver: a live hold → `owner` (`HandlerFacts.claims` typed and filled)
+- ✅ 7.8 Audit (non-blocking) for approve, edit, reject, expire (four registered events)
+- ✅ 7.9 Translations en/he/es
+- ⬜ 7.10 ENV-8 (apply 20261149 before merge)
+- ⬜ Tests run (QA; owner rule: Dev runs no Jest, tsc or build)
 
 ### Slice 8
 - ⬜ 8.1 `listPaidAmounts`, `hasPaidBefore` repository methods + tests
@@ -2101,6 +2218,96 @@ QA runs the list above and §11's acceptance lines on the designated test accoun
 
 ---
 
+## SA Code Review — Slice 7
+
+**Code Review by SA, 2026-12-08** (by reading only: no tsc, build or Jest, per the owner rule)
+**Status:** 🔄 **Fix Required** (CR7-1 to CR7-3, all on the owner's release path; nothing in them can send anything automatically)
+
+### What was checked
+
+| Area | Result |
+|---|---|
+| Owner non-negotiables | ✅ The hold is the `client_send_decisions` row (`decision = 'hold'`); no second store. One path moves it (`startRelease` / `revertRelease` / `closeNotOpen` / `reject` / `expire_held_sends`), every transition out of `held` conditional on `hold_status = 'held'`. Approvals only through `POST /api/business-os/held-sends/[id]` behind `getUser()`; the briefing only counts and points to the app (D-2). Silence never means yes: `startRelease` refuses after `expires_at`, the RPC expires with nothing sent and one `ignored` / `expired` reaction. `HOLD_CHECKS` is empty, so nothing holds in slice 7, and every sender already stops on `!mayProceed(gate)`. No money verb is added. One reaction store and writer (`recordNeedsYouReaction` → `OwnerReactionRepository`; `recordAgedOut` is a writer the one-reader guard now names). 0 `console.*` in every new or touched product file |
+| Gate (`preSendGate.ts`) | ✅ Step 4 runs before the claim, so the one row is the pass or the hold. A throwing check defers (`checks_unavailable`). `owner_only` jobs skip checks. A hold that meets a live claim still comes back `refuse duplicate_within` (checked before the hold return). The message travels only on a hold, `holdDays` only on a hold |
+| Migration 20261149 | ✅ One `BEGIN … COMMIT`; `SECURITY DEFINER`, `SET search_path = public, pg_temp`; `REVOKE ALL … FROM PUBLIC, anon, authenticated` after the create, `GRANT EXECUTE … TO service_role`; no "SECURITY DEFINER" text inside any quoted string. `FOR UPDATE SKIP LOCKED` claim on `hold_status = 'held' AND decision = 'hold' AND expires_at <= now()`, batch clamped 1 to 500, and the UPDATE re-tests `hold_status = 'held'`. The reaction INSERT is a data-modifying CTE, so it runs although only `expired` is selected. `ON CONFLICT (send_decision_id) WHERE send_decision_id IS NOT NULL AND reaction IS NOT NULL` repeats the 20261147 index predicate exactly, so it is inferred. Every 20261147 CHECK holds for the inserted row: `action` NULL with `reaction` set; `gap_id` set (names an item, SR-2 held-reaction rule); `surface 'system'` and `reaction 'ignored'` are in their vocabularies. The post-condition refuses without 20261145/20261147 and if a client role can execute it |
+| Pre-check / checker / rollback | ✅ Pre-check is read-only, 9 rows, all catalog facts. Checker is read-only, 8 rows, every row FAILs before the apply (rows 2, 3, 5 to 8 coalesce to false, row 1 and 4 need the function). **md5 pin recomputed by SA from the file:** the body between `$expire$` markers, carriage returns stripped, is `5759c9c8a8e500617c195ef947c2856e`, equal to row 8. Rollback drops the function only. LF pinned in `.gitattributes` for all four files. **Timing:** case 1 (additive), **before merge**, after this review's fixes and the user's diff approval (ENV-8); without it the cron step logs one error per run and expires nothing, which sends nothing |
+| Route `held-sends/[id]` | ✅ `getUser()` first (401), Zod on params (uuid) and body (`.strict()`, enum action, note 1 to 500 chars only with `edit_and_send`, `needsYouFieldSchema`), then `findById(id, user.id)` before any write (foreign or non-hold → 404, nothing written). Every later write names `user.id`; `isStillOpen` re-reads the invoice or proposal user-scoped; the send functions read it user-scoped again (`tenant-isolation-guard`). Error `details` only in development. Correlation id on the child logger. Reaction awaited after the work and never changing the answer (SR-4); audit chained with `.catch` |
+| Release (SR-6) | ⚠️ Order is right: conditional `held → released` before the send (wins or loses the race with expiry), re-check open, the job's own send function with `sender: 'owner'`, supersede only after success. Two gaps, CR7-1 and CR7-2 |
+| Owner note (XSS) | ✅ `ownerNoteHtml` escapes through the one `escapeHtml`, then turns line breaks into `<br>`; the colour is internal. It is added above the fixed copy and never replaces the amount, date or link. Capped at 500 by Zod and again (`slice(0, 500)`) when read back from reminder metadata. SMS and in-app reminders never take it (`canEdit`) |
+| Cron (`lead-response`) | ✅ Expiry, then age-out, after the drain; a 45 s cutoff measured from the run's start against `maxDuration = 60`; expiry checks the deadline before every batch (100 per call, at most 5 calls), age-out before every business. Neither step can fail the drain's answer. No new `vercel.json` entry |
+| Age-out (A1-R11, SR-5) | ✅ TypeScript, reusing the gap's exported `CLIENT_REPLY_WAITING_DAYS`, never part of the RPC. Closure rule mirrors the gap exactly (per thread; a threadless `reply_handled` settles the contact; unbounded in time). The one unscoped read is read-only and ascending on `created_at`, so the oldest rows in the 3-day lookback are always read first and no row can leave the window unread. Writes carry each row's own `user_id`; a read failure records nothing rather than a false "ignored" |
+| Briefing | ✅ Expired ids are marked briefed only after `sendEmail` returned sent (`DailyBriefingDispatchService.ts` after the "Morning briefing sent" log), user-scoped, conditional on `expired` and `briefed_at IS NULL`. Held and expired groups make a day non-quiet; figures are permitted; en/he/es lines; Hebrew addresses nobody |
+| Client bundle | ✅ `needsYouPresenter` now imports `senderLabelKey` from `whoHandles.ts`, which client components already import (`InsightAdvisorCard`, `LiveDashboard`); `HeldSendCard` imports types and `needsYouContext` only |
+| Skills | `new-api-route` ✅; `tenant-isolation-guard` ✅ (the two `⟨unscoped-by-design⟩` reads are cron claims that carry each row's own `user_id`); `durable-queue-drain` ✅ (claim RPC, SKIP LOCKED, terminal state, time box, existing cron); `supabase-ops` ✅; `bos-llm-call-standards`: no new AI call; `business-os-entitlements`: no import from that module |
+
+### Rulings on S7-D1 to S7-D14
+
+| # | Ruling |
+|---|---|
+| S7-D1 | **Accepted.** Returning the expired rows saves a second read for the audit; the count is the row count. Column names are prefixed, so no plpgsql OUT-variable clash |
+| S7-D2 | **Accepted.** Rebuilding from live records through the job's own function is what A2-R5 asks: a part payment since the hold is never sent stale, and the function re-checks everything it always checks. The stored `message` is a summary for the card, which is the right split. A held agent statement released as a person's chase of the one invoice matches the owner's own chase button. Suggestion below: say on the card that the amount sent is the amount owed at send time |
+| S7-D3 | **Accepted.** `sendReminder` → `dispatchReminderRow` is the payment reminder's own send path and re-checks settlement (`skipped` there means only "no longer outstanding", so the `invoice_paid` mapping is right). `reminderType` keeps the overdue cooldowns honest. The explicit `supersedeAfterOwnerSend` after a sent reminder is required, because `sendReminder` does not do it |
+| S7-D4 | **Accepted.** At the deadline silence already meant no (D-4); `startRelease` enforces it in the same conditional update, so it cannot race the cron. Don't send after the deadline is harmless |
+| S7-D5 | **Accepted.** `superseded` is the only fitting value in the 20261145 CHECK, and her answer was Send, so one `approved` reaction is the honest record. A failed send records none, correctly |
+| S7-D6 | **Accepted.** A held item exists only on Needs-you, so SR-9's shared-route concern does not apply. The fallback context carries `gapId 'held_for_approval'`, and `heldSend` forces the gap, type, job and sender from the decision row anyway |
+| S7-D7 | **Accepted.** "Not now" would only shorten a three-day decision, and would mistype against the `<job>:<sender>` exposure |
+| S7-D8 | **Accepted, and it cannot double-send.** The resolver's hold match and the claim RPC's refusal use the same key, `(user_id, job_id, entity_id)` with `hold_status = 'held'`, and the RPC tests it under the per-key advisory lock for every `pass` or `hold`. So an empty `claims` list (failed read, or a business with more than 500 live holds) lets no automatic send through: it reaches the RPC and comes back `refuse duplicate_within`. Owner sends are never refused either way, which is correct. The only cost is cosmetic: for one load a held invoice may read as the chaser's, and the refusal reason says "duplicate" instead of "owner". Making the facts `unknown` would defer every send of the business on one failed read, which is worse |
+| S7-D9 | **Accepted.** Keyed on the conversation, which is what the card shows. The once-per-(user, gap, entity) limit of the 20261147 index is stated and rare |
+| S7-D10 | **Ruled.** Phase A records `client_reply_waiting` only (SR-5). Before Phase B: **`enquiry_unanswered` yes** (same 14-day drop, and it is the clearest "ignored" signal; same step, its own exported constant). **`meeting_unmarked` no** (a 90-day bookkeeping drop, not a recommendation the owner declined). **`meeting_auto_completed` no** (the system resolved it; nothing was ignored). **`quote_deadline_unanswered` no** (it moves to `quote_expired`, it does not drop). Carried as C7-2 |
+| S7-D11 | **Accepted.** The email is the one definite "named once" event and the 24 h cap bounds the rest (OQ-8). Residual risk noted: the model narration could omit the expired line while the ids are still marked; the statement list it narrates from contains the line, so this is accepted for Phase A |
+| S7-D12 | **Accepted.** One home per string. The owner still approves the copy |
+| S7-D13 | **Accepted.** No new `EntityType` (no owner-visibility registration, no policy migration); details carry ids and codes only, never the message or the note |
+| S7-D14 | **Accepted.** `startRelease` / `revertRelease` / `closeNotOpen` / `reject` are what SR-6 needs as separate conditional transitions |
+
+### Required changes
+
+| # | Where | Change | Priority |
+|---|---|---|---|
+| CR7-1 | `lib/business-os/held/releaseHeldSend.ts:153`, `:161`, `:176-178`, `:194-196`; `app/api/business-os/held-sends/[id]/route.ts:215-222` | **Revert to `held` on a DEFINITE failure only (SR-6).** Today every non-sent outcome, including a thrown error caught at `:195` and a transport timeout, puts the item back on hold and tells the owner "The message was not sent". If the email in fact left, the owner presses again and the client gets it twice. The three send functions already know: `isDefiniteRejection` / `outcome.definitelyNotSent` (`PaymentReminderService.ts:1009-1044`, `InsightActionDispatchService.ts:901-903`, `ProposalSendService.ts:1324-1326`), and pre-transport refusals (no address, no due date) are definite too. Carry that to `ReleaseOutcome` (`{ kind: 'failed'; definite: boolean }`). Definite: revert, 502 `not_sent`, as now. Unknown or thrown: leave the row `released`, record no reaction, log at error, answer `not_confirmed` with copy that says it may have gone and to check before trying again (en/he/es). Test both in `route.test.ts` | Medium. ✅ Dev, 2026-12-08: `ReleaseOutcome.failed` carries `definite`. Returned not-sent outcomes of `sendInvoiceChase` are definite (pre-transport refusals, `blocked`); a throw is not. `sendQuoteReminder` answers `unconfirmed` when the transport gave no definite rejection; `dispatchReminderRow` / `sendReminder` answer `unconfirmed` when the channel did not say `definitelyNotSent`, and a `sendReminder` error is unconfirmed. Route: definite → revert, 502 `not_sent`; unknown → row left `released` (off the card, never re-offered), no reaction, error log, 502 `not_confirmed` with en/he/es copy `held.notConfirmed`. Tests: `route.test.ts` (both ways, and a second press after `not_confirmed` sends nothing), `releaseRechecksOpen.test.ts`. Not run |
+| CR7-2 | `lib/business-os/held/releaseHeldSend.ts:82-83`, `:92-93`; `route.ts:182-191` | **A failed read is not "no longer open".** `paymentInvoiceRepository.findById` and `proposalRepository.findById` return an error for a transient failure (and `.single()` also errors on not-found). `isStillOpen` ignores the error, answers `gone`, and the route closes the item as `superseded` for good and tells the owner it is no longer open. Distinguish: not found (`PGRST116` or `data` null without error) → `gone`; any other error → `{ open: 'unknown' }`, and the route calls `revertRelease` and answers 503 `unreadable` (the item stays on the card, nothing sent). Also put the steps between `startRelease` and the outcome in a try that reverts on a throw, so no row is left `released` with nothing sent. Test: a read error leaves the item `held` | Medium. ✅ Dev, 2026-12-08: `isStillOpen` answers `{ open: 'unknown' }` on any read error except `PGRST116` (not found → `gone`). The route reverts and answers 503 `unreadable` (copy `held.unreadable`), never closing it. Every step between `startRelease` and the send is in a try that reverts on a throw; once the send was asked nothing is reverted (CR7-1). Tests: `route.test.ts` (read error, throw before the send), `releaseRechecksOpen.test.ts`. Not run |
+| CR7-3 | `components/business-os/insight/HeldSendCard.tsx:119-121`, `NeedsYouCard.tsx` (the `onSettled` for held rows, `setTimeout(… 700)`) | **The owner must be able to read why nothing was sent (A2-R5 acceptance: "sends nothing and says why").** On `not_open:*` the card sets the reason and calls `onSettled`, which clears the row 700 ms later, before it can be read. Keep the reason on screen until the owner dismisses it, or for at least 5 s (the same for `not_held:*`). A successful Send may keep the short delay | Medium. ✅ Dev, 2026-12-08: `not_open:*`, `not_held:*` and `not_confirmed` put the card in a `closed` state that keeps the reason on screen with a "Got it" button (`held.dismiss`); only that button, or a successful press, calls `onSettled`. No timer clears a reason. Test: `components/business-os/insight/__tests__/heldCardKeepsTheReason.guard.test.ts`. Not run |
+
+### Changes made by SA
+
+| File | Change |
+|---|---|
+| `lib/business-os/translations/he.ts` (`held.fact.expires`) | `'לא יישלח ללא אישור עד'` read as "will not be sent without approval **until**", which implies it may go after the date. Now `'לא יישלח אם לא יאושר עד'` ("not sent unless approved by"), passive, so gender-neutral. No test pins the string |
+| `lib/business-os/translations/es.ts` (`held.fact.expires`) | The same ambiguity. Now `'No se envía si no das el visto bueno antes del'`, which matches the English "Not sent unless you say so by". The owner still approves all `held.*` copy |
+
+### Carried
+
+| # | To | Item |
+|---|---|---|
+| C7-1 | Slice 8 (must be ruled before `HOLD_CHECKS` is filled) | A `rejected` or `expired` hold does not claim the entity: the claim RPC only counts `pass` / `owner` rows and `hold_status = 'held'`. Once slice 8's checks run, the next automatic run re-evaluates the same invoice or quote and holds it again, so an owner who said Don't send is asked again the next day. Nothing is sent, but it is nagging and inflates `dismissed` / `ignored` counts. Slice 8 decides: either the claim RPC treats a `rejected` / `expired` hold as a claim for the job's interval (a 20261145 function change, new migration), or the check itself skips an entity rejected inside the interval. SA leans to the RPC, so there is one dedupe |
+| C7-2 | Phase B | S7-D10: record `enquiry_unanswered` age-outs. ✅ Done in slice 7 at the coordinator's instruction (Dev, 2026-12-08): `lib/business-os/reactions/ageOutEnquiries.ts`, the gap's own `ENQUIRY_UNANSWERED_DAYS`, `ENQUIRY_CONTACT_FILTER` and `ANSWERED_ACTIVITIES` (exported, not copied), keyed on the contact like the row's exposure, run after the reply age-out in the same cron; no meeting age-out. Reads: `CRMContactRepository.listEnquiriesCreatedBetween` (unscoped by design, read-only), `CRMActivityRepository.contactIdsWithActivities`, `SchedulingBookingRepository.contactIdsWithBookings` (user-scoped). Test `lib/business-os/reactions/__tests__/ageOutEnquiries.test.ts`; one-reader guard names the new writer. Not run |
+
+### Optimisation suggestions (non-blocking)
+
+- `route.ts:184`, `:207`: the `closeNotOpen` result is ignored. The repository logs a failure, but a log line in the route with the decision id would make a row stuck in `released` easy to find.
+- `releaseHeldSend.ts:164`: an instalment hold whose origin is not the payment-reminder queue (or that has no `contact_id`) has Send offered but always fails with `not_releasable` after `startRelease`, then reverts. `canRelease` could take the decision's shape so the card does not offer it. It is unreachable in Phase A (only the reminder queue holds instalments).
+- `HeldSendCard.tsx`: once in the editing state there is no way back to plain Send or out of editing. A Cancel would help.
+- The card shows the amount stored at hold time, and a release sends the live amount (S7-D2). One line under the figure ("The amount sent is what is owed at the time") would remove a surprise after a part payment.
+- `ageOutReplyWaits` does the same sweep every five minutes, and almost every run is all duplicates. Running it once an hour (for example only when the run's minute is under 5) would cut about 90% of its reads with no loss, given the 3-day lookback.
+- `heldGroups` always returns `heldExpired` (count 0) and `fromGaps` objects, so `hashFacts` changes for every business on deploy day: one extra narration each, once. That is acceptable. Noting it so the cost spike is not a surprise.
+- The route's `void auditHeldSend(...)` is non-blocking as CLAUDE.md asks. Since it never rejects, `await` (as the cron already does) would also protect it from a frozen function, at a few milliseconds' cost.
+
+### Text-reading guards and tests QA must run
+
+**G8 (no network) review.** SA traced the three code paths that now reach new repositories:
+1. `loadHandlerFacts` → `clientSendDecisionRepository.listLiveHolds`. Every suite that mocks `ClientSendDecisionRepository` with a factory also mocks `loadHandlerFacts` (`preSendGate.test.ts`, `crossSender5b.test.ts`, `heldNotSentByAnyWorker.test.ts`), except `failOpenToOwner.test.ts`, which now stubs `listLiveHolds` and `supabaseServer`. `paidAfterReminder.test.ts` mocks the repository as `{}` but never reaches the gate.
+2. `GAP_DEFINITIONS` → `heldForApproval` → `ClientSendDecisionRepository` and `crmContactRepository`. Every suite that runs `findGaps` for real mocks `supabaseServer`, or mocks `findGaps` itself (`buildBusinessState`, `measureDueInsights`). `everyGapCanSayItsName.guard` only imports the list.
+3. The `lead-response` cron → `expireHeldSends` and `ageOutReplyWaits`. No suite invokes that route.
+
+SA found no suite whose path now reaches the network unstubbed. The gate is the proof, so QA runs it.
+
+Run: `lib/business-os/held/__tests__/` (8 files), `app/api/business-os/held-sends/[id]/__tests__/route.test.ts`, `lib/business-os/reactions/__tests__/ageOutReplyWaits.test.ts`, `supabase/migrations/__tests__/expire-held-sends.migration.test.ts`, `lib/business-os/jobs/__tests__/` (all, including `failOpenToOwner`, `preSendGate`, `everySenderPassesTheGate.guard`, `gateTenantIsolation*`), `lib/repositories/__tests__/oneWriterPerStore.guard.test.ts`, `lib/business-os/insight/learn/__tests__/oneReaderOfHistory.guard.test.ts`, `components/business-os/insight/__tests__/everyActionRecordsAReaction.guard.test.ts`, `lib/business-os/gaps/__tests__/` (all, including `everyGapCanSayItsName.guard` and `mostUrgent`), `lib/business-os/briefing/__tests__/` (all, including `hashFacts`, `isQuietDay`, `buildStatements`), `lib/audit/__tests__/eventAudience.test.ts`, `supabase/migrations/__tests__/migrationNumberUnique.guard.test.ts`, then the full suite once for G8.
+
+### Code Approved for QA: **No, not until CR7-1 to CR7-3 are done.** It is then **Yes** without a second SA pass, if the changes stay within the descriptions above.
+
+ENV-8 (apply 20261149) comes after the fixes and the user's diff approval, before merge: pre-check all `ok`, checker run once before the paste (all 8 FAIL), the user pastes, the checker shows all 8 `ok`, row 8 equal to `5759c9c8a8e500617c195ef947c2856e`. QA then runs §12's acceptance lines on the designated test account, never the chat eval account. Holds come from a test fixture that registers a check, since nothing holds in production until slice 8. Add three lines for QA: one each for CR7-1, CR7-2 and CR7-3 (an unconfirmed send is not re-offered; a read error leaves the item held; the not-open reason stays readable).
+
+---
+
 ## SA Review Notes
 
 **Reviewed by SA, 2026-12-07**
@@ -2141,6 +2348,9 @@ QA runs the list above and §11's acceptance lines on the designated test accoun
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-08 | SA code review, slice 7: Fix Required (CR7-1 to CR7-3) | Reviewed by reading only (no runs). Confirmed: the hold is the decision row with one conditional path out of `held`; approvals only in the app; silence never sends (release refused after `expires_at`, expiry sends nothing and records one `ignored` reaction); nothing holds in slice 7; tenant isolation on the route (`findById(id, user.id)` before any write); owner note escaped; cron time-boxed; expired items marked briefed only after the email went. 20261149: SKIP LOCKED claim, ON CONFLICT inferred on the 20261147 index, revoke/grant, no definer text in strings, the checker FAILs before the apply, md5 `5759c9c8…` recomputed by SA, before merge. S7-D1 to D14 ruled (D8: cannot double-send, because the claim RPC refuses on the same key; D10: `enquiry_unanswered` before Phase B). CR7-1 revert only on a definite failure; CR7-2 a read error is not "no longer open"; CR7-3 the not-open reason stays readable. SA fixed the he/es `held.fact.expires` copy. C7-1 carried to slice 8: a rejected hold is re-held the next run. G8 traced: no unstubbed network path found |
+| 2026-12-08 | Slice 7: CR7-1 to CR7-3 and C7-2 done (Dev) | A release reverts to held only on a definite failure; an unconfirmed outcome stays released and answers `not_confirmed`, so nothing can go twice. A read error on the open re-check reverts and answers 503, and a throw before the send reverts. The held card keeps a "not sent, because" reason until dismissed. Enquiry age-out recorded (S7-D10 ruling). New copy en/he/es: `held.notConfirmed`, `held.unreadable`, `held.dismiss`. SA's `held.fact.expires` edits kept. Tests written, not run |
+| 2026-12-08 | Slice 7 code complete (Dev) | The hold is the decision row: the gate can hold (empty check slot for slice 8), a held send is never sent and an agent run that held one succeeds; `held_for_approval` in Needs-you (own card: Send, Edit and send, Don't send, expired copy) and in the briefing (named once, then marked briefed); one release path through the job's own send function as the owner; expiry by one SKIP LOCKED RPC (20261149) in the existing lead-response cron with one `ignored` reaction each; A1-R11 age-out; resolver reads live holds; four audit events; C6-1. Tests written, not run. Migration not applied. Deviations S7-D1 to S7-D14 for SA |
 | 2026-12-08 | Slice 6: CR6-1 done (Dev) | One per-row action rule (`rowActionFor`) for the card and the gaps GET, so a row's exposure and its reactions carry one recommendation type; action-less rows are `none:<gapId>`; the exposure write cannot fail the GET. D9 copy in the future tense (en/he/es). Test written, not run |
 | 2026-12-08 | SA code review, slice 6: Fix Required (CR6-1) | Reviewed by reading only (no runs). Confirmed: one store (`owner_insight_history` widened) with one writer and one interpreter; every inventory route records once after success, awaited and never failing the action, and only for a Needs-you press (SR-9); Needs-you never re-ranked; nothing sent changes; tenant isolation on every write. 20261147: idempotent, every CHECK holds on existing rows, SR-2 CHECK, rollback refuses once reaction rows exist, the checker can fail on rows 1 to 15; 20261148: a clean generator bump chained on 20261146, pins recomputed (sha256, md5 `e3b89a20...`). CR6-1: exposure and reaction types must match per row (A1-R2). S6-D1 to D9 ruled (D3 and D7 with conditions; D6 carried as C6-1). SA: 24 h on an unresolvable timezone, translated hide refusal, a comment moved. Release advice: two PRs, 5b first, with a mechanical staging check |
 | 2026-12-08 | Slice 6 code complete (Dev) | `owner_insight_history` widened as the one reaction store (20261147, rollback refuses once reaction rows exist) and the required generated 20261148; every Needs-you press records one reaction server-side through one helper, only from Needs-you (SR-9), creating sender carried; "Not now" with `hidden_until` (next business-local day, 24 h when NULL); W-Q10 exposures; `learnAttention.byType` with both runs; advisor-only ranking with the 3-reaction floor on new reactions (D-3 as ruled). Tests written, not run. Migrations not applied. Deviations S6-D1 to S6-D9 for SA |

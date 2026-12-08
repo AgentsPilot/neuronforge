@@ -268,6 +268,31 @@ export interface BriefingFacts {
       value?: number;
       currency?: string;
     };
+
+    /**
+     * Client messages held for the owner's OK, waiting in the app
+     * (Learning Loop Phase A slice 7, D-3, A2-R8). The briefing says how many
+     * and that the answer is in the app; it never offers to approve from here
+     * (D-2: approvals only in the app). Optional: absent on facts built before
+     * slice 7, which reads as none.
+     */
+    heldForApproval?: {
+      count: number;
+      people: Array<{ name: string; note?: string }>;
+      value?: number;
+      currency?: string;
+    };
+
+    /**
+     * Held messages that expired unanswered: nothing was sent (D-4). Named
+     * ONCE: after a briefing carrying them is sent, their `decisionIds` are
+     * marked briefed and they leave the card (OQ-8, at most a day).
+     */
+    heldExpired?: {
+      count: number;
+      people: Array<{ name: string; note?: string }>;
+      decisionIds: string[];
+    };
   };
 
   /**
@@ -603,7 +628,14 @@ export function isQuietDay(
      * facts predate this field would otherwise make every day non-quiet and mail
      * somebody daily.
      */
-    (outlook.stagesToBill?.count ?? 0) === 0
+    (outlook.stagesToBill?.count ?? 0) === 0 &&
+    /*
+     * A message waiting for the owner's OK expires in three days and sends
+     * nothing (D-4), and an expired one is named once (OQ-8). Neither is a
+     * quiet day. Absent-safe, as above.
+     */
+    (outlook.heldForApproval?.count ?? 0) === 0 &&
+    (outlook.heldExpired?.count ?? 0) === 0
   );
 }
 
@@ -905,7 +937,50 @@ function summariseOutlook(
      * not mapped is found, counted by the dashboard, and never mentioned.
      */
     stagesToBill: fromGaps(gaps, ['stage_awaiting_completion']),
+    /*
+     * Slice 7 (A2-R7): the held gap, split by state. `fromGaps` is the only
+     * route a gap has into the briefing, so it is mapped here by hand.
+     */
+    ...heldGroups(gaps),
   };
+}
+
+/**
+ * The held gap as the briefing's two groups (slice 7, A2-R7, OQ-8): what
+ * waits for the owner's OK, and what expired unanswered, with the decisions
+ * to mark briefed once the briefing carrying them is sent. Exported for the
+ * test; pure.
+ */
+export function heldGroups(
+  gaps: GapResult[]
+): Pick<BriefingFacts['outlook'], 'heldForApproval' | 'heldExpired'> {
+  const expired = heldOnly(gaps, 'expired');
+  const named = fromGaps(expired, ['held_for_approval']);
+  return {
+    heldForApproval: fromGaps(heldOnly(gaps, 'held'), ['held_for_approval']),
+    heldExpired: {
+      count: named.count,
+      people: named.people,
+      decisionIds: expired.flatMap(gap =>
+        gap.items.map(item => item.held?.decisionId).filter((id): id is string => Boolean(id))
+      ),
+    },
+  };
+}
+
+/**
+ * The held gap with only the rows in one state (slice 7). The count follows
+ * the rows: the gap reads every held item of the business (at most a few), so
+ * the rows ARE the count.
+ */
+function heldOnly(gaps: GapResult[], state: 'held' | 'expired'): GapResult[] {
+  return gaps
+    .filter(gap => gap.id === 'held_for_approval')
+    .map(gap => {
+      const items = gap.items.filter(item => item.held?.state === state);
+      return { ...gap, items, count: items.length };
+    })
+    .filter(gap => gap.count > 0);
 }
 
 /** Fold one or more gaps into the count-and-names shape the briefing narrates. */

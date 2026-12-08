@@ -3919,6 +3919,43 @@ export class SchedulingBookingRepository {
     }
   }
 
+  /**
+   * Which of these contacts have ever booked with this business (Learning
+   * Loop Phase A slice 7, the enquiry age-out, SA ruling on S7-D10). A booked
+   * enquiry was answered, so it did not age out. User-scoped, read-only;
+   * `error` means "could not tell" and the caller records nothing.
+   *
+   * Kept ABOVE the Stripe webhook sections: those run to the end of the class,
+   * and their source-shape guard (`SchedulingBookingRepository.webhook.test.ts`,
+   * SA C-3) forbids try/catch and logging there.
+   */
+  async contactIdsWithBookings(
+    userId: string,
+    contactIds: string[]
+  ): Promise<{ data: Set<string> | null; error: Error | null }> {
+    if (contactIds.length === 0) return { data: new Set(), error: null };
+    try {
+      const { data, error } = await this.supabase
+        .from('scheduling_bookings')
+        .select('contact_id')
+        .eq('user_id', userId)
+        .in('contact_id', contactIds)
+        .limit(1000);
+      if (error) throw error;
+      return {
+        data: new Set(
+          ((data ?? []) as Array<{ contact_id: string | null }>)
+            .map(row => row.contact_id)
+            .filter((id): id is string => Boolean(id))
+        ),
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to read which enquiries booked');
+      return { data: null, error: error as Error };
+    }
+  }
+
   // Stripe webhook: keyed by Stripe ids or rows the route has already proved owned (⟨unscoped-by-design⟩)
   //
   // Moved out of `app/api/stripe/webhook/route.ts` with no behaviour change

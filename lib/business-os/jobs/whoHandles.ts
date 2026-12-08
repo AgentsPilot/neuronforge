@@ -66,8 +66,21 @@ export interface HandlerFacts {
   /** The same pass keyed by gap (`coverageByBoth().byGap`), for the gap
       definitions that take coverage as their third argument. */
   coverageByGap: ReadonlyMap<GapId, number>;
-  /** Live claims and holds. Empty until slice 5 builds the decision store. */
-  claims: readonly never[];
+  /**
+   * The live HOLDS of this business (Learning Loop Phase A slice 7, task 7.7):
+   * one (job, entity) per send waiting for the owner's OK. A held entity is
+   * the owner's (A2-R4): no automatic sender may send for it while the owner
+   * decides. Live pass claims are not carried here: the gate reads them through
+   * the claim RPC itself (S5a-D11), and nothing displays them.
+   */
+  claims: readonly HandlerClaim[];
+}
+
+/** One live hold, as the resolver reads it. */
+export interface HandlerClaim {
+  kind: 'hold';
+  jobId: JobId;
+  entityId: string;
 }
 
 /** What a failed read hands every surface: nothing is known, so the owner. */
@@ -105,6 +118,11 @@ export interface HandlerEntity {
   /** When the job's clock started (an invoice's due date), so `until` can be
       a date. */
   since?: string;
+  /**
+   * The entity itself (an invoice id, a proposal id, a namespaced key), so a
+   * live hold on it can be found (slice 7). Absent: no hold is looked for.
+   */
+  entityId?: string;
 }
 
 export type Handler = 'chaser' | 'agent' | 'owner' | 'nobody';
@@ -184,6 +202,19 @@ export function whoHandles(jobId: JobId, entity: HandlerEntity, facts: HandlerFa
     automatic,
   });
   const asOwner = (): WhoHandles => ({ jobId, handler: 'owner', readState: 'ok', automatic });
+
+  /*
+   * A SEND HELD FOR THE OWNER'S OK MAKES THE ENTITY HERS (A2-R4, slice 7).
+   * While she decides, no chaser or agent sends for it, and every surface says
+   * it waits on her. First, before any claim or timeline: a hold outranks
+   * whoever was working the entity when the check tripped.
+   */
+  if (
+    entity.entityId &&
+    facts.claims.some(claim => claim.kind === 'hold' && claim.jobId === jobId && claim.entityId === entity.entityId)
+  ) {
+    return asOwner();
+  }
 
   /*
    * THE GAP ALREADY DECIDED WHICH SENDER HAS THIS ROW. The resolver decides

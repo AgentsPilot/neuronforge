@@ -40,6 +40,7 @@ import {
 } from './base-template';
 // The same table every other template in this folder reads from.
 import { emailTranslations, getEmailTranslation } from './translations';
+import { ownerNoteHtml } from './ownerNote';
 
 /**
  * How the owner wants to sound. Chosen once in the automation's settings.
@@ -66,6 +67,12 @@ export interface ChaseInvoiceData extends CommonData {
   dueDate?: Date | null;
   daysOverdue: number;
   payUrl?: string | null;
+  /**
+   * The owner's own words above the fixed copy (slice 7, "Edit and send" on a
+   * held chase). Escaped by `ownerNoteHtml`; never replaces the amount, the
+   * date or the link.
+   */
+  ownerNote?: string | null;
 }
 
 /** One outstanding item on a statement. */
@@ -197,6 +204,7 @@ export function generateChaseInvoiceEmail(data: ChaseInvoiceData): { subject: st
 
   const html = wrapInBrandedTemplate(
     `
+      ${ownerNoteHtml(data.ownerNote, palette.ink)}
       <p style="margin:0 0 16px;font-size:16px;color:${palette.ink};">${opening}</p>
       <p style="margin:0 0 16px;font-size:16px;color:${palette.ink};">${ask}</p>
       ${timing}
