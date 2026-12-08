@@ -23,6 +23,9 @@ import { AuditTrailService } from '@/lib/services/AuditTrailService';
 import { AUDIT_EVENTS } from '@/lib/audit/events';
 import { AIAnalyticsService } from '@/lib/analytics/aiAnalytics';
 import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
+import { createLogger } from '@/lib/logger';
+
+const logger = createLogger({ module: 'GenerateAgentV3API' });
 
 export const runtime = 'nodejs';
 
@@ -44,6 +47,9 @@ const aiAnalytics = new AIAnalyticsService(supabaseServiceRole, {
 });
 
 export async function POST(req: Request) {
+  const correlationId = req.headers.get('x-correlation-id') || crypto.randomUUID();
+  const requestLogger = logger.child({ correlationId });
+
   try {
     const {
       prompt,
@@ -81,11 +87,11 @@ export async function POST(req: Request) {
                     req.headers.get('x-agent-id') ||
                     uuidv4();
 
-    console.log('🎯 TWOSTAGE AGENT GENERATION V3 (2-Stage Pipeline):', {
+    requestLogger.info({
       agentId,
       sessionId,
       promptLength: prompt?.length || 0
-    });
+    }, 'Two-stage agent generation (V3) started');
 
     const startTime = Date.now();
 
@@ -122,10 +128,10 @@ export async function POST(req: Request) {
       ? services_involved.filter((p: string) => allAvailablePlugins.includes(p))
       : allAvailablePlugins;
 
-    console.log('📦 Available plugins:', allAvailablePlugins);
+    requestLogger.debug({ availablePlugins: allAvailablePlugins }, 'Available plugins');
     if (services_involved && services_involved.length > 0) {
-      console.log('🎯 Using filtered plugins from Phase 3 services_involved:', pluginsToUse);
-      console.log('💰 Token savings: ~' + (allAvailablePlugins.length - pluginsToUse.length) * 30 + ' tokens');
+      requestLogger.debug({ pluginsToUse }, 'Using filtered plugins from Phase 3 services_involved');
+      requestLogger.debug({ estimatedTokenSavings: (allAvailablePlugins.length - pluginsToUse.length) * 30 }, 'Plugin filter token savings');
     }
 
     // ========================================
@@ -140,7 +146,7 @@ export async function POST(req: Request) {
         pluginsToUse
       );
     } catch (generationError: any) {
-      console.error('❌ TwoStage generation threw exception:', generationError);
+      requestLogger.error({ err: generationError, agentId }, 'Two-stage generation threw');
 
       // Log failure to audit trail
       await auditTrail.log({
@@ -171,7 +177,7 @@ export async function POST(req: Request) {
     // ========================================
 
     if (!result.success) {
-      console.error('❌ TwoStage generation failed:', result.error);
+      requestLogger.error({ generationError: result.error, agentId }, 'Two-stage generation failed');
 
       // Log failure to audit trail
       await auditTrail.log({
@@ -207,7 +213,7 @@ export async function POST(req: Request) {
 
     // Defensive check: ensure all required fields exist
     if (!agent.required_inputs) {
-      console.error('❌ TwoStage generation returned agent without required_inputs field');
+      requestLogger.error({ agentId }, 'Two-stage generation returned agent without required_inputs field');
       return NextResponse.json({
         error: 'Agent generation incomplete: missing required_inputs field',
         details: {
@@ -219,21 +225,21 @@ export async function POST(req: Request) {
     }
 
     if (!agent.workflow_steps) {
-      console.error('❌ TwoStage generation returned agent without workflow_steps field');
+      requestLogger.error({ agentId }, 'Two-stage generation returned agent without workflow_steps field');
       return NextResponse.json({
         error: 'Agent generation incomplete: missing workflow_steps field'
       }, { status: 500 });
     }
 
-    console.log('✅ TwoStage generation SUCCESS:', {
-      agent_name: agent.agent_name,
-      workflow_type: agent.workflow_type,
+    requestLogger.info({
+      agentId,
+      workflowType: agent.workflow_type,
       steps: agent.workflow_steps.length,
       inputs: agent.required_inputs.length,
       confidence: agent.confidence,
-      total_tokens: tokensUsed.total,
-      latency: `${result.latency_ms}ms`
-    });
+      totalTokens: tokensUsed.total,
+      latencyMs: result.latency_ms
+    }, 'Two-stage generation succeeded');
 
     // Track Stage 1 AI call (Claude Sonnet 4)
     await aiAnalytics.trackAICall({
@@ -416,7 +422,7 @@ export async function POST(req: Request) {
     });
 
   } catch (error: any) {
-    console.error('💥 TwoStage API error:', error);
+    requestLogger.error({ err: error }, 'Two-stage generation API error');
 
     return NextResponse.json({
       error: 'Internal server error',

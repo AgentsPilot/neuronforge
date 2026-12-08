@@ -41,7 +41,7 @@ export async function GET() {
       .like('key', 'agent_generation_%');
 
     if (error) {
-      console.error('Error fetching agent generation config:', error);
+      requestLogger.error({ err: error }, 'Error fetching agent generation config');
       return NextResponse.json(
         { success: false, error: 'Failed to fetch configuration' },
         { status: 500 }
@@ -57,7 +57,7 @@ export async function GET() {
       .order('model_name');
 
     if (modelsError) {
-      console.error('Error fetching models:', modelsError);
+      requestLogger.error({ err: modelsError }, 'Error fetching available models');
     }
 
     // `ai_model_pricing` keeps retired Claude rows with `retired_date` unset so
@@ -126,7 +126,7 @@ export async function GET() {
       available_models: models
     });
   } catch (error) {
-    console.error('Error in agent-generation-config GET:', error);
+    requestLogger.error({ err: error }, 'Failed to fetch agent generation configuration');
     return NextResponse.json(
       { success: false, error: 'Internal server error' },
       { status: 500 }
@@ -238,7 +238,7 @@ export async function PUT(request: NextRequest) {
         );
 
       if (error) {
-        console.error(`Error updating ${setting.key}:`, error);
+        requestLogger.error({ err: error, settingKey: setting.key }, 'Failed to update agent generation setting');
         return NextResponse.json(
           { success: false, error: `Failed to update ${setting.key}` },
           { status: 500 }
@@ -248,7 +248,7 @@ export async function PUT(request: NextRequest) {
 
     return NextResponse.json({ success: true, message: 'Configuration updated successfully' });
   } catch (error) {
-    console.error('Error in agent-generation-config PUT:', error);
+    requestLogger.error({ err: error }, 'Failed to update agent generation configuration');
     return NextResponse.json(
       { success: false, error: 'Internal server error' },
       { status: 500 }

@@ -46,7 +46,7 @@ export async function GET() {
       );
 
     if (settingsError) {
-      console.error('[Orchestration Config API] Error fetching settings:', settingsError);
+      requestLogger.error({ err: settingsError }, 'Error fetching orchestration settings');
       return NextResponse.json(
         { success: false, error: settingsError.message },
         { status: 500 }
@@ -62,7 +62,7 @@ export async function GET() {
       );
 
     if (aisError) {
-      console.error('[Orchestration Config API] Error fetching AIS config:', aisError);
+      requestLogger.error({ err: aisError }, 'Error fetching AIS config');
       return NextResponse.json(
         { success: false, error: aisError.message },
         { status: 500 }
@@ -326,7 +326,7 @@ export async function GET() {
           complexityThresholds[factor] = value;
         }
       } catch (err) {
-        console.warn('[Orchestration Config API] Failed to parse:', item.config_key, err);
+        requestLogger.warn({ err, configKey: item.config_key }, 'Failed to parse AIS config value');
       }
     });
 
@@ -373,7 +373,7 @@ export async function GET() {
       availableModels,
     });
   } catch (error) {
-    console.error('[Orchestration Config API] Exception:', error);
+    requestLogger.error({ err: error }, 'Failed to fetch orchestration configuration');
     return NextResponse.json(
       {
         success: false,
@@ -508,7 +508,7 @@ export async function PUT(request: NextRequest) {
         );
 
       if (error) {
-        console.error(`[Orchestration Config API] Failed to update ${setting.key}:`, error);
+        requestLogger.error({ err: error, settingKey: setting.key }, 'Failed to update orchestration setting');
         return NextResponse.json(
           { success: false, error: `Failed to update ${setting.key}: ${error.message}` },
           { status: 500 }
@@ -531,7 +531,7 @@ export async function PUT(request: NextRequest) {
           );
 
         if (error) {
-          console.error(`[Orchestration Config API] Failed to update weights for ${type}:`, error);
+          requestLogger.error({ err: error, weightType: type }, 'Failed to update AIS weights');
         }
       }
     }
@@ -551,7 +551,7 @@ export async function PUT(request: NextRequest) {
           );
 
         if (error) {
-          console.error(`[Orchestration Config API] Failed to update threshold for ${factor}:`, error);
+          requestLogger.error({ err: error, factor }, 'Failed to update AIS threshold');
         }
       }
     }
@@ -561,7 +561,7 @@ export async function PUT(request: NextRequest) {
       message: 'Orchestration configuration updated successfully',
     });
   } catch (error) {
-    console.error('[Orchestration Config API] Exception:', error);
+    requestLogger.error({ err: error }, 'Failed to update orchestration configuration');
     return NextResponse.json(
       {
         success: false,

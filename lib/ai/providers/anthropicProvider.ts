@@ -7,6 +7,9 @@ import { BaseAIProvider, CallContext } from './baseProvider';
 import { calculateCostSync } from '../pricing';
 import { AIAnalyticsService } from '@/lib/analytics/aiAnalytics';
 import { getModelMaxOutputTokens } from '../context-limits';
+import { createLogger } from '@/lib/logger';
+
+const logger = createLogger({ service: 'AnthropicProvider' });
 
 /**
  * Anthropic model name constants — the CALLABLE Claude models only.
@@ -101,12 +104,12 @@ export class AnthropicProvider extends BaseAIProvider {
    */
   static getInstance(aiAnalytics: AIAnalyticsService): AnthropicProvider {
     if (!process.env.ANTHROPIC_API_KEY) {
-      console.error('❌ Missing Anthropic API key');
+      logger.error('Missing Anthropic API key');
       throw new Error('Anthropic API key not configured', { cause: 400 } as any);
     }
 
     if (!aiAnalytics) {
-      console.error('❌ AI Analytics service not provided');
+      logger.error('AI Analytics service not provided');
       throw new Error('AI Analytics service not initialized', { cause: 500 } as any);
     }
 
@@ -135,13 +138,13 @@ export class AnthropicProvider extends BaseAIProvider {
     const claudeTools = params.tools ? this.convertToolsToClaudeFormat(params.tools) : undefined;
 
     // Log conversion for debugging
-    console.log('🔄 Converting OpenAI → Claude format:', {
-      original_messages: params.messages.length,
-      claude_messages: claudeMessages.length,
-      has_system: !!systemPrompt,
-      has_tools: !!claudeTools,
-      tool_count: claudeTools?.length || 0
-    });
+    logger.debug({
+      originalMessages: params.messages.length,
+      claudeMessages: claudeMessages.length,
+      hasSystem: !!systemPrompt,
+      hasTools: !!claudeTools,
+      toolCount: claudeTools?.length || 0
+    }, 'Converting OpenAI messages to Claude format');
 
     // Use callWithTracking for automatic analytics
     return this.callWithTracking(
@@ -176,11 +179,11 @@ export class AnthropicProvider extends BaseAIProvider {
           params.signal ? { signal: params.signal } : undefined
         );
 
-        console.log('✅ Claude API call successful:', {
+        logger.info({
           model: response.model,
-          stop_reason: response.stop_reason,
+          stopReason: response.stop_reason,
           usage: response.usage
-        });
+        }, 'Claude API call successful');
 
         // Convert Claude response back to OpenAI format for compatibility
         return this.convertClaudeResponseToOpenAIFormat(response);
@@ -219,14 +222,14 @@ export class AnthropicProvider extends BaseAIProvider {
     const completion = await this.chatCompletion(params, context);
     const rawContent = completion.choices[0]?.message?.content || '{}';
 
-    // Debug: Log raw response before any manipulation
-    console.log('🔍 [AnthropicProvider] Raw response content (length: ' + rawContent.length + '):\n', rawContent);
+    // Debug: log the raw response size only — model output is never logged verbatim
+    logger.debug({ rawContentLength: rawContent.length }, 'Raw JSON-mode response received');
 
     // Extract JSON from response - Claude often wraps JSON in markdown code blocks
     const jsonContent = this.extractJsonFromResponse(rawContent);
 
-    // Debug: Log after extraction
-    console.log('🔍 [AnthropicProvider] After JSON extraction (length: ' + jsonContent.length + '):\n', jsonContent);
+    // Debug: log the extracted size only
+    logger.debug({ jsonContentLength: jsonContent.length }, 'JSON extracted from response');
 
     return {
       data: JSON.parse(jsonContent) as T,
@@ -365,10 +368,10 @@ export class AnthropicProvider extends BaseAIProvider {
       openBraces--;
     }
 
-    console.log('🔧 [AnthropicProvider] Auto-closed brackets:', {
+    logger.debug({
       addedBrackets: openBrackets < 0 ? 0 : -openBrackets,
       addedBraces: openBraces < 0 ? 0 : -openBraces
-    });
+    }, 'Auto-closed brackets in JSON response');
 
     return fixed;
   }

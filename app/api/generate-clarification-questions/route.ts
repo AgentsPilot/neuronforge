@@ -14,6 +14,9 @@ import { PluginDefinitionContext } from '@/lib/types/plugin-definition-context'
 // Import PromptAnalyzer and PromptLoader for prompt analysis
 import { PromptAnalyzer } from '@/app/api/types/PromptAnalyzer'
 import { PromptLoader } from '@/app/api/types/PromptLoader'
+import { createLogger } from '@/lib/logger'
+
+const logger = createLogger({ module: 'GenerateClarificationQuestionsAPI' })
 //const aiPrompt = "generate-clarification-questions.txt";
 const aiPrompt = "Clarification-Questions-Agent.txt";
 
@@ -104,13 +107,12 @@ export function buildClarifySystemPrompt(connectedPluginMetaData?: PluginDefinit
   const systemPrompt = new PromptLoader(aiPrompt);
   //const promptLoader = new PromptLoader(aiPrompt);
   //const systemPrompt = promptLoader.replaceKeywords({ "PLUGINS_CAPABILITIES": pluginCapabilities, "PLUGINS_INSTRUCTIONS": pluginInstructions });
-  // if (process.env.NODE_ENV === 'development') {
-  //   console.log('🤖 generate-clarification-questions: AI System Prompt constructed:', systemPrompt);
-  // }  
   return systemPrompt.getPrompt();
 }
 
 export async function POST(request: NextRequest) {  
+  const correlationId = request.headers.get('x-correlation-id') || crypto.randomUUID();
+  const requestLogger = logger.child({ correlationId });
   const isDevEnv = process.env.NODE_ENV === 'development';
   
   try {
@@ -134,7 +136,7 @@ export async function POST(request: NextRequest) {
       analysis
     } = body
 
-    console.log('CLARIFICATION API - Received json body:', body);
+    requestLogger.info({ promptLength: prompt?.length || 0, connectedPluginsCount: connectedPlugins?.length || 0, hasAnalysis: !!analysis }, 'Clarification request received');
 
     const promptAnalyzer = new PromptAnalyzer(prompt);
 
@@ -148,27 +150,27 @@ export async function POST(request: NextRequest) {
     const sessionId = extractIdFromRequest(providedSessionId, 'x-session-id');
     const agentId = extractIdFromRequest(providedAgentId, 'x-agent-id');    
 
-    console.log('🆔 CLARIFICATION API - Using CONSISTENT agent ID:', {
+    requestLogger.info({
       providedAgentId,
       providedSessionId,
       finalAgentId: agentId,
       finalSessionId: sessionId
-    })
+    }, 'Using consistent agent and session ids')
 
     // Get connected plugins from multiple sources
     let connectedPluginKeys: string[] = []
     
     if (analysis && analysis.requiredServices && analysis.requiredServices?.length > 0) {
       connectedPluginKeys = analysis.requiredServices.map(service => service.split('.')[0] || '');
-      if (isDevEnv) console.log(`🆔 CLARIFICATION API - Load plugins from analysis.requiredServices: ${analysis.requiredServices.join(",")} connectedPlugins: ${connectedPluginKeys}`);
+      if (isDevEnv) requestLogger.debug({ requiredServices: analysis.requiredServices, connectedPluginKeys }, 'Loaded plugins from analysis.requiredServices');
     } else if (connectedPlugins && typeof connectedPlugins === 'object' && connectedPlugins.length > 0) {
       connectedPluginKeys = connectedPlugins;
-      if (isDevEnv) console.log('🆔 CLARIFICATION API - Load plugins from connectedPlugins:', connectedPluginKeys);
+      if (isDevEnv) requestLogger.debug({ connectedPluginKeys }, 'Loaded plugins from connectedPlugins');
     } else {
       const pluginManager = await PluginManagerV2.getInstance();
       const userConnectedPlugins = await pluginManager.getUserActionablePlugins(userIdToUse);
       connectedPluginKeys = Object.keys(userConnectedPlugins);  
-      if (isDevEnv) console.log('🆔 CLARIFICATION API - Load plugins from User Actionable Plugins:', connectedPluginKeys);    
+      if (isDevEnv) requestLogger.debug({ connectedPluginKeys }, 'Loaded plugins from user actionable plugins');
     }     
 
     const userPrompt = `
@@ -180,11 +182,8 @@ export async function POST(request: NextRequest) {
     const systemPrompt = buildClarifySystemPrompt(undefined, []);
 
     if (isDevEnv) {
-        console.log('==================================================================================');
-        console.log('🤖 AI System Prompt:', systemPrompt);
-        console.log('==================================================================================');
-        console.log('🤖 AI User Prompt:', userPrompt);
-        console.log('==================================================================================');
+        // Prompt sizes only — prompts and user text are never logged verbatim
+        requestLogger.debug({ systemPromptLength: systemPrompt.length, userPromptLength: userPrompt.length }, 'Clarification prompts built');
       }
 
     // Call Claude Sonnet 4 to generate clarification questions
@@ -224,23 +223,23 @@ export async function POST(request: NextRequest) {
     }
 
     if (isDevEnv) {
-      console.log('Raw Claude response:', content)
+      requestLogger.debug({ contentLength: content.length }, 'Raw Claude response received')
     }
 
     let llmResponse
     try {
       llmResponse = JSON.parse(content)
       if (isDevEnv) {
-        console.log('Parsed Claude response:', llmResponse)
+        requestLogger.debug({ isArray: Array.isArray(llmResponse) }, 'Parsed Claude response')
       }
     } catch (e) {
-      console.error('Claude parse failure:', e)
+      requestLogger.error({ err: e }, 'Claude response parse failure')
       llmResponse = []
     }    
 
     const clarificationResponse = await parseAndValidateLLMResponse(llmResponse, promptAnalyzer);
     if (isDevEnv) {
-      console.log('Final Clarification Response:', clarificationResponse);
+      requestLogger.debug({ questionCount: clarificationResponse.questions.length }, 'Final clarification response built');
     }
     // Log analytics
     try {
@@ -258,7 +257,7 @@ export async function POST(request: NextRequest) {
         generated_at: new Date().toISOString()
       }])
     } catch (analyticsError) {
-      console.warn('Analytics logging failed:', analyticsError)
+      requestLogger.warn({ err: analyticsError }, 'Clarification analytics insert failed')
     }
 
     analysis.questionsSequence = clarificationResponse.questions;
@@ -276,7 +275,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(response, { status: 200 })
 
   } catch (error) {
-    console.error('Clarification API error:', error)
+    requestLogger.error({ err: error }, 'Clarification API error')
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
@@ -287,7 +286,7 @@ async function parseAndValidateLLMResponse(llmResponse: any, promptAnalyzer: Pro
     let questionsArray: any[] = []
 
     if (isDevEnv) {
-      console.log('Starting to parse and validate LLM response:', llmResponse);
+      logger.debug({ isArray: Array.isArray(llmResponse) }, 'Parsing and validating LLM response');
     }
     
     if (Array.isArray(llmResponse)) {
@@ -308,7 +307,7 @@ async function parseAndValidateLLMResponse(llmResponse: any, promptAnalyzer: Pro
     }
 
     if (isDevEnv) {
-      console.log('Parsed LLM response:', questionsArray);
+      logger.debug({ questionCount: questionsArray.length }, 'Parsed LLM questions');
     }
 
     const questions: ClarificationQuestion[] = questionsArray
@@ -343,14 +342,14 @@ async function parseAndValidateLLMResponse(llmResponse: any, promptAnalyzer: Pro
       .filter(Boolean) as ClarificationQuestion[]
 
     if (isDevEnv) {
-      console.log('Validated questions:', questions);
+      logger.debug({ questionCount: questions.length }, 'Validated questions');
     }
 
     // UPDATED: Add only error handling if missing - no scheduling
     const finalQuestions = addStandardQuestionsIfMissing(questions, promptAnalyzer);
 
     if (isDevEnv) {
-      console.log('Final questions:', finalQuestions);
+      logger.debug({ questionCount: finalQuestions.length }, 'Final questions');
     }
 
     if (finalQuestions.length === 0) {
@@ -409,7 +408,7 @@ async function parseAndValidateLLMResponse(llmResponse: any, promptAnalyzer: Pro
     }
 
   } catch (e) {
-    console.error('Parse validation error:', e)
+    logger.error({ err: e }, 'Clarification response validation error')
     
     return {
       questions: [

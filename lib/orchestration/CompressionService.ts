@@ -16,6 +16,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { ProviderFactory, PROVIDERS } from '@/lib/ai/providerFactory';
 import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 import type { CallContext } from '@/lib/ai/providers/baseProvider';
+import { createLogger } from '@/lib/logger';
 import type {
   CompressionPolicy,
   CompressionResult,
@@ -23,6 +24,8 @@ import type {
   IntentType,
   ICompressionService,
 } from './types';
+
+const logger = createLogger({ service: 'CompressionService' });
 
 // Token estimation (rough approximation: 1 token ≈ 4 characters)
 const estimateTokens = (text: string): number => {
@@ -64,7 +67,7 @@ export class CompressionService implements ICompressionService {
       };
     }
 
-    console.log(`[Compression] Compressing ${estimateTokens(content)} tokens with ${policy.strategy} strategy`);
+    logger.debug({ estimatedTokens: estimateTokens(content), strategy: policy.strategy }, 'Compressing content');
 
     let result: CompressionResult;
 
@@ -104,8 +107,9 @@ export class CompressionService implements ICompressionService {
 
       // Check quality threshold
       if (result.qualityScore < policy.minQualityScore) {
-        console.warn(
-          `[Compression] Quality score ${result.qualityScore.toFixed(2)} below minimum ${policy.minQualityScore}. Using original.`
+        logger.warn(
+          { qualityScore: result.qualityScore, minQualityScore: policy.minQualityScore },
+          'Compression quality below minimum, using original'
         );
         const tokens = estimateTokens(content);
         return {
@@ -123,14 +127,19 @@ export class CompressionService implements ICompressionService {
         };
       }
 
-      console.log(
-        `[Compression] Reduced from ${result.originalTokens} to ${result.compressedTokens} tokens ` +
-        `(${(result.ratio * 100).toFixed(1)}% reduction, quality: ${result.qualityScore.toFixed(2)})`
+      logger.info(
+        {
+          originalTokens: result.originalTokens,
+          compressedTokens: result.compressedTokens,
+          ratio: result.ratio,
+          qualityScore: result.qualityScore,
+        },
+        'Content compressed'
       );
 
       return result;
     } catch (error) {
-      console.error('[Compression] Error during compression:', error);
+      logger.error({ err: error }, 'Error during compression');
       // Return original on error
       const tokens = estimateTokens(content);
       return {
@@ -173,7 +182,7 @@ export class CompressionService implements ICompressionService {
         ]);
 
       if (error || !data) {
-        console.warn('[Compression] Failed to load policy from database, using defaults');
+        logger.warn({ err: error }, 'Failed to load compression policy from database, using defaults');
         return this.getDefaultPolicy(intent);
       }
 
@@ -202,7 +211,7 @@ export class CompressionService implements ICompressionService {
 
       return policy;
     } catch (error) {
-      console.error('[Compression] Error loading policy:', error);
+      logger.error({ err: error }, 'Error loading compression policy');
       return this.getDefaultPolicy(intent);
     }
   }
@@ -275,7 +284,7 @@ export class CompressionService implements ICompressionService {
         },
       };
     } catch (error) {
-      console.error('[Compression] Semantic compression error:', error);
+      logger.error({ err: error }, 'Semantic compression error');
       throw error;
     }
   }

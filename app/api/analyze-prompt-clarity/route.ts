@@ -18,7 +18,9 @@ const aiAgentPromptTemplate = "Automation-Design-Diagnostic-Analyst.txt";
 import { AIAnalyticsService, AICallData } from '@/lib/analytics/aiAnalytics'
 import { AnthropicProvider, ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider'
 import { string32 } from 'pdfjs-dist/types/src/shared/util'
-import { log } from 'console'
+import { createLogger } from '@/lib/logger'
+
+const logger = createLogger({ module: 'AnalyzePromptClarityAPI' })
 
 // Helper function to validate UUID format
 function isValidUUID(str: string): boolean {
@@ -28,11 +30,7 @@ function isValidUUID(str: string): boolean {
 
 // Enhanced error logging function
 function logError(stage: string, error: any, context?: any) {
-  console.error(`❌ [${stage}] Error:`, {
-    message: error.message,
-    stack: error.stack,
-    context
-  })
+  logger.error({ err: error, stage, context }, 'Analyze prompt clarity error')
 }
 
 // Validate environment variables at startup
@@ -41,11 +39,11 @@ function validateEnvironment() {
   const missing = required.filter(key => !process.env[key])
   
   if (missing.length > 0) {
-    console.error('❌ Missing required environment variables:', missing)
+    logger.error({ missing }, 'Missing required environment variables')
     return false
   }
   
-  console.log('✅ Environment variables validated')
+  logger.info('Environment variables validated')
   return true
 }
 
@@ -59,7 +57,7 @@ try {
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.SUPABASE_SERVICE_ROLE_KEY!
     )
-    console.log('✅ Supabase client created successfully')
+    logger.info('Supabase client created')
     
     // Initialize AI Analytics Service
     aiAnalytics = new AIAnalyticsService(supabase, {
@@ -67,7 +65,7 @@ try {
       enableCostTracking: true,
       enablePerformanceMetrics: true
     })
-    console.log('✅ AI Analytics service initialized')
+    logger.info('AI Analytics service initialized')
   }
 } catch (error) {
   logError('SUPABASE_INIT', error)
@@ -75,30 +73,30 @@ try {
 
 // Enhanced JSON extraction that handles multiple response formats
 function extractJSON(content: string): string {
-  console.log('🔍 Extracting JSON from content:', content.slice(0, 100) + '...')
+  logger.debug({ contentLength: content.length }, 'Extracting JSON from AI response')
   
   // Method 1: Look for JSON in markdown code blocks
   const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)\s*```/)
   if (jsonMatch) {
-    console.log('✅ Found JSON in markdown code block')
+    logger.debug('Found JSON in markdown code block')
     return jsonMatch[1].trim()
   }
   
   // Method 2: Look for JSON object that starts with {
   const objectMatch = content.match(/\{[\s\S]*\}/)
   if (objectMatch) {
-    console.log('✅ Found JSON object in content')
+    logger.debug('Found JSON object in content')
     return objectMatch[0].trim()
   }
   
   // Method 3: Try to find JSON array that starts with [
   const arrayMatch = content.match(/\[[\s\S]*\]/)
   if (arrayMatch) {
-    console.log('✅ Found JSON array in content')
+    logger.debug('Found JSON array in content')
     return arrayMatch[0].trim()
   }
   
-  console.log('⚠️ No JSON structure found, returning original content')
+  logger.warn('No JSON structure found, returning original content')
   return content.trim()
 }
 
@@ -136,7 +134,7 @@ const createFallbackResponse = (promptAnalyzer: PromptAnalyzer, connectedPluginD
 
   // Use actual plugin metadata for service names
   const serviceNames = connectedPluginData.map(p => p.getDisplayName());
-  console.log('Connected service names for fallback:', serviceNames);
+  logger.debug({ serviceNames }, 'Connected service names for fallback');
 
   // Build fallback actions using actual plugin metadata
   let fallbackActions = 'No actions possible - connect services first';
@@ -199,18 +197,14 @@ const createFallbackResponse = (promptAnalyzer: PromptAnalyzer, connectedPluginD
 
 // Enhanced parsing function that handles OpenAI responses
 function parseAIResponse(rawContent: string): ClarityAnalysis {
-  console.log('==================================================================================');
-  console.log('🔍 Parsing AI response, length:', rawContent.length);
-  const isDevEnv = process.env.NODE_ENV === 'development';
-  console.log('📝 Raw content preview:', isDevEnv ? rawContent : rawContent.slice(0, 200) + '...');
+  logger.debug({ rawContentLength: rawContent.length }, 'Parsing AI response');
 
   // Step 1: Try to extract JSON from the response
   let jsonContent = extractJSON(rawContent)
   
   // Step 2: If no JSON found, log the full content for debugging
   if (!jsonContent.startsWith('{') && !jsonContent.startsWith('[')) {
-    console.error('❌ No valid JSON structure found in response')
-    console.error('🔍 Full raw content:', rawContent)
+    logger.error({ rawContentLength: rawContent.length }, 'No valid JSON structure found in AI response')
     throw new Error('AI_RETURNED_PROSE_NOT_JSON')
   }
   
@@ -220,31 +214,29 @@ function parseAIResponse(rawContent: string): ClarityAnalysis {
     
     // CRITICAL: Check if parsed result is empty
     if (!parsed || (typeof parsed === 'object' && Object.keys(parsed).length === 0)) {
-      console.error('❌ Parsed JSON is empty object')
-      console.error('🔍 JSON content was:', jsonContent)
+      logger.error({ jsonContentLength: jsonContent.length }, 'Parsed AI JSON is an empty object')
       throw new Error('AI_RETURNED_EMPTY_JSON_OBJECT')
     }
     
-    console.log('✅ Successfully parsed AI JSON response')
-    console.log('🔍 Parsed keys:', Object.keys(parsed))
+    logger.debug({ parsedKeys: Object.keys(parsed) }, 'Parsed AI JSON response')
     return parsed
   } catch (parseError: any) {
-    console.error('❌ JSON parsing failed')
-    console.error('🔍 JSON content was:', jsonContent.slice(0, 500))
-    console.error('🔍 Parse error:', parseError.message)
+    logger.error({ err: parseError, jsonContentLength: jsonContent.length }, 'AI JSON parsing failed')
     throw new Error('INVALID_JSON_FROM_AI')
   }
 }
 
 export async function POST(request: NextRequest) {
-  console.log('🚀 API Route called - Using AI Analytics System with Activity Tracking')
+  const correlationId = request.headers.get('x-correlation-id') || crypto.randomUUID();
+  const requestLogger = logger.child({ correlationId });
+  requestLogger.info('Analyze prompt clarity request received')
   const isDevEnv = process.env.NODE_ENV === 'development';
   
   const getRequestBody = async (req: NextRequest) => {
     let requestBody;
     try {
       requestBody = await request.json()
-      console.log('✅ Request body parsed successfully')
+      requestLogger.debug('Request body parsed')
     } catch (bodyError) {
       logError('REQUEST_PARSING', bodyError)
       throw new Error('Invalid request body - Failed to parse JSON', { cause: 400 });      
@@ -254,7 +246,7 @@ export async function POST(request: NextRequest) {
 
   const validatePromptExists = (promptAnalyzer: PromptAnalyzer) => {
     if (!promptAnalyzer.hasPrompt()) {
-      console.log('⚠️ Empty prompt provided')
+      requestLogger.warn('Empty prompt provided')
       throw new Error('Prompt is required', { cause: 400 });       
     }
     return true;
@@ -262,7 +254,7 @@ export async function POST(request: NextRequest) {
 
   const getAnthropicProvider = (): AnthropicProvider => {
     if (!process.env.ANTHROPIC_API_KEY) {
-      console.error('❌ Missing Anthropic API key, using fallback')
+      requestLogger.error('Missing Anthropic API key')
       throw new Error('Anthropic API key not configured', { cause: 400 });
     } else if (!aiAnalytics) {
       throw new Error('AI Analytics service not initialized');
@@ -306,7 +298,7 @@ export async function POST(request: NextRequest) {
       ? providedAgentId
       : request.headers.get('x-agent-id') || uuidv4()
 
-    console.log('✅ Request parameters with CONSISTENT AGENT ID:', { 
+    requestLogger.info({
       hasPrompt: !!prompt,
       promptLength: prompt?.length || 0,
       userId: userIdToUse,
@@ -320,7 +312,7 @@ export async function POST(request: NextRequest) {
       agentIdFromRequest: !!providedAgentId, // FIXED: Track if agent ID came from request
       bypassPluginValidation,
       connectedPluginsCount: connectedPlugins.length
-    })
+    }, 'Request parameters resolved')
 
     const promptAnalyzer = new PromptAnalyzer(prompt);
 
@@ -339,13 +331,13 @@ export async function POST(request: NextRequest) {
       // TO FIX: call API - /app/api/plugins/user-status
       const userConnectedPlugins = await pluginManager.getUserActionablePlugins(userIdToUse);
       connectedPluginsKeys = Object.keys(userConnectedPlugins);
-      console.log('✅ Connected plugins retrieved:', connectedPluginsKeys.length)
+      requestLogger.debug({ connectedPluginCount: connectedPluginsKeys.length }, 'Connected plugins retrieved')
       
       connectedPluginsMetaData = pluginManager.convertToPluginDefinitionContext(userConnectedPlugins);      
-      console.log('✅ Plugin metadata retrieved:', {
+      requestLogger.debug({
         pluginsWithMetadata: connectedPluginsMetaData.length,
         capabilities: connectedPluginsMetaData.map(p => ({ key: p.key, capabilities: p.capabilities.join(', ') }))
-      })    
+      }, 'Plugin metadata retrieved')
 
       // Step 5: Check for mentioned unconnected services (for warning only)      
       // Check for services in registry but not connected
@@ -358,7 +350,6 @@ export async function POST(request: NextRequest) {
     // TO REMOVE - do we need this???
     // Step 6: Check OpenAI API key
     // if (!process.env.OPENAI_API_KEY) {
-    //   console.error('❌ Missing OpenAI API key, using fallback')
 
     //   // CRITICAL: Include requirements analysis in fallback
     //   const fallbackWithAnalysis = createFallbackResponse(promptAnalyzer, connectedPluginsMetaData)
@@ -374,7 +365,7 @@ export async function POST(request: NextRequest) {
     //   })
     // }
 
-    console.log('✅ All validations passed, calling Claude Sonnet 4 with CONSISTENT AGENT ID...')
+    requestLogger.info({ agentId, sessionId }, 'All validations passed, calling Claude')
 
     // Step 7: Call Claude Sonnet 4 with AI Analytics tracking INCLUDING CONSISTENT AGENT ID
     let aiResult: ClarityAnalysis
@@ -384,26 +375,22 @@ export async function POST(request: NextRequest) {
       // Initialize Anthropic provider with analytics
       const anthropicProvider = getAnthropicProvider()
       
-      console.log('==================================================================================');
-      console.log('📊 Making tracked AI call with CONSISTENT AGENT ID:', {
+      requestLogger.debug({
         userId: userIdToUse,
         sessionId: sessionId,
         agentId: agentId, // FIXED: Using consistent agent ID
         sessionIdValid: isValidUUID(sessionId),
         agentIdValid: isValidUUID(agentId),
         agentIdSource: providedAgentId ? 'request' : 'generated'
-      })
+      }, 'Making tracked AI call')
       
       // Make tracked AI call with ACTIVITY TRACKING and CONSISTENT AGENT ID
       const aiSystemPrompt = buildAISystemPrompt(connectedPluginsMetaData);
       const aiUserPrompt = promptAnalyzer.getPrompt();
 
       if (isDevEnv) {
-        console.log('==================================================================================');
-        console.log('🤖 AI System Prompt:', aiSystemPrompt);
-        console.log('==================================================================================');
-        console.log('🤖 AI User Prompt:', aiUserPrompt);
-        console.log('==================================================================================');
+        // Prompt sizes only — prompts and user text are never logged verbatim
+        requestLogger.debug({ systemPromptLength: aiSystemPrompt.length, userPromptLength: aiUserPrompt.length }, 'AI prompts built');
       }
 ;
       anthropicResponse = await anthropicProvider.chatCompletion(
@@ -438,7 +425,7 @@ export async function POST(request: NextRequest) {
         }
       )
       
-      console.log('✅ Claude API call completed with analytics and CONSISTENT AGENT ID tracking')
+      requestLogger.info({ agentId, sessionId }, 'Claude call completed')
 
     } catch (fetchError: any) {
       logError('CLAUDE_FETCH', fetchError)
@@ -465,7 +452,7 @@ export async function POST(request: NextRequest) {
 
     const rawContent = anthropicResponse.choices?.[0]?.message?.content
     if (!rawContent) {
-      console.error('❌ Empty Claude response content')
+      requestLogger.error({ agentId }, 'Empty Claude response content')
 
       // CRITICAL: Include requirements analysis in empty response fallback
       const fallbackWithAnalysis = createFallbackResponse(promptAnalyzer, connectedPluginsMetaData)
@@ -492,22 +479,21 @@ export async function POST(request: NextRequest) {
 
       // CRITICAL: Validate the parsed result has required structure
       if (!aiResult || Object.keys(aiResult).length === 0) {
-        console.error('❌ AI returned empty object, raw content:', rawContent.slice(0, 500))
+        requestLogger.error({ rawContentLength: rawContent.length }, 'AI returned empty object')
         throw new Error('AI_RETURNED_EMPTY_OBJECT')
       } else if (isDevEnv) {
-        console.log('==================================================================================');
-        console.log('🔍 AI result structure and content:', aiResult);
+        requestLogger.debug({ resultKeys: Object.keys(aiResult) }, 'AI result structure');
       }
 
       // Ensure required fields exist
       const requiredFields = ['clarityScore', 'needsClarification']
       const missingFields = requiredFields.filter(field => !(field in aiResult))
       if (missingFields.length > 0) {
-        console.error('❌ AI response missing required fields:', {
+        requestLogger.error({
           missing: missingFields,
           received: Object.keys(aiResult),
-          rawContent: rawContent.slice(0, 300)
-        })
+          rawContentLength: rawContent.length
+        }, 'AI response missing required fields')
         throw new Error(`AI_MISSING_FIELDS: ${missingFields.join(', ')}`)
       }
 
@@ -518,26 +504,24 @@ export async function POST(request: NextRequest) {
 
       // CRITICAL: If AI didn't return analysis, generate it ourselves
       if (!aiResult.hasOwnProperty('analysis') || !aiResult.analysis) {
-        console.log('🔧 AI did not return analysis, generating requirements analysis...')
+        requestLogger.info('AI did not return analysis, generating requirements analysis')
         aiResult.analysis = promptAnalyzer.analyzeRequirements(aiResult.clarityScore, connectedPluginsKeys);
       }
 
-      console.log('==================================================================================');
-      console.log('✅ AI result validated:', {
+      requestLogger.info({
         hasClarityScore: 'clarityScore' in aiResult,
         hasQuestions: Array.isArray(aiResult.questionsSequence) && aiResult.questionsSequence.length > 0,
         questionCount: aiResult.questionsSequence?.length || 0,
         hasAnalysis: 'analysis' in aiResult,
         analysisKeys: Object.keys(aiResult.analysis || {})
-      })
+      }, 'AI result validated')
       
     } catch (aiParseError: any) {
       logError('AI_RESULT_PARSING', aiParseError, { 
-        responsePreview: rawContent.slice(0, 500),
-        fullResponse: rawContent 
+        responseLength: rawContent.length
       })
       
-      console.log('🔄 Using smart fallback for automation request')
+      requestLogger.warn('Using smart fallback for automation request')
       aiResult = createFallbackResponse(promptAnalyzer, connectedPluginsMetaData)
       //aiResult.aiParsingFailed = true
       //aiResult.originalError = aiParseError.message
@@ -565,8 +549,7 @@ export async function POST(request: NextRequest) {
       //...(pluginWarning && { pluginWarning }) // not needed as aiResult has this node
     }
 
-    console.log('==================================================================================');
-    console.log('✅ Request completed successfully with CONSISTENT AGENT ID:', {
+    requestLogger.info({
       clarityScore: finalResult.analysis.clarityScore,
       questionsCount: finalResult.analysis.questionsSequence?.length || 0,
       needsClarification: finalResult.analysis.needsClarification,
@@ -578,7 +561,7 @@ export async function POST(request: NextRequest) {
       sessionId: finalResult.sessionId,
       agentId: finalResult.agentId,
       agentIdConsistent: providedAgentId === finalResult.agentId
-    })
+    }, 'Request completed')
 
     return NextResponse.json(finalResult)
 

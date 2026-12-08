@@ -17,6 +17,9 @@
  */
 
 import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider'
+import { createLogger } from '@/lib/logger'
+
+const logger = createLogger({ module: 'V6', service: 'ProviderFallback' })
 
 export interface ProviderConfig {
   provider: 'anthropic' | 'openai'
@@ -115,7 +118,7 @@ export async function withProviderFallback<T>(
   }
 
   // Try primary provider with retries
-  console.log(`[ProviderFallback] Trying primary provider: ${primaryWithModel.provider} (${primaryWithModel.model})`)
+  logger.info({ provider: primaryWithModel.provider, model: primaryWithModel.model }, 'Trying primary provider')
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     totalAttempts++
@@ -124,7 +127,7 @@ export async function withProviderFallback<T>(
       const result = await fn(primaryWithModel)
 
       const duration = Date.now() - startTime
-      console.log(`[ProviderFallback] ✓ Success with ${primaryWithModel.provider} after ${totalAttempts} attempt(s) in ${duration}ms`)
+      logger.info({ provider: primaryWithModel.provider, totalAttempts, duration }, 'Primary provider succeeded')
 
       return {
         success: true,
@@ -135,11 +138,11 @@ export async function withProviderFallback<T>(
         totalDurationMs: duration
       }
     } catch (error) {
-      console.error(`[ProviderFallback] Attempt ${attempt + 1}/${maxRetries + 1} failed with ${primaryWithModel.provider}:`, error)
+      logger.error({ err: error, provider: primaryWithModel.provider, attempt: attempt + 1, maxAttempts: maxRetries + 1 }, 'Primary provider attempt failed')
 
       // Check if error is retryable
       if (!isRetryableError(error)) {
-        console.error(`[ProviderFallback] Error is not retryable, aborting`)
+        logger.error('Error is not retryable, aborting')
         return {
           success: false,
           error,
@@ -156,11 +159,11 @@ export async function withProviderFallback<T>(
           initialDelayMs * Math.pow(backoffMultiplier, attempt),
           maxDelayMs
         )
-        console.log(`[ProviderFallback] Waiting ${delayMs}ms before retry...`)
+        logger.info({ delayMs }, 'Waiting before retry')
         await new Promise(resolve => setTimeout(resolve, delayMs))
       } else {
         // Out of retries for primary provider
-        console.error(`[ProviderFallback] ✗ Primary provider ${primaryWithModel.provider} failed after ${maxRetries + 1} attempts`)
+        logger.error({ provider: primaryWithModel.provider, attempts: maxRetries + 1 }, 'Primary provider failed after all attempts')
 
         // If fallback disabled, return error
         if (!enableFallback) {
@@ -188,7 +191,7 @@ export async function withProviderFallback<T>(
     max_tokens: primaryConfig.max_tokens
   }
 
-  console.log(`[ProviderFallback] 🔄 Falling back to secondary provider: ${secondaryProvider} (${secondaryConfig.model})`)
+  logger.warn({ provider: secondaryProvider, model: secondaryConfig.model }, 'Falling back to secondary provider')
   fellBackToSecondary = true
 
   // Try secondary provider with retries
@@ -199,7 +202,7 @@ export async function withProviderFallback<T>(
       const result = await fn(secondaryConfig)
 
       const duration = Date.now() - startTime
-      console.log(`[ProviderFallback] ✓ Success with fallback provider ${secondaryProvider} after ${totalAttempts} total attempt(s) in ${duration}ms`)
+      logger.info({ provider: secondaryProvider, totalAttempts, duration }, 'Fallback provider succeeded')
 
       return {
         success: true,
@@ -210,7 +213,7 @@ export async function withProviderFallback<T>(
         totalDurationMs: duration
       }
     } catch (error) {
-      console.error(`[ProviderFallback] Fallback attempt ${attempt + 1}/${maxRetries + 1} failed with ${secondaryProvider}:`, error)
+      logger.error({ err: error, provider: secondaryProvider, attempt: attempt + 1, maxAttempts: maxRetries + 1 }, 'Fallback provider attempt failed')
 
       // If we have retries left, wait and try again
       if (attempt < maxRetries) {
@@ -218,11 +221,11 @@ export async function withProviderFallback<T>(
           initialDelayMs * Math.pow(backoffMultiplier, attempt),
           maxDelayMs
         )
-        console.log(`[ProviderFallback] Waiting ${delayMs}ms before retry...`)
+        logger.info({ delayMs }, 'Waiting before fallback retry')
         await new Promise(resolve => setTimeout(resolve, delayMs))
       } else {
         // Out of retries for both providers
-        console.error(`[ProviderFallback] ✗ Both providers failed after ${totalAttempts} total attempts`)
+        logger.error({ totalAttempts }, 'Both providers failed after all attempts')
         return {
           success: false,
           error,

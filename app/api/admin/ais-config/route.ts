@@ -45,7 +45,7 @@ export async function GET() {
     // For now, using service role to fetch data (same as reward-config)
 
     // Get all ranges (active_mode is stored in each row of ais_normalization_ranges)
-    console.log('🔍 [AIS Config] Fetching normalization ranges...');
+    requestLogger.debug('Fetching AIS normalization ranges');
     const { data: ranges, error: rangesError } = await supabaseServiceRole
       .from('ais_normalization_ranges')
       .select('*')
@@ -53,11 +53,11 @@ export async function GET() {
       .order('range_key', { ascending: true });
 
     if (rangesError) {
-      console.error('❌ [AIS Config] Error fetching AIS ranges:', rangesError);
+      requestLogger.error({ err: rangesError }, 'Error fetching AIS ranges');
       return NextResponse.json({ success: false, error: 'Failed to fetch ranges: ' + rangesError.message }, { status: 500 });
     }
 
-    console.log('✅ [AIS Config] Found', ranges?.length || 0, 'ranges');
+    requestLogger.debug({ rangeCount: ranges?.length || 0 }, 'AIS ranges fetched');
 
     // Get mode and threshold from first range (all rows have the same values)
     const firstRange = ranges?.[0];
@@ -78,11 +78,11 @@ export async function GET() {
       qualityRetryMultiplier: firstRange?.quality_retry_multiplier || 0.2
     };
 
-    console.log('✅ [AIS Config] Active mode:', currentMode, '(', firstRange?.active_mode, ')');
-    console.log('✅ [AIS Config] Growth thresholds loaded:', growthThresholds);
+    requestLogger.debug({ currentMode, activeMode: firstRange?.active_mode }, 'AIS active mode');
+    requestLogger.debug({ growthThresholds }, 'AIS growth thresholds loaded');
 
     // Get statistics about data points from production data
-    console.log('🔍 [AIS Config] Fetching production stats from agents table and token_usage...');
+    requestLogger.debug('Fetching AIS production stats from agents and token_usage');
 
     // First, get all current agent IDs from agents table
     const { data: currentAgents, error: agentsFetchError } = await supabaseServiceRole
@@ -90,11 +90,11 @@ export async function GET() {
       .select('id');
 
     if (agentsFetchError) {
-      console.error('❌ [AIS Config] Error fetching agents:', agentsFetchError);
+      requestLogger.error({ err: agentsFetchError }, 'Error fetching agents');
     }
 
     const currentAgentIds = new Set(currentAgents?.map(a => a.id) || []);
-    console.log(`📊 [AIS Config] Current agents in database: ${currentAgentIds.size}`);
+    requestLogger.debug({ currentAgentCount: currentAgentIds.size }, 'Current agents in database');
 
     // Get agent-related usage from token_usage table
     const { data: usageStats, error: usageError } = await supabaseServiceRole
@@ -103,7 +103,7 @@ export async function GET() {
       .in('activity_type', ['agent_creation', 'agent_generation', 'agent_execution']);
 
     if (usageError) {
-      console.error('❌ [AIS Config] Error fetching usage stats:', usageError);
+      requestLogger.error({ err: usageError }, 'Error fetching token usage stats');
     }
 
     // Filter to only include records for agents that currently exist
@@ -126,27 +126,23 @@ export async function GET() {
       u.activity_type === 'agent_execution'
     );
 
-    console.log(`\n📊 ========== AIS CONFIG STATISTICS BREAKDOWN ==========`);
-    console.log(`\n1️⃣ AGENTS:`);
-    console.log(`   Current agents in database: ${currentAgentIds.size}`);
-    console.log(`   Agent IDs: [${Array.from(currentAgentIds).slice(0, 3).join(', ')}${currentAgentIds.size > 3 ? '...' : ''}]`);
-
-    console.log(`\n2️⃣ TOKEN USAGE RECORDS:`);
-    console.log(`   Total records in token_usage: ${usageStats?.length || 0}`);
-    console.log(`   - For current agents: ${currentAgentUsage.length}`);
-    console.log(`   - Without agent_id (orphaned): ${recordsWithoutAgentId.length}`);
-    console.log(`   - For deleted agents: ${recordsWithDeletedAgents.length}`);
-
-    console.log(`\n3️⃣ ACTIVITY BREAKDOWN (Current Agents Only):`);
-    console.log(`   Creation activities (agent_creation + agent_generation): ${creationRecords.length}`);
-    console.log(`   Execution activities (agent_execution): ${executionRecords.length}`);
+    requestLogger.debug({
+      currentAgents: currentAgentIds.size,
+      sampleAgentIds: Array.from(currentAgentIds).slice(0, 3),
+      tokenUsageRecords: usageStats?.length || 0,
+      currentAgentRecords: currentAgentUsage.length,
+      orphanedRecords: recordsWithoutAgentId.length,
+      deletedAgentRecords: recordsWithDeletedAgents.length,
+      creationRecords: creationRecords.length,
+      executionRecords: executionRecords.length,
+    }, 'AIS stats: agents and token usage records');
 
     // Count by activity type
     const creationByType = creationRecords.reduce((acc, r) => {
       acc[r.activity_type] = (acc[r.activity_type] || 0) + 1;
       return acc;
     }, {} as Record<string, number>);
-    console.log(`   - By type:`, creationByType);
+    requestLogger.debug({ creationByType }, 'AIS stats: creation activities by type');
 
     // Use count from agents table (always accurate)
     const totalAgents = currentAgentIds.size;
@@ -162,42 +158,34 @@ export async function GET() {
     const sampleCreation = creationRecords[0];
     const sampleExecution = executionRecords[0];
 
-    console.log(`\n4️⃣ TOKEN USAGE (Current Agents Only):`);
-    console.log(`   Creation tokens: ${creationTokens.toLocaleString()}`);
-    console.log(`   Execution tokens: ${executionTokens.toLocaleString()}`);
-    console.log(`   TOTAL: ${totalTokens.toLocaleString()}`);
+    requestLogger.debug({ creationTokens, executionTokens, totalTokens }, 'AIS stats: token usage for current agents');
 
     if (sampleCreation) {
-      console.log(`\n   Sample creation record:`);
-      console.log(`   - Agent: ${sampleCreation.agent_id?.slice(0, 8)}...`);
-      console.log(`   - Input tokens: ${sampleCreation.input_tokens}`);
-      console.log(`   - Output tokens: ${sampleCreation.output_tokens}`);
-      console.log(`   - Total: ${(sampleCreation.input_tokens || 0) + (sampleCreation.output_tokens || 0)}`);
+      requestLogger.debug({
+        agentId: sampleCreation.agent_id,
+        inputTokens: sampleCreation.input_tokens,
+        outputTokens: sampleCreation.output_tokens,
+      }, 'AIS stats: sample creation record');
     }
 
     if (sampleExecution) {
-      console.log(`\n   Sample execution record:`);
-      console.log(`   - Agent: ${sampleExecution.agent_id?.slice(0, 8)}...`);
-      console.log(`   - Input tokens: ${sampleExecution.input_tokens}`);
-      console.log(`   - Output tokens: ${sampleExecution.output_tokens}`);
-      console.log(`   - Total: ${(sampleExecution.input_tokens || 0) + (sampleExecution.output_tokens || 0)}`);
+      requestLogger.debug({
+        agentId: sampleExecution.agent_id,
+        inputTokens: sampleExecution.input_tokens,
+        outputTokens: sampleExecution.output_tokens,
+      }, 'AIS stats: sample execution record');
     }
 
-    console.log(`\n5️⃣ FINAL STATISTICS RETURNED TO UI:`);
-    console.log(`   Total Agents: ${totalAgents} (unique agents in database)`);
-    console.log(`   Total Creations: ${totalCreations} (LLM calls during agent creation)`);
-    console.log(`   Total Executions: ${totalExecutions} (LLM calls during agent execution)`);
-    console.log(`   Total Tokens: ${totalTokens.toLocaleString()} (${(totalTokens / 1000000).toFixed(2)}M)`);
-    console.log(`     - Creation avg: ${creationRecords.length > 0 ? Math.round(creationTokens / creationRecords.length).toLocaleString() : 0} tokens/call`);
-    console.log(`     - Execution avg: ${executionRecords.length > 0 ? Math.round(executionTokens / executionRecords.length).toLocaleString() : 0} tokens/call`);
-
-    console.log(`\n⚠️  IMPORTANT NOTES:`);
-    console.log(`   - "Total Creations" = number of LLM API calls made DURING agent creation`);
-    console.log(`   - Each agent creation may involve multiple LLM calls (analysis, generation, validation)`);
-    console.log(`   - "Total Executions" = number of LLM API calls made DURING agent runs`);
-    console.log(`   - Each agent execution may involve multiple LLM calls (iterations, retries)`);
-    console.log(`   - These are NOT counts of "how many agents created" or "how many times agents ran"`);
-    console.log(`\n========================================================\n`);
+    // Creations and executions count LLM calls made during agent creation / runs,
+    // not the number of agents created or runs made.
+    requestLogger.debug({
+      totalAgents,
+      totalCreations,
+      totalExecutions,
+      totalTokens,
+      creationAvgTokens: creationRecords.length > 0 ? Math.round(creationTokens / creationRecords.length) : 0,
+      executionAvgTokens: executionRecords.length > 0 ? Math.round(executionTokens / executionRecords.length) : 0,
+    }, 'AIS stats returned to UI');
 
     // Group ranges by category with special handling for memory complexity
     const rangesByCategory: Record<string, any[]> = {};
@@ -214,10 +202,10 @@ export async function GET() {
       rangesByCategory[category].push(range);
     });
 
-    console.log('✅ [AIS Config] Categories:', Object.keys(rangesByCategory));
+    requestLogger.debug({ categories: Object.keys(rangesByCategory) }, 'AIS range categories');
 
     // Fetch system limits, AIS weights, and per-step routing config
-    console.log('🔍 [AIS Config] Fetching system limits, AIS weights, and per-step routing config...');
+    requestLogger.debug('Fetching system limits, AIS weights and per-step routing config');
     const { data: configData, error: configError} = await supabaseServiceRole
       .from('ais_system_config')
       .select('config_key, config_value')
@@ -248,7 +236,7 @@ export async function GET() {
       ]);
 
     if (configError) {
-      console.error('❌ [AIS Config] Error fetching config:', configError);
+      requestLogger.error({ err: configError }, 'Error fetching AIS system config');
     }
 
     // Parse limits and weights from config data
@@ -388,8 +376,8 @@ export async function GET() {
       }
     });
 
-    console.log('✅ [AIS Config] System limits:', systemLimits);
-    console.log('✅ [AIS Config] AIS weights loaded');
+    requestLogger.debug({ systemLimits }, 'AIS system limits loaded');
+    requestLogger.debug('AIS weights loaded');
 
     // Parse per-step routing configuration
     const perStepRouting: any = {
@@ -453,7 +441,7 @@ export async function GET() {
       }
     });
 
-    console.log('✅ [AIS Config] Per-step routing config loaded');
+    requestLogger.debug('Per-step routing config loaded');
 
     const response = {
       success: true,
@@ -479,11 +467,11 @@ export async function GET() {
       }
     };
 
-    console.log('✅ [AIS Config] Sending response with', Object.keys(rangesByCategory).length, 'categories');
+    requestLogger.info({ categoryCount: Object.keys(rangesByCategory).length }, 'Sending AIS config response');
     return NextResponse.json(response);
 
   } catch (error) {
-    console.error('Error fetching AIS config:', error);
+    requestLogger.error({ err: error }, 'Error fetching AIS config');
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }
@@ -530,7 +518,7 @@ export async function POST(req: Request) {
         .neq('id', '00000000-0000-0000-0000-000000000000'); // Update all rows
 
       if (updateError) {
-        console.error('Error updating mode:', updateError);
+        requestLogger.error({ err: updateError }, 'Error updating AIS mode');
         return NextResponse.json({ error: 'Failed to update mode' }, { status: 500 });
       }
 
@@ -543,9 +531,9 @@ export async function POST(req: Request) {
           const { data: updateResult } = await supabaseServiceRole
             .rpc('update_dynamic_ais_ranges');
 
-          console.log('✅ Dynamic ranges updated:', updateResult);
+          requestLogger.info({ updateResult }, 'Dynamic AIS ranges updated');
         } catch (rangeError) {
-          console.error('Error updating dynamic ranges:', rangeError);
+          requestLogger.error({ err: rangeError }, 'Error updating dynamic AIS ranges');
           return NextResponse.json({
             error: 'Mode switched but failed to update ranges. Not enough data?',
             partialSuccess: true
@@ -564,10 +552,10 @@ export async function POST(req: Request) {
       // Manually refresh dynamic ranges from production data
       try {
         // STEP 1: Capture BEFORE state (all agent scores + current ranges)
-        console.log('📸 [AIS Audit] Capturing BEFORE state...');
+        requestLogger.info('Capturing AIS state before range refresh');
         const beforeScores = await snapshotAllAgentScores(supabaseServiceRole);
         const oldRanges = await snapshotNormalizationRanges(supabaseServiceRole);
-        console.log(`📸 [AIS Audit] Captured ${beforeScores.length} agent scores and ${oldRanges.length} ranges`);
+        requestLogger.info({ agentScoreCount: beforeScores.length, rangeCount: oldRanges.length }, 'Captured AIS state before range refresh');
 
         // STEP 2: Log refresh started with full snapshot
         await logAISNormalizationRefreshStarted(
@@ -582,14 +570,14 @@ export async function POST(req: Request) {
           .rpc('update_dynamic_ais_ranges');
 
         if (rangeError) {
-          console.error('Error refreshing dynamic ranges:', rangeError);
+          requestLogger.error({ err: rangeError }, 'Error refreshing dynamic AIS ranges');
           return NextResponse.json({
             success: false,
             error: rangeError.message || 'Failed to refresh ranges. Not enough data?'
           }, { status: 500 });
         }
 
-        console.log('✅ Dynamic ranges refreshed:', updateResult);
+        requestLogger.info({ updateResult }, 'Dynamic AIS ranges refreshed');
 
         // STEP 4: Get new ranges
         const newRanges = await snapshotNormalizationRanges(supabaseServiceRole);
@@ -604,7 +592,7 @@ export async function POST(req: Request) {
         // STEP 6: Recalculate all agent scores with new ranges
         // Note: This happens automatically on next execution via AgentIntensityService
         // For immediate recalculation, you could trigger it here, but it's expensive
-        console.log('ℹ️ [AIS] Agent scores will be recalculated on next execution with new ranges');
+        requestLogger.info('Agent scores will be recalculated on next execution with new ranges');
 
         // STEP 7: Capture AFTER state (for now, same as before since recalc happens on next run)
         // If you want immediate recalculation, uncomment below and add the logic
@@ -622,7 +610,7 @@ export async function POST(req: Request) {
           }
         });
       } catch (rangeError: any) {
-        console.error('Error refreshing dynamic ranges:', rangeError);
+        requestLogger.error({ err: rangeError }, 'Error refreshing dynamic AIS ranges');
         return NextResponse.json({
           success: false,
           error: rangeError.message || 'Failed to refresh ranges'
@@ -651,7 +639,7 @@ export async function POST(req: Request) {
         .neq('id', '00000000-0000-0000-0000-000000000000'); // Update all rows
 
       if (updateError) {
-        console.error('Error updating threshold:', updateError);
+        requestLogger.error({ err: updateError }, 'Error updating AIS threshold');
         return NextResponse.json({ error: 'Failed to update threshold' }, { status: 500 });
       }
 
@@ -672,7 +660,7 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: 'Missing growth thresholds data' }, { status: 400 });
       }
 
-      console.log('🔄 [AIS Config] Updating growth thresholds:', growthThresholds);
+      requestLogger.info({ growthThresholds }, 'Updating AIS growth thresholds');
 
       // Update growth thresholds in ALL rows of ais_normalization_ranges table
       const { error: updateError } = await supabaseServiceRole
@@ -692,14 +680,14 @@ export async function POST(req: Request) {
         .neq('id', '00000000-0000-0000-0000-000000000000'); // Update all rows
 
       if (updateError) {
-        console.error('❌ [AIS Config] Error updating growth thresholds:', updateError);
+        requestLogger.error({ err: updateError }, 'Error updating AIS growth thresholds');
         return NextResponse.json({
           success: false,
           error: 'Failed to update growth thresholds: ' + updateError.message
         }, { status: 500 });
       }
 
-      console.log('✅ [AIS Config] Growth thresholds updated successfully');
+      requestLogger.info('AIS growth thresholds updated');
 
       return NextResponse.json({
         success: true,
@@ -714,7 +702,7 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: 'Missing per-step routing data' }, { status: 400 });
       }
 
-      console.log('🔄 [AIS Config] Updating per-step routing configuration:', perStepRouting);
+      requestLogger.info({ perStepRouting }, 'Updating per-step routing configuration');
 
       try {
         // Update complexity thresholds
@@ -845,14 +833,14 @@ export async function POST(req: Request) {
             description: 'Context reference count thresholds for context depth complexity scoring'
           }, { onConflict: 'config_key' });
 
-        console.log('✅ [AIS Config] Per-step routing configuration updated successfully');
+        requestLogger.info('Per-step routing configuration updated');
 
         return NextResponse.json({
           success: true,
           message: 'Per-step routing configuration updated successfully'
         });
       } catch (error: any) {
-        console.error('❌ [AIS Config] Error updating per-step routing:', error);
+        requestLogger.error({ err: error }, 'Error updating per-step routing');
         return NextResponse.json({
           success: false,
           error: 'Failed to update per-step routing configuration: ' + error.message
@@ -863,7 +851,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Invalid action' }, { status: 400 });
 
   } catch (error) {
-    console.error('Error updating AIS config:', error);
+    requestLogger.error({ err: error }, 'Error updating AIS config');
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

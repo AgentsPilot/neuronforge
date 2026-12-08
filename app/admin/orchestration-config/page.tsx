@@ -20,6 +20,9 @@ import {
   Target,
   BarChart3
 } from 'lucide-react';
+import { clientLogger } from '@/lib/logger/client';
+
+const logger = clientLogger.child({ module: 'AdminOrchestrationConfigPage' });
 
 interface OrchestrationConfig {
   // Master controls
@@ -419,7 +422,7 @@ export default function OrchestrationConfigPage() {
         if (data.complexityThresholds) setComplexityThresholds(data.complexityThresholds);
       }
     } catch (err) {
-      console.error('Error fetching orchestration config:', err);
+      logger.error({ err }, 'Error fetching orchestration config');
       setError(err instanceof Error ? err.message : 'Failed to load configuration');
     } finally {
       setLoading(false);
@@ -451,7 +454,7 @@ export default function OrchestrationConfigPage() {
       setSuccess('✅ Orchestration configuration saved successfully!');
       setTimeout(() => setSuccess(null), 5000);
     } catch (err) {
-      console.error('Error saving orchestration config:', err);
+      logger.error({ err }, 'Error saving orchestration config');
       setError(err instanceof Error ? err.message : 'Failed to save configuration');
     } finally {
       setSaving(false);

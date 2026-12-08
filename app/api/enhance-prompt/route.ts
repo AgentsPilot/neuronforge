@@ -12,6 +12,9 @@ import { getUser } from '@/lib/auth'
 // Import PluginManagerV2 for enhanced plugin management
 import { PluginManagerV2 } from '@/lib/server/plugin-manager-v2'
 import { IPluginContext, PluginDefinitionContext } from '@/lib/types/plugin-definition-context'
+import { createLogger } from '@/lib/logger'
+
+const logger = createLogger({ module: 'EnhancePromptAPI' })
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -32,6 +35,9 @@ const aiAnalytics = new AIAnalyticsService(supabase, {
 // }
 
 export async function POST(req: NextRequest) {
+  const correlationId = req.headers.get('x-correlation-id') || crypto.randomUUID();
+  const requestLogger = logger.child({ correlationId });
+
   try {
     // Authenticate. Identity is server-derived only — any client-supplied userId /
     // x-user-id is ignored, so a caller can't enumerate another user's plugins.
@@ -69,7 +75,7 @@ export async function POST(req: NextRequest) {
     const agentId = extractIdFromRequest(providedAgentId,'x-agent-id');    
 
     if (isDevEnv) {
-      console.log('🚀 Processing enhancement request with CONSISTENT agent ID:', {
+      requestLogger.debug({
         userId: userIdToUse,
         providedSessionId,
         providedAgentId,
@@ -82,15 +88,16 @@ export async function POST(req: NextRequest) {
         promptLength: prompt.length,
         clarificationAnswersCount: Object.keys(clarificationAnswers).length,
         missingPlugins: finalMissingPlugins      
-      });
-      console.log('🚀 POST!!! Processing enhancement request with additional params:', {
-        prompt: prompt,
-        clarificationAnswers: clarificationAnswers,
+      }, 'Processing enhancement request');
+      // Prompt and clarification answers are user text: sizes only, never verbatim
+      requestLogger.debug({
+        promptLength: prompt.length,
+        clarificationAnswerKeys: Object.keys(clarificationAnswers),
         connectedPlugins: connectedPlugins,
-        connectedPluginsData: connectedPluginsData,
+        connectedPluginsDataCount: connectedPluginsData?.length || 0,
         missingPlugins: missingPlugins,
-        pluginWarning: pluginWarning
-      });
+        hasPluginWarning: !!pluginWarning
+      }, 'Enhancement request parameters');
     }
           
     let connectedPluginKeys: string[] = []; 
@@ -107,11 +114,11 @@ export async function POST(req: NextRequest) {
     }     
     
     if (isDevEnv) {
-      console.log('Enhanced plugin context:', {
+      requestLogger.debug({
         connectedPlugins,
         pluginDataCount: connectedPluginsMetaData.length,
         pluginCapabilities: connectedPluginsMetaData.map(p => ({ key: p.key, capabilities: p.capabilities.join(', ') }))
-      })
+      }, 'Enhanced plugin context')
     }    
 
     // Build enhanced plugin context using capabilities
@@ -158,7 +165,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (isDevEnv) {
-      console.log('🤖 enhanced-prompt: pluginContext constructed:', pluginContext);
+      requestLogger.debug({ pluginContextLength: pluginContext.length }, 'Plugin context constructed');
     }
 
     // Build clarification context if answers are provided
@@ -175,7 +182,7 @@ export async function POST(req: NextRequest) {
       }
 
     if (isDevEnv) {
-      console.log('🤖 enhanced-prompt: clarificationContext constructed:', clarificationContext);
+      requestLogger.debug({ clarificationContextLength: clarificationContext.length }, 'Clarification context constructed');
     }
 
     const enhancementPrompt = `You are an expert at creating clear, structured execution plans for automated workflows that both users and build systems can easily understand.
@@ -229,7 +236,7 @@ export async function POST(req: NextRequest) {
     }`
 
     if (isDevEnv) {
-      console.log('🤖 enhanced-prompt: enhancementPrompt constructed:', enhancementPrompt);
+      requestLogger.debug({ enhancementPromptLength: enhancementPrompt.length }, 'Enhancement prompt constructed');
     }
 
     const systemPrompt = `You are an expert prompt engineer who specializes in creating structured, user-friendly automation execution plans. You write in simple, conversational language that anyone can understand, completely avoiding technical jargon. You excel at taking vague automation requests and making them specific and actionable while keeping the language friendly and approachable. You ONLY suggest capabilities and services that are directly relevant to what the user asked for - you never add extra features or suggest additional storage/backup unless explicitly requested. You always respond with valid JSON only - no markdown, no extra text, just clean JSON. ${Object.keys(clarificationAnswers).length > 0 
@@ -238,13 +245,13 @@ export async function POST(req: NextRequest) {
             } You focus strictly on the user's stated requirements and avoid suggesting additional features they didn't ask for. NOTE: Do not include any scheduling or trigger conditions as these are handled separately by the system.`;
     
     if (isDevEnv) {
-      console.log('🤖 enhanced-prompt: systemPrompt constructed:', systemPrompt);
+      requestLogger.debug({ systemPromptLength: systemPrompt.length }, 'System prompt constructed');
     }
 
     // Use AI Analytics Anthropic Provider
     const anthropicProvider = new AnthropicProvider(process.env.ANTHROPIC_API_KEY!, aiAnalytics)
 
-    console.log('📊 Making tracked enhancement AI call with CONSISTENT agent ID (Claude Sonnet 4.6)')
+    requestLogger.info({ agentId, sessionId }, 'Making tracked enhancement AI call')
 
     const anthropicResponse = await anthropicProvider.chatCompletion(
       {
@@ -277,10 +284,10 @@ export async function POST(req: NextRequest) {
     )
 
     if (isDevEnv) {
-      console.log('✅ Enhancement AI call completed with CONSISTENT agent ID analytics tracking:', {
+      requestLogger.debug({
         agentId,
         sessionId
-      })
+      }, 'Enhancement AI call completed')
     }    
 
     // Parse the response
@@ -289,8 +296,8 @@ export async function POST(req: NextRequest) {
       throw new Error('Empty response from Claude')
     }
 
-    //console.log('🤖 Raw Claude response:', fullResponse.slice(0, 200) + '...')
-    console.log('🤖 Raw Claude response:', fullResponse)
+    // Model output is never logged verbatim — its length is enough to trace the call
+    requestLogger.debug({ responseLength: fullResponse.length }, 'Raw Claude response received')
     
     // Parse the JSON response with better error handling
     let enhancedPrompt = ''
@@ -311,9 +318,9 @@ export async function POST(req: NextRequest) {
       }
       
       if (isDevEnv) {
-      console.log('🤖 Cleaned response for parsing:', fullResponse);
+      requestLogger.debug({ responseLength: fullResponse.length }, 'Cleaned response for parsing');
       } else {
-        console.log('🔍 Cleaned response for parsing:', fullResponse.slice(0, 100) + '...')
+        requestLogger.debug({ responseLength: fullResponse.length }, 'Cleaned response for parsing')
       }
             
       const parsedResponse = JSON.parse(fullResponse)
@@ -323,7 +330,7 @@ export async function POST(req: NextRequest) {
       // Handle both string and object formats for enhanced_prompt
       if (typeof rawEnhancedPrompt === 'object' && rawEnhancedPrompt !== null) {
         // Convert object format to structured string format
-        console.log('🔄 Converting object format to structured string');
+        requestLogger.debug('Converting enhanced prompt object to structured string');
         const sections = [];
         
         if (rawEnhancedPrompt['Data Source']) {
@@ -383,16 +390,15 @@ export async function POST(req: NextRequest) {
         throw new Error('Enhanced prompt is too short or empty');
       }
       
-      console.log('✅ Successfully parsed:', {
+      requestLogger.info({
         enhancedPromptLength: enhancedPrompt.length,
         rationaleLength: rationale.length,
         hasStructuredFormat: enhancedPrompt.includes('**Data Source:**'),
         removedTriggerConditions: !enhancedPrompt.includes('**Trigger Conditions:**')
-      })
+      }, 'Enhancement response parsed')
       
     } catch (parseError) {
-      console.warn('❌ Failed to parse JSON response:', parseError)
-      console.warn('📄 Full response was:', fullResponse)
+      requestLogger.warn({ err: parseError, responseLength: fullResponse.length }, 'Failed to parse enhancement JSON response')
       
       // Advanced fallback: try to extract JSON from mixed content
       try {
@@ -400,7 +406,7 @@ export async function POST(req: NextRequest) {
         const jsonMatch = fullResponse.match(/\{[\s\S]*\}/);
         if (jsonMatch) {
           const extractedJson = jsonMatch[0];
-          console.log('🔄 Attempting to parse extracted JSON:', extractedJson.slice(0, 100) + '...');
+          requestLogger.debug({ extractedJsonLength: extractedJson.length }, 'Attempting to parse extracted JSON');
           
           const parsedResponse = JSON.parse(extractedJson);
           enhancedPrompt = parsedResponse.enhanced_prompt || parsedResponse.enhancedPrompt || '';
@@ -410,12 +416,12 @@ export async function POST(req: NextRequest) {
             throw new Error('Enhanced prompt from extracted JSON is too short');
           }
 
-          console.log('✅ Successfully parsed extracted JSON');
+          requestLogger.info('Parsed extracted JSON');
         } else {
           throw new Error('No JSON pattern found in response');
         }
       } catch (secondParseError) {
-        console.error('❌ All parsing attempts failed:', secondParseError);
+        requestLogger.error({ err: secondParseError }, 'All enhancement parsing attempts failed');
         
         // Final fallback: create a basic structured prompt using available plugin capabilities
         const availableCapabilities = connectedPluginsMetaData.flatMap(p => p.capabilities || []);
@@ -441,14 +447,14 @@ export async function POST(req: NextRequest) {
                 
         rationale = `Created structured execution plan from your request using available plugin capabilities: ${availableCapabilities.slice(0, 3).join(', ')}.`;
         
-        console.log('⚠️ Using enhanced fallback with plugin capabilities');
+        requestLogger.warn('Using enhanced fallback with plugin capabilities');
       }
     }
 
     // Return enhanced response with plugin metadata
-    console.log('🎉 Returning plugin-aware enhanced prompt with CONSISTENT agent ID tracking:', {
-      enhancedPromptPreview: typeof enhancedPrompt === 'string' ? enhancedPrompt.substring(0, 100) + '...' : 'Object format converted to string',
-      rationalePreview: typeof rationale === 'string' ? rationale.substring(0, 50) + '...' : 'N/A',
+    requestLogger.info({
+      enhancedPromptLength: typeof enhancedPrompt === 'string' ? enhancedPrompt.length : 0,
+      rationaleLength: typeof rationale === 'string' ? rationale.length : 0,
       connectedPlugins: connectedPlugins,
       connectedPluginDataCount: connectedPluginsMetaData.length,
       missingPlugins: finalMissingPlugins,
@@ -456,7 +462,7 @@ export async function POST(req: NextRequest) {
       agentId: agentId,
       agentIdConsistent: providedAgentId === agentId,
       removedScheduling: true
-    })
+    }, 'Returning enhanced prompt')
 
     return NextResponse.json({
       enhancedPrompt,
@@ -485,7 +491,7 @@ export async function POST(req: NextRequest) {
       }
     })
   } catch (error) {
-    console.error('❌ Enhancement error:', error)
+    requestLogger.error({ err: error }, 'Enhancement error')
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
