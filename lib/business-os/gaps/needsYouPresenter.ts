@@ -30,6 +30,7 @@
 import type { GapId, HeldItemFacts } from './types';
 /* Pure: names a sender the way the advisor card and the team card do. */
 import { senderLabelKey } from '@/lib/business-os/jobs/whoHandles';
+import { MIN_PAID_INVOICES } from '@/lib/business-os/jobs/sendChecks';
 
 /** Inline stroke paths, so no icon font and no emoji. */
 export const CARD_ICON = {
@@ -2929,8 +2930,28 @@ function describeGap(
           value: named && named !== nameKey ? named : say('held.sender.automatic', 'An automatic sender'),
         });
       }
+      /* Short and concrete (slice 8): the usual amount beside "more than twice",
+         the history threshold beside "not enough history". Codes without their
+         own line read the generic one. */
+      const heldReasonLine = (reason: string): string => {
+        const generic = say('held.reason.generic', 'It needs your eye before it goes.');
+        const usual = held?.usual;
+        if (reason === 'amount_over_normal' && typeof usual === 'number') {
+          return say('held.reason.amount_over_normal_usual', 'More than twice your usual amount of {usual}.').replace(
+            '{usual}',
+            deps.money(usual, item.currency)
+          );
+        }
+        if (reason === 'not_enough_history') {
+          return say(
+            'held.reason.not_enough_history',
+            'Not enough history yet: fewer than {count} paid invoices or payments in this currency.'
+          ).replace('{count}', String(MIN_PAID_INVOICES));
+        }
+        return say(`held.reason.${reason}`, generic);
+      };
       const why = (held?.reasons ?? [])
-        .map(reason => say(`held.reason.${reason}`, say('held.reason.generic', 'It needs your eye before it goes.')))
+        .map(heldReasonLine)
         .filter((line, index, all) => all.indexOf(line) === index);
       if (why.length > 0) facts.push({ label: say('held.fact.why', 'Why it waits'), value: why.join(' ') });
       if (held?.expiresAt && !expired) {

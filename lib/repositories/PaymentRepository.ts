@@ -524,6 +524,54 @@ export class PaymentTransactionRepository {
   }
 
   /**
+   * Payments this business was paid in ONE currency since `since`: the
+   * booking and checkout half of the history the A3 unusual-amount check takes
+   * its median and its "at least 5" from (Learning Loop Phase A slice 8, owner
+   * decision 2026-12-08). "Paid" is this class's existing predicate,
+   * `status = 'succeeded'` (as `findSettledForBooking`): a fully refunded
+   * payment flips to `refunded` and is money given back.
+   *
+   * `invoice_id` comes back so the check counts a payment that settled an
+   * invoice already counted ONCE (`sendChecks.combinePaidHistory`).
+   *
+   * One currency (its spellings), newest first, at most 1,000 rows (rangeCap):
+   * a median over the latest 1,000 payments is still the usual amount.
+   * An ordinary scoped read, so it sits above this class's webhook section.
+   */
+  async listSucceededAmounts(
+    userId: string,
+    currency: string,
+    since: Date
+  ): Promise<PaymentRepositoryResult<{ amount: number; currency: string | null; invoice_id: string | null }[]>> {
+    try {
+      const code = currency.trim();
+      const spellings = [...new Set([code, code.toUpperCase(), code.toLowerCase()])];
+      const { data, error } = await this.supabase
+        .from('payment_transactions')
+        .select('amount, currency, invoice_id')
+        .eq('user_id', userId)
+        .eq('status', 'succeeded')
+        .in('currency', spellings)
+        .gte('created_at', since.toISOString())
+        .order('created_at', { ascending: false })
+        .limit(1000);
+
+      if (error) throw error;
+      return {
+        data: (data ?? []).map(row => ({
+          amount: Number(row.amount),
+          currency: (row.currency as string | null) ?? null,
+          invoice_id: (row.invoice_id as string | null) ?? null,
+        })),
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId, currency }, 'Failed to list succeeded payment amounts for the send check');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
    * Money the business actually kept: what was paid, less what was returned.
    *
    * This filtered on `status = 'succeeded'` and summed the gross amount, which
@@ -2201,6 +2249,100 @@ export class PaymentInvoiceRepository {
       };
     } catch (error) {
       logger.error({ err: error, userId }, 'Failed to list invoices paid since');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * What this business was paid on invoices in ONE currency since `since`:
+   * the history the A3 unusual-amount check takes its median from (Learning
+   * Loop Phase A slice 8, A3-R4, SA ruling W-Q13). Paid or only partly refunded,
+   * as in `listPaidSince`.
+   *
+   * ONE CURRENCY, NEVER MIXED. The read is filtered to `currency` (its upper
+   * and lower spellings), so another currency's invoices are never in the
+   * sample; the pure check filters again (`sendChecks.amountsInCurrency`).
+   * Nothing is converted or summed across currencies.
+   *
+   * Newest first, at most 1,000 rows (PostgREST's cap, rangeCap guard): a
+   * median over the latest 1,000 paid invoices is still the usual amount.
+   *
+   * ⚠️ ABOVE THE WEBHOOK SECTION, like `listPaidSince`: an ordinary scoped read.
+   */
+  async listPaidAmounts(
+    userId: string,
+    currency: string,
+    since: Date
+  ): Promise<PaymentRepositoryResult<{ id: string; amount: number; currency: string | null }[]>> {
+    try {
+      const code = currency.trim();
+      const spellings = [...new Set([code, code.toUpperCase(), code.toLowerCase()])];
+      const { data, error } = await this.supabase
+        .from('payment_invoices')
+        .select('id, amount, currency')
+        .eq('user_id', userId)
+        .in('status', ['paid', 'partially_refunded'])
+        .in('currency', spellings)
+        .gte('paid_at', since.toISOString())
+        .order('paid_at', { ascending: false })
+        .limit(1000);
+
+      if (error) throw error;
+      return {
+        /* The id lets the check count a payment that settled one of these invoices once (owner, 2026-12-08).
+           A bad amount stays NaN and the pure check drops it: a 0 would lower the median. */
+        data: (data ?? []).map(row => ({
+          id: row.id as string,
+          amount: Number(row.amount),
+          currency: (row.currency as string | null) ?? null,
+        })),
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId, currency }, 'Failed to list paid invoice amounts for the send check');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Has this client ever paid this business? (Learning Loop Phase A slice 8,
+   * A3-R6.) True on any succeeded payment from the contact, or any paid (or
+   * only partly refunded) invoice of theirs. Both reads are user-scoped and
+   * ask for one row only.
+   *
+   * One answer found is enough: a payment that exists is not undone by the
+   * other read failing. Only when neither found one and a read failed is the
+   * answer an error, which the check turns into a hold (it never guesses yes).
+   *
+   * ⚠️ ABOVE THE WEBHOOK SECTION: an ordinary scoped read.
+   */
+  async hasPaidBefore(userId: string, contactId: string): Promise<PaymentRepositoryResult<boolean>> {
+    try {
+      const [invoices, payments] = await Promise.all([
+        this.supabase
+          .from('payment_invoices')
+          .select('id')
+          .eq('user_id', userId)
+          .eq('contact_id', contactId)
+          .in('status', ['paid', 'partially_refunded'])
+          .limit(1),
+        this.supabase
+          .from('payment_transactions')
+          .select('id')
+          .eq('user_id', userId)
+          .eq('contact_id', contactId)
+          .eq('status', 'succeeded')
+          .limit(1),
+      ]);
+
+      if ((invoices.data?.length ?? 0) > 0 || (payments.data?.length ?? 0) > 0) {
+        return { data: true, error: null };
+      }
+      const failed = invoices.error ?? payments.error;
+      if (failed) throw failed;
+      return { data: false, error: null };
+    } catch (error) {
+      logger.error({ err: error, userId, contactId }, 'Failed to tell whether a client has paid before');
       return { data: null, error: error as Error };
     }
   }

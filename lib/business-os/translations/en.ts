@@ -1677,6 +1677,11 @@ export const en = {
     'held.fact.expires': 'Not sent unless you say so by',
     'held.sender.automatic': 'An automatic sender',
     'held.reason.generic': 'It needs your eye before it goes.',
+    'held.reason.amount_over_normal': 'More than twice what you usually charge.',
+    'held.reason.amount_over_normal_usual': 'More than twice your usual amount of {usual}.',
+    'held.reason.never_paid': "This client hasn't paid you before.",
+    'held.reason.not_enough_history': 'Not enough history yet: fewer than {count} paid invoices or payments in this currency.',
+    'held.reason.check_unreadable': "We couldn't check this one, so it waits for you.",
     'held.notConfirmed': 'We could not confirm it was sent. It may have gone: check before sending it again.',
     'held.unreadable': 'Could not check this just now. Nothing was sent. Try again.',
     'held.dismiss': 'Got it',
@@ -5158,6 +5163,9 @@ export const en = {
     'payments.paid_one': 'paid',
     'payments.payments_lower': 'payments',
     'payments.period': 'Payment',
+    /* A schedule line. "Payment 2" alone never says whether the plan is
+       finished or has four periods left to run. */
+    'payments.period_of': 'Payment {number} of {count}',
     'payments.payment': 'Payment',
     'payments.installment_payment': 'Payment {n} of {count}',
     'payments.payment_plan': 'Payment plan',

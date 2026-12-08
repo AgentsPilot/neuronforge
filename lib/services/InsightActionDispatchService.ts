@@ -851,6 +851,10 @@ export async function sendInvoiceChase(
     origin: options.origin ?? {},
     amount: Number(invoice.amount ?? 0),
     currency: invoice.currency ?? null,
+    /* Every invoice the message asks for, the anchor first (SA CR8-1): a
+       statement names its siblings too, and each is checked in its own
+       currency. Read from the rows, not `items`, whose currency defaults. */
+    amounts: statementRows.map(row => ({ amount: Number(row.amount ?? 0), currency: row.currency ?? null })),
     /* Stored only if the gate holds it (A2-R1): what the held card shows. */
     message: {
       kind: 'invoice_chase',

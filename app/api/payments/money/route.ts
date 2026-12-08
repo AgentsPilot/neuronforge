@@ -407,9 +407,24 @@ export async function GET(request: NextRequest) {
       throw invoices.error ?? transactions.error ?? bookings.error;
     }
 
+    /*
+     * THE BOOKINGS COUNT TOO, and they were the one input left out.
+     *
+     * All three queries carry the same cap, but only two were checked. The
+     * bookings are not merely the row headings: `bookingIds` below is built
+     * from them and gates the ENTIRE installment read (`.in('booking_id',
+     * bookingIds)`), so a capped booking list silently drops every plan period
+     * on the bookings that fell off — out of the schedule rows AND out of the
+     * Outstanding total, with nothing saying the page is partial.
+     *
+     * Which is exactly what the warning below calls a wrong money report.
+     * Latent today (the busiest account holds 63 bookings against a cap of
+     * 2000) and free to close.
+     */
     const truncated =
       (invoices.data?.length ?? 0) >= GROUPING_CAP ||
-      (transactions.data?.length ?? 0) >= GROUPING_CAP;
+      (transactions.data?.length ?? 0) >= GROUPING_CAP ||
+      (bookings.data?.length ?? 0) >= GROUPING_CAP;
 
     if (truncated) {
       // Said out loud rather than left to be inferred from a short list. A
@@ -433,9 +448,29 @@ export async function GET(request: NextRequest) {
      * the list rows need it too.
      */
     const refundByInvoice = new Map<string, number>();
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * AND WHAT THE OWNER CALLS THAT INVOICE.
+     *
+     * A plan bills either by charging a stored card or by raising an invoice
+     * per period. The second kind leaves one piece of money wearing two names:
+     * "Payment 2" in this order's schedule, and `INV-00032` in the invoice
+     * list, in the client's email and on the Stripe page. Nothing on screen
+     * said they were the same thing, so an owner told "$80 of plan payments is
+     * due" could find neither half.
+     *
+     * The same join as the refund above and for the same reason — the period
+     * row cannot say it without this — off invoices already read, so no extra
+     * query.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    const invoiceNumberById = new Map<string, string>();
     for (const invoice of invoices.data ?? []) {
       const amount = Number(invoice.refunded_amount ?? 0);
       if (amount > 0) refundByInvoice.set(String(invoice.id), amount);
+      if (invoice.invoice_number) {
+        invoiceNumberById.set(String(invoice.id), String(invoice.invoice_number));
+      }
     }
 
     /*
@@ -511,6 +546,13 @@ export async function GET(request: NextRequest) {
            */
           trigger: row.trigger,
           invoiceId: row.invoice_id,
+          /* The name the owner and the client both use for this money. See
+             `invoiceNumberById`. Null for a card-billed period, which raises
+             no invoice and so has no second name to reconcile. */
+          invoiceNumber:
+            typeof row.invoice_id === 'string'
+              ? invoiceNumberById.get(row.invoice_id) ?? null
+              : null,
           createdAt: row.created_at ?? null,
           /* So the schedule can say WHICH period a refund came off, which a
              single total on the row above can never answer.

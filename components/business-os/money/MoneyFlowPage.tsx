@@ -2020,7 +2020,17 @@ function OrderCard({
                   {index + 1}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[var(--v2-text-primary)]">{row.label}</span>
+                  <span className="block text-[var(--v2-text-primary)]">
+                    {row.label}
+                    {/* See `ScheduleRow.reference`: the invoice number for a
+                        period that was billed as one, so this line and the
+                        invoice list are visibly the same money. */}
+                    {row.reference && (
+                      <span className="ms-1.5 text-[12px] text-[var(--v2-text-muted)]">
+                        {row.reference}
+                      </span>
+                    )}
+                  </span>
                   {/* `dateKind` says WHICH date this is — an unlabelled one is worse than none. */}
                   <em className="mt-px block text-[12px] not-italic text-[var(--v2-text-muted)]">
                     {t(`payments.date_${row.dateKind}`) || row.dateKind} ·{' '}

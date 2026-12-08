@@ -11,7 +11,10 @@
  *   3. claim      a second automatic send inside the job's interval is refused
  *                 `duplicate_within:<job>`; a claim whose send definitely
  *                 failed does not block the retry (W-Q5)
- *   4. checks     not in this slice: nothing is ever held
+ *   4. checks     not here: the registry is stubbed empty (`testing/noHoldChecks`);
+ *                 the slice 8 checks have their own suites (`sendChecks`,
+ *                 `perSenderHolds`, `currencyNeverMixed`, `bothReasons`,
+ *                 `inputsStored`, `rejectedHoldNotReHeld`)
  *
  * plus the two job kinds that are not ordinary: `owner_only` (record only,
  * nothing that is sent today stops) and `never_automatic` (OQ-14: only the
@@ -48,6 +51,12 @@ jest.mock('@/lib/repositories/PaymentReminderRepository', () => ({
 }));
 jest.mock('../loadHandlerFacts', () => ({ loadHandlerFacts: (...args: unknown[]) => mockLoadFacts(...args) }));
 jest.mock('@/lib/services/ProposalSendService', () => ({ QUOTE_REMINDER_COOLDOWN_DAYS: 7 }));
+/* Slice 8: these tests are about ownership and the claim. The A3 checks read
+   paid history through repositories, so the registry is stubbed empty here
+   and no test reaches the network (G8). */
+jest.mock('../holdChecks', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/noHoldChecks').noHoldChecksModule()
+);
 
 import {
   isDefiniteRejection,

@@ -108,7 +108,10 @@ export class ClientSendDecisionRepository {
    *
    * For `pass` and `hold` the RPC may answer `claimed: false` with a `refuse`
    * row instead: a live claim for the same job and entity already exists inside
-   * the interval. `owner` and `refuse` are always recorded as asked.
+   * the interval, a live hold exists, or (20261150, C7-1) a hold the owner
+   * rejected or that expired was answered inside the interval, so an owner who
+   * said Don't send is not asked again. `owner` and `refuse` are always
+   * recorded as asked.
    */
   async claim(input: ClaimClientSendInput): Promise<RepositoryResult<ClaimClientSendResult>> {
     const startTime = Date.now();
