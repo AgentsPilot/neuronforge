@@ -33,7 +33,10 @@ const FIND_GAPS = strip(readFileSync(join(ROOT, 'lib/business-os/gaps/findGaps.t
 
 describe('the rule lives in one place', () => {
   it('findGaps itself decides, not each definition', () => {
-    expect(FIND_GAPS).toContain('coverage.has(definition.id');
+    /* Since Learning Loop Phase A slice 4 the central test asks the
+       resolver's agent half (`agentHandlingGap`), which keys on the same
+       declared `coversGap` the old `coverage.has(definition.id)` did. */
+    expect(FIND_GAPS).toContain('agentHandlingGap(definition.id');
     expect(FIND_GAPS).toContain('definition.find.length >= 3');
   });
 
@@ -77,7 +80,7 @@ describe('the catalogue', () => {
       const definition = GAP_DEFINITIONS.find(d => d.id === gapId);
       if (!definition) continue;
       /* Either it reads coverage itself, or findGaps drops it. Both are fine. */
-      const handled = definition.find.length >= 3 || FIND_GAPS.includes('coverage.has(definition.id');
+      const handled = definition.find.length >= 3 || FIND_GAPS.includes('agentHandlingGap(definition.id');
       expect(handled).toBe(true);
     }
   });

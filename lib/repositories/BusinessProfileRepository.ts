@@ -44,6 +44,21 @@ export const BUSINESS_SEARCH_MAX_LIMIT = 50;
  */
 export type ClientSenderSwitchColumn = 'abandoned_recovery_enabled' | 'intake_reminder_enabled';
 
+/**
+ * Every chaser consent column (the `column` of each `OPERATIONAL_AUTOMATIONS`
+ * entry), for `getChaserSwitches`. A closed union kept equal to the registry's
+ * own `column` type by `BusinessProfileRepository.chaserSwitches.test.ts`.
+ */
+export type ChaserSwitchColumn =
+  | 'lead_autosend_enabled'
+  | 'chase_invoices_enabled'
+  | 'chase_intake_enabled'
+  | 'meeting_reminder_enabled'
+  | 'auto_complete_meetings_enabled'
+  | 'chase_quotes_enabled'
+  | 'abandoned_recovery_enabled'
+  | 'intake_reminder_enabled';
+
 /** Rows per page when listing switched-on businesses (PostgREST caps at 1000). */
 const SWITCH_LIST_PAGE = 1000;
 /** Pages before the list refuses rather than return a partial answer. */
@@ -691,6 +706,54 @@ export class BusinessProfileRepository {
       return { data: Array.isArray(days) ? days : null, error: null };
     } catch (error) {
       logger.error({ err: error, userId }, 'Failed to read the invoice reminder days');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Which chasers this business has switched on, and its late-reminder days,
+   * in ONE read: the switch half of the "who handles this" facts
+   * (`lib/business-os/jobs/loadHandlerFacts`, Learning Loop Phase A slice 4).
+   *
+   * ─────────────────────────────────────────────────────────────────────────────
+   *   columns     handed in from the chaser registry (`OPERATIONAL_AUTOMATIONS`
+   *               `column`), typed as a closed union, never a caller's string
+   *   on          the columns that read exactly `true`. `=== true`, as the
+   *               senders and the `invoice_unpaid` gap read them: a missing or
+   *               null value never promises a send
+   *   no row      every switch off, days null (the sweep's `.eq(column, true)`
+   *               answer, SA SR-7). Not an error
+   *   unreadable  an error, never "all off": the resolver must be able to tell
+   *               "nobody is on" from "we could not tell" (J-R5)
+   * ─────────────────────────────────────────────────────────────────────────────
+   */
+  async getChaserSwitches<Column extends ChaserSwitchColumn>(
+    userId: string,
+    columns: readonly Column[]
+  ): Promise<BusinessProfileRepositoryResult<{ on: Column[]; overdueReminderDays: number[] | null }>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('business_profiles')
+        .select([...columns, 'payment_overdue_reminder_days'].join(', '))
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      /* A select built from a list has no static row type, hence the widening. */
+      const row = (data ?? null) as unknown as Record<string, unknown> | null;
+      if (!row) return { data: { on: [], overdueReminderDays: null }, error: null };
+
+      const days = row.payment_overdue_reminder_days;
+      return {
+        data: {
+          on: columns.filter(column => row[column] === true),
+          overdueReminderDays: Array.isArray(days) ? (days as number[]) : null,
+        },
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to read the chaser switches');
       return { data: null, error: error as Error };
     }
   }

@@ -6,6 +6,10 @@ import { useLanguage, type CurrencyCode } from '@/lib/business-os/LanguageContex
 /* The registry, for the one field that joins an insight to the standing
    automation doing the same work — see `nextStep` below. */
 import { OPERATIONAL_AUTOMATIONS } from '@/lib/business-os/gaps/automations';
+/* The job this card's process does, and the one "who handles this" answer for
+   it (Learning Loop Phase A slice 4, J-R4 / J-R6). Both pure, browser-safe. */
+import { jobForProcess } from '@/lib/business-os/insight/kernel/TriggerableProcesses';
+import { senderLabelKey, type JobHandlers } from '@/lib/business-os/jobs/whoHandles';
 import { standingRulesMayRun } from '@/lib/business-os/insight/act/actionCeilings';
 import { toast } from 'sonner';
 import { automationForInsight } from '@/lib/business-os/automations/catalog';
@@ -260,6 +264,21 @@ interface InsightAdvisorCardProps {
    * asked twice to solve a problem already being handled is not.
    */
   installedAutomationIds?: string[];
+
+  /**
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHO HANDLES EACH JOB, FROM THE ONE RESOLVER (J-R4, J-R6).
+   *
+   * Sent by `/api/business-os/gaps` (`handlers`), computed from the same facts
+   * that decide the Needs-you rows, so this card and that one cannot disagree.
+   * The card does not work it out itself: it reads the answer for its job.
+   *
+   * Optional, and absent means "we do not know", which is the owner: the card
+   * then behaves exactly as it did before jobs existed (J-R5, display fails
+   * open). An unreadable answer from the server says `owner` too.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  handlers?: JobHandlers;
 }
 
 /**
@@ -326,6 +345,7 @@ export function InsightAdvisorCard({
   onAgentInstalled,
   installedAutomationIds,
   installedAgents,
+  handlers,
 }: InsightAdvisorCardProps) {
   const { t, isRTL, formatCurrency } = useLanguage();
   const [cardState, setCardState] = useState<InsightCardState>('default');
@@ -538,10 +558,21 @@ export function InsightAdvisorCard({
    * automation and `operational` carries the owner's answer to it.
    * ───────────────────────────────────────────────────────────────────────────
    */
-  const coveringOperational = insight?.paired_process_id
-    ? OPERATIONAL_AUTOMATIONS.find(
-        automation => automation.coversProcess === insight.paired_process_id
-      )
+  /*
+   * JOINED ON THE JOB, NOT THE PROCESS (Learning Loop Phase A slice 4).
+   *
+   * This read `automation.coversProcess === insight.paired_process_id`. The
+   * process is too coarse: `send_followup_nudge` carries four jobs, so the
+   * lead chaser was named on cards about lapsed clients it never writes to.
+   * The process now names its job per detector (`jobForProcess`), and the
+   * chaser carries its own `jobId`; same job, same work.
+   */
+  const insightJob = insight
+    ? jobForProcess(insight.paired_process_id, insight.detector_id)
+    : null;
+
+  const coveringOperational = insightJob
+    ? OPERATIONAL_AUTOMATIONS.find(automation => automation.jobId === insightJob)
     : undefined;
 
   const chaserOn = Boolean(
@@ -564,9 +595,33 @@ export function InsightAdvisorCard({
    * exactly one sender fails closed on its column. See the field's own note.
    * ───────────────────────────────────────────────────────────────────────────
    */
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * INSTALLED IS NOT HANDLING: THE RESOLVER DECIDES (SA CR4-1, S2-D10).
+   *
+   * `recover_abandoned_checkouts` installed with `abandoned_recovery` off finds
+   * nothing (its find takes only attempts the sweep stamped), so the resolver
+   * says the owner handles this job. The card said the agent was handling it
+   * and offered "I got it". So when the resolver's answer is readable and the
+   * offered, installed agent does this job but is NOT the agent the resolver
+   * says can act, it is treated as not handling: blocked where its chaser is
+   * off (the "installed, but … is off" copy names that chaser), and excluded
+   * from `isBeingHandled` and the badge's `who` either way. With `handlers`
+   * absent or unknown, nothing here changes. Display only.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const resolverAnswer = insightJob ? handlers?.[insightJob] : undefined;
+  const agentIdleByResolver = Boolean(
+    agentAlreadyWorking &&
+      offeredAgent &&
+      resolverAnswer?.readState === 'ok' &&
+      offeredAgent.jobId === insightJob &&
+      resolverAnswer.automatic.agent !== offeredAgent.id
+  );
+
   const sendingBlocked = Boolean(
     agentAlreadyWorking && coveringOperational?.pairedAgentRelation === 'gates' && !chaserOn
-  );
+  ) || (agentIdleByResolver && Boolean(coveringOperational) && !chaserOn);
 
   /*
    * And the chaser only joins the chain where it IS the chain.
@@ -723,9 +778,8 @@ export function InsightAdvisorCard({
   const nextStep = (() => {
     if (!insight?.paired_process_id || !operational?.length) return null;
 
-    const covering = OPERATIONAL_AUTOMATIONS.find(
-      automation => automation.coversProcess === insight.paired_process_id
-    );
+    /* The same job join as `coveringOperational` above. */
+    const covering = coveringOperational;
     if (!covering) return null;
 
     const answer = operational.find(item => item.id === covering.id);
@@ -828,8 +882,41 @@ export function InsightAdvisorCard({
   const runWouldChaseAnInvoice =
     !offeredAgent && ADVISOR_DOES_NOT_CHASE.has(insight?.detector_id ?? '');
 
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * NO SEND WHERE A CHASER OR AN AGENT OWNS THE JOB (J-R6).
+   *
+   * Without an agent to offer, "Handle it for me" is `handleRun`, which queues
+   * one more message for these people. Where the resolver says a chaser or an
+   * agent already handles this job, that would be a second sender doing the
+   * owner's own automation's work: the follow-up nudge on top of the rebook
+   * agent, a booking reminder on top of the meeting reminder. So the button is
+   * not drawn, and the card names who has it (`ownedByLine`). The detector is
+   * untouched and still reports the trend.
+   *
+   * The agent INSTALL offer is not a send and stays (SA ruling S2-D11). An
+   * unknown answer is the owner's, so the card offers what it always did.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const jobHandler = insightJob ? handlers?.[insightJob] : undefined;
+  const automaticOwner =
+    jobHandler && (jobHandler.handler === 'chaser' || jobHandler.handler === 'agent')
+      ? jobHandler
+      : null;
+  const runWouldSendWhatIsOwned = !offeredAgent && automaticOwner !== null;
+
+  const ownedByLine = (() => {
+    if (!runWouldSendWhatIsOwned || !automaticOwner) return null;
+    const nameKey = senderLabelKey(automaticOwner.sender);
+    if (!nameKey) return null;
+    const lineKey = `jobs.handledBy.${automaticOwner.handler}`;
+    const template = t(lineKey);
+    return template === lineKey ? null : template.replace('{name}', t(nameKey));
+  })();
+
   const canRun =
-    !isResolved && !runWouldChaseAnInvoice && (!!insight?.paired_process_id || !!offeredAgent);
+    !isResolved && !runWouldChaseAnInvoice && !runWouldSendWhatIsOwned &&
+    (!!insight?.paired_process_id || !!offeredAgent);
 
   // Get eyebrow text based on stage
   const getEyebrowText = () => {
@@ -1486,7 +1573,14 @@ export function InsightAdvisorCard({
    * same read that DEMOTES a covered card. A card ranked as covered must never
    * then tell the owner nobody is on it.
    */
-  const isBeingHandled = Boolean(agentAlreadyWorking || (handedOff?.agents?.length ?? 0) > 0);
+  /* The detection run's names, minus an agent the resolver says cannot act
+     (CR4-1): `handled_by` is written without the can-act rules until 5a. */
+  const idleAgentName = agentIdleByResolver && offeredAgent ? t(offeredAgent.nameKey) : null;
+  const handedOffAgents = (handedOff?.agents ?? []).filter(name => name !== idleAgentName);
+
+  const isBeingHandled = Boolean(
+    (agentAlreadyWorking && !agentIdleByResolver) || handedOffAgents.length > 0
+  );
 
   /*
    * What the agent will NOT reach: the items past its stop day. Null when the
@@ -2623,7 +2717,8 @@ export function InsightAdvisorCard({
           const bands = insight?.process_parameters?.coverage as
             | { needs_you?: { count?: number }; being_chased?: { count?: number } }
             | undefined;
-          const agents = handedOff?.agents ?? [];
+          /* Without an agent the resolver says cannot act (CR4-1). */
+          const agents = handedOffAgents;
           /*
            * The name, with the installed agent as a fallback.
            *
@@ -2637,7 +2732,7 @@ export function InsightAdvisorCard({
           const who =
             agents.length > 0
               ? agents.join(' · ')
-              : agentAlreadyWorking && offeredAgent
+              : agentAlreadyWorking && offeredAgent && !agentIdleByResolver
                 ? t(offeredAgent.nameKey)
                 : '';
 
@@ -2946,6 +3041,27 @@ export function InsightAdvisorCard({
             }}
             dangerouslySetInnerHTML={{ __html: displayDescription }}
           />
+        )}
+
+        {/*
+          WHO HAS THIS, where the card withdrew its send because a chaser or an
+          agent owns the job (J-R6). One plain line under the trend, from the
+          resolver's answer; nothing is claimed when the answer is unknown.
+        */}
+        {!isResolved && !wasHandled && ownedByLine && (
+          <div
+            className="adv-p"
+            style={{
+              fontSize: '13.5px',
+              color: 'var(--v2-text-secondary)',
+              maxWidth: '46rem',
+              marginTop: '6px',
+              fontFamily: isRTL ? '"Heebo", system-ui, sans-serif' : '"Inter", system-ui, sans-serif',
+              lineHeight: 1.5,
+            }}
+          >
+            {ownedByLine}
+          </div>
         )}
 
         {/*

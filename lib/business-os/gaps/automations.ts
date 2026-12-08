@@ -34,6 +34,7 @@ import type { GapId } from './types';
 // Type-only: erased at build, so the registry stays free of the repository and
 // everything the repository imports.
 import type { LeadResponseKind } from '@/lib/repositories/LeadResponseRepository';
+import type { JobId } from '@/lib/business-os/jobs/jobs';
 
 export type OperationalAutomationId =
   | 'reply_to_enquiries'
@@ -189,35 +190,36 @@ export interface OperationalAutomation {
   lastCall?: { kind: LeadResponseKind; gapId: GapId; hoursBefore: number };
 
   /**
-   * The insight PROCESS this standing automation does the same work as.
+   * The JOB this chaser does, or `null` where it writes to no client.
    *
    * ───────────────────────────────────────────────────────────────────────────
+   * REPLACES `coversProcess` (Learning Loop Phase A slice 4, SA ruling OQ-11).
+   *
    * Insights and automations describe the same jobs from two sides and were
-   * never connected. An insight knows its `paired_process_id`
-   * (`chase_overdue_invoices`); an automation knows its `gapId`
-   * (`invoice_unpaid`); nothing joined the two. So an advisor card about four
-   * overdue invoices could not tell the owner the thing they most wanted to
-   * know — that the invoice chaser is already switched on and will chase every
-   * one of them — and a card that went quiet looked like abandonment rather
-   * than like work already in hand.
+   * never connected. An insight knows its `paired_process_id`; an automation
+   * knows its `gapId`; `coversProcess` joined the two on the PROCESS. That was
+   * too coarse: `send_followup_nudge` carries four jobs (a new enquiry, a
+   * client to rebook, a client to win back, an abandoned checkout), so the lead
+   * chaser was named on a card about lapsed clients it never writes to.
    *
-   * Matched on the PROCESS rather than on a list of detector ids, because the
-   * detector-to-process map already exists and is maintained
-   * (`TriggerableProcesses`), and the insight row carries the answer directly.
-   * A second list of detectors here would be a third place for the same fact.
+   * The join is now "same `jobId`". The process states its job (per detector
+   * for the nudge, see `TriggerableProcesses`), the agent states its job, and
+   * this entry states its job, so the advisor card, the Needs-you card, the
+   * briefing and (from slice 5) the send gate all ask one question: who
+   * handles THIS job (`lib/business-os/jobs/whoHandles`).
    *
-   * Only set where the automation genuinely does the process's work. Absent
-   * means the card says nothing about what happens next, which is the right
-   * answer when nothing is standing by to do it.
+   * Required and explicit, so a new entry has to answer. `null` only for an
+   * entry that contacts no client (`auto_complete_meetings` marks the owner's
+   * own records). The J-R9 guard holds that to a reasoned list.
    * ───────────────────────────────────────────────────────────────────────────
    */
-  coversProcess?: 'chase_overdue_invoices' | 'send_reminder_sequence' | 'send_followup_nudge';
+  jobId: JobId | null;
 
   /**
    * ───────────────────────────────────────────────────────────────────────────
    * WHAT THIS AUTOMATION BEING OFF DOES TO THE AGENT BESIDE IT.
    *
-   * `coversProcess` says the two work on the same job. It does NOT say what
+   * A shared `jobId` says the two work on the same job. It does NOT say what
    * happens to one when the other is switched off, and those are three
    * different answers:
    *
@@ -234,7 +236,7 @@ export interface OperationalAutomation {
    *             avoid two reminders for one booking.
    *
    * Declared rather than inferred because inferring it got this wrong. A card
-   * joined on `coversProcess` alone told an owner that "קביעת הפגישה הבאה"
+   * joined on the old process link alone told an owner that "קביעת הפגישה הבאה"
    * could not send while a lead-reply switch was off, on the same screen as
    * the list showing that agent had run, worked, and was scheduled again.
    * ───────────────────────────────────────────────────────────────────────────
@@ -463,7 +465,7 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     id: 'reply_to_enquiries',
     column: 'lead_autosend_enabled',
     gapId: 'enquiry_unanswered',
-    coversProcess: 'send_followup_nudge',
+    jobId: 'lead_enquiry',
     // Fifteen minutes: long enough to intervene after reading the alert on a
     // phone, short enough that the person who wrote in still has this business
     // in mind when the reply lands.
@@ -487,8 +489,9 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     column: 'chase_invoices_enabled',
     gapId: 'invoice_unpaid',
     /* The standing version of `chase_overdue_invoices`: the same work, to the
-       same recipients, on a clock instead of a button. */
-    coversProcess: 'chase_overdue_invoices',
+       same recipients, on a clock instead of a button. One job, so the process,
+       the agent and this chaser all say `invoice_chase`. */
+    jobId: 'invoice_chase',
     /* And the one place the relationship is a gate: `sendInvoiceChase` reads
        this column first and refuses, so the agent sends nothing while it is
        off. The only entry that may carry this. */
@@ -549,6 +552,7 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     id: 'chase_intake',
     column: 'chase_intake_enabled',
     gapId: 'intake_outstanding',
+    jobId: 'intake_chase',
     // A day. `IntakeReminderService` already sends one the day before the
     // appointment; this is the one for a form that has been ignored for longer
     // than that and still has time to be useful.
@@ -564,7 +568,7 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     id: 'remind_about_meeting',
     column: 'meeting_reminder_enabled',
     gapId: 'meeting_upcoming',
-    coversProcess: 'send_reminder_sequence',
+    jobId: 'booking_reminder',
     /*
      * Unused: `timing: 'before_event'` means the clock runs from the
      * appointment, and the number of hours is the owner's. Left at the default
@@ -600,6 +604,9 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     id: 'auto_complete_meetings',
     column: 'auto_complete_meetings_enabled',
     gapId: 'meeting_unmarked',
+    /* Writes the owner's own records and nothing to a client, so it does no
+       client job (the J-R9 guard holds this exception to a reasoned list). */
+    jobId: null,
     /*
      * Twelve hours after the meeting's start time, which is what the gap's own
      * `staleAfterHours` already uses. Long enough that a session running over,
@@ -665,6 +672,7 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     id: 'chase_quotes',
     column: 'chase_quotes_enabled',
     gapId: 'quote_awaiting_client',
+    jobId: 'quote_follow_up',
     /* A quote with a deadline is still a quote waiting: see `alsoGapIds`. */
     alsoGapIds: ['quote_deadline_unanswered'],
     /* The day before it runs out, at 08:00 UTC: morning in Europe and Israel,
@@ -723,6 +731,10 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     id: 'abandoned_recovery',
     column: 'abandoned_recovery_enabled',
     gapId: null,
+    /* Clears no gap, but it does write to a client, so it has a job: the same
+       one the `recover_abandoned_checkouts` agent and the advisor's nudge on
+       `conv_abandoned_bookings` do. */
+    jobId: 'abandoned_checkout',
     /* Unused: the cron owns the timing (a half-hourly sweep). Set so a caller
        reading the field generically never meets undefined. */
     delayHours: 0,
@@ -759,6 +771,9 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     id: 'intake_reminder',
     column: 'intake_reminder_enabled',
     gapId: null,
+    /* The same job as `chase_intake`, a different moment: the day before the
+       appointment rather than a day after the form went unanswered. */
+    jobId: 'intake_chase',
     /* Unused: the reminder runs a fixed day before the appointment. */
     delayHours: 0,
     covers: [],

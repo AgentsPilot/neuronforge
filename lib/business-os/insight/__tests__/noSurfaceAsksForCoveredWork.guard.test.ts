@@ -82,8 +82,10 @@ describe('the gap registry applies coverage for every gap, not one', () => {
     /*
      * Thirteen of fourteen definitions had silently opted out by not declaring
      * the parameter. The rule cannot depend on each one remembering.
+     * (Since Learning Loop Phase A slice 4 it asks the resolver's agent half,
+     * keyed on the same declared `coversGap`.)
      */
-    expect(findGaps).toContain('coverage.has(definition.id');
+    expect(findGaps).toContain('agentHandlingGap(definition.id');
   });
 
   it('still defers to a definition that reasons about coverage itself', () => {

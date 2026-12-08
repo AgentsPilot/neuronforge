@@ -255,6 +255,12 @@ export const en = {
     'insights.automate.refusedPaused': 'Automatic handling is paused for now, so nothing was set up.',
     'insights.snoozed': 'Hidden for a week.',
     'insights.completed.queued': 'Queued to go out once. If it comes up again, I will ask you again.',
+    /* Learning Loop Phase A slice 4 (J-R6): who handles a job, named on the
+       advisor card where it withdrew its send. {name} is the chaser's card
+       label or the agent's name. */
+    'jobs.handledBy.chaser': 'Already handled automatically: {name}.',
+    'jobs.handledBy.agent': 'Your agent is handling this: {name}.',
+    'jobs.handledBy.owner': 'Waiting for you.',
     // End of Learning Loop Phase A, slice 2 block.
     'gaps.via.agent': 'form submission, filed by the agent',
     'gaps.via.agent_gmail': 'form submission, filed by the agent from Gmail',
@@ -281,7 +287,7 @@ export const en = {
     'gaps.reply.draft_label': "The agent's draft · you can edit it",
     'gaps.reply.draft_note': 'Written from your service list only. Nothing is sent until you approve it.',
     'gaps.reply.suggested_label': 'A suggested start · check it before sending',
-    'gaps.reply.suggested_note': 'The agent could not answer this one, so it only acknowledges and promises you will come back. It states no time, price or availability — add those yourself.',
+    'gaps.reply.suggested_note': 'The agent could not answer this one, so it only acknowledges and promises you will come back. It states no time, price or availability: add those before sending.',
     'gaps.reply.placeholder': 'Write here, and it goes from your own mailbox…',
     'gaps.reply.send': 'Send reply',
     'gaps.reply.send_draft': 'Send the draft',
@@ -1428,6 +1434,7 @@ export const en = {
     'gaps.card.send_the_reply': 'Send the reply',
     'gaps.card.clears_without_sending': 'Clears the card without sending anything.',
     'gaps.card.verdict.reply_waiting': 'The agent could not answer this one.',
+    'gaps.card.verdict.reply_drafted': 'The agent wrote a reply for you to check.',
     'gaps.card.last_n_weeks': 'across the last {n} weeks',
     'gaps.card.things_going_wrong': 'things keep going wrong, all for {who}',
     'gaps.card.verdict.needs_a_word': 'Nothing here is broken and nothing needs fixing.',

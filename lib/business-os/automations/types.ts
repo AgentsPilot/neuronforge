@@ -19,6 +19,7 @@
 import type { AutomationRequirement } from '@/lib/business-os/gaps/automations';
 
 import type { GapId } from '@/lib/business-os/gaps/types';
+import type { JobId } from '@/lib/business-os/jobs/jobs';
 
 /** Stable key. Also the agent's tag, so an install can be found again. */
 export type AutomationAgentId =
@@ -78,13 +79,13 @@ export interface AutomationAgent {
    * ───────────────────────────────────────────────────────────────────────────
    * THE ADVISOR CARD IS THE SURFACE. THIS IS THE JOIN.
    *
-   * An insight carries `paired_process_id`, and the advisor already uses
-   * exactly that field to find the operational automation covering it:
+   * An insight carries `paired_process_id`, and the advisor used exactly that
+   * field to find the operational automation covering it (a `coversProcess`
+   * join, replaced in Learning Loop Phase A slice 4 by "same `jobId`", see
+   * `jobId` below).
    *
-   *     automation => automation.coversProcess === insight.paired_process_id
-   *
-   * So this is the existing join reused, not a new idea — which is why it is
-   * keyed on the process rather than on the detector. Fourteen detectors map
+   * This field is the OFFER join, which is why it is keyed on the process
+   * rather than on the detector. Fourteen detectors map
    * to four processes, and an automation answers the PROCESS: one
    * invoice-chasing agent serves every detector that concludes "money is owed
    * and nobody is asking for it".
@@ -94,6 +95,46 @@ export interface AutomationAgent {
    * ───────────────────────────────────────────────────────────────────────────
    */
   answersProcess: string;
+
+  /**
+   * The JOB this agent does when it writes to a client, or `null` when its
+   * plan sends nothing to a client.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHO OWNS THE WORK, AS DISTINCT FROM WHAT THE CARD OFFERS (J-R1, OQ-11).
+   *
+   * `answersProcess` / `answersDetectors` decide which advisor card OFFERS
+   * this agent. `jobId` decides which other senders it must not overlap with:
+   * the chaser with the same `jobId`, the advisor's dispatch with the same
+   * `jobId`, and the Needs-you button with the same `jobId`. One job, one
+   * sender at a time, decided by `lib/business-os/jobs/whoHandles`.
+   *
+   * Required and explicit. `null` is for an agent whose plan contains no send
+   * verb (the refund assessor writes an opinion, the importer files rows); the
+   * J-R9 guard reads each plan and fails if a plan that sends has `null`.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  jobId: JobId | null;
+
+  /**
+   * This agent's find takes only items its `worksAlongside` chaser has
+   * already acted on, so with that chaser switched off it finds nothing.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * A FACT ABOUT THE PLAN, DECLARED BECAUSE THE RESOLVER CANNOT READ A FIND.
+   *
+   * `recover_abandoned_checkouts` is the case (SA carry S2-D10): its find takes
+   * only attempts the recovery sweep has stamped, so with `abandoned_recovery`
+   * off there is nothing to stamp and the agent goes quiet. Without this the
+   * resolver would report the agent as handling abandoned checkouts while it
+   * could not reach a single one, which is the false "handled" A0-R6 forbids.
+   *
+   * Not `pairedAgentRelation: 'gates'` on the chaser: that names a SENDER that
+   * reads the chaser's column and refuses, and exactly one exists. Here the
+   * agent's sender would send; its find simply never selects anything.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  startsAfterAlongside?: true;
 
   /**
    * The specific detectors this answers, where the process alone is too coarse.

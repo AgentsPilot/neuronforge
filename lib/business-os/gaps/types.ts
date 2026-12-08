@@ -313,6 +313,8 @@ export interface GapItem {
    * card labels it as the agent's draft for exactly that reason.
    */
   draftBody?: string;
+  /** True on a `reply_drafted` row: the agent answered rather than handing the message over. */
+  agentDrafted?: boolean;
   /** The provider's draft object, so sending can delete it. */
   draftId?: string;
   /**

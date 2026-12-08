@@ -164,6 +164,8 @@ export interface PresentableItem {
   /** The agent's draft on a mail row. Read only to decide whether the reply
       band may call what it holds "a suggested start". */
   draftBody?: string | null;
+  /** A `reply_drafted` row: the agent answered rather than handing it over. */
+  agentDrafted?: boolean | null;
   concerns?: Array<{ key: string; count: number; of?: number }> | null;
   /* Pass 2: read after the row exists, by `itemEnrichment.ts`. Each one is
      absent where it could not be read, and the fact it feeds is then omitted. */
@@ -2629,6 +2631,21 @@ function describeGap(
 
     case 'client_reply_waiting': {
       const fromAgent = item.contextKey === 'gaps.from.reply_agent';
+      /*
+       * THE AGENT'S OWN NOTE, which the card used to drop.
+       *
+       * The definition splits the row's description into the client's words
+       * (`quote`) and what the agent wrote about them (`note`): what it
+       * understood, and why it left the message with the owner. The card
+       * showed only the generic "could not answer" line, so the one sentence
+       * that explains THIS message never reached the owner (seen live on
+       * 2026-12-08). `note` falls back to the subject or the quote when the
+       * row carries no note of its own, and repeating either here would be a
+       * second copy of a line already on the card, so those are not a note.
+       */
+      const agentNote = item.note?.trim();
+      const hasAgentNote =
+        Boolean(agentNote) && agentNote !== item.subject?.trim() && agentNote !== item.quote?.trim();
       return {
         kind: say('gaps.card.kind.client_reply_waiting', 'Client wrote back'),
         how: whenAgo(say('gaps.card.arrived', 'arrived'), waiting, say),
@@ -2698,8 +2715,13 @@ function describeGap(
         ),
         /* Only where the agent read it: that is the fact the verdict reports. */
         verdict: fromAgent
-          ? say('gaps.card.verdict.reply_waiting', 'The agent could not answer this one.')
+          ? item.agentDrafted
+            ? say('gaps.card.verdict.reply_drafted', 'The agent wrote a reply for you to check.')
+            : say('gaps.card.verdict.reply_waiting', 'The agent could not answer this one.')
           : undefined,
+        /* The generic line stays as the headline (and the whole answer when
+           there is no note); the note says what this message was about. */
+        because: fromAgent && hasAgentNote ? agentNote : undefined,
         reply: {
           title: say('gaps.card.reply_to_name', 'Your reply to {name}').replace('{name}', first),
           draft: '',

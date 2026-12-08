@@ -165,7 +165,10 @@ describe('2. the lead_responses sweep never enqueues for either switch', () => {
     expect(entry.sweepQueues).toBeUndefined();
     expect(entry.lastCall).toBeUndefined();
     expect(entry.alsoGapIds).toBeUndefined();
-    expect(entry.coversProcess).toBeUndefined();
+    /* `coversProcess` was removed in Learning Loop Phase A slice 4; the tie to
+       the advisor is now the entry's `jobId`, which the resolver reads. The
+       queue and sweep assertions around this line are what SR-8 protects. */
+    expect('coversProcess' in entry).toBe(false);
     expect(entry.pairedAgentRelation).toBeUndefined();
   });
 
