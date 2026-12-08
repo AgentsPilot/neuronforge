@@ -41,7 +41,10 @@ export type OperationalAutomationId =
   | 'chase_intake'
   | 'remind_about_meeting'
   | 'auto_complete_meetings'
-  | 'chase_quotes';
+  | 'chase_quotes'
+  /* The two automatic client senders that had no owner switch (OQ-15). */
+  | 'abandoned_recovery'
+  | 'intake_reminder';
 
 /**
  * What a business must already do for an automation to mean anything.
@@ -137,10 +140,32 @@ export interface OperationalAutomation {
     | 'chase_intake_enabled'
     | 'meeting_reminder_enabled'
     | 'auto_complete_meetings_enabled'
-    | 'chase_quotes_enabled';
+    | 'chase_quotes_enabled'
+    | 'abandoned_recovery_enabled'
+    | 'intake_reminder_enabled';
 
-  /** The gap this clears, so the advisor can count what is waiting. */
-  gapId: GapId;
+  /**
+   * The gap this clears, so the advisor can count what is waiting.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * `null` FOR A SWITCH THAT CLEARS NO GAP, and only for those (SA ruling W-Q2,
+   * Learning Loop Phase A slice 2).
+   *
+   * Two automatic senders ran with no owner switch at all: the abandoned-checkout
+   * recovery email and the day-before intake reminder (OQ-15). Each now has a
+   * switch here so the owner can see it and turn it off, but neither clears a
+   * gap. The recovery is driven by an `abandoned_bookings` row, not a gap, and
+   * the intake reminder must NOT reuse `intake_outstanding`: `gapId` decides
+   * Needs-you visibility (the gaps route's "unmanned" set), so sharing it would
+   * let the reminder's switch hide or show the `chase_intake` work.
+   *
+   * Required and explicit rather than optional, so a new entry has to answer.
+   * Every reader skips `null` (`hasGap` below): the sweep, the gaps route's
+   * unmanned set and waiting counts, `SysAutomationUnadoptedDetector`, and the
+   * registry guards. The advisor never recommends these two switches.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  gapId: GapId | null;
 
   /**
    * Further gaps the same chaser works, swept and hidden exactly like `gapId`.
@@ -477,26 +502,25 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
      * landed on top of that schedule's day three.
      *
      * ─────────────────────────────────────────────────────────────────────────
-     * THIS SWITCH IS HALF THE SCHEDULE, AND THE HINT NOW SAYS SO.
+     * THIS SWITCH IS THE WHOLE SCHEDULE (since 2026-11-09, `f9acad90`).
      *
-     * `chase_invoices_enabled` governs the sends AFTER the due date only. The
-     * ones before it — `payment_reminder_days_before`, defaulting to 3 and 1
-     * days, plus a due-today reminder — are governed by
-     * `payment_reminder_enabled`, which defaults to TRUE and has no UI
-     * anywhere. One line in `PaymentReminderService` splits them:
+     * It used to be half of it. The reminders before the due date
+     * (`payment_reminder_days_before` plus a due-today note) answered to
+     * `payment_reminder_enabled`, which defaults to TRUE and has no UI, and one
+     * line in `PaymentReminderService` split the two. On a live account on
+     * 2026-10-04, four chasers went out in one morning and the owner had to ask
+     * why.
      *
-     *   reminderType === 'overdue' ? config.chaseOverdue : config.enabled
+     * `chase_invoices_enabled` now gates every reminder type
+     * (`scheduleReminder` and `scheduleInvoiceReminders` refuse all of them
+     * when it is off), so `payment_reminder_enabled` gates nothing. The
+     * `invoice_unpaid` gap reads this column too (Learning Loop Phase A, F-1),
+     * so the card and the sender give one answer.
      *
-     * So an owner turning this on reads "three reminders" and their client
-     * receives up to six. On a live account on 2026-10-04, four chasers went
-     * out in one morning and the owner had to ask why. Neither schedule is
-     * editable from any screen: an earlier version of this comment said the
-     * owner could change the days, and they cannot.
-     *
-     * The card's hint now states both halves and the total. The settings
-     * channel the meeting reminder uses (`hours_before`, `notify_client`,
-     * `notify_owner`, all editable on the card) is the obvious home for the day
-     * lists too, and is not built yet.
+     * The hint describes the whole arc: the courtesy before the due date, the
+     * owner's own late-reminder days (`payment_overdue_reminder_days`, filled
+     * in on the card from the gaps route), and the agent that takes the tail.
+     * Neither day list is editable from any screen yet.
      * ─────────────────────────────────────────────────────────────────────────
      */
     delayHours: 72,
@@ -667,7 +691,97 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     labelKey: 'automation.chase_quotes',
     hintKey: 'automation.chase_quotes_hint',
   },
+  {
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * A SENDER THAT HAD NO SWITCH (OQ-15, Learning Loop Phase A slice 2).
+     *
+     * `/api/cron/abandoned-bookings` emails one recovery note to a person who
+     * reached the payment step and left (`sendAbandonedRecoveries`). It ran for
+     * every business, with nothing the owner could see or turn off: the one
+     * automatic client email in the product with no consent behind it.
+     *
+     * Migration 20261144 adds the column with existing businesses ON (today's
+     * behaviour) and new businesses OFF, like every other entry here. A
+     * business with no profile row reads as off.
+     *
+     * The sender reads the column itself (`listUserIdsWithSwitchOn`), so this
+     * entry is consent and display only:
+     *
+     *   gapId: null    it clears no gap (W-Q2). Never swept, never counted as
+     *                  waiting, never part of the unmanned set, never offered by
+     *                  the advisor.
+     *   covers: []     it has no `lead_responses` kind; the dispatcher can
+     *                  never match a queue row to it.
+     *   no sweepQueues the five-minute sweep skips it at its first line.
+     *
+     * The `recover_abandoned_checkouts` agent declares `worksAlongside` this
+     * id. Its find takes only attempts the sweep has stamped, so with this off
+     * the agent finds nothing either: fewer sends, never more.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    id: 'abandoned_recovery',
+    column: 'abandoned_recovery_enabled',
+    gapId: null,
+    /* Unused: the cron owns the timing (a half-hourly sweep). Set so a caller
+       reading the field generically never meets undefined. */
+    delayHours: 0,
+    covers: [],
+    /*
+     * No `requires`, deliberately. `takes_bookings` looks right, but the sweep
+     * does not ask it: a business whose services are all switched off can still
+     * have unfinished attempts the cron would email. A switch hidden while its
+     * sender still runs is the state OQ-15 exists to end, so this one is always
+     * shown. The cost is an offer on the team card of a business that may never
+     * use it, which is the smaller harm.
+     */
+    labelKey: 'automation.abandoned_recovery',
+    hintKey: 'automation.abandoned_recovery_hint',
+  },
+  {
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * THE OTHER SENDER THAT HAD NO SWITCH (OQ-15).
+     *
+     * `IntakeReminderService` sends one reminder the day before an appointment
+     * to a client who has not filled in the intake form, from the hourly
+     * `intake-reminders` cron. Like the recovery email it ran with no owner
+     * switch. Not `chase_intake` (the sweep's chase after a day of silence):
+     * the two are separate senders, and keeping separate switches lets an owner
+     * keep one and stop the other.
+     *
+     * Same shape and same migration as `abandoned_recovery` above: existing
+     * businesses ON, new ones OFF, no profile row means off, `gapId: null`.
+     * `intake_outstanding` belongs to `chase_intake` and must not be shared
+     * (W-Q2).
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    id: 'intake_reminder',
+    column: 'intake_reminder_enabled',
+    gapId: null,
+    /* Unused: the reminder runs a fixed day before the appointment. */
+    delayHours: 0,
+    covers: [],
+    /* The same requirement as `chase_intake`: nothing to remind anyone of if no
+       form reaches the client. */
+    requires: 'intake_reaches_client',
+    labelKey: 'automation.intake_reminder',
+    hintKey: 'automation.intake_reminder_hint',
+  },
 ];
+
+/**
+ * Does this automation clear a gap?
+ *
+ * The one test every reader of `gapId` uses to skip the switch-only entries
+ * (`gapId: null`, see the field). A type guard, so the code after it reads a
+ * plain `GapId` and cannot pass `null` on to `findGaps` by accident.
+ */
+export function hasGap(
+  automation: OperationalAutomation
+): automation is OperationalAutomation & { gapId: GapId } {
+  return automation.gapId !== null;
+}
 
 /**
  * Should this automation be put in front of the owner at all?

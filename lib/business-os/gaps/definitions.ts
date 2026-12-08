@@ -820,16 +820,31 @@ const invoiceUnpaid: GapDefinition = {
        */
       const { data: reminderProfile } = await supabaseServer
         .from('business_profiles')
-        /* `payment_reminder_enabled` so the card can tell "the chaser will get
-           to this on the 4th" from "the chaser is switched off, so nothing
-           will". Both read "no reminder queued" without it. */
-        .select('payment_overdue_reminder_days, payment_reminder_enabled')
+        /*
+         * The switch, so the card can tell "the chaser will get to this on the
+         * 4th" from "the chaser is switched off, so nothing will". Both read
+         * "no reminder queued" without it.
+         *
+         * `chase_invoices_enabled`, THE COLUMN THE SENDER READS (Learning Loop
+         * Phase A, SA finding F-1). This read `payment_reminder_enabled`, which
+         * defaults TRUE, has no UI and has gated nothing since 2026-11-09
+         * (`f9acad90`): `chase_invoices_enabled` gates every reminder type. So
+         * a business with the invoice chaser off was told "your reminders go
+         * on days 1, 3 and 7" and none went out.
+         */
+        .select('payment_overdue_reminder_days, chase_invoices_enabled')
         .eq('user_id', userId)
         .maybeSingle();
       const milestones = (reminderProfile?.payment_overdue_reminder_days ?? null) as
         | number[]
         | null;
-      const chaseOn = reminderProfile?.payment_reminder_enabled !== false;
+      /*
+       * `=== true`, not `!== false`: the column defaults to false, and a
+       * missing row or an unreadable one must not promise a reminder. The
+       * honest failure is "nothing is coming", which leaves the owner the
+       * button; the other way round is a promise nobody keeps.
+       */
+      const chaseOn = reminderProfile?.chase_invoices_enabled === true;
 
       const queued = new Set<string>();
       /*

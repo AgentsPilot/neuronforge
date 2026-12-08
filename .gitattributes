@@ -74,3 +74,10 @@ supabase/baseline/seed-export.psql text eol=lf
 supabase/baseline/seed-import.psql text eol=lf
 supabase/baseline/prove-seed-checker-can-fail.psql text eol=lf
 supabase/baseline/prove-seed-checker-step.psql text eol=lf
+
+# Learning Loop Phase A slice 2 (OQ-15): migration 20261144, its rollback, the pre-check and the checker
+# are pasted in the SQL editor or run read-only and must stay LF on every checkout; the text test pins LF.
+supabase/migrations/20261144_chaser_switches_abandoned_and_intake.sql text eol=lf
+supabase/SQL[[:space:]]Scripts/20261144_chaser_switches_abandoned_and_intake_rollback.sql text eol=lf
+scripts/precheck-chaser-switches-abandoned-intake.sql text eol=lf
+scripts/check-chaser-switches-abandoned-intake-migration.sql text eol=lf

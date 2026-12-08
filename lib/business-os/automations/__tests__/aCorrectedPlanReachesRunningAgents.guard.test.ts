@@ -52,9 +52,20 @@ describe('the plan is brought up to date where an owner will actually be', () =>
     const rest = INSTALL.slice(from + 1);
     const next = rest.search(/\n(?:export )?(?:async )?function /);
     const body = rest.slice(0, next === -1 ? undefined : next);
-    expect(body).toMatch(/updatePilotSteps\(/);
+    /* The write is delegated to `refreshOneInstall` (planRefresh.ts), the one
+       definition the operator refresh script shares (SA slice 3, S3-2). The
+       bounded check therefore covers both bodies. */
+    expect(body).toMatch(/refreshOneInstall\(/);
+    const shared = strip(read('lib/business-os/automations/planRefresh.ts'));
+    const sFrom = shared.indexOf('export async function refreshOneInstall(');
+    const sRest = shared.slice(sFrom + 1);
+    const sNext = sRest.search(/\n(?:export )?(?:async )?function /);
+    const sharedBody = sRest.slice(0, sNext === -1 ? undefined : sNext);
+    expect(sFrom).toBeGreaterThan(-1);
+    expect(sharedBody).toMatch(/updatePilotSteps\(/);
     for (const owned of ['schedule_cron', 'stop_after_days', 'status', 'schedule_enabled']) {
       expect(body).not.toContain(owned);
+      expect(sharedBody).not.toContain(owned);
     }
   });
 });

@@ -38,6 +38,18 @@ export const ADMIN_IDENTITY_CHUNK = 200;
 export const BUSINESS_SEARCH_MAX_LIMIT = 50;
 
 /**
+ * The consent columns an automatic client sender reads for itself, through
+ * `listUserIdsWithSwitchOn` (migration 20261144, Learning Loop Phase A OQ-15).
+ * A closed union, so no caller can name an arbitrary column.
+ */
+export type ClientSenderSwitchColumn = 'abandoned_recovery_enabled' | 'intake_reminder_enabled';
+
+/** Rows per page when listing switched-on businesses (PostgREST caps at 1000). */
+const SWITCH_LIST_PAGE = 1000;
+/** Pages before the list refuses rather than return a partial answer. */
+const SWITCH_LIST_MAX_PAGES = 20;
+
+/**
  * Escape text for use inside an ILIKE pattern: `\` first, then `%` and `_`, so
  * they match literally. (`*` cannot be escaped through PostgREST; for
  * user-typed search text use `ilikeContainsPattern` + `matchesLiterally`.)
@@ -652,6 +664,91 @@ export class BusinessProfileRepository {
       return { data: data?.lead_autosend_enabled ?? null, error: null };
     } catch (error) {
       logger.error({ err: error, userId }, 'Failed to read the lead autosend setting');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The owner's late-reminder days for invoices, as stored.
+   *
+   * One column, like `getPaymentTermsDays`. `null` when the business has set
+   * none (or has no profile row): the caller passes it to `overdueMilestones`,
+   * which owns the default, so it is not defaulted here (Learning Loop Phase A,
+   * OQ-13 b: the invoice chaser's card names the real days).
+   */
+  async getOverdueReminderDays(userId: string): Promise<BusinessProfileRepositoryResult<number[] | null>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('business_profiles')
+        .select('payment_overdue_reminder_days')
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      const days = (data as { payment_overdue_reminder_days?: number[] | null } | null)
+        ?.payment_overdue_reminder_days;
+      return { data: Array.isArray(days) ? days : null, error: null };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to read the invoice reminder days');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Every business that has said YES to one automatic client sender.
+   *
+   * ─────────────────────────────────────────────────────────────────────────────
+   * ⟨unscoped-by-design⟩ (CLAUDE.md rule 4): a cron asks which businesses have
+   * consented, which necessarily crosses tenants — the same question the
+   * five-minute sweep asks with `.eq(column, true)`. It returns user ids only,
+   * never a profile, and each caller then works one business at a time with
+   * its own `user_id` filter.
+   *
+   * Learning Loop Phase A slice 2 (OQ-15, SA SR-7). The two senders that had no
+   * switch read their consent here, ONCE PER RUN, never per row:
+   *
+   *   absent row      a business with no profile row is not listed, so it
+   *                   reads as OFF (the sweep's `.eq(column, true)` answer)
+   *   unreadable      an error, never an empty list. The caller sends nothing
+   *                   this run and logs at `error`, like `sendInvoiceChase`
+   *
+   * The column comes from a closed union, never from a caller's string, so no
+   * request can name a column and have it read.
+   *
+   * Paged past PostgREST's silent `max-rows` cap: a single request returns at
+   * most 1000 rows without saying so, and a business past the cut would read
+   * as switched off.
+   * ─────────────────────────────────────────────────────────────────────────────
+   */
+  async listUserIdsWithSwitchOn(
+    column: ClientSenderSwitchColumn
+  ): Promise<BusinessProfileRepositoryResult<string[]>> {
+    try {
+      const ids: string[] = [];
+      for (let page = 0; page < SWITCH_LIST_MAX_PAGES; page += 1) {
+        const from = page * SWITCH_LIST_PAGE;
+        const { data, error } = await this.supabase
+          .from('business_profiles')
+          .select('user_id')
+          .eq(column, true)
+          /* A stable order, so a page edge cannot repeat or skip a row. */
+          .order('user_id', { ascending: true })
+          .range(from, from + SWITCH_LIST_PAGE - 1);
+
+        if (error) throw error;
+
+        const rows = (data ?? []) as Array<{ user_id: string | null }>;
+        for (const row of rows) if (row.user_id) ids.push(row.user_id);
+        if (rows.length < SWITCH_LIST_PAGE) return { data: ids, error: null };
+      }
+
+      /* Never silent: the guard is far above any real count, so reaching it
+         means something is wrong, and a partial list would switch businesses
+         off without saying so. */
+      throw new Error(`More than ${SWITCH_LIST_PAGE * SWITCH_LIST_MAX_PAGES} businesses with ${column} on`);
+    } catch (error) {
+      logger.error({ err: error, column }, 'Could not list the businesses with a sender switched on');
       return { data: null, error: error as Error };
     }
   }

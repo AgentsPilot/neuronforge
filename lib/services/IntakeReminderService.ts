@@ -21,8 +21,10 @@
  *   never asked               no `intake_sent_at` — nothing to remind them of
  *   nothing to prepare for    a quote request, or a service with no slot
  *   the business turned it off `intakeReachesClient` says so now
+ *   the owner said no         `intake_reminder_enabled` is off, or the
+ *                             business has no profile row (OQ-15, 20261144)
  *
- * The last one is asked per booking rather than once per run, because a
+ * The intake one is asked per booking rather than once per run, because a
  * business can switch intake off between the booking and the meeting, and the
  * client should not then be chased for a form nobody is waiting on.
  * ─────────────────────────────────────────────────────────────────────────────
@@ -34,8 +36,16 @@ import { createLogger } from '@/lib/logger';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { BookingEmailService } from '@/lib/services/BookingEmailService';
 import { intakeAppliesToService } from '@/lib/business-os/intakeReach';
+import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
 
 const logger = createLogger({ service: 'IntakeReminderService' });
+
+/**
+ * Businesses per bookings read. Each id is ~37 characters in the request URL,
+ * so a chunk keeps the URL short however many businesses have the switch on
+ * (the same reason `findAdminIdentitiesByUserIds` chunks).
+ */
+const CONSENT_CHUNK = 200;
 
 /**
  * How long before the meeting to chase.
@@ -77,9 +87,71 @@ export class IntakeReminderService {
     const from = new Date(now + MIN_HOURS_BEFORE * 3600 * 1000).toISOString();
     const to = new Date(now + HOURS_BEFORE * 3600 * 1000).toISOString();
 
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * ONLY BUSINESSES THAT SAID YES (OQ-15, Learning Loop Phase A, SA SR-7).
+     *
+     * This reminder went to every business's clients with no switch anywhere.
+     * `intake_reminder_enabled` (migration 20261144) is that switch: existing
+     * businesses keep it on, new ones start off.
+     *
+     * Read ONCE per run, before any booking, and the bookings are then asked
+     * for only those businesses. Asking per booking would be a query per row;
+     * filtering after a capped read would let switched-off businesses fill the
+     * cap and starve the ones that are on.
+     *
+     *   no profile row  not listed, so off (the sweep's answer)
+     *   unreadable      nothing is sent this run, logged at `error`, and no
+     *                   booking is stamped, so the next hourly run tries again
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    const consent = await businessProfileRepository.listUserIdsWithSwitchOn('intake_reminder_enabled');
+    if (consent.error || !consent.data) {
+      logger.error(
+        { err: consent.error },
+        'Intake reminder switch unreadable; sending nothing this run'
+      );
+      return { considered: 0, sent: 0, skipped: 0, failed: 0 };
+    }
+    if (consent.data.length === 0) {
+      logger.info('No business has the intake reminder switched on');
+      return { considered: 0, sent: 0, skipped: 0, failed: 0 };
+    }
+
+    const rows: DueBooking[] = [];
+    for (let i = 0; i < consent.data.length && rows.length < limit; i += CONSENT_CHUNK) {
+      const businesses = consent.data.slice(i, i + CONSENT_CHUNK);
+      const { data, error } = await this.findDue(businesses, from, to, limit - rows.length);
+
+      if (error) {
+        logger.error({ err: error }, 'Could not read bookings due an intake reminder');
+        return { considered: 0, sent: 0, skipped: 0, failed: 0 };
+      }
+      rows.push(...data);
+    }
+
+    /* Soonest first across every chunk, as the single read used to order them. */
+    rows.sort((a, b) => Date.parse(a.start_time) - Date.parse(b.start_time));
+
+    return this.sendEach(rows.slice(0, limit));
+  }
+
+  /**
+   * The bookings due a reminder now, for these businesses only.
+   *
+   * The query is the one this service always ran, with one added line: the
+   * `user_id` filter that keeps it to businesses whose switch is on.
+   */
+  private async findDue(
+    businesses: string[],
+    from: string,
+    to: string,
+    limit: number
+  ): Promise<{ data: DueBooking[]; error: unknown }> {
     const { data, error } = await supabaseServer
       .from('scheduling_bookings')
       .select('id, user_id, start_time, service:scheduling_services(sale_mode, is_scheduled)')
+      .in('user_id', businesses)
       .eq('status', 'confirmed')
       /*
        * And nobody has said what happened at the appointment yet.
@@ -103,12 +175,12 @@ export class IntakeReminderService {
       .order('start_time', { ascending: true })
       .limit(limit);
 
-    if (error) {
-      logger.error({ err: error }, 'Could not read bookings due an intake reminder');
-      return { considered: 0, sent: 0, skipped: 0, failed: 0 };
-    }
+    if (error) return { data: [], error };
+    return { data: (data || []) as unknown as DueBooking[], error: null };
+  }
 
-    const due = (data || []) as unknown as DueBooking[];
+  /** Send to each booking, one at a time. Unchanged from the single-read version. */
+  private async sendEach(due: DueBooking[]): Promise<IntakeReminderResult> {
     const result: IntakeReminderResult = { considered: due.length, sent: 0, skipped: 0, failed: 0 };
 
     for (const booking of due) {

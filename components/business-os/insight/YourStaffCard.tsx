@@ -158,7 +158,38 @@ const CHASER_ROLE: Record<string, RoleId> = {
   chase_intake: 'scheduler',
   auto_complete_meetings: 'scheduler',
   chase_invoices: 'bookkeeper',
+  /* The two senders that had no switch until OQ-15 (Learning Loop Phase A).
+     Both are about a booking, so the scheduler holds them. */
+  abandoned_recovery: 'scheduler',
+  intake_reminder: 'scheduler',
 };
+
+/**
+ * The hint for a chaser, plus its real schedule where the gaps route sent one.
+ *
+ * Only the invoice chaser has one today: its late-reminder days are the
+ * owner's own (`payment_overdue_reminder_days`), so the hint names them rather
+ * than describing them (OQ-13 b). The hint itself never lists days, because it
+ * cannot know them; this line can, because the route read them.
+ */
+function chaserHint(
+  c: OperationalItem,
+  t: (key: string) => string,
+  locale: string
+): string {
+  const hint = t(c.hintKey);
+  const days = c.schedule?.overdueDays;
+  if (!days || days.length === 0) return hint;
+
+  let list: string;
+  try {
+    list = new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' }).format(days.map(String));
+  } catch {
+    list = days.join(', ');
+  }
+  const line = t('automation.chase_invoices_schedule').replace('{milestones}', list);
+  return line && line !== 'automation.chase_invoices_schedule' ? `${hint} ${line}` : hint;
+}
 
 /** The agents whose "did" line has its own wording. Others use `generic`. */
 const DID_KEYS = new Set([
@@ -782,7 +813,7 @@ export function YourStaffCard({
       key: `chaser:${c.id}`,
       kind: 'rule',
       name: t(c.labelKey),
-      reason: t(c.hintKey),
+      reason: chaserHint(c, t, locale),
       note: c.declined ? t('staff.turned_off') : undefined,
       busy: installing === `chaser:${c.id}`,
       label: t('staff.switch_on'),
@@ -1128,7 +1159,10 @@ export function YourStaffCard({
                     s.duties.map(d => {
                       const sub =
                         d.target?.kind === 'chaser'
-                          ? t((automations ?? []).find(c => c.id === (d.target as { id: string }).id)?.hintKey ?? '')
+                          ? (() => {
+                              const chaser = (automations ?? []).find(c => c.id === (d.target as { id: string }).id);
+                              return chaser ? chaserHint(chaser, t, locale) : '';
+                            })()
                           : agents.find(a => a.agentId === (d.target as { agentId: string }).agentId)?.description ?? '';
                       return (
                         <button

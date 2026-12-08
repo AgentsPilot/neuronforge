@@ -661,6 +661,24 @@
                           "AgentPilot/Needs you"
                         ]
                       }
+                    },
+                    {
+                      "step_id": "step5h",
+                      "id": "step5h",
+                      "type": "action",
+                      "name": "Tell the owner a stranger wrote in",
+                      "description": "THE OWNER HEARS ABOUT IT THE SAME WAY AS A WEBSITE LEAD. The flag above puts the enquiry on the dashboard; this emails the owner the same new-enquiry alert a website form sends, with a line saying it came in by email, so a stranger does not wait until the owner next opens the CRM.\n\nALERT ONLY, AND ONLY TO THE OWNER. It asks no model and queues no reply: the platform never writes first to somebody who emailed in. `step5d` still files them without answering, unchanged.\n\nONE ALERT PER PERSON. The action claims it first against every contact with this address, so a re-run over the same message, or a website lead writing in later, is not a second alert. It also respects the owner's switch for these alerts. Last in the branch on purpose: the mailbox flag in the step before is what stops the message being judged twice, and nothing here can stop that from being written.",
+                      "plugin": "business-os",
+                      "action": "alert_owner_of_enquiry_contacts",
+                      "params": {
+                        "data": {
+                          "contact_id": "{{filed_contact.row.id}}"
+                        }
+                      },
+                      "output_variable": "enquiry_alert",
+                      "output_schema": {
+                        "type": "object"
+                      }
                     }
                   ],
                   "else_steps": [

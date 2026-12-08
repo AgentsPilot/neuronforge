@@ -48,6 +48,40 @@ export interface CRMActivityRepositoryResult<T> {
   error: Error | null;
 }
 
+/**
+ * The activity that records "the owner was alerted about this new lead".
+ *
+ * Also the claim behind one alert per person (Learning Loop Phase A, A4-R3 and
+ * SA ruling W-Q7): both the website path and the mailbox agent's email path
+ * write it through `claimLeadAlert`, so a person alerted on once is not alerted
+ * on again by the other door.
+ */
+export const LEAD_ALERT_SENT_ACTIVITY = 'lead_alert_sent';
+
+/** Which door the lead came through. */
+export type LeadAlertChannel = 'website' | 'email';
+
+export interface LeadAlertClaimInput {
+  userId: string;
+  /** The row the claim is written on. */
+  contactId: string;
+  /**
+   * Every contact row of the same person (same address), `contactId` included.
+   * `crm_contacts` has no unique address, so one person can be several rows.
+   */
+  personContactIds?: string[];
+  channel: LeadAlertChannel;
+  /** The business's language, for the timeline sentence. */
+  locale?: string | null;
+}
+
+export interface LeadAlertClaim {
+  /** True when this call wrote the claim; false when one already existed. */
+  claimed: boolean;
+  /** The claim row: the one written now, or the one already there. */
+  activityId: string | null;
+}
+
 export interface CRMActivityListOptions {
   contact_id?: string;
   activity_type?: string;
@@ -305,6 +339,72 @@ export class CRMActivityRepository {
       logger.error({ err: error, userId, activityType }, 'Failed to read activities for entities');
       return { data: null, error: error as Error };
     }
+  }
+
+  /**
+   * Claim the one owner alert this person gets for a new enquiry.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * SELECT, THEN INSERT, as the `booking_link_*` and `portal_door_sent` claims
+   * do: `crm_activities` has no unique index to lean on. SA accepted that for an
+   * OWNER-facing alert (ruling W-Q7), because the mailbox agent runs
+   * single-flight through the claim on `next_run`, and the worst a race could
+   * cost is a second email to the owner, never anything to a client.
+   *
+   * Asks about the PERSON, not the row: every contact id with the same address
+   * is checked, so a website lead who later emails in, or a message filed twice
+   * as two contacts, is still one alert.
+   *
+   * `error` means "could not tell" (or could not write). The email path then
+   * sends nothing: a missed alert is better than a repeated one.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  async claimLeadAlert(
+    input: LeadAlertClaimInput
+  ): Promise<CRMActivityRepositoryResult<LeadAlertClaim>> {
+    const ids = Array.from(new Set([input.contactId, ...(input.personContactIds ?? [])]));
+
+    try {
+      const { data: existing, error: readError } = await this.supabase
+        .from('crm_activities')
+        .select('id')
+        .eq('user_id', input.userId)
+        .eq('activity_type', LEAD_ALERT_SENT_ACTIVITY)
+        .in('contact_id', ids)
+        .limit(1);
+
+      if (readError) throw readError;
+
+      if (existing && existing.length > 0) {
+        return {
+          data: { claimed: false, activityId: String((existing[0] as { id: string }).id) },
+          error: null,
+        };
+      }
+    } catch (error) {
+      logger.error(
+        { err: error, userId: input.userId, contactId: input.contactId },
+        'Could not tell whether this lead was already alerted on'
+      );
+      return { data: null, error: error as Error };
+    }
+
+    const { data: written, error: writeError } = await this.create({
+      user_id: input.userId,
+      contact_id: input.contactId,
+      activity_type: LEAD_ALERT_SENT_ACTIVITY,
+      title: activitySentence('lead_alert_sent', {}, input.locale),
+      description: JSON.stringify({ kind: LEAD_ALERT_SENT_ACTIVITY, channel: input.channel }),
+      auto_logged: true,
+      source_capability: 'crm',
+      source_entity_id: input.contactId,
+    });
+
+    if (writeError || !written) {
+      return { data: null, error: writeError ?? new Error('Lead alert claim was not written') };
+    }
+
+    return { data: { claimed: true, activityId: written.id }, error: null };
   }
 
   /**

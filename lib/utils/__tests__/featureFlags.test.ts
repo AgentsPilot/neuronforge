@@ -242,3 +242,30 @@ describe('isIssueReportingEnabled (issue reporting slice 1.2b, server-only, defa
     expect(source).not.toMatch(/function useIssueReporting/);
   });
 });
+
+describe('isInsightHypothesesEnabled (Learning Loop Phase A slice 3, OQ-7: absent = paused)', () => {
+  const NAME = 'INSIGHT_HYPOTHESES_ENABLED';
+  const prev = process.env[NAME];
+  afterEach(() => {
+    if (prev === undefined) delete process.env[NAME];
+    else process.env[NAME] = prev;
+  });
+
+  it.each([undefined, '', '   ', 'false', '0', 'yes', 'on', 'enabled'])('is off (paused) for %p', (value) => {
+    if (value === undefined) delete process.env[NAME];
+    else process.env[NAME] = value;
+    expect(featureFlagsModule.isInsightHypothesesEnabled()).toBe(false);
+  });
+
+  it.each(['true', '1', 'TRUE ', ' 1 '])('is on for %p', (value) => {
+    process.env[NAME] = value;
+    expect(featureFlagsModule.isInsightHypothesesEnabled()).toBe(true);
+  });
+
+  it('is server-only and not named use… (npm run lint:hooks)', () => {
+    const source = readFileSync(join(__dirname, '..', 'featureFlags.ts'), 'utf-8');
+    expect(source).toContain(`process.env.${NAME}`);
+    expect(source).not.toContain(`NEXT_PUBLIC_${NAME}`);
+    expect(source).not.toMatch(/function useInsightHypotheses/);
+  });
+});

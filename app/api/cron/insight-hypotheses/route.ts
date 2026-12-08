@@ -29,6 +29,7 @@ import { supabaseServer } from '@/lib/supabaseServer';
 import { createLogger } from '@/lib/logger';
 import { isAuthorizedCronRequest } from '@/lib/cron/cronAuth';
 import { withCronRunRecord } from '@/lib/cron/cronRunRecorder';
+import { isInsightHypothesesEnabled } from '@/lib/utils/featureFlags';
 import { newBosGroupId } from '@/lib/business-os/llm/callCatalog';
 import { runAiAction } from '@/lib/business-os/llm/aiActionAudit';
 import { generateHypotheses } from '@/lib/business-os/insight/hypothesis/HypothesisService';
@@ -87,6 +88,29 @@ async function runJob(request: NextRequest) {
 
   if (!isAuthorizedCronRequest(request, logger)) {
     return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+  }
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * PAUSED BY THE OWNER (Learning Loop Phase A, OQ-7; A0-R12 / A0-R13).
+   *
+   * Findings land as `pending` for a person to review, and no reviewer screen
+   * exists, so the review step the header calls "not optional" never happened.
+   * Generation stops here, after the auth check and before anything is read or
+   * any model is called. The code below and every stored row stay, so this can
+   * be switched back on (`INSIGHT_HYPOTHESES_ENABLED`) once a reviewer exists.
+   *
+   * Still a 200 with zero counts, so the run record shows a run that chose to
+   * do nothing (`paused: 1`) rather than one that failed or never fired.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  if (!isInsightHypothesesEnabled()) {
+    requestLogger.info('Hypothesis generation is paused; nothing read, asked or written');
+    return NextResponse.json({
+      success: true,
+      paused: true,
+      data: { asked: 0, confirmed: 0, rejected: 0, skipped: 0, failed: 0, usersRemaining: 0, paused: true },
+    });
   }
 
   const startedAt = Date.now();

@@ -101,6 +101,16 @@ const SENTENCES: Record<string, Record<ActivityLocale, string>> = {
     es: 'Se les recordó reservar',
     he: 'נשלחה תזכורת לקביעת מועד',
   },
+  /*
+   * The owner was emailed about this new enquiry (Learning Loop Phase A, A4).
+   * Doubles as the one-alert-per-person claim, so it is worded as what
+   * happened to the OWNER, never as anything sent to the client.
+   */
+  lead_alert_sent: {
+    en: 'You were emailed about this new enquiry',
+    es: 'Se te avisó por correo de esta nueva consulta',
+    he: 'נשלחה התראה במייל על הפנייה החדשה',
+  },
   website_contact_form: {
     en: 'Contact form submitted from your website',
     es: 'Formulario de contacto enviado desde tu web',

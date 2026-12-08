@@ -33,7 +33,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
 import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
-import { OPERATIONAL_AUTOMATIONS, offerIsEarned } from '@/lib/business-os/gaps/automations';
+import { OPERATIONAL_AUTOMATIONS, hasGap, offerIsEarned } from '@/lib/business-os/gaps/automations';
 import { applicableAutomations, automationEvidence } from '@/lib/business-os/gaps/automationApplies';
 import { findGaps } from '@/lib/business-os/gaps/findGaps';
 import { createLogger } from '@/lib/logger';
@@ -170,7 +170,14 @@ export class SysAutomationUnadoptedDetector extends BaseDetector {
      * by the `requires` check below returning nothing applicable, but the
      * explicit `=== true` keeps a missing column from being mistaken for off.
      */
-    const unanswered = OPERATIONAL_AUTOMATIONS.filter(
+    /*
+     * Only the automations that clear a gap (`hasGap`). The two switch-only
+     * entries (`gapId: null`: abandoned-checkout recovery and the day-before
+     * intake reminder, OQ-15) have no queue this card could count, and adding
+     * them must not change what the advisor says (SA ruling W-Q2, SR-8). They
+     * are offered on the team card, never here.
+     */
+    const unanswered = OPERATIONAL_AUTOMATIONS.filter(hasGap).filter(
       automation => row[automation.column] !== true && !declined.has(automation.id)
     );
 

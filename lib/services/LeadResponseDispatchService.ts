@@ -791,6 +791,16 @@ async function enqueueApprovedChases(): Promise<number> {
     if (!automation.sweepQueues) continue;
 
     /*
+     * A switch that clears no gap has nothing to sweep (`gapId: null`, the two
+     * OQ-15 entries). They carry no `sweepQueues` either, so the line above
+     * already skips them; this one is what lets the code below read a plain
+     * `GapId`, and keeps them skipped if someone ever adds a kind to one.
+     * Written inline rather than with `hasGap` so the batch test's module
+     * mock, which exports only the registry, keeps working.
+     */
+    if (automation.gapId === null) continue;
+
+    /*
      * Somebody else sends this one.
      *
      * The invoice chase is carried out by `PaymentReminderService` on its own

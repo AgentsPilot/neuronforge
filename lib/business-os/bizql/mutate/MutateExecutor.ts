@@ -379,6 +379,42 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
       };
     },
 
+    /**
+     * Tell the owner about a new email enquiry this run just filed.
+     *
+     * ─────────────────────────────────────────────────────────────────────────
+     * Learning Loop Phase A, A4. Delegates to `alertOwnerOfEmailEnquiry`, which
+     * checks the contact is this business's (`findById(contactId, ctx.userId)`)
+     * before anything else, claims the one alert this person gets, and sends
+     * the owner the website lead email with an "email enquiry" source row.
+     * ALERT ONLY: no model call, no queued invite, nothing to the client.
+     *
+     * Every outcome comes back as data, as `send_portal_door`'s do: a skip
+     * (already alerted, alerts switched off, a foreign id) is a decision the
+     * run's output can show, never a failed step.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    alert_owner_of_enquiry: async (_q, data, ctx) => {
+      const { alertOwnerOfEmailEnquiry } = await import(
+        '@/lib/business-os/leads/alertOwnerOfEmailEnquiry'
+      );
+
+      const row = (data ?? {}) as Record<string, unknown>;
+      const outcome = await alertOwnerOfEmailEnquiry({
+        userId: ctx.userId,
+        contactId: row.contact_id,
+      });
+
+      return {
+        data: {
+          alerted: outcome.alerted,
+          skipped: outcome.skipped,
+          reason: outcome.reason,
+        },
+        error: null,
+      };
+    },
+
     capture_enquiry: async (_q, data, ctx) => {
       const resolved = (value: unknown): string | null => {
         if (typeof value !== 'string') return null;

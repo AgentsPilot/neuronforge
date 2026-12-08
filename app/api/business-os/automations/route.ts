@@ -96,6 +96,27 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const params = createAutomationSchema.parse(body);
 
+    /*
+     * The second door onto `insight_automations`, refused the same way as the
+     * insights route's `automate` (Learning Loop Phase A, A0-R8): a standing
+     * rule the rung will always skip is not written at all. No screen calls
+     * this route today; the check keeps it from becoming the way round.
+     */
+    if (!AutomationManager.standingRuleWouldRun()) {
+      requestLogger.info(
+        { userId: user.id },
+        'Standing automation refused: automatic handling is paused at this rung'
+      );
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Automatic handling is paused for now, so nothing was set up.',
+          code: 'automation_paused',
+        },
+        { status: 409 }
+      );
+    }
+
     const manager = new AutomationManager(supabaseServer);
     let automation;
 

@@ -570,6 +570,46 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
         optionalFields: [],
       },
 
+      /*
+       * Tell the OWNER about a new enquiry the mailbox agent just filed.
+       *
+       * ───────────────────────────────────────────────────────────────────────
+       * Learning Loop Phase A, A4. Website leads email the owner an alert; a
+       * stranger's email, filed by the receptionist, did not. This is the door
+       * the receptionist plans call right after they file one.
+       *
+       * `write`, not `send`: it reaches nobody but the owner (risk tier
+       * "changes data, reaches nobody" on the client side). ALERT ONLY: it
+       * asks no model and queues no invite, because the platform never writes
+       * first to a stranger who emailed in (SA C-9, owner decision OQ-14).
+       *
+       * One alert per person: the handler claims it first, as a
+       * `lead_alert_sent` activity, across every contact with the address.
+       * ───────────────────────────────────────────────────────────────────────
+       */
+      alert_owner_of_enquiry: {
+        labels: {
+          en: 'tell the owner about a new email enquiry',
+          he: 'התראה לעסק על פנייה חדשה במייל',
+          es: 'avisar al dueño de una nueva consulta por email',
+        },
+        risk: 'write',
+        /* No confirmation, for the reason `capture_enquiry` has none: a mailbox
+           agent runs on a schedule with nobody there to answer a prompt. */
+        requiresConfirmation: false,
+        /* It writes no column of `crm_contacts`: it records the alert and sends
+           one email to the owner's own address. */
+        writesRow: false,
+        needsTarget: false,
+        /*
+         * Optional, deliberately: a plan reference that did not resolve must
+         * come back as a skip the run can read, never as a refused step that
+         * marks the whole run failed.
+         */
+        requiredFields: [],
+        optionalFields: ['contact_id'],
+      },
+
       invite: {
         labels: {
           en: 'send a booking invite',

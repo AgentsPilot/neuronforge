@@ -16,6 +16,12 @@ import { createLogger } from '@/lib/logger';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { InsightRepository } from '@/lib/business-os/insight/repository';
 import { enqueueInsightActions } from '@/lib/business-os/insight/automation/InsightActionEnqueuer';
+/*
+ * The rung check `AutomationManager.standingRuleWouldRun` wraps, imported from
+ * its pure home: importing the manager would pull the whole detector engine
+ * into this route for one boolean.
+ */
+import { standingRulesMayRun } from '@/lib/business-os/insight/act/actionCeilings';
 import { TRIGGERABLE_PROCESSES } from '@/lib/business-os/insight/kernel/TriggerableProcesses';
 import { ImpactProjector } from '@/lib/business-os/insight/projection';
 import { AutonomousWorkFeed } from '@/lib/business-os/insight/reporting';
@@ -50,11 +56,37 @@ const getInsightsSchema = z.object({
   includeMyDay: booleanParam(true),
 });
 
+/**
+ * The furthest ahead a card may be hidden. "Not now" on the card asks for a
+ * week; a month is the outer bound (SA ruling OQ-3, Learning Loop Phase A).
+ * Not exported: a route file may export only its handlers.
+ */
+const SNOOZE_MAX_DAYS = 30;
+
 const actionSchema = z.object({
   insightId: z.string().uuid(),
   action: z.enum(['run', 'automate', 'snooze', 'dismiss', 'view']),
   parameters: z.record(z.unknown()).optional(),
-  snoozeUntil: z.string().datetime().optional(),
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * BOUNDED, BECAUSE IT IS CLIENT INPUT (SA ruling OQ-3).
+   *
+   * It was any datetime at all: a date in the past un-hid nothing and still
+   * wrote a `snoozed` row, and a date years ahead buried a card about money for
+   * good under a label that promised a deferral. Now it must lie in the future
+   * and at most `SNOOZE_MAX_DAYS` ahead, checked when the request arrives.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  snoozeUntil: z
+    .string()
+    .datetime()
+    .refine(value => Date.parse(value) > Date.now(), {
+      message: 'snoozeUntil must be in the future',
+    })
+    .refine(value => Date.parse(value) <= Date.now() + SNOOZE_MAX_DAYS * 86_400_000, {
+      message: `snoozeUntil must be at most ${SNOOZE_MAX_DAYS} days ahead`,
+    })
+    .optional(),
   dismissReason: z.string().optional(),
 });
 
@@ -423,6 +455,33 @@ export async function POST(request: NextRequest) {
          * table, and `journeyAnchors.runningAutomations` already counts it — the
          * row was the only missing piece.
          */
+        /*
+         * ─────────────────────────────────────────────────────────────────────
+         * REFUSED BEFORE ANYTHING IS WRITTEN (Learning Loop Phase A, A0-R8).
+         *
+         * `AutomationManager.runAutomation` skips every standing rule by rung
+         * (`standingRulesMayRun`, the check `standingRuleWouldRun` wraps):
+         * a rule acts with nobody watching, and the act stage is paused at
+         * `act_on_approval`. So a row written here could never run, and the
+         * card then said "I'll keep an eye on this" over it. Ask first; on a
+         * refusal, 409 with no `insight_automations` row and no status change.
+         * ─────────────────────────────────────────────────────────────────────
+         */
+        if (!standingRulesMayRun()) {
+          requestLogger.info(
+            { userId: user.id, insightId: insight.id },
+            'Standing automation refused: automatic handling is paused at this rung'
+          );
+          return NextResponse.json(
+            {
+              success: false,
+              error: 'Automatic handling is paused for now, so nothing was set up.',
+              code: 'automation_paused',
+            },
+            { status: 409 }
+          );
+        }
+
         if (!insight.paired_process_id) {
           return NextResponse.json(
             { success: false, error: 'This insight has no process to automate' },

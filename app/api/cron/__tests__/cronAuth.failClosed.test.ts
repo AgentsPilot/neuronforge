@@ -126,6 +126,10 @@ function setEnv(secret: string | undefined): void {
   process.env = { ...ENV };
   (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
   process.env.VERCEL_ENV = 'preview';
+  /* #17 insight-hypotheses is paused unless this is on (Learning Loop Phase A,
+     OQ-7). On here so its positive control still reaches the work; the pause
+     itself is pinned in insight-hypotheses/__tests__/paused.test.ts. */
+  process.env.INSIGHT_HYPOTHESES_ENABLED = 'true';
   if (secret === undefined) delete process.env.CRON_SECRET;
   else process.env.CRON_SECRET = secret;
 }

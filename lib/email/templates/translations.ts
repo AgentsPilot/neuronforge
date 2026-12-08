@@ -1302,6 +1302,9 @@ export const emailTranslations = {
     interestLabel: { en: 'Interested in', es: 'Le interesa', he: 'מתעניין/ת ב' },
     referralLabel: { en: 'Found you via', es: 'Te encontró por', he: 'הגיע/ה דרך' },
     pageLabel: { en: 'From page', es: 'Desde la página', he: 'מהעמוד' },
+    /* Learning Loop Phase A, A4: the email-enquiry alert's one extra row. */
+    sourceLabel: { en: 'Source', es: 'Origen', he: 'מקור' },
+    sourceEmail: { en: 'Email enquiry', es: 'Consulta por email', he: 'פנייה במייל' },
     viewContact: {
       en: 'Open their details',
       es: 'Ver sus datos',

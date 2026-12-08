@@ -468,6 +468,12 @@ export const BOS_CRON_JOBS: readonly BosCronJob[] = [
         path: ['data', 'usersRemaining'],
         label: 'businesses left for the next run',
       },
+      /*
+       * 1 when the run was skipped on purpose: generation is paused until a
+       * reviewer screen exists (Learning Loop Phase A, OQ-7). Present only on a
+       * paused run, so an operator can tell "paused" from "nothing to ask".
+       */
+      { key: 'paused', path: ['data', 'paused'], label: 'paused (generation switched off)' },
     ],
     /*
      * Nothing confirmed is NOT partly-done. The reject pile is the expected

@@ -59,6 +59,7 @@ import {
   type AutomationAgent,
   type AutomationCadence,
 } from './types';
+import { refreshOneInstall } from './planRefresh';
 
 const logger = createLogger({ module: 'BusinessOS', service: 'AutomationAgents' });
 
@@ -2096,29 +2097,34 @@ async function refreshPlan(
 
   if (installed.planVersion === current) return;
 
-  const { error } = await agentRepository.updatePilotSteps(existing.id, userId, automation.steps);
+  /*
+   * One write path for a plan refresh: the same function the operator script
+   * (`scripts/refresh-installed-agent-plans.ts`) uses, so the two cannot drift.
+   * Steps first, then the fingerprint; user-scoped through the repository.
+   */
+  const outcome = await refreshOneInstall(
+    agentRepository,
+    { id: existing.id, user_id: userId, tags: null, agent_config: existing.agent_config ?? null },
+    automation
+  );
 
-  if (error) {
-    /* Not fatal: the install still works, on the plan it already had. Logged
-       loudly because a fix that did not land is exactly what this exists to
-       prevent. */
+  if (!outcome.ok) {
+    /* Not fatal: the install still works, on the plan it already had (a failed
+       fingerprint write only means the next read tries again). Logged loudly
+       because a fix that did not land is exactly what this exists to prevent. */
     logger.error(
-      { err: error, userId, automationId: automation.id, from: installed.planVersion, to: current },
+      {
+        err: outcome.error,
+        userId,
+        automationId: automation.id,
+        from: installed.planVersion,
+        to: current,
+        failedAt: outcome.failedAt,
+      },
       'Could not bring the installed plan up to date'
     );
     return;
   }
-
-  await agentRepository.update(existing.id, userId, {
-    agent_config: {
-      ...(existing.agent_config ?? {}),
-      business_os_automation: {
-        ...(existing.agent_config?.business_os_automation as Record<string, unknown> ?? {}),
-        planVersion: current,
-        plan_refreshed_at: new Date().toISOString(),
-      },
-    },
-  } as Parameters<typeof agentRepository.update>[2]);
 
   logger.info(
     { userId, automationId: automation.id, from: installed.planVersion ?? null, to: current },

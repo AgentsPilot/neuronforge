@@ -35,6 +35,18 @@ export interface TaggedAgentState {
   last_run: string | null;
 }
 
+/**
+ * Lean projection of an installed Business OS automation agent, for the
+ * operator plan-refresh script (cross-user). Carries exactly what the refresh
+ * needs to map a row to its OWN catalogue entry and write it back user-scoped.
+ */
+export interface InstalledAutomationAgentRow {
+  id: string;
+  user_id: string;
+  tags: string[] | null;
+  agent_config: Record<string, unknown> | null;
+}
+
 /** Lean agent projection for admin operator pickers (cross-user). */
 export interface AdminAgentListItem {
   id: string;
@@ -177,6 +189,57 @@ export class AgentRepository {
       return { data: (data as AdminAgentListItem[]) || [], error: null };
     } catch (error) {
       this.logger.error({ err: error }, 'findAllForAdmin failed');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * OPERATOR-ONLY, ⟨unscoped-by-design⟩: every live agent carrying a tag, across
+   * ALL users unless `userId` narrows it to one.
+   *
+   * For `scripts/refresh-installed-agent-plans.ts` only (Learning Loop Phase A,
+   * slice 3, workplan §2.5): an installed automation keeps its own copy of its
+   * plan in `pilot_steps`, and a corrected plan reaches it only when that
+   * owner next opens the agents list. The script finds every install that is
+   * behind. It runs from an operator shell holding the service key; no route,
+   * page or product path may call this. Each row carries its `user_id` so
+   * every write that follows stays user-scoped (`updatePilotSteps`, `update`).
+   *
+   * Paged, because PostgREST silently caps a single read: a short page ends it.
+   */
+  async findLiveByTagForOperator(
+    tag: string,
+    options?: { userId?: string }
+  ): Promise<AgentRepositoryResult<InstalledAutomationAgentRow[]>> {
+    const PAGE = 1000;
+    const rows: InstalledAutomationAgentRow[] = [];
+
+    try {
+      for (let from = 0; ; from += PAGE) {
+        let query = this.supabase
+          .from('agents')
+          .select('id, user_id, tags, agent_config')
+          .contains('tags', [tag])
+          .is('deleted_at', null)
+          .neq('status', 'deleted');
+
+        if (options?.userId) query = query.eq('user_id', options.userId);
+
+        // eslint-disable-next-line no-await-in-loop -- pages are read in order on purpose
+        const { data, error } = await query
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, from + PAGE - 1);
+
+        if (error) throw error;
+        const page = (data ?? []) as InstalledAutomationAgentRow[];
+        rows.push(...page);
+        if (page.length < PAGE) break;
+      }
+
+      return { data: rows, error: null };
+    } catch (error) {
+      this.logger.error({ err: error, tag }, 'findLiveByTagForOperator failed');
       return { data: null, error: error as Error };
     }
   }

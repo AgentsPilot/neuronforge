@@ -55,6 +55,28 @@ const PROCESS_EFFECTS: Record<string, { kind: InsightActionKind; entityTypes: st
 };
 
 /**
+ * Processes the advisor may no longer queue, though their dispatch remains.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * `chase_overdue_invoices` (SA ruling W-Q11, Learning Loop Phase A slice 2).
+ *
+ * The advisor never owns chasing an invoice (A0-R22, J-R6). Needs-you owns the
+ * per-invoice action, the invoice chaser owns the schedule, and the collection
+ * agent owns the tail. An advisor chase was a fourth sender for one invoice,
+ * and from slice 5 the shared gate would refuse it anyway. So the server agrees
+ * with the card: this process queues nothing, the same way
+ * `draft_reply_templates` queues nothing.
+ *
+ * Refused by name rather than by deleting its `PROCESS_EFFECTS` entry, and the
+ * `chase_invoice` DISPATCH stays (`InsightActionDispatchService`), so rows
+ * queued before this change still drain through the same checks. Refused
+ * AFTER the entity check below, so a mis-wired detector still reports its
+ * wiring fault first.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+const ADVISOR_MAY_NOT_QUEUE: ReadonlySet<string> = new Set(['chase_overdue_invoices']);
+
+/**
  * Why each detector is asking for a nudge.
  *
  * Seven detectors share `send_followup_nudge`, and the right opening differs:
@@ -140,6 +162,18 @@ export async function enqueueInsightActions(input: EnqueueInput): Promise<Enqueu
       queued: 0,
       duplicates: 0,
       skipped: `${detectorId} reports ${entityType || 'nothing'}, ${processId} needs ${effect.entityTypes.join(' or ')}`,
+    };
+  }
+
+  if (ADVISOR_MAY_NOT_QUEUE.has(processId)) {
+    logger.info(
+      { userId, processId, detectorId },
+      'The advisor does not chase invoices; Needs-you and the invoice chaser own it. Nothing queued'
+    );
+    return {
+      queued: 0,
+      duplicates: 0,
+      skipped: `${processId} is not queued by the advisor; Needs-you and the invoice chaser own it`,
     };
   }
 

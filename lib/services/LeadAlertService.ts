@@ -43,6 +43,10 @@ import { formatEmailDate } from '@/lib/email/templates/base-template';
 import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
 import { schedulingServiceRepository } from '@/lib/repositories/SchedulingRepository';
 import { leadResponseRepository } from '@/lib/repositories/LeadResponseRepository';
+import {
+  crmActivityRepository,
+  type LeadAlertChannel,
+} from '@/lib/repositories/CRMActivityRepository';
 import { resolveBookingUrl } from '@/lib/branding/platformSite';
 import { buildLeadReplyCandidates } from '@/lib/business-os/leads/leadReplyCandidates';
 import { recommendLeadReply } from '@/lib/business-os/leads/LeadReplyRecommender';
@@ -64,6 +68,19 @@ export interface LeadAlertInput {
   ownerId: string;
   contactId: string;
   kind: 'enquiry' | 'quote' | 'cancelled' | 'moved';
+
+  /**
+   * Which door the lead came through. Absent means `website`, every caller
+   * before Learning Loop Phase A.
+   *
+   * `email` is the ALERT-ONLY path (A4, SA C-9, owner decision OQ-14): the
+   * mailbox agent filed a stranger's email as an enquiry. The owner gets the
+   * same email with a source line saying so, and NOTHING else happens: no
+   * recommendation is asked of a model and no `lead_responses` invite is
+   * queued, because the platform never writes first to a stranger who emailed
+   * in. Use `notifyOwnerOfEmailEnquiry`, which pins the kind as well.
+   */
+  channel?: LeadAlertChannel;
 
   contactName: string;
   contactEmail?: string | null;
@@ -111,7 +128,10 @@ function normaliseLocale(value: unknown): Locale | null {
 }
 
 export async function notifyOwnerOfLead(input: LeadAlertInput): Promise<LeadAlertResult> {
-  const log = logger.child({ ownerId: input.ownerId, contactId: input.contactId, kind: input.kind });
+  const channel: LeadAlertChannel = input.channel ?? 'website';
+  /* The email door alerts and does nothing else. See `LeadAlertInput.channel`. */
+  const alertOnly = channel === 'email';
+  const log = logger.child({ ownerId: input.ownerId, contactId: input.contactId, kind: input.kind, channel });
 
   try {
     /*
@@ -160,6 +180,7 @@ export async function notifyOwnerOfLead(input: LeadAlertInput): Promise<LeadAler
     const appUrl = platformOrigin();
     const { subject, html } = generateNewEnquiryEmail({
       kind: input.kind,
+      channel,
       contactName: input.contactName,
       contactEmail: input.contactEmail,
       phone: input.phone,
@@ -226,6 +247,41 @@ export async function notifyOwnerOfLead(input: LeadAlertInput): Promise<LeadAler
     }
 
     log.info({ provider: result.provider }, 'Owner alerted');
+
+    /*
+     * ALERT ONLY: stop here (A4, C-9, OQ-14).
+     *
+     * No reply queued (which would also have asked a model for a
+     * recommendation) and no event-rail write: `form.submitted` is a website
+     * fact, and the email door's claim was written by its caller before this
+     * send, so there is nothing left to do but report.
+     */
+    if (alertOnly) {
+      return { sent: true };
+    }
+
+    /*
+     * The one-alert-per-person claim, written by this door too (SA W-Q7).
+     *
+     * A website lead who later emails in would otherwise get a second alert
+     * from the mailbox agent, which checks this claim before it sends. Written
+     * AFTER the send, as a record: the website alert itself is unchanged and
+     * never waits on or depends on it. Awaited so a frozen function cannot drop
+     * it; a failure is logged and changes nothing.
+     */
+    if (input.kind === 'enquiry' || input.kind === 'quote') {
+      try {
+        const { error: claimError } = await crmActivityRepository.claimLeadAlert({
+          userId: input.ownerId,
+          contactId: input.contactId,
+          channel,
+          locale: profile?.language ?? null,
+        });
+        if (claimError) log.warn({ err: claimError }, 'Could not record the lead alert claim (non-blocking)');
+      } catch (err) {
+        log.warn({ err }, 'Could not record the lead alert claim (non-blocking)');
+      }
+    }
 
     /*
      * Queue the reply, and start the owner's window HERE.
@@ -337,6 +393,23 @@ export async function notifyOwnerOfLead(input: LeadAlertInput): Promise<LeadAler
     log.warn({ err }, 'Owner alert threw');
     return { sent: false, reason: 'threw' };
   }
+}
+
+/**
+ * Tell the owner the mailbox agent filed a new email enquiry. ALERT ONLY.
+ *
+ * The same email as a website enquiry, with a "Source: Email enquiry" row, and
+ * nothing after it: no model call, no queued invite (A4, SA C-9, owner decision
+ * OQ-14). The caller (`alertOwnerOfEmailEnquiry`) has already checked the
+ * contact's ownership and claimed the one alert this person gets.
+ *
+ * Same contract as `notifyOwnerOfLead`: never throws, respects
+ * `lead_alert_email_enabled`.
+ */
+export async function notifyOwnerOfEmailEnquiry(
+  input: Omit<LeadAlertInput, 'kind' | 'channel'>
+): Promise<LeadAlertResult> {
+  return notifyOwnerOfLead({ ...input, kind: 'enquiry', channel: 'email' });
 }
 
 /**

@@ -259,8 +259,12 @@ describe('applicableAutomations', () => {
      * Receiving an enquiry is the one thing that really does apply to
      * everybody, because the contact form is live on day one and cannot be
      * switched off.
+     *
+     * And `abandoned_recovery` (Learning Loop Phase A, OQ-15), ungated on
+     * purpose: its sender does not ask `takes_bookings`, so a requirement here
+     * could hide the switch while the sender still runs. See its entry.
      */
-    expect(result.map(a => a.id)).toEqual(['reply_to_enquiries']);
+    expect(result.map(a => a.id)).toEqual(['reply_to_enquiries', 'abandoned_recovery']);
   });
 
   it('reads each fact once however many entries need it', async () => {

@@ -11,6 +11,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
 import { enqueueInsightActions } from './InsightActionEnqueuer';
 import { refuseUnpromptedAction } from '../act/advisorAction';
+import { standingRulesMayRun } from '../act/actionCeilings';
 import { TRIGGERABLE_PROCESSES, getProcess, getProcessForDetector } from '../kernel/TriggerableProcesses';
 import { DetectorEngine } from '../detectors/DetectorEngine';
 import type { Insight } from '../repository/InsightRepository';
@@ -74,6 +75,23 @@ export interface AutomationRunResult {
 // ===========================
 
 export class AutomationManager {
+  /**
+   * Would a standing rule written now ever run? Pure: no row, no query.
+   *
+   * The same rung `runAutomation` refuses by, asked BEFORE anything is
+   * written (Learning Loop Phase A, A0-R8). The insights route calls it first
+   * and, on `false`, answers 409 and writes no `insight_automations` row; a
+   * row the rung will always skip is a promise nothing keeps. Static, because
+   * the answer depends on no business and no client.
+   *
+   * No behaviour change for a row the rung accepts: there is none today, and
+   * the day the rung is raised this returns true and the route writes as
+   * before.
+   */
+  static standingRuleWouldRun(): boolean {
+    return standingRulesMayRun();
+  }
+
   private supabase: SupabaseClient;
   private detectorEngine: DetectorEngine;
 

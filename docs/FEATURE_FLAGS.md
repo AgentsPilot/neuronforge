@@ -1,7 +1,7 @@
 # Feature Flags
 
 > **Last Updated**: 2026-12-07
-> **Version**: 1.26.0
+> **Version**: 1.27.0
 
 This document describes the feature flag system used in NeuronForge for gradual rollouts, A/B testing, and feature toggling.
 
@@ -11,6 +11,7 @@ This document describes the feature flag system used in NeuronForge for gradual 
 
 | Date | Version | Author | Changes |
 |------|---------|--------|---------|
+| 2026-12-07 | 1.27.0 | Dev | Added `INSIGHT_HYPOTHESES_ENABLED` (Learning Loop Phase A slice 3, owner decision OQ-7). Server-only, **default off, and off means the weekly hypotheses run is paused**: it reads nothing, calls no model and writes no `insight_hypotheses` row, and its run record shows `paused: 1`. Reader `isInsightHypothesesEnabled()`. Added to code, `.env.example` and the admin environment catalogue; it is set on no Vercel environment. See [Business OS: insight hypotheses](#business-os-insight-hypotheses--insight_hypotheses_enabled) |
 | 2026-12-07 | 1.26.0 | Dev | The six flags retired in 1.24.0 and 1.25.0 are **removed from the admin environment catalogue** (workplan follow-up F-2). Both Vercel projects are clean, so the Environment page no longer lists them; a leftover value would show as Uncategorised. The two rows below that say the catalogue keeps them are history |
 | 2026-12-07 | 1.25.0 | Dev | **Retired `NEXT_PUBLIC_USE_V6_REVIEW_MODE`** ([workplan](/docs/workplans/retire-always-on-feature-flags-workplan.md) § Part 2). Unlike the five below it was not an always-on switch on a live path: **no production code read it** — its only consumers were `getFeatureFlags()` and tests — and the Review UI and Pipeline B endpoints it chose between were archived / deprecated on 2026-05-20. It appears on no Vercel environment in the names-only inventory of 2026-11-25 (values are not visible). The reader `isV6ReviewModeEnabled()` and its `getFeatureFlags()` key are removed; no code path changes. The admin environment catalogue keeps it as a `Retired:` entry. See [Retired Flags](#retired-flags) |
 | 2026-12-06 | 1.24.0 | Dev | **Retired five always-on flags** ([workplan](/docs/workplans/retire-always-on-feature-flags-workplan.md)): `NEXT_PUBLIC_USE_V6_AGENT_GENERATION`, `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION`, `NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION`, `NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI`, `NEXT_PUBLIC_USE_AI_DATA_LAYER`. All five were on in every environment. Every call site now takes the former true path unconditionally and no code reads the variables; the five readers are removed from `featureFlags.ts` and from `getFeatureFlags()`. The false paths are **kept, marked deprecated**, until a later cleanup — see [Retired Flags](#retired-flags). The admin environment catalogue keeps the five as `Retired:` entries so a leftover value still shows; DevOps removes them from Vercel (follow-up F-1). The rows below that mention these flags are history |
@@ -78,6 +79,7 @@ Feature flag functions are defined in:
 | **Business OS: test harness credit tools (TEST ONLY)** | `BUSINESS_OS_TEST_CREDIT_TOOLS_ENABLED` | **Server only** | `false` (unset = off) | `POST /api/admin/business-os/test/take-credits` ("Test credits" tab on `/test-business-os`) |
 | **Business OS: upgrade modal demo page (TEST ONLY)** | `BUSINESS_OS_UPGRADE_MODAL_DEMO_ENABLED` | **Server only** | `false` (unset = off) | `/business-os/upgrade-modal-demo` (linked from the "Upgrade modal" tab on `/test-business-os`) |
 | **Business OS: Report an issue** | `BUSINESS_OS_ISSUE_REPORTING_ENABLED` | **Server only** | `false` (unset = off) | `POST /api/business-os/issue-reports` (slice 1.5 also reads it to show the header button) |
+| **Business OS: insight hypotheses** (paused) | `INSIGHT_HYPOTHESES_ENABLED` | **Server only** | `false` (unset = **paused**) | `/api/cron/insight-hypotheses` (weekly, Sunday 04:30 UTC) |
 
 > Five former flags — `NEXT_PUBLIC_USE_V6_AGENT_GENERATION`, `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION`, `NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION`, `NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI` and `NEXT_PUBLIC_USE_AI_DATA_LAYER` — were **retired on 2026-12-06**, and `NEXT_PUBLIC_USE_V6_REVIEW_MODE` on 2026-12-07. None is read any more. See [Retired Flags](#retired-flags).
 
@@ -407,6 +409,27 @@ before it is set on Production. No `NEXT_PUBLIC_` variant exists (pinned by
 ```bash
 # .env.local — on only while working on issue reporting
 BUSINESS_OS_ISSUE_REPORTING_ENABLED=false
+```
+
+---
+
+### Business OS: insight hypotheses — `INSIGHT_HYPOTHESES_ENABLED`
+
+Learning Loop Phase A, slice 3 ([workplan](/docs/workplans/BUSINESS_OS_LEARNING_LOOP_PHASE_A_WORKPLAN.md) §8; [requirement](/docs/requirements/BUSINESS_OS_LEARNING_LOOP_PHASE_A_REQUIREMENT.md) A0-R12, A0-R13, owner decision OQ-7). **Default: off, which means paused. Server-only.** Reader:
+`isInsightHypothesesEnabled()` in `lib/utils/featureFlags.ts` (`parseBooleanFlag`: `true` / `1`, trimmed, any case, are on; anything else is off).
+
+| State | What it does |
+|---|---|
+| Off (default, and the production state) | The weekly `/api/cron/insight-hypotheses` run still fires, after its auth check answers 200 `{ success: true, paused: true }` and logs once at `info`. It reads no account, calls no model and writes no `insight_hypotheses` row. The run record shows zero counts and `paused: 1` |
+| On | The run asks the model for findings and stores them as before (`pending` for review, `unconfirmed` for the rejects) |
+
+**Why it is paused.** Findings wait for a person to review them, and no reviewer screen exists, so nobody ever did; two runs produced the same rejected tautology. The owner chose to stop generation and keep both the code and the stored rows, so it can be switched back on once a reviewer screen exists (OQ-7).
+
+**Before merge (read tier):** confirm the variable is absent in Vercel Production. **After deploy:** after the next Sunday 04:30 UTC run, count `insight_hypotheses` rows with `created_at` after the deploy time (expected 0) and check the run record shows `paused: 1`. Switching it on anywhere is an environment change under `env-change-protocol`.
+
+```bash
+# .env.local — leave unset (paused) unless working on hypotheses
+INSIGHT_HYPOTHESES_ENABLED=false
 ```
 
 ---

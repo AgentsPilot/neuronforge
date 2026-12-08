@@ -46,7 +46,9 @@
         "utm_medium",
         "utm_campaign",
         "notes",
-        "created_at"
+        "created_at",
+        "stage_entered_at",
+        "updated_at"
       ],
       "required_params": [],
       "optional_params": [
@@ -123,6 +125,14 @@
                 "created_at": {
                   "type": "string",
                   "description": "created · (datetime)"
+                },
+                "stage_entered_at": {
+                  "type": "string",
+                  "description": "entered stage at · (datetime)"
+                },
+                "updated_at": {
+                  "type": "string",
+                  "description": "updated at · (datetime)"
                 }
               }
             }
@@ -160,7 +170,7 @@
         "properties": {
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | first_name — first name · (string) | last_name — last name · (string) | email — email · (string) | phone — phone · (string) | stage — stage · (enum) · values are configured per business — read them first · business terms: {\"$semantic\":\"lead\"}, {\"$semantic\":\"prospect\"}, {\"$semantic\":\"client\"}, {\"$semantic\":\"past_client\"} | tags — tags · (string[]) | source — source · (string) | referrer_domain — came from · (string) | utm_source — campaign source · (string) | utm_medium — campaign medium · (string) | utm_campaign — campaign · (string) | notes — notes · (string) | created_at — created · (datetime) | has_completed_intake — completed intake form | was_sent_intake — was sent the intake form | has_bookings — has bookings | owes_money — owes money",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | first_name — first name · (string) | last_name — last name · (string) | email — email · (string) | phone — phone · (string) | stage — stage · (enum) · values are configured per business — read them first · business terms: {\"$semantic\":\"lead\"}, {\"$semantic\":\"prospect\"}, {\"$semantic\":\"client\"}, {\"$semantic\":\"past_client\"} | tags — tags · (string[]) | source — source · (string) | referrer_domain — came from · (string) | utm_source — campaign source · (string) | utm_medium — campaign medium · (string) | utm_campaign — campaign · (string) | notes — notes · (string) | created_at — created · (datetime) | stage_entered_at — entered stage at · (datetime) | updated_at — updated at · (datetime) | has_completed_intake — completed intake form | was_sent_intake — was sent the intake form | has_bookings — has bookings | owes_money — owes money",
             "items": {
               "type": "object",
               "properties": {
@@ -181,6 +191,8 @@
                     "utm_campaign",
                     "notes",
                     "created_at",
+                    "stage_entered_at",
+                    "updated_at",
                     "has_completed_intake",
                     "was_sent_intake",
                     "has_bookings",
@@ -236,7 +248,9 @@
                     "utm_medium",
                     "utm_campaign",
                     "notes",
-                    "created_at"
+                    "created_at",
+                    "stage_entered_at",
+                    "updated_at"
                   ]
                 },
                 "dir": {
@@ -370,10 +384,20 @@
               "utm_campaign",
               "notes",
               "created_at",
+              "stage_entered_at",
+              "updated_at",
               "created_at:day",
               "created_at:week",
               "created_at:month",
-              "created_at:year"
+              "created_at:year",
+              "stage_entered_at:day",
+              "stage_entered_at:week",
+              "stage_entered_at:month",
+              "stage_entered_at:year",
+              "updated_at:day",
+              "updated_at:week",
+              "updated_at:month",
+              "updated_at:year"
             ]
           },
           "distinct": {
@@ -417,7 +441,7 @@
           },
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | first_name — first name · (string) | last_name — last name · (string) | email — email · (string) | phone — phone · (string) | stage — stage · (enum) · values are configured per business — read them first · business terms: {\"$semantic\":\"lead\"}, {\"$semantic\":\"prospect\"}, {\"$semantic\":\"client\"}, {\"$semantic\":\"past_client\"} | tags — tags · (string[]) | source — source · (string) | referrer_domain — came from · (string) | utm_source — campaign source · (string) | utm_medium — campaign medium · (string) | utm_campaign — campaign · (string) | notes — notes · (string) | created_at — created · (datetime) | has_completed_intake — completed intake form | was_sent_intake — was sent the intake form | has_bookings — has bookings | owes_money — owes money",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | first_name — first name · (string) | last_name — last name · (string) | email — email · (string) | phone — phone · (string) | stage — stage · (enum) · values are configured per business — read them first · business terms: {\"$semantic\":\"lead\"}, {\"$semantic\":\"prospect\"}, {\"$semantic\":\"client\"}, {\"$semantic\":\"past_client\"} | tags — tags · (string[]) | source — source · (string) | referrer_domain — came from · (string) | utm_source — campaign source · (string) | utm_medium — campaign medium · (string) | utm_campaign — campaign · (string) | notes — notes · (string) | created_at — created · (datetime) | stage_entered_at — entered stage at · (datetime) | updated_at — updated at · (datetime) | has_completed_intake — completed intake form | was_sent_intake — was sent the intake form | has_bookings — has bookings | owes_money — owes money",
             "items": {
               "type": "object",
               "properties": {
@@ -438,6 +462,8 @@
                     "utm_campaign",
                     "notes",
                     "created_at",
+                    "stage_entered_at",
+                    "updated_at",
                     "has_completed_intake",
                     "was_sent_intake",
                     "has_bookings",
@@ -501,7 +527,9 @@
         "utm_medium",
         "utm_campaign",
         "notes",
-        "created_at"
+        "created_at",
+        "stage_entered_at",
+        "updated_at"
       ],
       "required_params": [
         "data"
@@ -612,7 +640,9 @@
         "utm_medium",
         "utm_campaign",
         "notes",
-        "created_at"
+        "created_at",
+        "stage_entered_at",
+        "updated_at"
       ],
       "required_params": [
         "target_id"
@@ -694,7 +724,9 @@
         "utm_medium",
         "utm_campaign",
         "notes",
-        "created_at"
+        "created_at",
+        "stage_entered_at",
+        "updated_at"
       ],
       "required_params": [
         "target_id"
@@ -777,7 +809,9 @@
         "utm_medium",
         "utm_campaign",
         "notes",
-        "created_at"
+        "created_at",
+        "stage_entered_at",
+        "updated_at"
       ],
       "required_params": [
         "target_id"
@@ -859,7 +893,9 @@
         "utm_medium",
         "utm_campaign",
         "notes",
-        "created_at"
+        "created_at",
+        "stage_entered_at",
+        "updated_at"
       ],
       "required_params": [
         "data"
@@ -957,7 +993,9 @@
         "utm_medium",
         "utm_campaign",
         "notes",
-        "created_at"
+        "created_at",
+        "stage_entered_at",
+        "updated_at"
       ],
       "required_params": [
         "data"
@@ -1013,6 +1051,94 @@
         ]
       }
     },
+    "alert_owner_of_enquiry_contacts": {
+      "description": "tell the owner about a new email enquiry — contact in the user's own business records",
+      "usage_context": "tell the owner about a new email enquiry. This CHANGES the user's real business data. Applies to exactly ONE contact; there is no bulk form.",
+      "idempotent": false,
+      "domain": "business",
+      "capability": "alert_owner_of_enquiry",
+      "input_entity": "contacts",
+      "output_entity": "contacts",
+      "input_cardinality": "single",
+      "output_cardinality": "single",
+      "output_fields": [
+        "id",
+        "first_name",
+        "last_name",
+        "email",
+        "phone",
+        "stage",
+        "tags",
+        "source",
+        "referrer_domain",
+        "utm_source",
+        "utm_medium",
+        "utm_campaign",
+        "notes",
+        "created_at",
+        "stage_entered_at",
+        "updated_at"
+      ],
+      "required_params": [
+        "data"
+      ],
+      "optional_params": [],
+      "side_effect": "write",
+      "must_support": [
+        "user_scoped"
+      ],
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "applied": {
+            "type": "boolean",
+            "description": "True when the change was actually written.",
+            "x-guaranteed": true
+          },
+          "summary": {
+            "type": "string",
+            "description": "What was done, in the user's language.",
+            "x-guaranteed": true
+          },
+          "row": {
+            "type": "object",
+            "description": "The contact after the change."
+          }
+        }
+      },
+      "output_guidance": {
+        "success_description": "tell the owner about a new email enquiry",
+        "sample_output": {
+          "applied": true,
+          "summary": "tell the owner about a new email enquiry",
+          "row": {
+            "first_name": "<first_name>",
+            "last_name": "<last_name>",
+            "email": "<email>",
+            "phone": "<phone>",
+            "stage": "<stage>"
+          }
+        }
+      },
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "description": "Values to write. Writable fields: first_name, last_name, email, phone, stage, tags, notes.",
+            "properties": {
+              "contact_id": {
+                "type": "string",
+                "description": "contact_id — a parameter of \"tell the owner about a new email enquiry\", not a column of any row."
+              }
+            }
+          }
+        },
+        "required": [
+          "data"
+        ]
+      }
+    },
     "invite_contacts": {
       "description": "send a booking invite — contact in the user's own business records",
       "usage_context": "send a booking invite. This CHANGES the user's real business data. Requires explicit confirmation before it runs. Can be applied to many contacts at once, up to 50.",
@@ -1037,7 +1163,9 @@
         "utm_medium",
         "utm_campaign",
         "notes",
-        "created_at"
+        "created_at",
+        "stage_entered_at",
+        "updated_at"
       ],
       "required_params": [
         "target_id"
@@ -1129,7 +1257,9 @@
         "utm_medium",
         "utm_campaign",
         "notes",
-        "created_at"
+        "created_at",
+        "stage_entered_at",
+        "updated_at"
       ],
       "required_params": [
         "target_id"
@@ -1236,7 +1366,8 @@
         "notes",
         "created_at",
         "service_id",
-        "booking_id"
+        "booking_id",
+        "refunded_amount"
       ],
       "required_params": [],
       "optional_params": [
@@ -1317,6 +1448,10 @@
                 "booking_id": {
                   "type": "string",
                   "description": "booking · (uuid)"
+                },
+                "refunded_amount": {
+                  "type": "number",
+                  "description": "refunded amount · (number)"
                 }
               }
             }
@@ -1353,7 +1488,7 @@
         "properties": {
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | invoice_number — invoice number · (string) | contact_id — contact · (uuid) | amount — amount · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | status — status · (enum) · one of: draft, sent, paid, overdue, cancelled, refunded, partially_refunded · business terms: {\"$semantic\":\"unpaid\"} | due_date — due date · (date) | sent_at — sent at · (datetime) | paid_at — paid at · (datetime) | client_name — client name · (string) | client_email — client email · (string) | notes — notes · (string) | created_at — created · (datetime) | service_id — service · (uuid) | booking_id — booking · (uuid) | was_refunded — was refunded",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | invoice_number — invoice number · (string) | contact_id — contact · (uuid) | amount — amount · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | status — status · (enum) · one of: draft, sent, paid, overdue, cancelled, refunded, partially_refunded · business terms: {\"$semantic\":\"unpaid\"} | due_date — due date · (date) | sent_at — sent at · (datetime) | paid_at — paid at · (datetime) | client_name — client name · (string) | client_email — client email · (string) | notes — notes · (string) | created_at — created · (datetime) | service_id — service · (uuid) | booking_id — booking · (uuid) | refunded_amount — refunded amount · (number) | was_refunded — was refunded",
             "items": {
               "type": "object",
               "properties": {
@@ -1375,6 +1510,7 @@
                     "created_at",
                     "service_id",
                     "booking_id",
+                    "refunded_amount",
                     "was_refunded"
                   ]
                 },
@@ -1428,7 +1564,8 @@
                     "notes",
                     "created_at",
                     "service_id",
-                    "booking_id"
+                    "booking_id",
+                    "refunded_amount"
                   ]
                 },
                 "dir": {
@@ -1543,7 +1680,8 @@
             "type": "string",
             "description": "The field to aggregate. Required for sum, avg, min and max; ignored by count.",
             "enum": [
-              "amount"
+              "amount",
+              "refunded_amount"
             ]
           },
           "group_by": {
@@ -1565,6 +1703,7 @@
               "created_at",
               "service_id",
               "booking_id",
+              "refunded_amount",
               "contact",
               "service",
               "booking",
@@ -1623,7 +1762,7 @@
           },
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | invoice_number — invoice number · (string) | contact_id — contact · (uuid) | amount — amount · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | status — status · (enum) · one of: draft, sent, paid, overdue, cancelled, refunded, partially_refunded · business terms: {\"$semantic\":\"unpaid\"} | due_date — due date · (date) | sent_at — sent at · (datetime) | paid_at — paid at · (datetime) | client_name — client name · (string) | client_email — client email · (string) | notes — notes · (string) | created_at — created · (datetime) | service_id — service · (uuid) | booking_id — booking · (uuid) | was_refunded — was refunded",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | invoice_number — invoice number · (string) | contact_id — contact · (uuid) | amount — amount · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | status — status · (enum) · one of: draft, sent, paid, overdue, cancelled, refunded, partially_refunded · business terms: {\"$semantic\":\"unpaid\"} | due_date — due date · (date) | sent_at — sent at · (datetime) | paid_at — paid at · (datetime) | client_name — client name · (string) | client_email — client email · (string) | notes — notes · (string) | created_at — created · (datetime) | service_id — service · (uuid) | booking_id — booking · (uuid) | refunded_amount — refunded amount · (number) | was_refunded — was refunded",
             "items": {
               "type": "object",
               "properties": {
@@ -1645,6 +1784,7 @@
                     "created_at",
                     "service_id",
                     "booking_id",
+                    "refunded_amount",
                     "was_refunded"
                   ]
                 },
@@ -1706,7 +1846,8 @@
         "notes",
         "created_at",
         "service_id",
-        "booking_id"
+        "booking_id",
+        "refunded_amount"
       ],
       "required_params": [
         "target_id"
@@ -1789,7 +1930,8 @@
         "notes",
         "created_at",
         "service_id",
-        "booking_id"
+        "booking_id",
+        "refunded_amount"
       ],
       "required_params": [
         "target_id"
@@ -1872,7 +2014,8 @@
         "notes",
         "created_at",
         "service_id",
-        "booking_id"
+        "booking_id",
+        "refunded_amount"
       ],
       "required_params": [
         "data"
@@ -1975,7 +2118,8 @@
         "notes",
         "created_at",
         "service_id",
-        "booking_id"
+        "booking_id",
+        "refunded_amount"
       ],
       "required_params": [
         "target_id"
@@ -2058,7 +2202,8 @@
         "notes",
         "created_at",
         "service_id",
-        "booking_id"
+        "booking_id",
+        "refunded_amount"
       ],
       "required_params": [
         "target_id"
@@ -2141,7 +2286,8 @@
         "notes",
         "created_at",
         "service_id",
-        "booking_id"
+        "booking_id",
+        "refunded_amount"
       ],
       "required_params": [
         "target_id"
@@ -4312,7 +4458,10 @@
         "label",
         "trigger",
         "completed_at",
-        "proposal_id"
+        "proposal_id",
+        "created_at",
+        "invoice_id",
+        "payment_plan_id"
       ],
       "required_params": [],
       "optional_params": [
@@ -4381,6 +4530,18 @@
                 "proposal_id": {
                   "type": "string",
                   "description": "quote · (uuid)"
+                },
+                "created_at": {
+                  "type": "string",
+                  "description": "created · (datetime)"
+                },
+                "invoice_id": {
+                  "type": "string",
+                  "description": "invoice · (uuid)"
+                },
+                "payment_plan_id": {
+                  "type": "string",
+                  "description": "payment plan · (uuid)"
                 }
               }
             }
@@ -4417,7 +4578,7 @@
         "properties": {
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | contact_id — contact · (uuid) | installment_number — payment number · (number) | amount — amount · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | due_date — due date · (date) | status — status · (enum) · one of: pending, paid, overdue, cancelled · business terms: {\"$semantic\":\"unpaid\"} | paid_at — paid at · (datetime) | label — stage · (string) | trigger — billed by · (enum) · one of: date, manual | completed_at — stage completed at · (datetime) | proposal_id — quote · (uuid)",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | contact_id — contact · (uuid) | installment_number — payment number · (number) | amount — amount · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | due_date — due date · (date) | status — status · (enum) · one of: pending, paid, overdue, cancelled · business terms: {\"$semantic\":\"unpaid\"} | paid_at — paid at · (datetime) | label — stage · (string) | trigger — billed by · (enum) · one of: date, manual | completed_at — stage completed at · (datetime) | proposal_id — quote · (uuid) | created_at — created · (datetime) | invoice_id — invoice · (uuid) | payment_plan_id — payment plan · (uuid)",
             "items": {
               "type": "object",
               "properties": {
@@ -4435,7 +4596,10 @@
                     "label",
                     "trigger",
                     "completed_at",
-                    "proposal_id"
+                    "proposal_id",
+                    "created_at",
+                    "invoice_id",
+                    "payment_plan_id"
                   ]
                 },
                 "op": {
@@ -4485,7 +4649,10 @@
                     "label",
                     "trigger",
                     "completed_at",
-                    "proposal_id"
+                    "proposal_id",
+                    "created_at",
+                    "invoice_id",
+                    "payment_plan_id"
                   ]
                 },
                 "dir": {
@@ -4620,6 +4787,9 @@
               "trigger",
               "completed_at",
               "proposal_id",
+              "created_at",
+              "invoice_id",
+              "payment_plan_id",
               "booking",
               "transaction",
               "invoice",
@@ -4638,7 +4808,11 @@
               "completed_at:day",
               "completed_at:week",
               "completed_at:month",
-              "completed_at:year"
+              "completed_at:year",
+              "created_at:day",
+              "created_at:week",
+              "created_at:month",
+              "created_at:year"
             ]
           },
           "distinct": {
@@ -4676,7 +4850,7 @@
           },
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | contact_id — contact · (uuid) | installment_number — payment number · (number) | amount — amount · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | due_date — due date · (date) | status — status · (enum) · one of: pending, paid, overdue, cancelled · business terms: {\"$semantic\":\"unpaid\"} | paid_at — paid at · (datetime) | label — stage · (string) | trigger — billed by · (enum) · one of: date, manual | completed_at — stage completed at · (datetime) | proposal_id — quote · (uuid)",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | contact_id — contact · (uuid) | installment_number — payment number · (number) | amount — amount · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | due_date — due date · (date) | status — status · (enum) · one of: pending, paid, overdue, cancelled · business terms: {\"$semantic\":\"unpaid\"} | paid_at — paid at · (datetime) | label — stage · (string) | trigger — billed by · (enum) · one of: date, manual | completed_at — stage completed at · (datetime) | proposal_id — quote · (uuid) | created_at — created · (datetime) | invoice_id — invoice · (uuid) | payment_plan_id — payment plan · (uuid)",
             "items": {
               "type": "object",
               "properties": {
@@ -4694,7 +4868,10 @@
                     "label",
                     "trigger",
                     "completed_at",
-                    "proposal_id"
+                    "proposal_id",
+                    "created_at",
+                    "invoice_id",
+                    "payment_plan_id"
                   ]
                 },
                 "op": {
@@ -4747,6 +4924,7 @@
         "start_time",
         "end_time",
         "status",
+        "meeting_status",
         "payment_status",
         "intake_completed_at",
         "intake_sent_at",
@@ -4754,7 +4932,14 @@
         "notes",
         "payment_amount",
         "invoice_id",
-        "created_at"
+        "created_at",
+        "booking_source",
+        "cancel_reason",
+        "cancellation_reason",
+        "cancelled_by",
+        "payment_currency",
+        "payment_plan_id",
+        "updated_at"
       ],
       "required_params": [],
       "optional_params": [
@@ -4800,6 +4985,10 @@
                   "type": "string",
                   "description": "status · (enum) · one of: confirmed, cancelled, completed, no_show · business terms: {\"$semantic\":\"upcoming\"}"
                 },
+                "meeting_status": {
+                  "type": "string",
+                  "description": "outcome · (enum) · one of: held, no_show, cancelled"
+                },
                 "payment_status": {
                   "type": "string",
                   "description": "payment status · (enum) · one of: pending, paid, refunded"
@@ -4831,6 +5020,34 @@
                 "created_at": {
                   "type": "string",
                   "description": "created · (datetime)"
+                },
+                "booking_source": {
+                  "type": "string",
+                  "description": "booking source · (enum) · one of: manual, website, proposal, quote_request, chat"
+                },
+                "cancel_reason": {
+                  "type": "string",
+                  "description": "cancellation reason (code) · (string)"
+                },
+                "cancellation_reason": {
+                  "type": "string",
+                  "description": "cancellation reason (text) · (string)"
+                },
+                "cancelled_by": {
+                  "type": "string",
+                  "description": "cancelled by · (enum) · one of: client, owner, system"
+                },
+                "payment_currency": {
+                  "type": "string",
+                  "description": "payment currency · (string)"
+                },
+                "payment_plan_id": {
+                  "type": "string",
+                  "description": "payment plan · (uuid)"
+                },
+                "updated_at": {
+                  "type": "string",
+                  "description": "updated at · (datetime)"
                 }
               }
             }
@@ -4867,7 +5084,7 @@
         "properties": {
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | contact_id — contact · (uuid) | service_id — service · (uuid) | start_time — start time · (datetime) | end_time — end time · (datetime) | status — status · (enum) · one of: confirmed, cancelled, completed, no_show · business terms: {\"$semantic\":\"upcoming\"} | payment_status — payment status · (enum) · one of: pending, paid, refunded | intake_completed_at — intake completed at · (datetime) | intake_sent_at — intake form sent at · (datetime) | intake_responses — intake answers · (json) | notes — notes · (string) | payment_amount — amount · (number) | invoice_id — invoice · (uuid) | created_at — created · (datetime)",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | contact_id — contact · (uuid) | service_id — service · (uuid) | start_time — start time · (datetime) | end_time — end time · (datetime) | status — status · (enum) · one of: confirmed, cancelled, completed, no_show · business terms: {\"$semantic\":\"upcoming\"} | meeting_status — outcome · (enum) · one of: held, no_show, cancelled | payment_status — payment status · (enum) · one of: pending, paid, refunded | intake_completed_at — intake completed at · (datetime) | intake_sent_at — intake form sent at · (datetime) | intake_responses — intake answers · (json) | notes — notes · (string) | payment_amount — amount · (number) | invoice_id — invoice · (uuid) | created_at — created · (datetime) | booking_source — booking source · (enum) · one of: manual, website, proposal, quote_request, chat | cancel_reason — cancellation reason (code) · (string) | cancellation_reason — cancellation reason (text) · (string) | cancelled_by — cancelled by · (enum) · one of: client, owner, system | payment_currency — payment currency · (string) | payment_plan_id — payment plan · (uuid) | updated_at — updated at · (datetime)",
             "items": {
               "type": "object",
               "properties": {
@@ -4880,6 +5097,7 @@
                     "start_time",
                     "end_time",
                     "status",
+                    "meeting_status",
                     "payment_status",
                     "intake_completed_at",
                     "intake_sent_at",
@@ -4887,7 +5105,14 @@
                     "notes",
                     "payment_amount",
                     "invoice_id",
-                    "created_at"
+                    "created_at",
+                    "booking_source",
+                    "cancel_reason",
+                    "cancellation_reason",
+                    "cancelled_by",
+                    "payment_currency",
+                    "payment_plan_id",
+                    "updated_at"
                   ]
                 },
                 "op": {
@@ -4932,6 +5157,7 @@
                     "start_time",
                     "end_time",
                     "status",
+                    "meeting_status",
                     "payment_status",
                     "intake_completed_at",
                     "intake_sent_at",
@@ -4939,7 +5165,14 @@
                     "notes",
                     "payment_amount",
                     "invoice_id",
-                    "created_at"
+                    "created_at",
+                    "booking_source",
+                    "cancel_reason",
+                    "cancellation_reason",
+                    "cancelled_by",
+                    "payment_currency",
+                    "payment_plan_id",
+                    "updated_at"
                   ]
                 },
                 "dir": {
@@ -5067,6 +5300,7 @@
               "start_time",
               "end_time",
               "status",
+              "meeting_status",
               "payment_status",
               "intake_completed_at",
               "intake_sent_at",
@@ -5075,6 +5309,13 @@
               "payment_amount",
               "invoice_id",
               "created_at",
+              "booking_source",
+              "cancel_reason",
+              "cancellation_reason",
+              "cancelled_by",
+              "payment_currency",
+              "payment_plan_id",
+              "updated_at",
               "payment_plan",
               "parent_booking",
               "contact",
@@ -5099,7 +5340,11 @@
               "created_at:day",
               "created_at:week",
               "created_at:month",
-              "created_at:year"
+              "created_at:year",
+              "updated_at:day",
+              "updated_at:week",
+              "updated_at:month",
+              "updated_at:year"
             ]
           },
           "distinct": {
@@ -5137,7 +5382,7 @@
           },
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | contact_id — contact · (uuid) | service_id — service · (uuid) | start_time — start time · (datetime) | end_time — end time · (datetime) | status — status · (enum) · one of: confirmed, cancelled, completed, no_show · business terms: {\"$semantic\":\"upcoming\"} | payment_status — payment status · (enum) · one of: pending, paid, refunded | intake_completed_at — intake completed at · (datetime) | intake_sent_at — intake form sent at · (datetime) | intake_responses — intake answers · (json) | notes — notes · (string) | payment_amount — amount · (number) | invoice_id — invoice · (uuid) | created_at — created · (datetime)",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | contact_id — contact · (uuid) | service_id — service · (uuid) | start_time — start time · (datetime) | end_time — end time · (datetime) | status — status · (enum) · one of: confirmed, cancelled, completed, no_show · business terms: {\"$semantic\":\"upcoming\"} | meeting_status — outcome · (enum) · one of: held, no_show, cancelled | payment_status — payment status · (enum) · one of: pending, paid, refunded | intake_completed_at — intake completed at · (datetime) | intake_sent_at — intake form sent at · (datetime) | intake_responses — intake answers · (json) | notes — notes · (string) | payment_amount — amount · (number) | invoice_id — invoice · (uuid) | created_at — created · (datetime) | booking_source — booking source · (enum) · one of: manual, website, proposal, quote_request, chat | cancel_reason — cancellation reason (code) · (string) | cancellation_reason — cancellation reason (text) · (string) | cancelled_by — cancelled by · (enum) · one of: client, owner, system | payment_currency — payment currency · (string) | payment_plan_id — payment plan · (uuid) | updated_at — updated at · (datetime)",
             "items": {
               "type": "object",
               "properties": {
@@ -5150,6 +5395,7 @@
                     "start_time",
                     "end_time",
                     "status",
+                    "meeting_status",
                     "payment_status",
                     "intake_completed_at",
                     "intake_sent_at",
@@ -5157,7 +5403,14 @@
                     "notes",
                     "payment_amount",
                     "invoice_id",
-                    "created_at"
+                    "created_at",
+                    "booking_source",
+                    "cancel_reason",
+                    "cancellation_reason",
+                    "cancelled_by",
+                    "payment_currency",
+                    "payment_plan_id",
+                    "updated_at"
                   ]
                 },
                 "op": {
@@ -5210,6 +5463,7 @@
         "start_time",
         "end_time",
         "status",
+        "meeting_status",
         "payment_status",
         "intake_completed_at",
         "intake_sent_at",
@@ -5217,7 +5471,14 @@
         "notes",
         "payment_amount",
         "invoice_id",
-        "created_at"
+        "created_at",
+        "booking_source",
+        "cancel_reason",
+        "cancellation_reason",
+        "cancelled_by",
+        "payment_currency",
+        "payment_plan_id",
+        "updated_at"
       ],
       "required_params": [
         "data"
@@ -5303,6 +5564,7 @@
         "start_time",
         "end_time",
         "status",
+        "meeting_status",
         "payment_status",
         "intake_completed_at",
         "intake_sent_at",
@@ -5310,7 +5572,14 @@
         "notes",
         "payment_amount",
         "invoice_id",
-        "created_at"
+        "created_at",
+        "booking_source",
+        "cancel_reason",
+        "cancellation_reason",
+        "cancelled_by",
+        "payment_currency",
+        "payment_plan_id",
+        "updated_at"
       ],
       "required_params": [
         "target_id"
@@ -5385,6 +5654,7 @@
         "start_time",
         "end_time",
         "status",
+        "meeting_status",
         "payment_status",
         "intake_completed_at",
         "intake_sent_at",
@@ -5392,7 +5662,14 @@
         "notes",
         "payment_amount",
         "invoice_id",
-        "created_at"
+        "created_at",
+        "booking_source",
+        "cancel_reason",
+        "cancellation_reason",
+        "cancelled_by",
+        "payment_currency",
+        "payment_plan_id",
+        "updated_at"
       ],
       "required_params": [
         "target_id"
@@ -5467,6 +5744,7 @@
         "start_time",
         "end_time",
         "status",
+        "meeting_status",
         "payment_status",
         "intake_completed_at",
         "intake_sent_at",
@@ -5474,7 +5752,14 @@
         "notes",
         "payment_amount",
         "invoice_id",
-        "created_at"
+        "created_at",
+        "booking_source",
+        "cancel_reason",
+        "cancellation_reason",
+        "cancelled_by",
+        "payment_currency",
+        "payment_plan_id",
+        "updated_at"
       ],
       "required_params": [
         "target_id"
@@ -5549,6 +5834,7 @@
         "start_time",
         "end_time",
         "status",
+        "meeting_status",
         "payment_status",
         "intake_completed_at",
         "intake_sent_at",
@@ -5556,7 +5842,14 @@
         "notes",
         "payment_amount",
         "invoice_id",
-        "created_at"
+        "created_at",
+        "booking_source",
+        "cancel_reason",
+        "cancellation_reason",
+        "cancelled_by",
+        "payment_currency",
+        "payment_plan_id",
+        "updated_at"
       ],
       "required_params": [
         "target_id"
@@ -5631,6 +5924,7 @@
         "start_time",
         "end_time",
         "status",
+        "meeting_status",
         "payment_status",
         "intake_completed_at",
         "intake_sent_at",
@@ -5638,7 +5932,14 @@
         "notes",
         "payment_amount",
         "invoice_id",
-        "created_at"
+        "created_at",
+        "booking_source",
+        "cancel_reason",
+        "cancellation_reason",
+        "cancelled_by",
+        "payment_currency",
+        "payment_plan_id",
+        "updated_at"
       ],
       "required_params": [
         "target_id"
@@ -5712,6 +6013,7 @@
         "start_time",
         "end_time",
         "status",
+        "meeting_status",
         "payment_status",
         "intake_completed_at",
         "intake_sent_at",
@@ -5719,7 +6021,14 @@
         "notes",
         "payment_amount",
         "invoice_id",
-        "created_at"
+        "created_at",
+        "booking_source",
+        "cancel_reason",
+        "cancellation_reason",
+        "cancelled_by",
+        "payment_currency",
+        "payment_plan_id",
+        "updated_at"
       ],
       "required_params": [
         "target_id"
@@ -5794,6 +6103,7 @@
         "start_time",
         "end_time",
         "status",
+        "meeting_status",
         "payment_status",
         "intake_completed_at",
         "intake_sent_at",
@@ -5801,7 +6111,14 @@
         "notes",
         "payment_amount",
         "invoice_id",
-        "created_at"
+        "created_at",
+        "booking_source",
+        "cancel_reason",
+        "cancellation_reason",
+        "cancelled_by",
+        "payment_currency",
+        "payment_plan_id",
+        "updated_at"
       ],
       "required_params": [
         "target_id"
@@ -5890,6 +6207,7 @@
         "start_time",
         "end_time",
         "status",
+        "meeting_status",
         "payment_status",
         "intake_completed_at",
         "intake_sent_at",
@@ -5897,7 +6215,14 @@
         "notes",
         "payment_amount",
         "invoice_id",
-        "created_at"
+        "created_at",
+        "booking_source",
+        "cancel_reason",
+        "cancellation_reason",
+        "cancelled_by",
+        "payment_currency",
+        "payment_plan_id",
+        "updated_at"
       ],
       "required_params": [
         "data"
@@ -6663,7 +6988,8 @@
         "currency",
         "status",
         "is_active",
-        "created_at"
+        "created_at",
+        "collection"
       ],
       "required_params": [],
       "optional_params": [
@@ -6720,6 +7046,10 @@
                 "created_at": {
                   "type": "string",
                   "description": "created · (datetime)"
+                },
+                "collection": {
+                  "type": "string",
+                  "description": "how it is paid for · (enum) · one of: online, invoice"
                 }
               }
             }
@@ -6757,7 +7087,7 @@
         "properties": {
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | service_name — name · (string) | description — description · (string) | duration_minutes — duration (min) · (number) | price — price · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | status — status · (enum) · one of: draft, active, inactive | is_active — visible to clients · (boolean) | created_at — created · (datetime) | never_booked — never booked",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | service_name — name · (string) | description — description · (string) | duration_minutes — duration (min) · (number) | price — price · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | status — status · (enum) · one of: draft, active, inactive | is_active — visible to clients · (boolean) | created_at — created · (datetime) | collection — how it is paid for · (enum) · one of: online, invoice | never_booked — never booked",
             "items": {
               "type": "object",
               "properties": {
@@ -6773,6 +7103,7 @@
                     "status",
                     "is_active",
                     "created_at",
+                    "collection",
                     "never_booked"
                   ]
                 },
@@ -6820,7 +7151,8 @@
                     "currency",
                     "status",
                     "is_active",
-                    "created_at"
+                    "created_at",
+                    "collection"
                   ]
                 },
                 "dir": {
@@ -6952,6 +7284,7 @@
               "status",
               "is_active",
               "created_at",
+              "collection",
               "created_at:day",
               "created_at:week",
               "created_at:month",
@@ -6996,7 +7329,7 @@
           },
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | service_name — name · (string) | description — description · (string) | duration_minutes — duration (min) · (number) | price — price · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | status — status · (enum) · one of: draft, active, inactive | is_active — visible to clients · (boolean) | created_at — created · (datetime) | never_booked — never booked",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | service_name — name · (string) | description — description · (string) | duration_minutes — duration (min) · (number) | price — price · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | status — status · (enum) · one of: draft, active, inactive | is_active — visible to clients · (boolean) | created_at — created · (datetime) | collection — how it is paid for · (enum) · one of: online, invoice | never_booked — never booked",
             "items": {
               "type": "object",
               "properties": {
@@ -7012,6 +7345,7 @@
                     "status",
                     "is_active",
                     "created_at",
+                    "collection",
                     "never_booked"
                   ]
                 },
@@ -7067,7 +7401,8 @@
         "currency",
         "status",
         "is_active",
-        "created_at"
+        "created_at",
+        "collection"
       ],
       "required_params": [
         "target_id"
@@ -7145,7 +7480,8 @@
         "currency",
         "status",
         "is_active",
-        "created_at"
+        "created_at",
+        "collection"
       ],
       "required_params": [
         "target_id"
@@ -7223,7 +7559,8 @@
         "currency",
         "status",
         "is_active",
-        "created_at"
+        "created_at",
+        "collection"
       ],
       "required_params": [
         "data"
@@ -7321,7 +7658,8 @@
         "currency",
         "status",
         "is_active",
-        "created_at"
+        "created_at",
+        "collection"
       ],
       "required_params": [
         "target_id"
@@ -7398,7 +7736,8 @@
         "currency",
         "status",
         "is_active",
-        "created_at"
+        "created_at",
+        "collection"
       ],
       "required_params": [
         "target_id"
@@ -8895,7 +9234,11 @@
         "service_id",
         "booking_id",
         "paid_at",
-        "created_at"
+        "created_at",
+        "processor_fee",
+        "fee_currency",
+        "refund_status",
+        "metadata"
       ],
       "required_params": [],
       "optional_params": [
@@ -8980,6 +9323,22 @@
                 "created_at": {
                   "type": "string",
                   "description": "created · (datetime)"
+                },
+                "processor_fee": {
+                  "type": "number",
+                  "description": "processor fee · (number)"
+                },
+                "fee_currency": {
+                  "type": "string",
+                  "description": "fee currency · (string)"
+                },
+                "refund_status": {
+                  "type": "string",
+                  "description": "refund status · (enum) · one of: none, full, partial"
+                },
+                "metadata": {
+                  "type": "string",
+                  "description": "metadata · (json)"
                 }
               }
             }
@@ -9016,7 +9375,7 @@
         "properties": {
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | contact_id — contact · (uuid) | invoice_id — invoice · (uuid) | amount — amount · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | status — status · (enum) · one of: pending, succeeded, failed, refunded | description — description · (string) | refunded_amount — refunded amount · (number) | net_amount — net revenue · (number) | charged_amount — amount charged · (number) | refunded_at — refunded at · (datetime) | refund_reason — refund reason · (string) | service_id — service · (uuid) | booking_id — booking · (uuid) | paid_at — paid at · (datetime) | created_at — created · (datetime) | was_refunded — was refunded",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | contact_id — contact · (uuid) | invoice_id — invoice · (uuid) | amount — amount · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | status — status · (enum) · one of: pending, succeeded, failed, refunded | description — description · (string) | refunded_amount — refunded amount · (number) | net_amount — net revenue · (number) | charged_amount — amount charged · (number) | refunded_at — refunded at · (datetime) | refund_reason — refund reason · (string) | service_id — service · (uuid) | booking_id — booking · (uuid) | paid_at — paid at · (datetime) | created_at — created · (datetime) | processor_fee — processor fee · (number) | fee_currency — fee currency · (string) | refund_status — refund status · (enum) · one of: none, full, partial | metadata — metadata · (json) | was_refunded — was refunded",
             "items": {
               "type": "object",
               "properties": {
@@ -9039,6 +9398,10 @@
                     "booking_id",
                     "paid_at",
                     "created_at",
+                    "processor_fee",
+                    "fee_currency",
+                    "refund_status",
+                    "metadata",
                     "was_refunded"
                   ]
                 },
@@ -9093,7 +9456,11 @@
                     "service_id",
                     "booking_id",
                     "paid_at",
-                    "created_at"
+                    "created_at",
+                    "processor_fee",
+                    "fee_currency",
+                    "refund_status",
+                    "metadata"
                   ]
                 },
                 "dir": {
@@ -9211,7 +9578,8 @@
               "amount",
               "refunded_amount",
               "net_amount",
-              "charged_amount"
+              "charged_amount",
+              "processor_fee"
             ]
           },
           "group_by": {
@@ -9234,6 +9602,10 @@
               "booking_id",
               "paid_at",
               "created_at",
+              "processor_fee",
+              "fee_currency",
+              "refund_status",
+              "metadata",
               "contact",
               "service",
               "booking",
@@ -9289,7 +9661,7 @@
           },
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | contact_id — contact · (uuid) | invoice_id — invoice · (uuid) | amount — amount · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | status — status · (enum) · one of: pending, succeeded, failed, refunded | description — description · (string) | refunded_amount — refunded amount · (number) | net_amount — net revenue · (number) | charged_amount — amount charged · (number) | refunded_at — refunded at · (datetime) | refund_reason — refund reason · (string) | service_id — service · (uuid) | booking_id — booking · (uuid) | paid_at — paid at · (datetime) | created_at — created · (datetime) | was_refunded — was refunded",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | contact_id — contact · (uuid) | invoice_id — invoice · (uuid) | amount — amount · (money) | currency — currency · (enum) · one of: USD, EUR, ILS, GBP | status — status · (enum) · one of: pending, succeeded, failed, refunded | description — description · (string) | refunded_amount — refunded amount · (number) | net_amount — net revenue · (number) | charged_amount — amount charged · (number) | refunded_at — refunded at · (datetime) | refund_reason — refund reason · (string) | service_id — service · (uuid) | booking_id — booking · (uuid) | paid_at — paid at · (datetime) | created_at — created · (datetime) | processor_fee — processor fee · (number) | fee_currency — fee currency · (string) | refund_status — refund status · (enum) · one of: none, full, partial | metadata — metadata · (json) | was_refunded — was refunded",
             "items": {
               "type": "object",
               "properties": {
@@ -9312,6 +9684,10 @@
                     "booking_id",
                     "paid_at",
                     "created_at",
+                    "processor_fee",
+                    "fee_currency",
+                    "refund_status",
+                    "metadata",
                     "was_refunded"
                   ]
                 },
@@ -9374,7 +9750,11 @@
         "service_id",
         "booking_id",
         "paid_at",
-        "created_at"
+        "created_at",
+        "processor_fee",
+        "fee_currency",
+        "refund_status",
+        "metadata"
       ],
       "required_params": [
         "target_id"
@@ -9472,7 +9852,11 @@
         "service_id",
         "booking_id",
         "paid_at",
-        "created_at"
+        "created_at",
+        "processor_fee",
+        "fee_currency",
+        "refund_status",
+        "metadata"
       ],
       "required_params": [
         "data"
@@ -9572,7 +9956,11 @@
         "service_id",
         "booking_id",
         "paid_at",
-        "created_at"
+        "created_at",
+        "processor_fee",
+        "fee_currency",
+        "refund_status",
+        "metadata"
       ],
       "required_params": [
         "target_id"
@@ -10581,7 +10969,8 @@
         "slug",
         "page_type",
         "published",
-        "published_at"
+        "published_at",
+        "subdomain"
       ],
       "required_params": [],
       "optional_params": [
@@ -10626,6 +11015,10 @@
                 "published_at": {
                   "type": "string",
                   "description": "published · (datetime)"
+                },
+                "subdomain": {
+                  "type": "string",
+                  "description": "subdomain · (string)"
                 }
               }
             }
@@ -10662,7 +11055,7 @@
         "properties": {
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | title — title · (string) | slug — address · (string) | page_type — type · (enum) · one of: landing, homepage | published — live · (boolean) | published_at — published · (datetime)",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | title — title · (string) | slug — address · (string) | page_type — type · (enum) · one of: landing, homepage | published — live · (boolean) | published_at — published · (datetime) | subdomain — subdomain · (string)",
             "items": {
               "type": "object",
               "properties": {
@@ -10674,7 +11067,8 @@
                     "slug",
                     "page_type",
                     "published",
-                    "published_at"
+                    "published_at",
+                    "subdomain"
                   ]
                 },
                 "op": {
@@ -10718,7 +11112,8 @@
                     "slug",
                     "page_type",
                     "published",
-                    "published_at"
+                    "published_at",
+                    "subdomain"
                   ]
                 },
                 "dir": {
@@ -10844,6 +11239,7 @@
               "page_type",
               "published",
               "published_at",
+              "subdomain",
               "published_at:day",
               "published_at:week",
               "published_at:month",
@@ -10887,7 +11283,7 @@
           },
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | title — title · (string) | slug — address · (string) | page_type — type · (enum) · one of: landing, homepage | published — live · (boolean) | published_at — published · (datetime)",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | title — title · (string) | slug — address · (string) | page_type — type · (enum) · one of: landing, homepage | published — live · (boolean) | published_at — published · (datetime) | subdomain — subdomain · (string)",
             "items": {
               "type": "object",
               "properties": {
@@ -10899,7 +11295,8 @@
                     "slug",
                     "page_type",
                     "published",
-                    "published_at"
+                    "published_at",
+                    "subdomain"
                   ]
                 },
                 "op": {
@@ -10951,7 +11348,8 @@
         "slug",
         "page_type",
         "published",
-        "published_at"
+        "published_at",
+        "subdomain"
       ],
       "required_params": [
         "data"
@@ -11049,7 +11447,8 @@
         "slug",
         "page_type",
         "published",
-        "published_at"
+        "published_at",
+        "subdomain"
       ],
       "required_params": [
         "target_id"
@@ -11133,7 +11532,8 @@
         "slug",
         "page_type",
         "published",
-        "published_at"
+        "published_at",
+        "subdomain"
       ],
       "required_params": [
         "target_id"
@@ -11207,7 +11607,8 @@
         "slug",
         "page_type",
         "published",
-        "published_at"
+        "published_at",
+        "subdomain"
       ],
       "required_params": [
         "target_id"
@@ -11281,7 +11682,8 @@
         "slug",
         "page_type",
         "published",
-        "published_at"
+        "published_at",
+        "subdomain"
       ],
       "required_params": [
         "target_id"
@@ -11355,7 +11757,12 @@
         "viewed_at",
         "referer",
         "device_type",
-        "country_code"
+        "country_code",
+        "is_owner_view",
+        "session_id",
+        "ip_hash",
+        "subdomain",
+        "created_at"
       ],
       "required_params": [],
       "optional_params": [
@@ -11400,6 +11807,26 @@
                 "country_code": {
                   "type": "string",
                   "description": "country · (string)"
+                },
+                "is_owner_view": {
+                  "type": "boolean",
+                  "description": "the owner viewing · (boolean)"
+                },
+                "session_id": {
+                  "type": "string",
+                  "description": "session · (string)"
+                },
+                "ip_hash": {
+                  "type": "string",
+                  "description": "visitor key · (string)"
+                },
+                "subdomain": {
+                  "type": "string",
+                  "description": "subdomain · (string)"
+                },
+                "created_at": {
+                  "type": "string",
+                  "description": "created · (datetime)"
                 }
               }
             }
@@ -11435,7 +11862,7 @@
         "properties": {
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | page_id — page · (uuid) | viewed_at — when · (datetime) | referer — came from · (string) | device_type — device · (string) | country_code — country · (string)",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | page_id — page · (uuid) | viewed_at — when · (datetime) | referer — came from · (string) | device_type — device · (string) | country_code — country · (string) | is_owner_view — the owner viewing · (boolean) | session_id — session · (string) | ip_hash — visitor key · (string) | subdomain — subdomain · (string) | created_at — created · (datetime)",
             "items": {
               "type": "object",
               "properties": {
@@ -11447,7 +11874,12 @@
                     "viewed_at",
                     "referer",
                     "device_type",
-                    "country_code"
+                    "country_code",
+                    "is_owner_view",
+                    "session_id",
+                    "ip_hash",
+                    "subdomain",
+                    "created_at"
                   ]
                 },
                 "op": {
@@ -11491,7 +11923,12 @@
                     "viewed_at",
                     "referer",
                     "device_type",
-                    "country_code"
+                    "country_code",
+                    "is_owner_view",
+                    "session_id",
+                    "ip_hash",
+                    "subdomain",
+                    "created_at"
                   ]
                 },
                 "dir": {
@@ -11617,11 +12054,20 @@
               "referer",
               "device_type",
               "country_code",
+              "is_owner_view",
+              "session_id",
+              "ip_hash",
+              "subdomain",
+              "created_at",
               "page",
               "viewed_at:day",
               "viewed_at:week",
               "viewed_at:month",
-              "viewed_at:year"
+              "viewed_at:year",
+              "created_at:day",
+              "created_at:week",
+              "created_at:month",
+              "created_at:year"
             ]
           },
           "distinct": {
@@ -11659,7 +12105,7 @@
           },
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | page_id — page · (uuid) | viewed_at — when · (datetime) | referer — came from · (string) | device_type — device · (string) | country_code — country · (string)",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | page_id — page · (uuid) | viewed_at — when · (datetime) | referer — came from · (string) | device_type — device · (string) | country_code — country · (string) | is_owner_view — the owner viewing · (boolean) | session_id — session · (string) | ip_hash — visitor key · (string) | subdomain — subdomain · (string) | created_at — created · (datetime)",
             "items": {
               "type": "object",
               "properties": {
@@ -11671,7 +12117,12 @@
                     "viewed_at",
                     "referer",
                     "device_type",
-                    "country_code"
+                    "country_code",
+                    "is_owner_view",
+                    "session_id",
+                    "ip_hash",
+                    "subdomain",
+                    "created_at"
                   ]
                 },
                 "op": {
@@ -11727,7 +12178,8 @@
         "click_count",
         "conversion_count",
         "is_active",
-        "created_at"
+        "created_at",
+        "destination_type"
       ],
       "required_params": [],
       "optional_params": [
@@ -11788,6 +12240,10 @@
                 "created_at": {
                   "type": "string",
                   "description": "created · (datetime)"
+                },
+                "destination_type": {
+                  "type": "string",
+                  "description": "destination type · (string)"
                 }
               }
             }
@@ -11824,7 +12280,7 @@
         "properties": {
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | name — name · (string) | destination_url — points to · (string) | code — code · (string) | campaign — campaign · (string) | source — channel · (string) | click_count — clicks · (number) | conversion_count — signups · (number) | is_active — active · (boolean) | created_at — created · (datetime)",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | name — name · (string) | destination_url — points to · (string) | code — code · (string) | campaign — campaign · (string) | source — channel · (string) | click_count — clicks · (number) | conversion_count — signups · (number) | is_active — active · (boolean) | created_at — created · (datetime) | destination_type — destination type · (string)",
             "items": {
               "type": "object",
               "properties": {
@@ -11840,7 +12296,8 @@
                     "click_count",
                     "conversion_count",
                     "is_active",
-                    "created_at"
+                    "created_at",
+                    "destination_type"
                   ]
                 },
                 "op": {
@@ -11888,7 +12345,8 @@
                     "click_count",
                     "conversion_count",
                     "is_active",
-                    "created_at"
+                    "created_at",
+                    "destination_type"
                   ]
                 },
                 "dir": {
@@ -12021,6 +12479,7 @@
               "conversion_count",
               "is_active",
               "created_at",
+              "destination_type",
               "created_at:day",
               "created_at:week",
               "created_at:month",
@@ -12062,7 +12521,7 @@
           },
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | name — name · (string) | destination_url — points to · (string) | code — code · (string) | campaign — campaign · (string) | source — channel · (string) | click_count — clicks · (number) | conversion_count — signups · (number) | is_active — active · (boolean) | created_at — created · (datetime)",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | name — name · (string) | destination_url — points to · (string) | code — code · (string) | campaign — campaign · (string) | source — channel · (string) | click_count — clicks · (number) | conversion_count — signups · (number) | is_active — active · (boolean) | created_at — created · (datetime) | destination_type — destination type · (string)",
             "items": {
               "type": "object",
               "properties": {
@@ -12078,7 +12537,8 @@
                     "click_count",
                     "conversion_count",
                     "is_active",
-                    "created_at"
+                    "created_at",
+                    "destination_type"
                   ]
                 },
                 "op": {
@@ -12134,7 +12594,8 @@
         "click_count",
         "conversion_count",
         "is_active",
-        "created_at"
+        "created_at",
+        "destination_type"
       ],
       "required_params": [
         "data"
@@ -12228,7 +12689,8 @@
         "click_count",
         "conversion_count",
         "is_active",
-        "created_at"
+        "created_at",
+        "destination_type"
       ],
       "required_params": [
         "target_id"
@@ -12328,7 +12790,8 @@
         "click_count",
         "conversion_count",
         "is_active",
-        "created_at"
+        "created_at",
+        "destination_type"
       ],
       "required_params": [
         "target_id"
@@ -13473,7 +13936,8 @@
         "page_id",
         "block_type",
         "position",
-        "enabled"
+        "enabled",
+        "content"
       ],
       "required_params": [],
       "optional_params": [
@@ -13514,6 +13978,10 @@
                 "enabled": {
                   "type": "boolean",
                   "description": "shown · (boolean)"
+                },
+                "content": {
+                  "type": "string",
+                  "description": "content · (json)"
                 }
               }
             }
@@ -13549,7 +14017,7 @@
         "properties": {
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | page_id — page · (uuid) | block_type — section · (enum) · one of: header, hero, about, services, process, testimonials, faq, cta, contact_form, booking_widget, footer, features, pricing | position — order on the page · (number) | enabled — shown · (boolean)",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | page_id — page · (uuid) | block_type — section · (enum) · one of: header, hero, about, services, process, testimonials, faq, cta, contact_form, booking_widget, footer, features, pricing | position — order on the page · (number) | enabled — shown · (boolean) | content — content · (json)",
             "items": {
               "type": "object",
               "properties": {
@@ -13560,7 +14028,8 @@
                     "page_id",
                     "block_type",
                     "position",
-                    "enabled"
+                    "enabled",
+                    "content"
                   ]
                 },
                 "op": {
@@ -13603,7 +14072,8 @@
                     "page_id",
                     "block_type",
                     "position",
-                    "enabled"
+                    "enabled",
+                    "content"
                   ]
                 },
                 "dir": {
@@ -13730,6 +14200,7 @@
               "block_type",
               "position",
               "enabled",
+              "content",
               "page"
             ]
           },
@@ -13768,7 +14239,7 @@
           },
           "filters": {
             "type": "array",
-            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | page_id — page · (uuid) | block_type — section · (enum) · one of: header, hero, about, services, process, testimonials, faq, cta, contact_form, booking_widget, footer, features, pricing | position — order on the page · (number) | enabled — shown · (boolean)",
+            "description": "Conditions, ANDed together. Each is {field, op, value}. Fields: id — ID · (uuid) | page_id — page · (uuid) | block_type — section · (enum) · one of: header, hero, about, services, process, testimonials, faq, cta, contact_form, booking_widget, footer, features, pricing | position — order on the page · (number) | enabled — shown · (boolean) | content — content · (json)",
             "items": {
               "type": "object",
               "properties": {
@@ -13779,7 +14250,8 @@
                     "page_id",
                     "block_type",
                     "position",
-                    "enabled"
+                    "enabled",
+                    "content"
                   ]
                 },
                 "op": {
@@ -13830,7 +14302,8 @@
         "page_id",
         "block_type",
         "position",
-        "enabled"
+        "enabled",
+        "content"
       ],
       "required_params": [
         "target_id"
@@ -13912,7 +14385,8 @@
         "page_id",
         "block_type",
         "position",
-        "enabled"
+        "enabled",
+        "content"
       ],
       "required_params": [
         "data"
@@ -14000,7 +14474,8 @@
         "page_id",
         "block_type",
         "position",
-        "enabled"
+        "enabled",
+        "content"
       ],
       "required_params": [
         "target_id"
@@ -14072,7 +14547,8 @@
         "page_id",
         "block_type",
         "position",
-        "enabled"
+        "enabled",
+        "content"
       ],
       "required_params": [
         "target_id"
@@ -14154,7 +14630,8 @@
         "page_id",
         "block_type",
         "position",
-        "enabled"
+        "enabled",
+        "content"
       ],
       "required_params": [
         "target_id"
@@ -14240,7 +14717,8 @@
         "page_id",
         "block_type",
         "position",
-        "enabled"
+        "enabled",
+        "content"
       ],
       "required_params": [
         "target_id"
@@ -14312,7 +14790,8 @@
         "page_id",
         "block_type",
         "position",
-        "enabled"
+        "enabled",
+        "content"
       ],
       "required_params": [
         "target_id"
