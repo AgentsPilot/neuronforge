@@ -41,6 +41,17 @@ const mockPlanMaybeSingle = jest.fn();
 /** Call order across collaborators, which is what several tests assert. */
 const calls: string[] = [];
 
+/* Learning Loop Phase A 5b: the send now passes the one pre-send gate. This
+   file is about what the send does once it may send; the gate's decisions are
+   proven in lib/business-os/jobs/__tests__. */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
+jest.mock('@/lib/business-os/jobs/loadHandlerFacts', () => ({
+  createHandlerFactsCache: () => async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+  loadHandlerFacts: async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+}));
+
 jest.mock('@/lib/repositories/SchedulingRepository', () => ({
   schedulingBookingRepository: {
     findById: (...args: unknown[]) => mockFindById(...args),
@@ -172,7 +183,7 @@ beforeEach(() => {
 
 describe('deleteBooking — the client is told', () => {
   it('deletes, clears the calendar and tells the client', async () => {
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.error).toBeNull();
     expect(result.data).toEqual({
@@ -196,7 +207,7 @@ describe('deleteBooking — the client is told', () => {
    * all, silently, while logging that it did not.
    */
   it('emails BEFORE the row is deleted, or the email would find nothing', async () => {
-    await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(calls.indexOf('email')).toBeGreaterThanOrEqual(0);
     expect(calls.indexOf('delete')).toBeGreaterThanOrEqual(0);
@@ -208,7 +219,7 @@ describe('deleteBooking — the client is told', () => {
    * booking, so after the delete there is nothing left to read it from.
    */
   it('removes the calendar event before the row is deleted', async () => {
-    await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
     expect(calls.indexOf('calendar')).toBeLessThan(calls.indexOf('delete'));
   });
 
@@ -223,7 +234,7 @@ describe('deleteBooking — the client is told', () => {
       error: null,
     });
 
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.data!.deletedInvoices).toEqual(['INV-001']);
     expect(calls.indexOf('deleteInvoice')).toBeLessThan(calls.indexOf('email'));
@@ -235,7 +246,7 @@ describe('deleteBooking — the client is told', () => {
       error: null,
     });
 
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(mockSendCancellationEmail).not.toHaveBeenCalled();
     expect(result.data!.clientNotified).toBe(false);
@@ -246,7 +257,7 @@ describe('deleteBooking — the client is told', () => {
   it('reports a failed send rather than claiming the client was told', async () => {
     mockSendCancellationEmail.mockResolvedValue({ sent: false, error: 'No client email' });
 
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.error).toBeNull();
     expect(result.data!.clientNotified).toBe(false);
@@ -257,7 +268,7 @@ describe('deleteBooking — the client is told', () => {
   it('still deletes when the email throws', async () => {
     mockSendCancellationEmail.mockRejectedValue(new Error('smtp down'));
 
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.error).toBeNull();
     expect(result.data!.clientNotified).toBe(false);
@@ -267,7 +278,7 @@ describe('deleteBooking — the client is told', () => {
   it('reports a calendar failure without failing the delete', async () => {
     mockDeleteCalendarEvent.mockResolvedValue({ success: false, error: 'revoked' });
 
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.data!.calendarEventRemoved).toBe(false);
     expect(mockDelete).toHaveBeenCalled();
@@ -279,14 +290,14 @@ describe('deleteBooking — the client is told', () => {
       error: null,
     });
 
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(mockDeleteCalendarEvent).not.toHaveBeenCalled();
     expect(result.data!.calendarEventRemoved).toBe(false);
   });
 
   it('names the audit entry for the client, from the row it already had', async () => {
-    await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(mockAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -305,7 +316,7 @@ describe('deleteBooking — money and plans refuse BEFORE anything is destroyed'
   it('refuses a booking that is still holding money, and tells nobody', async () => {
     mockFindSettled.mockResolvedValue({ data: [heldPayment], error: null });
 
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.data).toBeNull();
     expect(result.error).toBeInstanceOf(BookingPaidError);
@@ -331,7 +342,7 @@ describe('deleteBooking — money and plans refuse BEFORE anything is destroyed'
       error: null,
     });
 
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.error).toBeNull();
     expect(mockDelete).toHaveBeenCalled();
@@ -344,7 +355,7 @@ describe('deleteBooking — money and plans refuse BEFORE anything is destroyed'
       error: null,
     });
 
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.error).toBeInstanceOf(BookingPaidError);
     expect((result.error as BookingPaidError).paidAmount).toBe(60);
@@ -361,7 +372,7 @@ describe('deleteBooking — money and plans refuse BEFORE anything is destroyed'
   it('refuses a booking with a live payment plan, destroying nothing', async () => {
     mockPlanMaybeSingle.mockResolvedValue({ data: { id: 'plan-1', status: 'active' }, error: null });
 
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.error).toBeInstanceOf(BookingHasPlanError);
     expect((result.error as BookingHasPlanError).planLive).toBe(true);
@@ -383,7 +394,7 @@ describe('deleteBooking — money and plans refuse BEFORE anything is destroyed'
     async (status) => {
       mockPlanMaybeSingle.mockResolvedValue({ data: { id: 'plan-1', status }, error: null });
 
-      const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+      const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
       expect(result.error).toBeInstanceOf(BookingHasPlanError);
       expect((result.error as BookingHasPlanError).planLive).toBe(false);
@@ -400,7 +411,7 @@ describe('deleteBooking — money and plans refuse BEFORE anything is destroyed'
   it('refuses when the plan check itself fails', async () => {
     mockPlanMaybeSingle.mockResolvedValue({ data: null, error: new Error('pg down') });
 
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.error).toBeTruthy();
     expect(mockDelete).not.toHaveBeenCalled();
@@ -410,7 +421,7 @@ describe('deleteBooking — money and plans refuse BEFORE anything is destroyed'
   it('refuses a booking it cannot find, before any side effect', async () => {
     mockFindById.mockResolvedValue({ data: null, error: null });
 
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.error!.message).toBe('Booking not found');
     expect(mockDelete).not.toHaveBeenCalled();
@@ -443,7 +454,7 @@ describe('deleteBooking — money and plans refuse BEFORE anything is destroyed'
       error: null,
     });
 
-    const result = await deleteBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await deleteBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.error).toBeNull();
     expect(result.data!.deletedInvoices).toEqual(['INV-OPEN']);

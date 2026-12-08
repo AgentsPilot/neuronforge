@@ -512,8 +512,8 @@ describe('audit row (SA TQ-5, C-7)', () => {
     expect(rollbackSql).toContain(`'${AUDIT_ACTION}', 'user', v_user_id::text, NULL,
     ${ACTOR}, ${ACTOR},`);
     expect(rollbackSql).not.toContain(`'${AUDIT_ACTION}', 'user', v_user_id::text, NULL, NULL, ${ACTOR},`);
-    /* The chain moved on with 20261146 (Learning Loop Phase A 5a): 20261140 is what its rollback restores. */
-    expect(PREVIOUS_FUNCTION_MIGRATION).toBe('20261140_operator_test_account_cleanup_issue_report_outbox');
+    /* The chain moved on with 20261148 (Learning Loop Phase A slice 6): 20261146 is what its rollback restores. */
+    expect(PREVIOUS_FUNCTION_MIGRATION).toBe('20261146_operator_test_account_cleanup_client_send_decisions');
   });
 });
 
@@ -839,8 +839,18 @@ describe('applied history: a function migration is never edited once applied', (
     ['supabase/SQL Scripts/20261140_operator_test_account_cleanup_issue_report_outbox_rollback.sql', '253690c7f492190b6d8804ee24d7368d977815f0f727bb559cba1b2b364649d9'],
   ];
 
-  /** Nothing pending: 20261094 is applied (confirmed 2026-10-27), so it sits in APPLIED directly. */
-  const PENDING_PREVIOUS: ReadonlyArray<[string, string]> = [];
+  /**
+   * 20261146 (Learning Loop Phase A slice 5a, client_send_decisions in step A), stamp
+   * fa50185c72f31d79. Moved here from APPLIED_TARGET by 20261148 (slice 6), with its bytes
+   * unchanged, which is what these pins demonstrate. PENDING rather than APPLIED: it is applied
+   * right after the 5a deploy is Ready (W-Q14), and whether that has happened is proven per
+   * environment by the 20261148 pre-check row 1 (scripts/precheck-test-account-cleanup-owner-reactions.sql),
+   * never by this comment. Move it to APPLIED once ENV-5 is recorded.
+   */
+  const PENDING_PREVIOUS: ReadonlyArray<[string, string]> = [
+    ['supabase/migrations/20261146_operator_test_account_cleanup_client_send_decisions.sql', 'a62904b056cde0099d05630b1a8a966acfb109d009583b6a4a3631af47be07d5'],
+    ['supabase/SQL Scripts/20261146_operator_test_account_cleanup_client_send_decisions_rollback.sql', '7825218f1140c81a2a08d6a81dcc498ddabe55f8034be281c5bbc95402fb66ed'],
+  ];
 
   /**
    * G-a (SA code review 2026-10-24, C-2): the generator's own target, self-pinned. A cleanup
@@ -851,14 +861,14 @@ describe('applied history: a function migration is never edited once applied', (
    * its bytes are final. If a pin fails, put the change in a NEW dated FUNCTION_MIGRATION.
    */
   const APPLIED_TARGET: ReadonlyArray<[string, string]> = [
-    // 20261146 (Learning Loop Phase A slice 5a, M-1b): client_send_decisions, created by 20261145,
-    // joins step A in both modes through its purge descriptor.
+    // 20261148 (Learning Loop Phase A slice 6, M-2b): reviews owner_insight_history_send_decision_id_fkey,
+    // added by 20261147, for G-18. No table joins or leaves a step.
     //
-    // NOT YET APPLIED anywhere as this is pinned. SA ruling W-Q14: 20261145 is applied before the 5a
-    // PR merges, and this file right after the 5a deploy is Ready, in the same sitting, with its
-    // checker (md5 row included) straight after.
-    [MIGRATION_FILE, 'a62904b056cde0099d05630b1a8a966acfb109d009583b6a4a3631af47be07d5'],
-    [ROLLBACK_FILE, '7825218f1140c81a2a08d6a81dcc498ddabe55f8034be281c5bbc95402fb66ed'],
+    // NOT YET APPLIED anywhere as this is pinned. 20261147 is applied before the slice 6 PR merges,
+    // and this file right after the slice 6 deploy is Ready, in the same sitting (as 20261146), with
+    // its checker (md5 row included) straight after.
+    [MIGRATION_FILE, 'd75fb6d92efcba9732422e8e4db9c9f6f28ff5eb484b84f7a8c3c5d87605b782'],
+    [ROLLBACK_FILE, 'ccad9d25c80afe8549bd63dbd1ee249cc069c30f5aaa5dd1661be1f0431cd398'],
   ];
 
   it.each([...APPLIED, ...PENDING_PREVIOUS, ...APPLIED_TARGET])('%s is byte-identical to what was applied', (file, sha256) => {
@@ -2234,12 +2244,12 @@ describe('20261140: issue_report_outbox joins step B (issue reporting 1.3a)', ()
     return sql.slice(start, sql.indexOf(TAG, start));
   };
 
-  // Frozen by 20261146 (Learning Loop Phase A slice 5a): 20261140 is applied history now, and the
-  // generator's previous slot. Its bytes are pinned in APPLIED.
+  // Frozen by 20261146 (Learning Loop Phase A slice 5a): 20261140 is applied history now. Its bytes
+  // are pinned in APPLIED. 20261148 (slice 6) moved the previous slot on to 20261146.
   it('was the generator target before 20261146, chained on 20261138 as committed', () => {
     expect(MIGRATION_FILE).not.toBe(MIGRATION_140_FILE);
     expect(ROLLBACK_FILE).not.toBe(ROLLBACK_140_FILE);
-    expect(PREVIOUS_MIGRATION_FILE).toBe(MIGRATION_140_FILE);
+    expect(PREVIOUS_MIGRATION_FILE).not.toBe(MIGRATION_140_FILE);
     expect(MIGRATION_138).toContain(`'version', '${STAMP_138}'`);
     expect(rollback140Sql).toContain(`'version', '${STAMP_138}'`);
     expect(rollback140Sql).toContain(`\n${previousFunctionSql(MIGRATION_138)};\n`);
@@ -2413,21 +2423,23 @@ describe('20261146: client_send_decisions joins step A (Learning Loop Phase A 5a
     return sql.slice(start, sql.indexOf(TAG, start));
   };
 
-  it('is the generator target and chains on 20261140 as committed', () => {
-    expect(MIGRATION_FILE).toBe(MIGRATION_146_FILE);
-    expect(ROLLBACK_FILE).toBe(ROLLBACK_146_FILE);
-    expect(PREVIOUS_FUNCTION_MIGRATION).toBe('20261140_operator_test_account_cleanup_issue_report_outbox');
+  // Frozen by 20261148 (Learning Loop Phase A slice 6): 20261146 is the generator's previous slot
+  // now. Its bytes are pinned in PENDING_PREVIOUS.
+  it('was the generator target before 20261148, chained on 20261140 as committed', () => {
+    expect(MIGRATION_FILE).not.toBe(MIGRATION_146_FILE);
+    expect(ROLLBACK_FILE).not.toBe(ROLLBACK_146_FILE);
+    expect(PREVIOUS_MIGRATION_FILE).toBe(MIGRATION_146_FILE);
     expect(MIGRATION_140).toContain(`'version', '${STAMP_140}'`);
     expect(rollback146Sql).toContain(`'version', '${STAMP_140}'`);
     expect(rollback146Sql).toContain(`\n${previousFunctionSql(MIGRATION_140)};\n`);
     expect(migration146Sql).toContain('restores the function of 20261140_operator_test_account_cleanup_issue_report_outbox');
   });
 
-  it('has a new stamp, never the 20261140 one, and the app pins it', () => {
+  it('has a new stamp, never the 20261140 one; the app pinned it until 20261148', () => {
     expect(STAMP_146).not.toBe(STAMP_140);
     expect(migration146Sql).toContain(`'version', '${STAMP_146}'`);
     expect(migration146Sql).not.toContain(STAMP_140);
-    expect(CLEANUP_FUNCTION_VERSION).toBe(STAMP_146);
+    expect(CLEANUP_FUNCTION_VERSION).not.toBe(STAMP_146);
   });
 
   it('removes the decisions in step A of both modes through its reset descriptor, and never keeps them; 20261140 did not name them', () => {
@@ -2520,6 +2532,133 @@ describe('20261146: client_send_decisions joins step A (Learning Loop Phase A 5a
       `AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc AS p WHERE p.oid = (SELECT fn.oid FROM fn) AND position('${STAMP_146}' in p.prosrc) > 0)`
     );
     expect(PRECHECK).not.toContain('e3796cce5c2b37a7');
+    expect(PRECHECK).toContain(`pg_catalog.to_regprocedure('${FUNCTION_SIGNATURE}')`);
+  });
+
+  it.each([
+    ['pre-check', PRECHECK],
+    ['checker', CHECKER],
+  ])('the %s is read-only and paste-safe', (_name, sql) => {
+    expect(sql).not.toMatch(/^\s*(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|GRANT|REVOKE|TRUNCATE|DO|BEGIN)\b/im);
+    expect(sql).not.toMatch(/\bset_config\(/i);
+    expect(sql.match(/\binto\b/gi)).toBeNull();
+    expect(scan(sql).unterminated).toBe(false);
+    for (const token of scan(sql).tokens) {
+      if (token.kind === 'comment') expect(token.text).not.toMatch(/[;']/);
+      else expect(token.text).not.toMatch(/;|--/);
+    }
+    expect(sql.trimEnd().endsWith('ORDER BY checks.ord;')).toBe(true);
+    expect(sql.split(';').length - 1).toBe(1);
+  });
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// 20261148: owner_insight_history.send_decision_id reviewed for G-18 (Learning
+// Loop Phase A slice 6, M-2b; workplan section 5, SA: required, not optional)
+// ════════════════════════════════════════════════════════════════════════════
+
+describe('20261148: the reaction link to client_send_decisions is reviewed for G-18 (Learning Loop Phase A 6)', () => {
+  /** The 20261146 stamp, literal so it never moves with the generator. Live-ness is the pre-check's job. */
+  const STAMP_146 = 'fa50185c72f31d79';
+  /** The 20261148 stamp, literal: when the next regeneration moves the target, this block is frozen as it stands. */
+  const STAMP_148 = 'b539a94df6677165';
+  const CHILD = 'owner_insight_history';
+  const LINK = 'owner_insight_history_send_decision_id_fkey';
+  const MIGRATION_146 = readSql('supabase/migrations/20261146_operator_test_account_cleanup_client_send_decisions.sql');
+  const MIGRATION_148_FILE = 'supabase/migrations/20261148_operator_test_account_cleanup_owner_reactions.sql';
+  const ROLLBACK_148_FILE = 'supabase/SQL Scripts/20261148_operator_test_account_cleanup_owner_reactions_rollback.sql';
+  const migration148Sql = readSql(MIGRATION_148_FILE);
+  const rollback148Sql = readSql(ROLLBACK_148_FILE);
+  /** Migration M-2, which writes the link by this exact name. */
+  const WIDEN_MIGRATION = readSql('supabase/migrations/20261147_owner_reactions_widen_history.sql');
+  const CHECKER = readSql('scripts/check-test-account-cleanup-owner-reactions-migration.sql');
+  const PRECHECK = readSql('scripts/precheck-test-account-cleanup-owner-reactions.sql');
+  const TAG = '$operator_cleanup$';
+  const bodyOf = (sql: string) => {
+    const start = sql.indexOf(TAG) + TAG.length;
+    return sql.slice(start, sql.indexOf(TAG, start));
+  };
+
+  it('is the generator target and chains on 20261146 as committed', () => {
+    expect(MIGRATION_FILE).toBe(MIGRATION_148_FILE);
+    expect(ROLLBACK_FILE).toBe(ROLLBACK_148_FILE);
+    expect(PREVIOUS_FUNCTION_MIGRATION).toBe('20261146_operator_test_account_cleanup_client_send_decisions');
+    expect(MIGRATION_146).toContain(`'version', '${STAMP_146}'`);
+    expect(rollback148Sql).toContain(`'version', '${STAMP_146}'`);
+    expect(rollback148Sql).toContain(`\n${previousFunctionSql(MIGRATION_146)};\n`);
+    expect(migration148Sql).toContain('restores the function of 20261146_operator_test_account_cleanup_client_send_decisions');
+  });
+
+  it('has a new stamp, never the 20261146 one, and the app pins it', () => {
+    expect(STAMP_148).not.toBe(STAMP_146);
+    expect(migration148Sql).toContain(`'version', '${STAMP_148}'`);
+    expect(migration148Sql).not.toContain(STAMP_146);
+    expect(CLEANUP_FUNCTION_VERSION).toBe(STAMP_148);
+  });
+
+  it('reviews the link by the name 20261147 writes, owner column user_id; 20261146 did not', () => {
+    expect(INBOUND_FOREIGN_KEYS).toContainEqual([CHILD, LINK, 'user_id']);
+    expect(WIDEN_MIGRATION).toContain(
+      `ADD CONSTRAINT ${LINK}\n      FOREIGN KEY (send_decision_id) REFERENCES public.client_send_decisions(id) ON DELETE SET NULL;`
+    );
+    for (const sql of [checkSql, deleteSql, migration148Sql]) expect(sql).toContain(`('${CHILD}', '${LINK}', 'user_id')`);
+    expect(MIGRATION_146).not.toContain(`'${LINK}'`);
+  });
+
+  it('moves no table: both ends are already in step A of both modes, as before', () => {
+    for (const mode of ['hard', 'anonymise'] as const) {
+      const plan = buildCleanupPlan(mode);
+      expect([mode, plan.find((e) => e.table === CHILD)?.step]).toEqual([mode, 'A']);
+      expect([mode, plan.find((e) => e.table === 'client_send_decisions')?.step]).toEqual([mode, 'A']);
+    }
+  });
+
+  it('changes nothing else: the 148 body is the 146 body plus the reviewed link, with the new stamp', () => {
+    const after = bodyOf(migration148Sql)
+      .split('\n')
+      .filter((line) => !line.includes(`'${LINK}'`))
+      .join('\n')
+      .split(STAMP_148)
+      .join(STAMP_146);
+    expect(after).toBe(bodyOf(MIGRATION_146));
+  });
+
+  it('the SET NULL can never leave a reaction naming nothing (SR-2), so G-18 review is enough', () => {
+    expect(WIDEN_MIGRATION).toContain('CHECK (send_decision_id IS NULL OR gap_id IS NOT NULL);');
+    expect(WIDEN_MIGRATION).toContain('CHECK (num_nonnulls(insight_id, gap_id, send_decision_id) >= 1);');
+  });
+
+  it('the rollback header says what restoring 20261146 means while the link exists', () => {
+    const header = rollback148Sql.slice(0, rollback148Sql.indexOf('\nBEGIN;\n'));
+    expect(header).toContain('-- The restored 20261146 function does not review owner_insight_history_send_decision_id_fkey\n');
+    expect(header).toContain('-- So run the 20261147 rollback right after this file, or keep this function\n');
+    expect(header).toContain('-- Redeploy a build that pins the 20261146 stamp after running this file\n');
+  });
+
+  it('the checker carries the md5 of the committed body as an operator gate, names the G-18 row, and can fail before the paste', () => {
+    const md5 = createHash('md5').update(bodyOf(migration148Sql)).digest('hex');
+    expect(md5).toBe('e3b89a205538553c5407b0d2ce7bc29c');
+    expect(bodyOf(migration148Sql)).not.toContain('\r');
+    expect(CHECKER).toContain(
+      `AND pg_catalog.md5(pg_catalog.replace(p.prosrc, pg_catalog.chr(13) || pg_catalog.chr(10), pg_catalog.chr(10))) = '${md5}')`,
+    );
+    expect(CHECKER).toContain(`'operator gate. md5 of the body is ${md5}, the committed 20261148 body'`);
+    expect(CHECKER).toContain(`position('${STAMP_148}' in p.prosrc) > 0`);
+    expect(CHECKER).toContain(`NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc AS p WHERE p.oid = (SELECT fn.oid FROM fn) AND position('${STAMP_146}' in p.prosrc) > 0)`);
+    expect(CHECKER).toContain(`pg_catalog.quote_literal('${CHILD}') || ', ' || pg_catalog.quote_literal('${LINK}')`);
+    expect(CHECKER).toContain(`pg_catalog.to_regprocedure('${FUNCTION_SIGNATURE}')`);
+    expect(CHECKER).toContain(`pg_catalog.to_regprocedure('${RETIRED_FUNCTION_SIGNATURE}') IS NULL`);
+    expect(CHECKER).toContain('-- Run it once BEFORE the 20261148 paste too. Rows 5, 6, 7 and 9 must read FAIL then');
+    expect(bodyOf(migration148Sql)).toContain(`('${CHILD}', '${LINK}', 'user_id')`);
+  });
+
+  it('the pre-check (row 1) requires the 20261146 stamp live and the 20261148 one absent', () => {
+    expect(PRECHECK).toContain(
+      `EXISTS (SELECT 1 FROM pg_catalog.pg_proc AS p WHERE p.oid = (SELECT fn.oid FROM fn) AND position('${STAMP_146}' in p.prosrc) > 0)`
+    );
+    expect(PRECHECK).toContain(
+      `AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc AS p WHERE p.oid = (SELECT fn.oid FROM fn) AND position('${STAMP_148}' in p.prosrc) > 0)`
+    );
     expect(PRECHECK).toContain(`pg_catalog.to_regprocedure('${FUNCTION_SIGNATURE}')`);
   });
 

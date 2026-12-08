@@ -17,6 +17,10 @@
  *   2. only `learn/attention.ts` calls its reader, `listSince`, so a row is
  *      given a meaning in exactly one place;
  *   3. the prioritizer reads no history and no onboarding concerns itself.
+ *   4. (slice 6, R-5) the one other read, `listActiveHides`, is called only by
+ *      the gaps route, which FILTERS "Not now" rows with it and interprets
+ *      nothing; reaction writes go only through `recordReaction` /
+ *      `recordExposures` on the same repository.
  *
  * Writes go through the same repository: `InsightRepository.logHistory`
  * delegates to `logInsightAction` (A0-R9), so no exception is needed for it.
@@ -167,6 +171,25 @@ describe('one selector, one interpreter', () => {
     expect(src).not.toMatch(/\.from\(\s*['"`]business_profiles['"`]/);
     expect(src).not.toMatch(/\.from\(\s*['"`]user_preferences['"`]/);
     expect(src).not.toMatch(/loadOwnerHistory|loadRecordedConcerns/);
+  });
+
+  it('only the gaps route calls the hides read, and only to filter (slice 6, R-5)', () => {
+    const calling = sources.filter(file => /\.listActiveHides\(/.test(code(read(file))));
+
+    expect(calling).toEqual(['app/api/business-os/gaps/route.ts']);
+  });
+
+  it('reactions are written only through the repository, never by a route of its own (A1-R10)', () => {
+    const writing = sources.filter(
+      file => file !== THE_REPOSITORY && /\.(recordReaction|recordExposures)\(/.test(code(read(file)))
+    );
+
+    /* The shared Needs-you path, the "Not now" route (whose reaction IS its action), and the gaps read. */
+    expect(writing.sort()).toEqual([
+      'app/api/business-os/gaps/hide/route.ts',
+      'app/api/business-os/gaps/route.ts',
+      'lib/business-os/reactions/recordNeedsYouReaction.ts',
+    ]);
   });
 
   it('logHistory delegates to the one writer', () => {

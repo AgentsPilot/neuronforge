@@ -62,6 +62,10 @@ import {
 import { refreshOneInstall } from './planRefresh';
 import { loadHandlerFacts } from '@/lib/business-os/jobs/loadHandlerFacts';
 import { agentCanAct, type HandlerFacts } from '@/lib/business-os/jobs/whoHandles';
+import { clientSendDecisionRepository } from '@/lib/repositories/ClientSendDecisionRepository';
+
+/** The window the team card's "{count} skipped" covers (Phase A 5b, 5.11). */
+const SKIPPED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 const logger = createLogger({ module: 'BusinessOS', service: 'AutomationAgents' });
 
@@ -200,6 +204,16 @@ export interface InstalledAutomation {
    * instead of showing the agent as working. The chaser's id, or null.
    */
   idleBecauseChaserOff?: string | null;
+
+  /**
+   * Sends this agent was refused in the last seven days because someone else
+   * handles the job: a chaser owns it, the owner already wrote, the job's
+   * interval had not passed (Learning Loop Phase A 5b, task 5.11, A2-R3). The
+   * run still succeeded; this is what makes the skips visible. Counted from
+   * the one decision store, under the agent's own sender id. 0 when none or
+   * when the count could not be read.
+   */
+  skippedThisWeek?: number;
 
   /**
    * Required plugins this owner has no working connection to. Empty normally.
@@ -770,6 +784,22 @@ export async function installedAutomations(
   const answersByAgent = await answersFor(userId, (data || []).map(a => a.id));
 
   /*
+   * What the gate refused each catalogue agent this week (5b, 5.11), in ONE
+   * read for the list. The gate names an agent by its catalogue id
+   * (`senderForRun`). A failed read counts as none and is logged by the
+   * repository: the line is a reassurance, never a figure anything acts on.
+   */
+  const catalogueIds = (data || [])
+    .map(a => (a.agent_config as { business_os_automation?: { id?: unknown } } | null)?.business_os_automation?.id)
+    .filter((v): v is string => typeof v === 'string' && v.length > 0);
+  const refused = await clientSendDecisionRepository.countRefusedBySendersSince(
+    userId,
+    catalogueIds.map(id => `agent:${id}`),
+    new Date(Date.now() - SKIPPED_WINDOW_MS)
+  );
+  const refusedBySender = refused.data ?? {};
+
+  /*
    * One connection read for the whole list, like the dictionary above. Per row
    * would be an N+1 against a table every agent asks the same question of.
    */
@@ -1034,6 +1064,7 @@ export async function installedAutomations(
           stopAfterDays,
           blocked,
           idleBecauseChaserOff,
+          skippedThisWeek: refusedBySender[`agent:${id}`] ?? 0,
           requires,
           missingPlugins: missing,
           stopped: ownerFacingFailure(stoppedByAgent.get(agent.id), say),

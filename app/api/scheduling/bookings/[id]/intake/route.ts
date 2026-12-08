@@ -17,6 +17,7 @@ import { AuditTrailService } from '@/lib/services/AuditTrailService';
 import { leadResponseRepository } from '@/lib/repositories/LeadResponseRepository';
 import { supersedeAfterOwnerSend } from '@/lib/business-os/jobs/preSendGate';
 import { jobForNeedsYouAction } from '@/lib/business-os/gaps/actions';
+import { readNeedsYouContext, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
 
 const logger = createLogger({ module: 'IntakeEditAPI' });
 const auditTrail = AuditTrailService.getInstance();
@@ -202,6 +203,13 @@ export async function POST(
     }
 
     const { id: bookingId } = await params;
+
+    /* Learning Loop Phase A slice 6: the Needs-you row this press answers, if any (SR-9). */
+    const reacting = readNeedsYouContext(await request.json().catch(() => null));
+    if (!reacting.ok) {
+      return NextResponse.json({ success: false, error: 'Invalid input' }, { status: 400 });
+    }
+
     requestLogger.info({ userId: user.id, bookingId }, 'Resending intake form email');
 
     // 2. Verify booking exists and belongs to user
@@ -238,8 +246,12 @@ export async function POST(
      * the three things is in the way. That answer is the one the owner sees.
      */
     // Manual: the owner pressed Send on this one booking.
+    /* S-24 (Phase A 5b): the owner acting, through the one gate inside the
+       shared function: recorded as `owner`, never held or refused. */
     const emailResult = await BookingEmailService.sendIntakeFormRequest(bookingId, user.id, {
       manual: true,
+      sender: 'owner',
+      origin: { route: 'scheduling/bookings/[id]/intake' },
     });
 
     if (!emailResult.sent) {
@@ -299,8 +311,10 @@ export async function POST(
      * of the owner. That row is closed now, as `sent_by_owner`, and ONLY here,
      * after the owner's own send succeeded above: a failed press returned
      * earlier and left the automation owning the chase. This booking's job is
-     * read from the one Needs-you action map. The full gate wiring of this
-     * route is slice 5b.
+     * read from the one Needs-you action map. Since 5b the shared function
+     * also supersedes on the owner branch after success; this close stays
+     * because it is idempotent (`pending` rows only) and keeps the order fix
+     * visible where the press is.
      */
     const pressJob = jobForNeedsYouAction('chase_intake');
     if (pressJob) {
@@ -316,6 +330,17 @@ export async function POST(
       resourceName: booking.client_email,
       request
     }).catch(err => requestLogger.error({ err }, 'Audit failed (non-blocking)'));
+
+    /* The owner's reaction (A1-R5), after the send succeeded; never changes this answer (A1-R10). */
+    await recordNeedsYouReaction({
+      userId: user.id,
+      context: reacting.context,
+      pressed: 'chase_intake',
+      entityType: 'scheduling_booking',
+      entityId: bookingId,
+      contactId: booking.contact_id ?? null,
+      logger: requestLogger,
+    });
 
     requestLogger.info({ bookingId, clientEmail: booking.client_email }, 'Intake form email sent successfully');
 

@@ -424,6 +424,7 @@ export async function DELETE(
     const result = await deleteContact({
       contactId: id,
       userId: user.id,
+      sender: 'owner',
       request,
       logger: requestLogger,
     });

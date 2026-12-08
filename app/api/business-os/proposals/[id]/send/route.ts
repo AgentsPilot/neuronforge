@@ -12,6 +12,7 @@ import { getUser } from '@/lib/auth';
 import { createLogger } from '@/lib/logger';
 import { sendProposal } from '@/lib/services/ProposalSendService';
 import { jobForNeedsYouAction } from '@/lib/business-os/gaps/actions';
+import { readNeedsYouContext, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { missingInvoiceFields, type InvoiceFields } from '@/lib/business-os/setup/profileReadiness';
 import { AuditTrailService } from '@/lib/services/AuditTrailService';
@@ -31,6 +32,12 @@ export async function POST(
     const user = await getUser();
     if (!user) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
+
+    /* Learning Loop Phase A slice 6: the Needs-you row this press answers, if any (SR-9). */
+    const reacting = readNeedsYouContext(await request.json().catch(() => null));
+    if (!reacting.ok) {
+      return NextResponse.json({ success: false, error: 'Invalid input' }, { status: 400 });
     }
 
     /*
@@ -130,6 +137,14 @@ export async function POST(
           );
     }
 
+    /* The gate stopped it (unreachable for the owner today, S5a-D15): not sent. */
+    if (outcome.skipped) {
+      return NextResponse.json(
+        { success: false, error: 'The quote was not sent', code: 'not_sent' },
+        { status: 409 }
+      );
+    }
+
     if (outcome.alreadySent) {
       // Not an error: the claim is what guarantees one email, and a second
       // request simply returns the quote unchanged.
@@ -146,6 +161,16 @@ export async function POST(
         request,
       })
       .catch((err) => requestLogger.error({ err }, 'Audit failed'));
+
+    /* The owner's reaction (A1-R5), after the quote went; never changes this answer (A1-R10). */
+    await recordNeedsYouReaction({
+      userId: user.id,
+      context: reacting.context,
+      pressed: 'send_quote',
+      entityType: 'proposal',
+      entityId: outcome.proposal.id,
+      logger: requestLogger,
+    });
 
     return NextResponse.json({ success: true, proposal: outcome.proposal });
   } catch (error) {

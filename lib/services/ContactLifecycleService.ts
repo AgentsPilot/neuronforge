@@ -59,6 +59,7 @@ import { paymentInvoiceRepository } from '@/lib/repositories/PaymentRepository';
 import { isSettledInvoice } from '@/lib/payments/invoiceSettlement';
 import { deleteInvoice } from '@/lib/payments/invoiceLifecycle';
 import { deleteBooking, heldOnBooking } from '@/lib/services/BookingLifecycleService';
+import type { GateSender } from '@/lib/business-os/jobs/jobs';
 
 const logger = createLogger({ service: 'ContactLifecycleService' });
 
@@ -111,6 +112,11 @@ export interface DeleteContactOutcome {
 export async function deleteContact(params: {
   contactId: string;
   userId: string;
+  /**
+   * Who is deleting (Learning Loop Phase A 5b): each booking it removes tells
+   * the client through the gate (`booking_cancel`, record only). Required.
+   */
+  sender: GateSender;
   request?: NextRequest;
   logger?: ContextLogger;
 }): Promise<CRMContactRepositoryResult<DeleteContactOutcome>> {
@@ -209,6 +215,7 @@ export async function deleteContact(params: {
     const removed = await deleteBooking({
       bookingId: booking.id,
       userId,
+      sender: params.sender,
       request,
       logger: params.logger,
     });

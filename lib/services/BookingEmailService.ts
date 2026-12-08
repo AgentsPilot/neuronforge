@@ -45,6 +45,18 @@ import { resolveEmailBranding } from '@/lib/email/branding';
 import type { Locale } from '@/lib/i18n/config';
 import { isValidLocale, defaultLocale } from '@/lib/i18n/config';
 import { supabaseServer } from '@/lib/supabaseServer';
+import {
+  preSendGate,
+  mayProceed,
+  refusalReason,
+  recordSendFailed,
+  isDefiniteRejection,
+  supersedeAfterOwnerSend,
+  type GateDecision,
+  type SendOrigin,
+} from '@/lib/business-os/jobs/preSendGate';
+import type { SendFunctionSender } from '@/lib/business-os/jobs/jobs';
+import type { HandlerFacts } from '@/lib/business-os/jobs/whoHandles';
 import { packageSessionLines } from '@/lib/scheduling/packageSessionLines';
 // The payment half of a reschedule email. Each is the SAME rule used elsewhere:
 // the settled checks the reminder sender reads, and the card/bank resolver the
@@ -105,6 +117,14 @@ export { generateBookingToken, verifyBookingToken };
 interface EmailResult {
   sent: boolean;
   error?: string;
+  /**
+   * The pre-send gate stopped it (Learning Loop Phase A 5b): another sender
+   * works the job, or its interval holds. A decision, not a failure. `error`
+   * carries the gate's reason.
+   */
+  skipped?: boolean;
+  /** The gate could not tell who handles the job: not sent, ask again later (SR-11). */
+  deferred?: boolean;
 }
 
 
@@ -2913,7 +2933,19 @@ export class BookingEmailService {
   static async sendIntakeFormRequest(
     bookingId: string,
     userId: string,
-    options?: {
+    options: {
+      /**
+       * Who is sending (Learning Loop Phase A 5b, OQ-12). REQUIRED, no default:
+       * the intake chaser (`chaser:chase_intake`), the day-before reminder
+       * (`chaser:intake_reminder`), an agent, the owner, or the client's own
+       * booking on the website (`client:own_action`, which the gate is not
+       * asked about: it answers the client's act at that moment).
+       */
+      sender: SendFunctionSender;
+      /** Where the send came from, stored on the decision. Ids only. */
+      origin?: SendOrigin;
+      /** One facts load per run, from a caller with many bookings. */
+      facts?: HandlerFacts;
       /**
        * The owner pressed Send on this booking, rather than a client's own
        * booking triggering it.
@@ -3031,7 +3063,7 @@ export class BookingEmailService {
          * was told the same thing as one that had never switched it on.
          */
         requestLogger.info(
-          { manual: !!options?.manual, blocked },
+          { manual: !!options.manual, blocked },
           'Intake not sendable for this business, skipping'
         );
         return {
@@ -3078,7 +3110,7 @@ export class BookingEmailService {
 
       // Generate email
       const { subject, html } = generateIntakeRequestEmail({
-        isReminder: !!options?.reminder,
+        isReminder: !!options.reminder,
         clientName,
         clientEmail,
         serviceName: service.service_name,
@@ -3094,6 +3126,48 @@ export class BookingEmailService {
         locale
       });
 
+      /*
+       * ───────────────────────────────────────────────────────────────────────
+       * THE ONE GATE (Learning Loop Phase A 5b, S-22 to S-25, N-2, N-3, F-5).
+       *
+       * The shared function of the intake job, so every sender passes here,
+       * after this function's own refusals and before the transport. Two
+       * chasers do this job (`chase_intake`, `intake_reminder`): the claim keeps
+       * one request per booking per day across them, the agents and the owner.
+       * The claim row is written BEFORE the send, so two overlapping hourly
+       * reminder runs cannot both pass (F-5). The owner's press is recorded and
+       * never refused. The booking was read user-scoped above (SA SR-12).
+       *
+       * Not asked for `client:own_action`: the request a client's own website
+       * booking sets off is the bypass guard's "answers the client's own
+       * action" class, and claiming it would refuse the day-before reminder.
+       *
+       * ASKING IS NOT CHASING (SA CR5b-2). A booking whose request never went
+       * (no `intake_sent_at`, read user-scoped above) gets its FIRST request
+       * under `intake_first_request`, an `owner_only` job that is recorded
+       * and refuses nothing, and is never a claim on `intake_chase`. So a
+       * booking the owner makes for tomorrow still gets its day-before
+       * reminder, as today. Picked here from the fact, never by a caller flag.
+       * ───────────────────────────────────────────────────────────────────────
+       */
+      const intakeJob = booking.intake_sent_at ? 'intake_chase' : 'intake_first_request';
+      let gate: GateDecision | null = null;
+      if (options.sender !== 'client:own_action') {
+        gate = await preSendGate({
+          userId,
+          jobId: intakeJob,
+          entity: { type: 'booking', id: bookingId },
+          contactId: booking.contact_id ?? null,
+          sender: options.sender,
+          origin: options.origin ?? {},
+          ...(options.facts ? { facts: options.facts } : {}),
+        });
+        if (!mayProceed(gate)) {
+          requestLogger.info({ reasons: gate.reasons, defer: gate.defer }, 'Intake request not sent: the gate stopped it');
+          return { sent: false, skipped: true, deferred: gate.defer, error: refusalReason(gate) };
+        }
+      }
+
       // Send email
       const result = await sendEmail({
         kind: 'transactional',
@@ -3102,6 +3176,16 @@ export class BookingEmailService {
         html,
         ownerUserId: userId
       });
+
+      /* A definite rejection releases the claim (W-Q5); an unknown outcome keeps it. */
+      if (gate && !result.sent && isDefiniteRejection(result)) await recordSendFailed(gate, userId);
+
+      /* The owner's request went: close what the automatic senders had queued
+         for this booking, as `sent_by_owner` (J-R8, SA SR-6). After success
+         only, and only for a chase: a first request supersedes nothing (CR5b-2). */
+      if (gate && result.sent && options.sender === 'owner' && intakeJob === 'intake_chase') {
+        await supersedeAfterOwnerSend({ userId, jobId: 'intake_chase', entityId: bookingId, decisionId: gate.decisionId });
+      }
 
       if (result.sent) {
         /*

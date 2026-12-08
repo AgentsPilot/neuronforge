@@ -44,6 +44,7 @@ import { AuditTrailService } from '@/lib/services/AuditTrailService';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { sendQuoteReminder } from '@/lib/services/ProposalSendService';
 import { jobForNeedsYouAction } from '@/lib/business-os/gaps/actions';
+import { needsYouFieldSchema, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
 
 const logger = createLogger({ module: 'API', service: 'ProposalExtend' });
 const auditTrail = AuditTrailService.getInstance();
@@ -75,6 +76,8 @@ const bodySchema = z.object({
    * an older client or any other caller keeps the quiet extend it always had.
    */
   notify_client: z.boolean().optional().default(false),
+  /* Learning Loop Phase A slice 6: the Needs-you row this press answers, if any (SR-9). */
+  ...needsYouFieldSchema,
 });
 
 export async function POST(
@@ -235,6 +238,16 @@ export async function POST(
         );
       }
     }
+
+    /* The owner's reaction (A1-R5), after the quote is open again; never changes this answer (A1-R10). */
+    await recordNeedsYouReaction({
+      userId: user.id,
+      context: parsed.data.needsYou,
+      pressed: 'extend_quote',
+      entityType: 'proposal',
+      entityId: id,
+      logger: requestLogger,
+    });
 
     return NextResponse.json({ success: true, data: { ...extended, notified } });
   } catch (error) {

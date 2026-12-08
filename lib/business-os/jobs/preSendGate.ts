@@ -56,7 +56,7 @@ import { clientSendDecisionRepository } from '@/lib/repositories/ClientSendDecis
 import { leadResponseRepository, type LeadResponseKind } from '@/lib/repositories/LeadResponseRepository';
 import { paymentReminderRepository } from '@/lib/repositories/PaymentReminderRepository';
 import type { SendEmailResult } from '@/lib/notifications/emailTransport';
-import { JOB_KEYS, type GateSender, type JobEntityType, type JobId } from './jobs';
+import { JOB_KEYS, type GateSender, type JobEntityType, type JobId, type SenderId } from './jobs';
 import { sendersForJob } from './senderOrder';
 import { whoHandles, type HandlerEntity, type HandlerFacts } from './whoHandles';
 import { loadHandlerFacts } from './loadHandlerFacts';
@@ -169,6 +169,36 @@ async function minIntervalFor(jobId: JobId): Promise<string | null> {
   }
 }
 
+/**
+ * The advisor sending where NO automatic sender handles the job (Learning Loop
+ * Phase A 5b, J-R7).
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The advisor's queue holds work the owner approved from an advisor card. In
+ * 5a its only send was the invoice chase, which the SA ruled it never owns
+ * (W-Q11). In 5b its nudge and booking reminder pass this gate, and those go
+ * out today wherever no chaser or agent works the job: stopping them would
+ * stop sends nobody else makes. So the advisor stands in for the owner, and
+ * only there:
+ *
+ *   the resolver answers `owner`   nobody automatic can act on this job now
+ *   the job has no timeline        the invoice job's order ends with the
+ *                                  owner and never names the advisor (W-Q11)
+ *   the advisor's process declares the job (`jobId` or `jobByDetector`)
+ *
+ * Wherever a chaser or an agent can act, the advisor is refused
+ * `owned_by:<sender>`, as before (the 5b acceptance: no nudge to a contact the
+ * rebook, win-back, lead or abandoned senders own; no reminder for a booking
+ * `remind_about_meeting` covers). The claim below still keeps one message per
+ * job per interval across every sender.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function advisorStandsInForTheOwner(jobId: JobId, sender: GateSender, handler: string): boolean {
+  if (!sender.startsWith('advisor:') || handler !== 'owner' || TIMELINE_JOBS.has(jobId)) return false;
+  const processId = sender.slice('advisor:'.length);
+  return sendersForJob(jobId).processes.some(process => process.processId === processId);
+}
+
 /** The claim the sender makes on an entity by being the one that reached it. */
 function claimOf(sender: GateSender): HandlerEntity['claim'] {
   if (sender.startsWith('chaser:')) return 'chaser';
@@ -240,14 +270,19 @@ export async function preSendGate(input: PreSendGateInput): Promise<GateDecision
     const handlerEntity: HandlerEntity =
       TIMELINE_JOBS.has(jobId) && entity.ageDays !== undefined
         ? { ageDays: entity.ageDays, since: entity.since }
-        : { claim: claimOf(sender), ageDays: entity.ageDays, since: entity.since };
+        : {
+            claim: claimOf(sender),
+            claimant: sender.startsWith('system:') ? undefined : (sender as SenderId),
+            ageDays: entity.ageDays,
+            since: entity.since,
+          };
 
     const answer = whoHandles(jobId, handlerEntity, facts);
     ownershipInputs = { handler: answer.handler, handler_sender: answer.sender ?? null };
 
     /* 2b. J-R2: only the job's current owner for this entity sends. */
     const isTheOwner = (answer.handler === 'chaser' || answer.handler === 'agent') && answer.sender === sender;
-    if (!isTheOwner) {
+    if (!isTheOwner && !advisorStandsInForTheOwner(jobId, sender, answer.handler)) {
       const reason = `owned_by:${answer.sender ?? 'owner'}`;
       const refused = await record('refuse', [reason], ownershipInputs, null);
       return { verdict: 'refuse', decisionId: refused.data?.decisionId ?? null, reasons: [reason], defer: false };
@@ -341,7 +376,16 @@ export async function supersedeAfterOwnerSend(params: {
   const work: Array<Promise<{ error: Error | null }>> = [];
 
   if (leadKinds.length > 0) {
-    work.push(leadResponseRepository.supersedePending({ userId, kinds: leadKinds, entityId, decisionId }));
+    work.push(
+      leadResponseRepository.supersedePending({
+        userId,
+        kinds: leadKinds,
+        entityId,
+        decisionId,
+        /* A contact-keyed job's rows carry the person in `contact_id` (5b). */
+        ...(JOB_KEYS[jobId].entityType === 'contact' ? { matchOn: 'contact' as const } : {}),
+      })
+    );
   }
   /* Invoice rows only: an instalment's key is namespaced and has no invoice row. */
   if (viaPaymentReminders && !entityId.includes(':')) {

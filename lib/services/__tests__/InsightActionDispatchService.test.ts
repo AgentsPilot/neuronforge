@@ -34,6 +34,12 @@ process.env.BOOKING_TOKEN_SECRET =
 jest.mock('@/lib/business-os/jobs/preSendGate', () =>
   jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
 );
+/* The drain loads the resolver's facts once per user (Phase A 5b); the gate is
+   mocked above, so the load only has to answer without reaching a repository. */
+jest.mock('@/lib/business-os/jobs/loadHandlerFacts', () => ({
+  createHandlerFactsCache: () => async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+  loadHandlerFacts: async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+}));
 
 jest.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() }),

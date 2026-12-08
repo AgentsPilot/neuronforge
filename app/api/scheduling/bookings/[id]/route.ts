@@ -635,7 +635,12 @@ export async function PUT(
        *     gained its intake step, so the journey said a form had been
        *     requested when none had left the building.
        */
-      BookingEmailService.sendIntakeFormRequest(bookingId, user.id, { manual: true })
+      /* N-3 (Phase A 5b): the owner asking, recorded through the gate. */
+      BookingEmailService.sendIntakeFormRequest(bookingId, user.id, {
+        manual: true,
+        sender: 'owner',
+        origin: { route: 'scheduling/bookings/[id]' },
+      })
         .then(result => {
           if (!result.sent) {
             requestLogger.error(
@@ -735,6 +740,7 @@ export async function DELETE(
     const deleteResult = await deleteBooking({
       bookingId,
       userId: user.id,
+      sender: 'owner',
       request,
       logger: requestLogger,
     });

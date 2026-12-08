@@ -133,6 +133,8 @@ export async function cancelFutureBookingsForClosure(
         const outcome = await cancelBooking({
           bookingId: booking.id,
           userId,
+          /* The closure tells each client (Phase A 5b): recorded, never refused. */
+          sender: 'system:account_closure',
           reason,
           offerRebooking: false,
           logger,

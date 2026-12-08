@@ -31,6 +31,7 @@ import { crmActivityRepository } from '@/lib/repositories/CRMActivityRepository'
 import { supabaseServer } from '@/lib/supabaseServer';
 import { activitySentence, activityMoment } from '@/lib/business-os/activityText';
 import { BookingEmailService } from '@/lib/services/BookingEmailService';
+import { readNeedsYouContext, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
 
 const logger = createLogger({ module: 'SchedulingBookingNoShowAPI' });
 const auditTrail = AuditTrailService.getInstance();
@@ -86,6 +87,12 @@ export async function POST(
       );
     }
     const { notifyClient } = parsed.data;
+
+    /* Learning Loop Phase A slice 6: the Needs-you row this press answers, if any (SR-9). */
+    const reacting = readNeedsYouContext(body);
+    if (!reacting.ok) {
+      return NextResponse.json({ success: false, error: 'Invalid request' }, { status: 400 });
+    }
 
     /*
      * Whether the caller SAID anything about notifying, as opposed to the
@@ -268,6 +275,17 @@ export async function POST(
         request
       })
       .catch(err => requestLogger.error({ err }, 'Audit failed'));
+
+    /* The owner's reaction (A1-R5), after the work succeeded; never changes this answer (A1-R10). */
+    await recordNeedsYouReaction({
+      userId: user.id,
+      context: reacting.context,
+      pressed: 'mark_no_show',
+      entityType: 'scheduling_booking',
+      entityId: bookingId,
+      contactId: result.data.contact_id ?? null,
+      logger: requestLogger,
+    });
 
     // 8. Return success
     requestLogger.info({ bookingId, userId: user.id, notifyClient }, 'Booking marked as no-show');

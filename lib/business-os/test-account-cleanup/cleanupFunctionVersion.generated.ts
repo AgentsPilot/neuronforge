@@ -3,4 +3,4 @@
 // delete route refuses before the storage step when the applied function
 // returns another one (SA re-ruling R-6). The drift test pins it.
 
-export const CLEANUP_FUNCTION_VERSION = 'fa50185c72f31d79';
+export const CLEANUP_FUNCTION_VERSION = 'b539a94df6677165';

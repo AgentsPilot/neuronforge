@@ -94,7 +94,12 @@ describe('NeedsYouCard queued strip: working state', () => {
     expect(screen.queryByRole('button', { name: CANCEL })).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][0]).toBe(`/api/business-os/leads/${CONTACT_ID}`);
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ action: 'send_now', kind: 'invite' });
+    /* Slice 6 (SR-9, CR6-1): the press names its row and the row's own action. */
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      action: 'send_now',
+      kind: 'invite',
+      needsYou: { surface: 'needs_you', gapId: 'enquiry_unanswered', action: 'send_booking_link' },
+    });
   });
 
   it('(b) on success it calls onChanged and Working… goes', async () => {
@@ -129,6 +134,11 @@ describe('NeedsYouCard queued strip: working state', () => {
     expect(await screen.findByText(WORKING)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: SEND_NOW })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: CANCEL })).not.toBeInTheDocument();
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ action: 'cancel', kind: 'invite' });
+    /* Slice 6 (SR-9, CR6-1): the press names its row and the row's own action. */
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      action: 'cancel',
+      kind: 'invite',
+      needsYou: { surface: 'needs_you', gapId: 'enquiry_unanswered', action: 'send_booking_link' },
+    });
   });
 });

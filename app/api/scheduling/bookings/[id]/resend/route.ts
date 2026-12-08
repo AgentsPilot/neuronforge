@@ -29,6 +29,7 @@
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
+import { preSendGate } from '@/lib/business-os/jobs/preSendGate';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getUser } from '@/lib/auth';
@@ -103,7 +104,23 @@ export async function POST(
 
     const result = await (async () => {
       switch (kind) {
-        case 'booking_confirmed':
+        case 'booking_confirmed': {
+          /*
+           * N-2 confirmation (Learning Loop Phase A 5b, SA CR5b-1). Its own
+           * `owner_only` job, `booking_confirmation`: recorded through the one
+           * gate, never held or refused, and never part of `booking_reminder`,
+           * so a resend neither blocks nor closes the standing meeting
+           * reminder. No supersede: no automatic sender queues this job. The
+           * booking was read user-scoped above.
+           */
+          await preSendGate({
+            userId: user.id,
+            jobId: 'booking_confirmation',
+            entity: { type: 'booking', id: bookingId },
+            contactId: booking.contact_id ?? null,
+            sender: 'owner',
+            origin: { route: 'scheduling/bookings/[id]/resend' },
+          });
           return BookingEmailService.sendBookingConfirmation(bookingId, user.id, {
             isResend: true,
             /* The invoice was raised the first time. Raising a second one
@@ -111,6 +128,7 @@ export async function POST(
                created by a cosmetic action. */
             skipInvoice: true,
           });
+        }
 
         case 'booking_rescheduled': {
           /*
@@ -170,7 +188,12 @@ export async function POST(
            * out again with it already set IS the repeat, and passing a second
            * source of the same fact is how the two end up disagreeing.
            */
-          return BookingEmailService.sendIntakeFormRequest(bookingId, user.id, { manual: true });
+          /* N-2 intake (Phase A 5b): the owner, through the gate. */
+          return BookingEmailService.sendIntakeFormRequest(bookingId, user.id, {
+            manual: true,
+            sender: 'owner',
+            origin: { route: 'scheduling/bookings/[id]/resend' },
+          });
       }
     })();
 

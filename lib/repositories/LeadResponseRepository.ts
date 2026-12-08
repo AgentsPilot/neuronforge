@@ -349,18 +349,27 @@ export class LeadResponseRepository {
     entityId: string;
     /** The owner's decision row, when the gate recorded one. */
     decisionId: string | null;
+    /**
+     * Which column holds the job's entity (Learning Loop Phase A 5b). A job
+     * counted on a CONTACT (the lead invite and chase) queues rows with no
+     * `entity_id`: the person is the `contact_id`. Default `entity`.
+     */
+    matchOn?: 'entity' | 'contact';
   }): Promise<{ count: number; error: Error | null }> {
     if (params.kinds.length === 0) return { count: 0, error: null };
 
-    const { data, error } = await this.supabase
+    const scoped = this.supabase
       .from('lead_responses')
       .update({
         status: 'skipped',
         skip_reason: 'sent_by_owner',
         ...(params.decisionId ? { error_message: `decision ${params.decisionId}` } : {}),
       })
-      .eq('user_id', params.userId)
-      .eq('entity_id', params.entityId)
+      .eq('user_id', params.userId);
+
+    const { data, error } = await (params.matchOn === 'contact'
+      ? scoped.eq('contact_id', params.entityId)
+      : scoped.eq('entity_id', params.entityId))
       .in('kind', [...params.kinds])
       .eq('status', 'pending')
       .select('id');

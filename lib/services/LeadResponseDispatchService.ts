@@ -49,6 +49,13 @@ import { sendInvoice } from '@/lib/services/InvoiceDeliveryService';
 import { sendQuoteReminder } from '@/lib/services/ProposalSendService';
 import { marketingGate } from '@/lib/consent/marketingGate';
 import { BookingEmailService, getBusinessLocale } from '@/lib/services/BookingEmailService';
+import {
+  preSendGate,
+  mayProceed,
+  refusalReason,
+  recordSendFailed,
+  type GateDecision,
+} from '@/lib/business-os/jobs/preSendGate';
 
 const logger = createLogger({ service: 'LeadResponseDispatchService' });
 
@@ -524,10 +531,40 @@ async function remindAboutMeeting(
     log.warn({ err: profileError }, 'Reminder audience unreadable; reminding both');
   }
 
-  const notifyClient = (profile as Record<string, unknown> | null)?.meeting_reminder_notify_client !== false;
   const notifyOwner = (profile as Record<string, unknown> | null)?.meeting_reminder_notify_owner !== false;
+  let notifyClient = (profile as Record<string, unknown> | null)?.meeting_reminder_notify_client !== false;
 
   if (!notifyClient && !notifyOwner) return { sent: false, reason: 'nobody_to_notify' };
+
+  /*
+   * THE ONE GATE, for the CLIENT's copy only (Learning Loop Phase A 5b, S-20).
+   * The owner's own heads-up reaches no client and is not a job. Once per
+   * booking across the reminder's senders: the advisor's reminder already
+   * sent for this booking refuses it `duplicate_within:booking_reminder`. A
+   * resent confirmation is its own job (`booking_confirmation`, SA CR5b-1)
+   * and never refuses it. The booking was read
+   * user-scoped above (SA SR-12).
+   */
+  let gate: GateDecision | null = null;
+  if (notifyClient) {
+    gate = await preSendGate({
+      userId: row.user_id,
+      jobId: 'booking_reminder',
+      entity: { type: 'booking', id: booking.id },
+      contactId: (booking.contact_id as string | null) ?? null,
+      sender: 'chaser:remind_about_meeting',
+      origin: { queue: 'lead_responses', rowId: row.id },
+    });
+    /* Who handles it could not be read: the row waits, attempt given back. */
+    if (gate.defer) return { sent: false, deferred: true };
+    if (!mayProceed(gate)) {
+      /* The client is not reminded; the owner's own copy still goes if asked for. */
+      if (!notifyOwner) return { sent: false, reason: refusalReason(gate) };
+      log.info({ reasons: gate.reasons, bookingId: booking.id }, 'Client reminder refused by the gate; owner copy only');
+      notifyClient = false;
+      gate = null;
+    }
+  }
 
   const outcome = await BookingEmailService.sendMeetingReminder(booking.id, row.user_id, {
     notifyClient,
@@ -535,6 +572,10 @@ async function remindAboutMeeting(
   });
 
   if (!outcome.sent) {
+    /* Nothing reached the client: release the claim so it does not block a
+       retry. `sendMeetingReminder` reports no provider detail, so this is the
+       one sender that treats "not sent" as definite; it never threw. */
+    if (gate) await recordSendFailed(gate, row.user_id);
     // An approved send that failed is an error, and the reason travels with
     // the row rather than being logged and discarded.
     log.error({ error: outcome.error, bookingId: booking.id }, 'Meeting reminder not sent');
@@ -675,13 +716,30 @@ async function inviteOrChaseLead(
     reminder: row.kind === 'chase',
     // A queue sent this, not a person. Solicitation, so it needs consent.
     trigger: 'automated',
+    /* S-13: the lead chaser's queued row, through the one pre-send gate. */
+    sender: 'chaser:reply_to_enquiries',
+    jobId: 'lead_enquiry',
+    origin: { queue: 'lead_responses', rowId: row.id },
     ...(opening ? { opening } : {}),
   });
 
+  /* Who handles it could not be read: the row waits, attempt given back (SR-11). */
+  if (!outcome.ok && outcome.reason === 'gate_deferred') return { sent: false, deferred: true };
+
   if (!outcome.ok) {
-    log.info({ reason: outcome.reason }, 'Lead response not sent');
-    return { sent: false, reason: outcome.reason };
+    log.info({ reason: outcome.reason, detail: outcome.detail }, 'Lead response not sent');
+    /* A gate refusal is closed with the gate's own reason (`owned_by:…`). */
+    return outcome.reason === 'gate_refused'
+      ? { sent: false, reason: outcome.detail ?? outcome.reason }
+      : { sent: false, reason: outcome.reason };
   }
+
+  /*
+   * F-3 HONESTY (Learning Loop Phase A 5b). An invitation that had already
+   * gone (the per-contact claim found one) sent nothing now, so the row is
+   * closed as skipped, not sent: the team's weekly count reads `sent` rows.
+   */
+  if (outcome.alreadySent) return { sent: false, reason: 'already_sent' };
 
   /*
    * Queue the single chase, two days out.
@@ -690,7 +748,7 @@ async function inviteOrChaseLead(
    * received reads as nonsense. The unique index makes this a no-op if one
    * already exists, which is what keeps "one chase" true.
    */
-  if (row.kind === 'invite' && !outcome.alreadySent) {
+  if (row.kind === 'invite') {
     await leadResponseRepository.enqueue({
       userId: row.user_id,
       contactId: row.contact_id,
@@ -780,7 +838,16 @@ async function chaseIntake(
 
   const outcome = await BookingEmailService.sendIntakeFormRequest(row.entity_id, row.user_id, {
     reminder: true,
+    /* S-22: the intake chaser's queued row, through the one pre-send gate. */
+    sender: 'chaser:chase_intake',
+    origin: { queue: 'lead_responses', rowId: row.id },
   });
+
+  /* Who handles it could not be read: the row waits, attempt given back (SR-11). */
+  if (!outcome.sent && outcome.deferred) return { sent: false, deferred: true };
+  /* The gate stopped it: the day-before reminder or the owner already asked
+     today, or the chaser was switched off. Ordinary, never a send failure. */
+  if (!outcome.sent && outcome.skipped) return { sent: false, reason: outcome.error ?? 'gate_refused' };
 
   if (!outcome.sent) {
     // Same as the invoice chase: an approved send that failed is an error, and

@@ -54,7 +54,15 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
 import { OwnerReactionRepository } from '@/lib/repositories/OwnerReactionRepository';
 import { MeasurementRepository } from '../outcome/MeasurementRepository';
-import type { AttentionPart, DetectorAttention, DetectorOutcomes } from './types';
+import type {
+  AttentionPart,
+  DetectorAttention,
+  DetectorOutcomes,
+  ReactionCounts,
+  ReactionEvent,
+  RecommendationTypeStats,
+} from './types';
+import type { OwnerReactionRow } from '@/lib/repositories/types';
 
 const logger = createLogger({ module: 'InsightLearnAttention' });
 
@@ -70,6 +78,13 @@ const logger = createLogger({ module: 'InsightLearnAttention' });
 export const ATTENTION_WINDOW_DAYS = 90;
 
 const DAY_MS = 86_400_000;
+
+/** The five reactions (D-1, A1-R1). `viewed` is exposure, never one of them. */
+const REACTIONS = ['approved', 'edited', 'dismissed', 'ignored', 'expired'] as const;
+type Reaction = (typeof REACTIONS)[number];
+
+/** How many recent reactions each type carries, newest first (A1-R4). */
+export const RECENT_REACTIONS = 10;
 
 /** The actions the history records. Anything else is counted only in `everShown`. */
 const ACTIONS = ['viewed', 'acted', 'dismissed', 'snoozed', 'automated'] as const;
@@ -124,6 +139,7 @@ export async function learnAttention(
        * let half the signal move a ranking the other half cannot see.
        */
       outcomes: null,
+      byType: null,
     };
   }
 
@@ -133,6 +149,21 @@ export async function learnAttention(
   for (const row of rows) {
     const detectorId = row.detector_id;
     if (!detectorId) continue;
+
+    /*
+     * A row in the D-1 vocabulary on an ADVISOR card (slice 6). Counted in
+     * `fromReactions`, never also through `action`, so one row is one count.
+     * Needs-you rows carry no detector and never reach this tally: their
+     * stats live in `byType` only, which ranks nothing (R-6 scope).
+     */
+    const reacted = REACTIONS.find(candidate => candidate === row.reaction) as Reaction | undefined;
+    if (reacted) {
+      const held = tally.get(detectorId) ?? emptyDetector(detectorId);
+      held.fromReactions = held.fromReactions ?? emptyCounts();
+      held.fromReactions[reacted] += 1;
+      tally.set(detectorId, held);
+      continue;
+    }
 
     const action = ACTIONS.find(candidate => candidate === row.action) as Action | undefined;
     if (!action) continue;
@@ -191,5 +222,125 @@ export async function learnAttention(
           .map(([detectorId, counts]) => ({ detectorId, ...counts }))
           .sort((a, b) => a.detectorId.localeCompare(b.detectorId));
 
-  return { read: { state: 'ok', onUnknown: 'refuse' }, byDetector, everShown: rows.length, outcomes };
+  return {
+    read: { state: 'ok', onUnknown: 'refuse' },
+    byDetector,
+    /*
+     * Every row EXCEPT the Needs-you ones, exactly as before slice 6. Needs-you
+     * exposures and reactions share the table now (R-1), and every one of them
+     * carries a gap id (a held send's too, SR-2), so counting them here would
+     * change what this denominator has always meant.
+     */
+    everShown: rows.filter(row => !row.gap_id).length,
+    outcomes,
+    byType: statsByType(rows),
+  };
+}
+
+function emptyCounts(): ReactionCounts {
+  return { approved: 0, edited: 0, dismissed: 0, ignored: 0, expired: 0 };
+}
+
+function emptyDetector(detectorId: string): DetectorAttention {
+  return { detectorId, viewed: 0, acted: 0, dismissed: 0, snoozed: 0, automated: 0, seenAndLeft: 0 };
+}
+
+/**
+ * ONE ROW, ONE MEANING (A1-R1). A row written in the D-1 vocabulary is read as
+ * it says; a legacy advisor row (action only, written before slice 6 and still
+ * by the advisor card) is mapped at read time, never backfilled (OQ-4):
+ * `acted` and `automated` are `approved`, `dismissed` is `dismissed`, `snoozed`
+ * is `dismissed` with the sub-reason `snoozed`. `viewed` is exposure.
+ */
+function readRow(row: OwnerReactionRow): { exposure: true } | { event: ReactionEvent } | null {
+  const reacted = REACTIONS.find(candidate => candidate === row.reaction) as Reaction | undefined;
+  if (reacted) return { event: { reaction: reacted, subReason: row.sub_reason ?? null, at: row.created_at } };
+
+  switch (row.action) {
+    case 'viewed':
+      return { exposure: true };
+    case 'acted':
+    case 'automated':
+      return { event: { reaction: 'approved', subReason: null, at: row.created_at } };
+    case 'dismissed':
+      return { event: { reaction: 'dismissed', subReason: null, at: row.created_at } };
+    case 'snoozed':
+      return { event: { reaction: 'dismissed', subReason: 'snoozed', at: row.created_at } };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Counts, the recent reactions in order, and the two current runs, per
+ * recommendation type (A1-R4). `rows` arrive newest first (the repository's
+ * order), so the first reactions met are the most recent, and a run is
+ * counted from the newest reaction until the first one that breaks it.
+ *
+ * The type is the stored `recommendation_type`, else the detector id (every
+ * advisor row written before slice 6). A row with neither has no type and is
+ * skipped rather than guessed.
+ */
+function statsByType(rows: OwnerReactionRow[]): RecommendationTypeStats[] {
+  const byType = new Map<
+    string,
+    RecommendationTypeStats & { negativeOpen: boolean; cleanOpen: boolean }
+  >();
+
+  for (const row of rows) {
+    const type = row.recommendation_type ?? row.detector_id;
+    if (!type) continue;
+
+    const read = readRow(row);
+    if (!read) continue;
+
+    const stats =
+      byType.get(type) ??
+      {
+        recommendationType: type,
+        surface:
+          row.surface === 'advisor' || (!row.surface && row.detector_id)
+            ? ('advisor' as const)
+            : row.surface === 'needs_you'
+              ? ('needs_you' as const)
+              : ('other' as const),
+        counts: emptyCounts(),
+        exposures: 0,
+        recent: [],
+        negativeRun: 0,
+        cleanApprovedRun: 0,
+        negativeOpen: true,
+        cleanOpen: true,
+      };
+
+    if ('exposure' in read) {
+      stats.exposures += 1;
+    } else {
+      const { event } = read;
+      stats.counts[event.reaction] += 1;
+      if (stats.recent.length < RECENT_REACTIONS) stats.recent.push(event);
+
+      const negative = event.reaction === 'dismissed' || event.reaction === 'expired' || event.reaction === 'ignored';
+      if (stats.negativeOpen && negative) stats.negativeRun += 1;
+      else stats.negativeOpen = false;
+
+      /* "Clean" is approved as it stood: an edit breaks the run (Phase C reads it). */
+      if (stats.cleanOpen && event.reaction === 'approved') stats.cleanApprovedRun += 1;
+      else stats.cleanOpen = false;
+    }
+
+    byType.set(type, stats);
+  }
+
+  return [...byType.values()]
+    .map(stats => ({
+      recommendationType: stats.recommendationType,
+      surface: stats.surface,
+      counts: stats.counts,
+      exposures: stats.exposures,
+      recent: stats.recent,
+      negativeRun: stats.negativeRun,
+      cleanApprovedRun: stats.cleanApprovedRun,
+    }))
+    .sort((a, b) => a.recommendationType.localeCompare(b.recommendationType));
 }

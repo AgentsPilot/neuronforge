@@ -34,6 +34,7 @@ import { useRef, useState } from 'react';
 import { Send, Check, PenLine, Trash2, Link2, Loader2 } from 'lucide-react';
 import { MailReplyEditor, serializeEditor } from './MailReplyEditor';
 import { isEmpty as blocksAreEmpty, renderText } from '@/lib/business-os/mail/replyBody';
+import type { NeedsYouReactionContext } from '@/lib/business-os/gaps/reactionContext';
 
 /** One thing the owner can link to: a service, or the booking page itself. */
 export interface ReplyLink {
@@ -113,6 +114,13 @@ export interface MailReplyBoxProps {
   label?: React.ReactNode;
   /** Replaces the note under it, or removes it when null is passed. */
   note?: string | null;
+  /**
+   * The Needs-you row this box answers (Learning Loop Phase A slice 6). Sent
+   * with every press so `gaps/reply` records the owner's reaction: send as
+   * drafted or edited (A1-R9), discard (A1-R8), handled. Absent anywhere
+   * else, and then nothing is recorded (SA SR-9).
+   */
+  needsYou?: NeedsYouReactionContext;
   t: (key: string) => string;
 }
 
@@ -197,6 +205,7 @@ export function MailReplyBox({
   seedKey,
   label,
   note,
+  needsYou,
   t,
 }: MailReplyBoxProps) {
   /*
@@ -350,6 +359,7 @@ export function MailReplyBox({
           draftId: draftId ?? undefined,
           subject: subject ?? undefined,
           provider: provider === 'outlook' ? 'outlook' : 'google-mail',
+          ...(needsYou ? { needsYou } : {}),
           /*
            * BLOCKS, not HTML. The server renders the markup itself from this
            * structure — see `lib/business-os/mail/replyBody`. `body` rides

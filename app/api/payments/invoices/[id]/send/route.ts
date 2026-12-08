@@ -15,6 +15,7 @@ import { sendInvoice, InvoiceNotSendableError } from '@/lib/services/InvoiceDeli
 import { BookingEmailService } from '@/lib/services/BookingEmailService';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { z } from 'zod';
+import { needsYouFieldSchema, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
 
 const logger = createLogger({ module: 'InvoiceSendAPI' });
 
@@ -22,7 +23,9 @@ const SendInvoiceSchema = z.object({
   // Default false: a PDF by email is preferred over raising a Stripe invoice.
   use_stripe: z.boolean().default(false),
   message: z.string().optional(),
-  language: z.enum(['en', 'es', 'he']).optional()
+  language: z.enum(['en', 'es', 'he']).optional(),
+  /* Learning Loop Phase A slice 6: the Needs-you row this press answers, if any (SR-9). */
+  ...needsYouFieldSchema,
 });
 
 export async function POST(
@@ -40,7 +43,17 @@ export async function POST(
 
     const { id: invoiceId } = await params;
     const body = await request.json().catch(() => ({}));
-    const { use_stripe, language } = SendInvoiceSchema.parse(body);
+    const { use_stripe, language, needsYou } = SendInvoiceSchema.parse(body);
+    /* The owner's reaction (A1-R5): recorded only after the client got the document, never changing the answer. */
+    const recordPress = () =>
+      recordNeedsYouReaction({
+        userId: user.id,
+        context: needsYou,
+        pressed: 'deliver_invoice',
+        entityType: 'payment_invoice',
+        entityId: invoiceId,
+        logger: requestLogger,
+      });
 
     const result = await sendInvoice({
       invoiceId,
@@ -94,6 +107,7 @@ export async function POST(
         });
 
         requestLogger.info({ invoiceId, sent: receipt.sent }, 'Paid invoice re-sent as a receipt');
+        if (receipt.sent) await recordPress();
 
         return NextResponse.json({
           success: receipt.sent,
@@ -116,6 +130,8 @@ export async function POST(
         { status: notFound ? 404 : 500 }
       );
     }
+
+    await recordPress();
 
     return NextResponse.json({
       success: true,

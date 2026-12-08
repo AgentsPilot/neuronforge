@@ -188,7 +188,61 @@ export class ClientSendDecisionRepository {
       return { data: null, error: error as Error };
     }
   }
+
+  /**
+   * How many sends each of these senders was REFUSED since `since`, because
+   * someone else handles the job (Learning Loop Phase A 5b, task 5.11, A2-R3).
+   *
+   * The visible "{count} skipped: someone else handles it" on the team card,
+   * and what the weekly "done for you" count leaves out. A deferral
+   * (`resolver_unreadable`, `gate_unavailable`) is not "someone else": the row
+   * waits and asks again, so it is not counted. User-scoped; read-only.
+   */
+  async countRefusedBySendersSince(
+    userId: string,
+    senders: readonly string[],
+    since: Date
+  ): Promise<RepositoryResult<Record<string, number>>> {
+    if (senders.length === 0) return { data: {}, error: null };
+    try {
+      /* Paged at 1,000 (FF-1d / FF1-R1): PostgREST cuts any single response at
+         max-rows without saying so, so one wider read would undercount quietly.
+         Ordered by id so pages do not overlap or skip; COUNT_SCAN_LIMIT still
+         bounds a runaway. */
+      const counts: Record<string, number> = {};
+      for (let offset = 0; offset < COUNT_SCAN_LIMIT; offset += COUNT_PAGE) {
+        const { data, error } = await this.supabase
+          .from('client_send_decisions')
+          .select('id, sender, reasons')
+          .eq('user_id', userId)
+          .eq('decision', 'refuse')
+          .in('sender', [...senders])
+          .gte('created_at', since.toISOString())
+          .order('id', { ascending: true })
+          .range(offset, offset + COUNT_PAGE - 1);
+
+        if (error) throw error;
+
+        const rows = (data ?? []) as Array<{ sender: string; reasons: string[] | null }>;
+        for (const row of rows) {
+          const first = row.reasons?.[0] ?? '';
+          if (first === 'resolver_unreadable' || first === 'gate_unavailable') continue;
+          counts[row.sender] = (counts[row.sender] ?? 0) + 1;
+        }
+        if (rows.length < COUNT_PAGE) break;
+      }
+      return { data: counts, error: null };
+    } catch (error) {
+      this.logger.error({ err: error, userId }, 'Could not count refused sends');
+      return { data: null, error: error as Error };
+    }
+  }
 }
+
+/** A week of refusals for one business is small; the cap only bounds a runaway. */
+const COUNT_SCAN_LIMIT = 5000;
+/** One page, at PostgREST's max-rows (FF-1d: no single read above 1,000). */
+const COUNT_PAGE = 1000;
 
 // Singleton instance for convenience
 export const clientSendDecisionRepository = new ClientSendDecisionRepository();

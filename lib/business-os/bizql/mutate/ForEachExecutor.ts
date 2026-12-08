@@ -39,6 +39,7 @@ import {
 } from '../types';
 import { getActionLog } from './ActionLog';
 import { performEmail } from './emailSend';
+import { senderForRun } from '@/lib/business-os/jobs/senderForRun';
 import { marketingConsentRepository } from '@/lib/repositories/MarketingConsentRepository';
 import { executeMutate } from './MutateExecutor';
 
@@ -369,6 +370,14 @@ export async function executeForEach(
               // who did not ask for it — the definition of the thing consent
               // exists to govern.
               kind: { kind: 'marketing', ownerUserId: ctx.userId, contactId: itemId },
+              /* S-30 / S-31 (Phase A 5b): one gate per row. The rows come from
+                 a user-scoped find; only a contacts row names a contact. */
+              gate: {
+                userId: ctx.userId,
+                sender: await senderForRun(ctx),
+                contactId: query.entity === 'contacts' ? itemId : null,
+                origin: { action: `${query.entity}.send`, ...(ctx.agentId ? { agentId: ctx.agentId } : {}) },
+              },
             })
           : await executeMutate(
               {
@@ -380,15 +389,18 @@ export async function executeForEach(
               },
               ctx,
               { language: options.language }
-            ).then(() => ({ ok: true, provider: undefined, error: undefined }));
+            ).then(() => ({ ok: true, provider: undefined, error: undefined, skipped: false }));
+
+      /* The pre-send gate stopped it (Phase A 5b): skipped, not failed. */
+      const gateSkipped = 'skipped' in result && result.skipped === true;
 
       await log.complete(claim.entryId, {
-        status: result.ok ? 'succeeded' : 'failed',
+        status: result.ok || gateSkipped ? 'succeeded' : 'failed',
         provider: result.provider,
         error: result.error,
       });
 
-      return { id: itemId, target, ok: result.ok, error: result.error, skipped: false };
+      return { id: itemId, target, ok: result.ok || gateSkipped, error: result.error, skipped: gateSkipped };
     } catch (err) {
       const message = (err as Error).message;
       await log.complete(claim.entryId, { status: 'failed', error: message });

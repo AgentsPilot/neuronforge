@@ -9,6 +9,7 @@ import { createLogger } from '@/lib/logger';
 import { cancelBooking } from '@/lib/services/BookingLifecycleService';
 import { OWNER_CANCEL_REASONS } from '@/lib/business-os/cancellationReasons';
 import { z } from 'zod';
+import { needsYouFieldSchema, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
 
 const logger = createLogger({ module: 'SchedulingBookingCancelAPI' });
 
@@ -30,7 +31,9 @@ const cancelBookingSchema = z.object({
    * then gets a neutral phrasing of the reason instead of nothing, so the email
    * still explains itself.
    */
-  share_note_with_client: z.boolean().optional().default(true)
+  share_note_with_client: z.boolean().optional().default(true),
+  /* Learning Loop Phase A slice 6: the Needs-you row this press answers, if any (SR-9). */
+  ...needsYouFieldSchema,
 });
 
 export async function POST(
@@ -64,6 +67,8 @@ export async function POST(
     const result = await cancelBooking({
       bookingId,
       userId: user.id,
+      /* S-32 (Phase A 5b): the owner acting, recorded through the gate, never refused. */
+      sender: 'owner',
       reason: validated.reason,
       cancelReason: validated.reason_code,
       cancelNote: validated.reason,
@@ -93,6 +98,16 @@ export async function POST(
      * drawer uses these two to ask the owner about it while they are still
      * looking at the booking, rather than leaving it to be noticed later.
      */
+    /* The owner's reaction (A1-R5), after the cancellation; never changes this answer (A1-R10). */
+    await recordNeedsYouReaction({
+      userId: user.id,
+      context: validated.needsYou,
+      pressed: 'cancel_booking',
+      entityType: 'scheduling_booking',
+      entityId: bookingId,
+      logger: requestLogger,
+    });
+
     return NextResponse.json({
       success: true,
       booking: result.data!.booking,

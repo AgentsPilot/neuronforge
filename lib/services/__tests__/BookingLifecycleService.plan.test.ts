@@ -34,6 +34,17 @@ const tables: Record<string, Record<string, unknown>[]> = {};
 const stageUpdateFilters: Array<[string, unknown]> = [];
 const stageUpdatePayload: Record<string, unknown>[] = [];
 
+/* Learning Loop Phase A 5b: the send now passes the one pre-send gate. This
+   file is about what the send does once it may send; the gate's decisions are
+   proven in lib/business-os/jobs/__tests__. */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
+jest.mock('@/lib/business-os/jobs/loadHandlerFacts', () => ({
+  createHandlerFactsCache: () => async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+  loadHandlerFacts: async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+}));
+
 jest.mock('@/lib/supabaseServer', () => ({
   supabaseServer: {
     from: (table: string) => {
@@ -156,7 +167,7 @@ describe('cancelBooking and a live payment plan', () => {
       },
     ];
 
-    const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.data?.planLive).toBe(true);
     expect(result.data?.periodsRemaining).toBe(9);
@@ -169,7 +180,7 @@ describe('cancelBooking and a live payment plan', () => {
   });
 
   it('reports no plan when there is none', async () => {
-    const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.data?.planLive).toBe(false);
     expect(result.data?.periodsRemaining).toBeNull();
@@ -182,7 +193,7 @@ describe('cancelBooking and a live payment plan', () => {
       { id: 'plan-1', status: 'past_due', installment_count: null, periods_paid: null },
     ];
 
-    const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(result.data?.planLive).toBe(true);
     expect(result.data?.periodsRemaining).toBeNull();
@@ -195,7 +206,7 @@ describe('cancelBooking and a live payment plan', () => {
    * cancelled job even after its invoices were voided.
    */
   it('closes the quote stages, scoped so a subscription is never touched', async () => {
-    await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(stageUpdatePayload[0]).toMatchObject({ status: 'cancelled' });
 
@@ -221,7 +232,7 @@ describe('cancelBooking and a live payment plan', () => {
   });
 
   it('records WHY the periods stopped, the same way every other surface does', async () => {
-    await cancelBooking({
+    await cancelBooking({ sender: 'owner',
       bookingId: BOOKING_ID,
       userId: USER_ID,
       cancelReason: 'client_not_paying',
@@ -246,13 +257,13 @@ describe('cancelBooking and a live payment plan', () => {
   });
 
   it('defaults the actor to the owner, who is the one who pressed it', async () => {
-    await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     expect(stageUpdatePayload[0]).toMatchObject({ cancelled_by: 'owner' });
   });
 
   it('still cancels the booking when the plan cannot be read', async () => {
-    const result = await cancelBooking({ bookingId: BOOKING_ID, userId: USER_ID });
+    const result = await cancelBooking({ sender: 'owner', bookingId: BOOKING_ID, userId: USER_ID });
 
     // The booking is cancelled either way; an unreadable plan costs its field.
     expect(result.error).toBeNull();

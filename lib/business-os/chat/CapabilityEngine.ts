@@ -235,7 +235,8 @@ export class CapabilityEngine {
      * live. Its refusal message is already a sentence, which is what the chat
      * shows. See `ContactLifecycleService`.
      */
-    const result = await removeContact({ contactId, userId: this.userId });
+    /* The owner from chat (Phase A 5b): booking notices recorded as owner sends. */
+    const result = await removeContact({ contactId, userId: this.userId, sender: 'owner' });
 
     if (result.error) {
       return { success: false, error: result.error.message };
