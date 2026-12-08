@@ -4,7 +4,7 @@
 
 **Created by:** BA
 **Date:** 2026-12-08
-**Status:** In review (implemented; awaiting Barak's diff approval)
+**Status:** Slices 1, 2, 4 merged (PR #769); slice 3 in its own PR, awaiting the paste
 
 ## Overview
 
@@ -31,10 +31,10 @@ Source inventory: verified on 2026-12-08 against `origin/main` 9fcc15f8, against
 
 | Slice | Scope | Stage |
 |---|---|---|
-| 1 | Runtime call paths, fallback defaults, `ANTHROPIC_MODELS` catalogue (launch blocker) | ⬜ Implemented, SA code-reviewed, QA passed — awaiting Barak's diff approval; nothing committed |
-| 2 | Admin/test picker options and static UI labels | ⬜ Implemented, SA code-reviewed (CR-2 applied), QA passed. QA Bug 1 (the `/admin/agent-generation-config` model selects still offered 10 retired or deprecated Anthropic ids, confirmed live in production) is fixed as row S2-7, SA-approved and QA re-tested (pass). Awaiting Barak's diff approval |
-| 3 | DB rows migration package (staging, then production) | ⬜ Package written and SA-reviewed; pre-check all ok and checker shown to FAIL on both environments. Not applied — separate PR after slices 1, 2 and 4 merge; Barak pastes |
-| 4 | Pino logging conversion of every file this fix touches | ⬜ Added by Barak 2026-12-08 (convert in this fix). Implemented, SA code-reviewed (CR4 fixes applied), QA passed — awaiting Barak's diff approval |
+| 1 | Runtime call paths, fallback defaults, `ANTHROPIC_MODELS` catalogue (launch blocker) | ✅ Merged (PR #769, 2026-12-08) |
+| 2 | Admin/test picker options and static UI labels | ✅ Merged (PR #769), including S2-7: QA Bug 1, the agent-generation-config picker offering retired ids in production |
+| 3 | DB rows migration package (staging, then production) | ⬜ Renumbered to **20261151** (main took 20261145–20261150). Environment changes written by DO and approved by SA (R-7, ENV-1..ENV-8); pre-check and 2b checker re-run on both environments on 2026-12-08: as expected. PR open; Barak pastes the migration on staging, then production, **before** the PR merges (timing case 1) |
+| 4 | Pino logging conversion of every file this fix touches | ✅ Merged (PR #769) |
 | — | Claude Opus 4.5 in scope (scope widening) | ✅ Barak 2026-12-08: replace it now (slice 1) |
 
 ---
@@ -264,3 +264,4 @@ Slice 2 also covers the help text that names retired models: `app/admin/orchestr
 | 2026-12-08 | Created | BA draft from the verified retired-models inventory; slices 1–3 proposed, awaiting SA; Opus 4.5 awaiting Barak |
 | 2026-12-08 | SA reviewed | Approved with conditions. Q1: named constants now, config as a follow-up. Q2: remove the retired constants and rename four test mocks. Q3, Q4: leave. Q6: mapping confirmed. Slices 1 and 2 merged into one PR; slice 3 kept, applied after that PR. Inventory corrections A-1 to A-4 (six call sites using missing constants, one invalid id). Conditions C-1 to C-4 (logging decision, reworded live-call criterion, wider grep, no client import). Q5 still with Barak; SA recommends yes |
 | 2026-12-08 | Status updated (TL) | Barak: Opus 4.5 in scope (Q5 yes) and console→Pino in this fix as slice 4. Slices 1, 2, 4 implemented, SA code-reviewed and QA passed; QA Bug 1 (agent-generation-config model selects offered retired ids, live in production) fixed as S2-7. Slice 3 package pre-checked and checker proven to fail on both environments; not applied |
+| 2026-12-08 | Slices 1, 2, 4 merged; slice 3 renumbered (TL) | PR #769 merged slices 1, 2 and 4. Slice 3 moved to migration 20261151; DO wrote and SA approved its Environment changes (R-7); the read-only pre-check and checker were re-run on both environments. Slice-3 PR opened |
