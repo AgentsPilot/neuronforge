@@ -24,6 +24,8 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { STOP_REASONS, cancelReasonKey, type StopReason } from '@/lib/business-os/cancellationReasons';
+/* Type only: the Needs-you row a refund answers (Learning Loop Phase A, C6-1). */
+import type { NeedsYouReactionContext } from '@/lib/business-os/gaps/reactionContext';
 
 /**
  * One refundable charge, as the DIALOG holds it.
@@ -151,6 +153,13 @@ interface RefundModalProps {
   prefillReasonKey?: string;
   /** The sentence the key cannot carry — usually the client's own words. */
   prefillReasonNote?: string;
+  /**
+   * The Needs-you row this refund answers, when the dialog was opened from one
+   * (Learning Loop Phase A, SA carry C6-1). Forwarded in the POST body, so the
+   * refunds route records the owner's reaction after the refund succeeds
+   * (SR-9). Absent from every other surface, which records nothing.
+   */
+  needsYou?: NeedsYouReactionContext;
   isRTL?: boolean;
 }
 
@@ -217,6 +226,7 @@ export function RefundModal({
   prefillPaymentId,
   prefillReasonKey,
   prefillReasonNote,
+  needsYou,
 }: RefundModalProps) {
   const { t, language } = useLanguage();
   /**
@@ -1018,7 +1028,8 @@ export function RefundModal({
           // still checks the payment really had no processor before it believes
           // this — the flag alone cannot close an invoice on a live card charge.
           manual: recordable || undefined,
-          client_request_id: requestId.current
+          client_request_id: requestId.current,
+          ...(needsYou ? { needsYou } : {})
         })
       });
 

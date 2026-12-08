@@ -9,8 +9,13 @@
  *   agents      which installed agents will run again and how far their stop
  *               rule reaches (`coverageByBothWithState`, the same pass the gap
  *               definitions and the advisor ranking already read)
- *   claims      live send claims and holds: none until slice 5 builds the
- *               decision store, so always empty here
+ *   claims      the live HOLDS (slice 7), one (job, entity) per send waiting
+ *               for the owner's OK (`ClientSendDecisionRepository`). A failed
+ *               holds read is logged once and leaves the list empty rather
+ *               than making the whole answer unknown: the claim RPC refuses
+ *               a send that meets a live hold anyway, so an empty list never
+ *               lets a held entity be sent, and an unknown answer would defer
+ *               every send of the business
  *
  * Callers: the gaps route (Needs-you and, through its payload, the advisor
  * card), `findGaps` when an owner-facing surface asks it to withhold agent
@@ -35,7 +40,9 @@ import {
   type OperationalAutomationId,
 } from '@/lib/business-os/gaps/automations';
 import { coverageByBothWithState } from '@/lib/business-os/gaps/coverage';
-import { unknownHandlerFacts, type HandlerFacts } from './whoHandles';
+import { clientSendDecisionRepository } from '@/lib/repositories/ClientSendDecisionRepository';
+import { isJobId } from './jobs';
+import { unknownHandlerFacts, type HandlerClaim, type HandlerFacts } from './whoHandles';
 
 const logger = createLogger({ module: 'BusinessOS', service: 'LoadHandlerFacts' });
 
@@ -43,9 +50,10 @@ export async function loadHandlerFacts(userId: string): Promise<HandlerFacts> {
   try {
     const columns = OPERATIONAL_AUTOMATIONS.map(automation => automation.column);
 
-    const [switches, coverage] = await Promise.all([
+    const [switches, coverage, holds] = await Promise.all([
       businessProfileRepository.getChaserSwitches(userId, columns),
       coverageByBothWithState(userId),
+      clientSendDecisionRepository.listLiveHolds(userId),
     ]);
 
     if (switches.error || !switches.data || !coverage.readable) {
@@ -72,7 +80,10 @@ export async function loadHandlerFacts(userId: string): Promise<HandlerFacts> {
       overdueMilestones: switches.data.overdueReminderDays,
       liveAgents: coverage.coverage.byAutomation,
       coverageByGap: coverage.coverage.byGap,
-      claims: [],
+      /* The repository logged a failed read once; see the header for why it is not `unknown`. */
+      claims: (holds.data ?? [])
+        .filter(hold => isJobId(hold.jobId))
+        .map((hold): HandlerClaim => ({ kind: 'hold', jobId: hold.jobId as HandlerClaim['jobId'], entityId: hold.entityId })),
     };
   } catch (err) {
     logger.error({ err, userId }, 'Handler facts load threw; every item goes to the owner');

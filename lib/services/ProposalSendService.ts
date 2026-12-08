@@ -1108,6 +1108,13 @@ export async function sendQuoteReminder(
     sender: GateSender;
     origin?: SendOrigin;
     facts?: HandlerFacts;
+    /**
+     * The owner's note above the reminder's fixed copy (slice 7, "Edit and
+     * send" on a held reminder, section 2.3). Only the held-sends release
+     * passes it; the template escapes it and never lets it replace the total,
+     * the date or the link.
+     */
+    ownerNote?: string;
   }
 ): Promise<{
   ok: boolean;
@@ -1116,6 +1123,14 @@ export async function sendQuoteReminder(
   skipped?: true;
   /** The gate could not tell who handles it: wait and try again, no attempt spent (SR-11). */
   deferred?: true;
+  /** Held for the owner's OK (slice 7, A2-R3): always with `skipped`, so a run that held one succeeds. */
+  held?: true;
+  /**
+   * The transport was asked and gave no definite answer (a timeout, a 5xx):
+   * the reminder may have gone. The held-sends release never re-offers it
+   * (slice 7, SA CR7-1).
+   */
+  unconfirmed?: true;
 }> {
   const isExtendedNotice = options.variant === 'extended';
   const log = logger.child({ proposalId, userId, kind: 'quote_reminder' });
@@ -1251,6 +1266,13 @@ export async function sendQuoteReminder(
     origin: options.origin ?? {},
     amount: Number(proposal.total ?? 0),
     currency: proposal.currency ?? null,
+    /* Stored only if the gate holds it (A2-R1): what the held card shows. */
+    message: {
+      kind: 'quote_reminder',
+      variant: options.variant ?? 'reminder',
+      title: proposal.title ?? null,
+      validUntil: proposal.valid_until ?? null,
+    },
     ...(options.facts ? { facts: options.facts } : {}),
   });
   if (!mayProceed(gate)) {
@@ -1260,6 +1282,7 @@ export async function sendQuoteReminder(
       reason: refusalReason(gate),
       skipped: true,
       ...(gate.defer ? { deferred: true as const } : {}),
+      ...(gate.verdict === 'hold' ? { held: true as const } : {}),
     };
   }
 
@@ -1280,6 +1303,7 @@ export async function sendQuoteReminder(
     /* `last_call` is the chaser's "runs out tomorrow". It is still a reminder
        for the weekly limit above: only `extended` is exempt. */
     variant: options.variant ?? 'reminder',
+    ownerNote: options.ownerNote ?? null,
   });
 
   const result = await sendEmail({
@@ -1306,7 +1330,11 @@ export async function sendQuoteReminder(
     /* A definite rejection releases the claim (W-Q5); an owner send that failed
        supersedes nothing, so the chaser still owns the quote (SR-6). */
     if (isDefiniteRejection(result)) await recordSendFailed(gate, userId);
-    return { ok: false, reason: result.error || 'send_failed' };
+    return {
+      ok: false,
+      reason: result.error || 'send_failed',
+      ...(isDefiniteRejection(result) ? {} : { unconfirmed: true as const }),
+    };
   }
 
   /* The owner's nudge went: close the chaser's queued chase and last call for

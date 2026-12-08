@@ -58,7 +58,7 @@ import { ownerReactionRepository } from '@/lib/repositories/OwnerReactionReposit
 import { userPreferencesRepository } from '@/lib/repositories/UserPreferencesRepository';
 import { exposureDayFor, hideKey } from '@/lib/business-os/reactions/notNow';
 import { createdBySenderFor } from '@/lib/business-os/gaps/reactionContext';
-import { needsYouRecommendationType, rowActionFor } from '@/lib/business-os/gaps/actions';
+import { heldRecommendationType, needsYouRecommendationType, rowActionFor } from '@/lib/business-os/gaps/actions';
 
 const logger = createLogger({ module: 'BusinessGapsAPI' });
 
@@ -636,7 +636,12 @@ export async function GET(request: NextRequest) {
      * refuses (SA carry S2-D9). Either way the row reads as the owner's.
      */
     const invoiceItems = (invoiceGap?.items ?? []).map(item => {
-      const who = whoHandles('invoice_chase', { claim: item.handledBy ?? null }, handlerFacts);
+      /* `entityId`: an invoice whose chase is held for the owner's OK is hers (slice 7). */
+      const who = whoHandles(
+        'invoice_chase',
+        { claim: item.handledBy ?? null, ...(item.entityId ? { entityId: item.entityId } : {}) },
+        handlerFacts
+      );
       const handledBy = who.handler === 'chaser' || who.handler === 'agent' ? who.handler : undefined;
       return handledBy === item.handledBy ? item : { ...item, handledBy };
     });
@@ -972,6 +977,10 @@ export async function GET(request: NextRequest) {
           /* Who put this row on the list (A1-R6), echoed back on a press so the
              reaction carries it. A label, never an authorisation input. */
           createdBy: createdBySenderFor(gap.id, item),
+          /* A held send (slice 7): the decision's own facts, so the card can
+             offer Send, Edit and send, Don't send, or show it expired. Named
+             here for the reason below: this list is field by field. */
+          held: item.held ?? null,
           /*
            * The booking the row's button opens, where that is not `entityId`.
            *
@@ -1126,10 +1135,13 @@ export async function GET(request: NextRequest) {
              */
             const rowAction = rowActionFor(gap.id, gap.action, { value: item.value, planLive: item.planLive });
             const typed = needsYouRecommendationType(gap.id, rowAction ?? undefined);
+            /* A held send is typed `<job>:<sender>` (A1-R2), the same as the
+               owner's answer to it and its expiry (slice 7). */
+            const held = item.held;
             return {
               gapId: gap.id,
-              recommendationType: typed.recommendationType,
-              jobId: typed.jobId === 'none' ? null : typed.jobId,
+              recommendationType: held ? heldRecommendationType(held.jobId, held.sender) : typed.recommendationType,
+              jobId: held ? held.jobId : typed.jobId === 'none' ? null : typed.jobId,
               actionId: rowAction ?? null,
               entityType: item.entityId ? 'needs_you_item' : 'contact',
               entityId: item.entityId ?? item.contactId,

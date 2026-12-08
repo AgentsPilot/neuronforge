@@ -180,6 +180,13 @@ export interface SendReminderParams {
   metadata?: Record<string, unknown>;
   /** Who is sending, for the pre-send gate. Required, no default (SA OQ-12). */
   sender: GateSender;
+  /**
+   * The row's reminder type. Defaults to `upcoming_due`, as before. The
+   * held-sends release (slice 7) passes the HELD row's own type, so an
+   * overdue reminder released by the owner is recorded as the overdue
+   * reminder it is (the cooldowns read `overdue` rows).
+   */
+  reminderType?: ReminderType;
 }
 
 export interface PaymentReminderServiceResult<T> {
@@ -690,7 +697,14 @@ export class PaymentReminderService {
   async sendReminder(
     userId: string,
     params: SendReminderParams
-  ): Promise<PaymentReminderServiceResult<{ sent: boolean; reminderId: string }>> {
+  ): Promise<PaymentReminderServiceResult<{
+    sent: boolean;
+    reminderId: string;
+    skipped?: boolean;
+    held?: boolean;
+    /** May have gone: the held-sends release never re-offers it (slice 7, CR7-1). */
+    unconfirmed?: boolean;
+  }>> {
     try {
       logger.info({
         userId,
@@ -704,7 +718,7 @@ export class PaymentReminderService {
         invoice_id: params.invoiceId || null,
         installment_id: params.installmentId || null,
         contact_id: params.contactId,
-        reminder_type: 'upcoming_due',
+        reminder_type: params.reminderType ?? 'upcoming_due',
         scheduled_at: await this.sendableAt(new Date(), userId),
         channel: params.channel,
         template_id: params.templateId || null,
@@ -718,7 +732,7 @@ export class PaymentReminderService {
       if (createError || !reminder) throw (createError ?? new Error('Failed to create reminder'));
 
       // Dispatch on the created row (shared with the cron drain).
-      const { sent, errorMessage, skipped, gate } = await this.dispatchReminderRow(reminder, params.sender);
+      const { sent, errorMessage, skipped, gate, unconfirmed } = await this.dispatchReminderRow(reminder, params.sender);
 
       /*
        * The pre-send gate stopped it (Learning Loop Phase A 5a). A deferral is
@@ -729,7 +743,10 @@ export class PaymentReminderService {
         if (!gate.defer) {
           await this.reminderRepo.markSkipped(reminder.id, userId, refusalReason(gate), gate.decisionId);
         }
-        return { data: { sent: false, reminderId: reminder.id }, error: null };
+        return {
+          data: { sent: false, reminderId: reminder.id, skipped: true, ...(gate.verdict === 'hold' ? { held: true } : {}) },
+          error: null,
+        };
       }
 
       // Update reminder status (B1: user-scoped in the repo; B2: no phantom updated_at).
@@ -766,7 +783,14 @@ export class PaymentReminderService {
       });
 
       return {
-        data: { sent, reminderId: reminder.id },
+        /* `skipped`: nothing was owed any more, or nothing to do; not a failure
+           (the held-sends release reads it as "no longer open", slice 7). */
+        data: {
+          sent,
+          reminderId: reminder.id,
+          ...(!sent && skipped ? { skipped: true } : {}),
+          ...(!sent && !skipped && unconfirmed ? { unconfirmed: true } : {}),
+        },
         error: null
       };
     } catch (error) {
@@ -790,7 +814,14 @@ export class PaymentReminderService {
     sender: GateSender,
     /** One facts load per user per run (`createHandlerFactsCache`); loaded per row when absent. */
     factsFor?: (userId: string) => Promise<HandlerFacts>
-  ): Promise<{ sent: boolean; errorMessage: string | null; skipped?: boolean; gate?: GateDecision }> {
+  ): Promise<{
+    sent: boolean;
+    errorMessage: string | null;
+    skipped?: boolean;
+    gate?: GateDecision;
+    /** The channel was asked and gave no definite answer: it may have gone (slice 7, CR7-1). */
+    unconfirmed?: boolean;
+  }> {
     const userId = reminder.user_id;
 
     // Get contact info (user-scoped via the repository)
@@ -923,6 +954,9 @@ export class PaymentReminderService {
     }
 
     const includePaymentLink = (reminder.metadata as Record<string, unknown>)?.includePaymentLink !== false;
+    /* The owner's note on a reminder she released from hold (slice 7, section 2.3). Email only. */
+    const rawNote = (reminder.metadata as Record<string, unknown> | null)?.ownerNote;
+    const ownerNote = typeof rawNote === 'string' && rawNote.trim() ? rawNote.trim().slice(0, 500) : null;
 
     /*
      * ───────────────────────────────────────────────────────────────────────────
@@ -969,6 +1003,18 @@ export class PaymentReminderService {
       origin: { queue: 'payment_reminders', rowId: reminder.id },
       amount: Number.isFinite(Number(entityDetails.amount)) ? Number(entityDetails.amount) : null,
       currency: typeof entityDetails.currency === 'string' ? entityDetails.currency : null,
+      /* Stored only if the gate holds it (A2-R1): what the held card shows, and
+         what the release needs to send the same reminder by the same channel. */
+      message: {
+        kind: 'payment_reminder',
+        channel: reminder.channel,
+        reminderType: reminder.reminder_type,
+        invoiceNumber: typeof entityDetails.invoiceNumber === 'string' ? entityDetails.invoiceNumber : null,
+        installmentNumber: typeof entityDetails.installmentNumber === 'number' ? entityDetails.installmentNumber : null,
+        clientName: typeof entityDetails.clientName === 'string' ? entityDetails.clientName : null,
+        dueDate: dueRaw,
+        includePaymentLink,
+      },
       ...(factsFor ? { facts: await factsFor(userId) } : {}),
     });
 
@@ -995,7 +1041,8 @@ export class PaymentReminderService {
             entityDetails,
             includePaymentLink,
             reminder.contact_id ?? null,
-            outcome
+            outcome,
+            ownerNote
           );
           break;
         case 'sms':
@@ -1015,7 +1062,7 @@ export class PaymentReminderService {
 
     if (!sent && outcome.definitelyNotSent) await recordSendFailed(gate, userId);
 
-    return { sent, errorMessage, gate };
+    return { sent, errorMessage, gate, ...(!sent && !outcome.definitelyNotSent ? { unconfirmed: true } : {}) };
   }
 
   /**
@@ -1068,7 +1115,9 @@ export class PaymentReminderService {
      * release the gate's claim (Learning Loop Phase A, W-Q5). A throw or an
      * unknown transport outcome leaves it unset: the claim then stands.
      */
-    outcome?: { definitelyNotSent?: boolean }
+    outcome?: { definitelyNotSent?: boolean },
+    /** The owner's note above the fixed copy (slice 7 release). Escaped by the template. */
+    ownerNote?: string | null
   ): Promise<boolean> {
     const to = contact.email?.trim();
     if (!to) {
@@ -1131,6 +1180,7 @@ export class PaymentReminderService {
         payUrl: includePaymentLink ? await payLinkFor(entityDetails, userId) : null,
         branding,
         locale,
+        ownerNote: ownerNote ?? null,
       });
 
       const result = await sendEmail({

@@ -987,8 +987,11 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
        * ───────────────────────────────────────────────────────────────────────
        */
       if (outcome.skipped) {
+        /* `held`: waiting for the owner's OK in the app (slice 7, A2-R3). The
+           run succeeds, and its output counts the held item. */
+        const held = outcome.held ? { held: true } : {};
         return {
-          data: { chased: false, skipped: true, invoiceId, reason: outcome.reason ?? null },
+          data: { chased: false, skipped: true, invoiceId, reason: outcome.reason ?? null, ...held },
           error: null,
         };
       }
@@ -1141,7 +1144,14 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
          deferral leaves nothing stamped, so the next run asks again (SR-11). */
       if (!outcome.ok && outcome.skipped) {
         return {
-          data: { reminded: false, skipped: true, proposalId, reason: outcome.reason ?? null },
+          /* `held`: waiting for the owner's OK in the app (slice 7, A2-R3). */
+          data: {
+            reminded: false,
+            skipped: true,
+            proposalId,
+            reason: outcome.reason ?? null,
+            ...(outcome.held ? { held: true } : {}),
+          },
           error: null,
         };
       }

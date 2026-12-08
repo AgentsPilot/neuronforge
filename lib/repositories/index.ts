@@ -50,10 +50,14 @@ export type {
   RecordReactionInput,
   NeedsYouExposureInput,
   ActiveHideRow,
+  AgedOutInput,
 } from './types';
 export { ClientSendDecisionRepository, clientSendDecisionRepository } from './ClientSendDecisionRepository';
 export type {
   ClientSendDecisionRow,
+  HeldSendRow,
+  LiveHoldKey,
+  ExpiredHeldSend,
   ClientSendDecisionKind,
   ClientSendHoldStatus,
   ClaimClientSendInput,

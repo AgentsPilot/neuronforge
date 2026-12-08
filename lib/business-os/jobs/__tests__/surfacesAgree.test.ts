@@ -124,7 +124,11 @@ describe('wiring: one load, one resolver, every surface', () => {
   it('the gaps route loads the facts once and uses them for every answer it gives', () => {
     expect(route.match(/loadHandlerFacts\(/g)).toHaveLength(1);
     expect(route).toMatch(/hideWhatAgentsHandle: true,\s*handlerFacts,/);
-    expect(route).toMatch(/whoHandles\('invoice_chase', \{ claim: item\.handledBy \?\? null \}, handlerFacts\)/);
+    /* Slice 7 (task 7.7, A2-R4): the row also names its invoice, so a chase held
+       for the owner's OK reads as hers. Still the same facts and the same claim. */
+    expect(route).toMatch(
+      /whoHandles\(\s*'invoice_chase',\s*\{ claim: item\.handledBy \?\? null, \.\.\.\(item\.entityId \? \{ entityId: item\.entityId \} : \{\}\) \},\s*handlerFacts\s*\)/
+    );
     expect(route).toMatch(/handlers: jobHandlers\(handlerFacts\)/);
   });
 

@@ -166,7 +166,11 @@ export type NeedsYouHandlerAction =
   | 'refund_request_handled'
   | 'refund_request_declined'
   | 'stop_queued_reply'
-  | 'hurry_queued_reply';
+  | 'hurry_queued_reply'
+  /* A send held for the owner's OK (slice 7, A2-R5): Send, Edit and send, Don't send. */
+  | 'send_held'
+  | 'edit_and_send_held'
+  | 'dont_send_held';
 
 export const NEEDS_YOU_HANDLER_REACTIONS: Readonly<
   Record<NeedsYouHandlerAction, { jobId: JobId | 'none'; reaction: Extract<NeedsYouReactionSpec, { kind: 'recorded' }> }>
@@ -230,6 +234,23 @@ export const NEEDS_YOU_HANDLER_REACTIONS: Readonly<
     jobId: 'lead_enquiry',
     reaction: { kind: 'recorded', reaction: 'approved', subReason: 'sent_now', route: 'app/api/business-os/leads/[id]/route.ts' },
   },
+  /*
+   * A held send (slice 7, A2-R5): approved / edited / dismissed. `jobId` here
+   * is a placeholder: the held route always records the DECISION's own job
+   * and sender (`heldSend` on the record), whatever the press says.
+   */
+  send_held: {
+    jobId: 'none',
+    reaction: { kind: 'recorded', reaction: 'approved', route: 'app/api/business-os/held-sends/[id]/route.ts' },
+  },
+  edit_and_send_held: {
+    jobId: 'none',
+    reaction: { kind: 'recorded', reaction: 'edited', route: 'app/api/business-os/held-sends/[id]/route.ts' },
+  },
+  dont_send_held: {
+    jobId: 'none',
+    reaction: { kind: 'recorded', reaction: 'dismissed', subReason: 'dont_send', route: 'app/api/business-os/held-sends/[id]/route.ts' },
+  },
 };
 
 /** The facts of one row that can change which action it recommends. */
@@ -277,4 +298,15 @@ export function needsYouRecommendationType(
     return { recommendationType: `${jobId}:${rowAction}`, jobId };
   }
   return { recommendationType: `none:${gapId}`, jobId: 'none' };
+}
+
+/**
+ * The recommendation type of a HELD send (A1-R2): `<jobId>:<sender>`, the job
+ * the message does and who was about to send it. Read by the gaps GET for the
+ * held row's exposure, by the held route for the owner's answer, and written
+ * the same way by the expiry RPC (`e.job_id || ':' || e.sender`, 20261149), so
+ * the day it was shown, the answer and the expiry count against one type. Pure.
+ */
+export function heldRecommendationType(jobId: string, sender: string): string {
+  return `${jobId}:${sender}`;
 }

@@ -123,9 +123,16 @@ describe('the press names its row (SR-9)', () => {
     expect(missing).toEqual([]);
   });
 
-  it('MailReplyBox and ExtendQuoteDialog forward the row they were given', () => {
+  it('MailReplyBox, ExtendQuoteDialog and RefundModal forward the row they were given', () => {
     expect(code(read('components/business-os/insight/MailReplyBox.tsx'))).toMatch(/\.\.\.\(needsYou \? \{ needsYou \} : \{\}\)/);
     expect(code(read('components/business-os/insight/ExtendQuoteDialog.tsx'))).toMatch(/\.\.\.\(needsYou \? \{ needsYou \} : \{\}\)/);
+    /* SA carry C6-1 (slice 7): a refund made through the dialog from Needs-you records a reaction. */
+    expect(code(read('components/payments/RefundModal.tsx'))).toMatch(/\.\.\.\(needsYou \? \{ needsYou \} : \{\}\)/);
+    expect(card).toMatch(/needsYou=\{refunding\.needsYou\}/);
+    /* Every place the card opens the dialog hands it the row. */
+    const openings = [...card.matchAll(/setRefunding\(\{/g)].map(m => card.slice(m.index!, card.indexOf('});', m.index!) + 3));
+    expect(openings.length).toBeGreaterThanOrEqual(3);
+    expect(openings.filter(text => !text.includes('needsYou: reactionOf(gap, item).needsYou'))).toEqual([]);
     expect((card.match(/needsYou=\{/g) ?? []).length).toBeGreaterThanOrEqual(5);
   });
 
@@ -135,11 +142,23 @@ describe('the press names its row (SR-9)', () => {
     expect(card).toContain("fetch('/api/business-os/gaps/hide'");
   });
 
+  it('the held card (slice 7) names its row on every press, and posts only to the held-sends route', () => {
+    const held = code(read('components/business-os/insight/HeldSendCard.tsx'));
+    const posts = [...held.matchAll(/fetch\(/g)].map(m => held.slice(m.index!, held.indexOf('});', m.index!) + 3));
+    expect(posts.length).toBe(1);
+    expect(posts[0]).toContain('/api/business-os/held-sends/');
+    expect(posts[0]).toMatch(/needsYouContext\('held_for_approval'/);
+    /* The host hands held rows to it, before any other control is built. */
+    expect(card).toMatch(/if \(gap\.id === 'held_for_approval' && item\.held\) \{\s*return \(\s*<HeldSendCard/);
+  });
+
   it('no component writes a reaction itself (A1-R10)', () => {
     for (const file of [
       'components/business-os/insight/NeedsYouCard.tsx',
       'components/business-os/insight/MailReplyBox.tsx',
       'components/business-os/insight/ExtendQuoteDialog.tsx',
+      'components/business-os/insight/HeldSendCard.tsx',
+      'components/payments/RefundModal.tsx',
     ]) {
       const src = code(read(file));
       expect([file, /OwnerReactionRepository|recordReaction|recordNeedsYouReaction/.test(src)]).toEqual([file, false]);

@@ -36,6 +36,9 @@ import type {
   ClaimClientSendResult,
   ClientSendDecisionKind,
   ClientSendDecisionRow,
+  ExpiredHeldSend,
+  HeldSendRow,
+  LiveHoldKey,
 } from './types';
 
 /** The shape the RPC returns, one row. Names chosen in 20261145 to avoid plpgsql OUT-variable clashes. */
@@ -45,6 +48,48 @@ interface ClaimRpcRow {
   claimed: boolean;
   conflict_id: string | null;
   conflict_sender: string | null;
+}
+
+/*
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE HOLD LIFECYCLE (Learning Loop Phase A slice 7, A2-R2, SA ruling R-4).
+ *
+ * A held send IS its decision row (`decision = 'hold'`); there is no second
+ * store. One path moves it, for every sender:
+ *
+ *   held ─ startRelease ─▶ released | released_edited ─ (send ok) ─ stays
+ *                                   │ definite failure ─ revertRelease ─▶ held
+ *                                   │ no longer open   ─ closeNotOpen ─▶ superseded
+ *   held ─ reject ───────▶ rejected
+ *   held ─ expireDue (RPC 20261149) ─▶ expired (+ one ignored reaction)
+ *   held ─ supersedeLiveHolds (the owner sent it another way) ─▶ superseded
+ *
+ * Every transition out of `held` is CONDITIONAL on `hold_status = 'held'`, so a
+ * release racing the expiry, or two presses, resolve to exactly one (R-4). The
+ * route reads the row with `findById(id, userId)` first; every method here
+ * still names `user_id` (tenant-isolation-guard), except the cron's expiry
+ * claim, which is unscoped by design.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+
+/** How many held items one owner's Needs-you list reads. Holds expire in three days, so this only bounds a runaway. */
+const HELD_LIST_LIMIT = 200;
+/** How long an expired item stays on the card when the briefing never names it (OQ-8: at most 24 hours). */
+const EXPIRED_SHOWN_MS = 24 * 60 * 60 * 1000;
+/** Live holds read for the resolver, per business. Under PostgREST's max-rows (FF-1d). */
+const LIVE_HOLDS_LIMIT = 500;
+
+const HELD_COLUMNS =
+  'id, job_id, entity_type, entity_id, contact_id, sender, reasons, inputs, origin, message, hold_status, held_at, expires_at, resolved_at';
+
+/** The expiry RPC's row (20261149). Names chosen there to avoid plpgsql OUT-variable clashes. */
+interface ExpireRpcRow {
+  expired_id: string;
+  expired_user_id: string;
+  expired_job_id: string;
+  expired_entity_type: string;
+  expired_entity_id: string;
+  expired_sender: string;
 }
 
 export class ClientSendDecisionRepository {
@@ -185,6 +230,222 @@ export class ClientSendDecisionRepository {
       return { data: (data as ClientSendDecisionRow | null) ?? null, error: null };
     } catch (error) {
       this.logger.error({ err: error, id, userId }, 'Could not read a send decision');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The owner's held items for Needs-you (A2-R4): every live hold, and every
+   * expired one the briefing has not named yet and that expired less than a
+   * day ago (OQ-8, D-4: "Not sent: you didn't get to it"). User-scoped.
+   */
+  async listForNeedsYou(
+    userId: string,
+    now: Date
+  ): Promise<RepositoryResult<HeldSendRow[]>> {
+    try {
+      const since = new Date(now.getTime() - EXPIRED_SHOWN_MS).toISOString();
+      const { data, error } = await this.supabase
+        .from('client_send_decisions')
+        .select(HELD_COLUMNS)
+        .eq('user_id', userId)
+        .eq('decision', 'hold')
+        .or(`hold_status.eq.held,and(hold_status.eq.expired,briefed_at.is.null,resolved_at.gte.${since})`)
+        .order('held_at', { ascending: true })
+        .order('id', { ascending: true })
+        .limit(HELD_LIST_LIMIT);
+
+      if (error) throw error;
+      return { data: (data ?? []) as HeldSendRow[], error: null };
+    } catch (error) {
+      this.logger.error({ err: error, userId }, 'Could not read the held sends');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Every live hold of one business, as (job, entity) keys, for the resolver
+   * (task 7.7: a live hold means the owner handles it). User-scoped.
+   */
+  async listLiveHolds(userId: string): Promise<RepositoryResult<LiveHoldKey[]>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('client_send_decisions')
+        .select('job_id, entity_id')
+        .eq('user_id', userId)
+        .eq('hold_status', 'held')
+        .order('held_at', { ascending: true })
+        .limit(LIVE_HOLDS_LIMIT);
+
+      if (error) throw error;
+      return {
+        data: ((data ?? []) as Array<{ job_id: string; entity_id: string }>).map(row => ({
+          jobId: row.job_id,
+          entityId: row.entity_id,
+        })),
+        error: null,
+      };
+    } catch (error) {
+      this.logger.error({ err: error, userId }, 'Could not read the live holds');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The owner pressed Send (or Edit and send): `held` → `released` /
+   * `released_edited`, BEFORE the send (SA SR-6), so it wins the race with
+   * the expiry. Only a live hold whose three days have not run out: once
+   * `expires_at` has passed, silence already meant no (D-4). `true` when this
+   * call moved it.
+   */
+  async startRelease(
+    id: string,
+    userId: string,
+    edited: boolean,
+    now: Date = new Date()
+  ): Promise<RepositoryResult<boolean>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('client_send_decisions')
+        .update({ hold_status: edited ? 'released_edited' : 'released', resolved_at: now.toISOString() })
+        .eq('id', id)
+        .eq('user_id', userId)
+        .eq('decision', 'hold')
+        .eq('hold_status', 'held')
+        .gt('expires_at', now.toISOString())
+        .select('id');
+
+      if (error) throw error;
+      return { data: (data ?? []).length > 0, error: null };
+    } catch (error) {
+      this.logger.error({ err: error, id, userId }, 'Could not start releasing a held send');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The released send definitely did not go: back to `held` if its three
+   * days have not run out (SR-6), so the owner can try again and the expiry
+   * still applies. `true` when it went back.
+   */
+  async revertRelease(
+    id: string,
+    userId: string,
+    now: Date = new Date()
+  ): Promise<RepositoryResult<boolean>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('client_send_decisions')
+        .update({ hold_status: 'held', resolved_at: null })
+        .eq('id', id)
+        .eq('user_id', userId)
+        .in('hold_status', ['released', 'released_edited'])
+        .gt('expires_at', now.toISOString())
+        .select('id');
+
+      if (error) throw error;
+      return { data: (data ?? []).length > 0, error: null };
+    } catch (error) {
+      this.logger.error({ err: error, id, userId }, 'Could not put a failed release back on hold');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The thing the held message was about is no longer open (the invoice was
+   * paid, the quote answered): nothing was sent, and the item closes as
+   * `superseded` rather than waiting to expire (A2-R5).
+   */
+  async closeNotOpen(id: string, userId: string): Promise<RepositoryResult<boolean>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('client_send_decisions')
+        .update({ hold_status: 'superseded', resolved_at: new Date().toISOString() })
+        .eq('id', id)
+        .eq('user_id', userId)
+        .in('hold_status', ['held', 'released', 'released_edited'])
+        .select('id');
+
+      if (error) throw error;
+      return { data: (data ?? []).length > 0, error: null };
+    } catch (error) {
+      this.logger.error({ err: error, id, userId }, 'Could not close a held send that is no longer open');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /** The owner pressed Don't send: `held` → `rejected`. Conditional; `true` when this call moved it. */
+  async reject(id: string, userId: string): Promise<RepositoryResult<boolean>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('client_send_decisions')
+        .update({ hold_status: 'rejected', resolved_at: new Date().toISOString() })
+        .eq('id', id)
+        .eq('user_id', userId)
+        .eq('decision', 'hold')
+        .eq('hold_status', 'held')
+        .select('id');
+
+      if (error) throw error;
+      return { data: (data ?? []).length > 0, error: null };
+    } catch (error) {
+      this.logger.error({ err: error, id, userId }, 'Could not reject a held send');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * ⟨unscoped-by-design⟩ The cron's expiry claim (`expire_held_sends`, 20261149):
+   * due holds of EVERY business, claimed with SKIP LOCKED, expired, one
+   * `ignored` reaction each, all in one transaction. Cross-user by
+   * construction, like the payment-reminder claim (durable-queue-drain step 9,
+   * the `PluginConnectionRepository` precedent): the RPC takes no user id, and
+   * each reaction carries its own row's `user_id`, never one from a caller.
+   */
+  async expireDue(batch: number): Promise<RepositoryResult<ExpiredHeldSend[]>> {
+    try {
+      const { data, error } = await this.supabase.rpc('expire_held_sends', { p_batch: batch });
+      if (error) throw error;
+      return {
+        data: ((data ?? []) as ExpireRpcRow[]).map(row => ({
+          id: row.expired_id,
+          userId: row.expired_user_id,
+          jobId: row.expired_job_id,
+          entityType: row.expired_entity_type,
+          entityId: row.expired_entity_id,
+          sender: row.expired_sender,
+        })),
+        error: null,
+      };
+    } catch (error) {
+      this.logger.error({ err: error, batch }, 'Could not expire held sends');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The briefing named these expired items (OQ-8): they leave the card now.
+   * Only expired rows not yet briefed, only this user's. Returns how many moved.
+   */
+  async markBriefed(
+    userId: string,
+    ids: readonly string[]
+  ): Promise<RepositoryResult<number>> {
+    if (ids.length === 0) return { data: 0, error: null };
+    try {
+      const { data, error } = await this.supabase
+        .from('client_send_decisions')
+        .update({ briefed_at: new Date().toISOString() })
+        .eq('user_id', userId)
+        .in('id', [...ids])
+        .eq('hold_status', 'expired')
+        .is('briefed_at', null)
+        .select('id');
+
+      if (error) throw error;
+      return { data: (data ?? []).length, error: null };
+    } catch (error) {
+      this.logger.error({ err: error, userId, count: ids.length }, 'Could not mark expired held sends as briefed');
       return { data: null, error: error as Error };
     }
   }

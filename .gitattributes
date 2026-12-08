@@ -101,3 +101,10 @@ scripts/precheck-owner-reactions-widen-history.sql text eol=lf
 scripts/check-owner-reactions-widen-history-migration.sql text eol=lf
 scripts/precheck-test-account-cleanup-owner-reactions.sql text eol=lf
 scripts/check-test-account-cleanup-owner-reactions-migration.sql text eol=lf
+
+# Learning Loop Phase A slice 7 (M-3): migration 20261149, its rollback, the pre-check and the checker
+# are pasted in the SQL editor or run read-only and must stay LF on every checkout; the text test pins LF.
+supabase/migrations/20261149_expire_held_sends.sql text eol=lf
+supabase/SQL[[:space:]]Scripts/20261149_expire_held_sends_rollback.sql text eol=lf
+scripts/precheck-expire-held-sends.sql text eol=lf
+scripts/check-expire-held-sends-migration.sql text eol=lf

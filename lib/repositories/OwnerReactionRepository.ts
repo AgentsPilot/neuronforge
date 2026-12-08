@@ -36,6 +36,7 @@ import { supabaseServer as defaultSupabase } from '@/lib/supabaseServer';
 import { createLogger, type Logger } from '@/lib/logger';
 import type {
   ActiveHideRow,
+  AgedOutInput,
   AgentRepositoryResult as RepositoryResult,
   LogInsightActionInput,
   NeedsYouExposureInput,
@@ -70,6 +71,9 @@ const PAGE_SIZE = 1000;
  * `warn`, so the cut is visible rather than silent.
  */
 const MAX_PAGES = 10;
+
+/** Postgres unique_violation: the aged-out record already exists. */
+const UNIQUE_VIOLATION = '23505';
 
 export class OwnerReactionRepository {
   private supabase: SupabaseClient;
@@ -279,6 +283,76 @@ export class OwnerReactionRepository {
         { err: error, method: 'recordExposures', userId, rows: rows.length },
         'Failed to record which Needs-you rows were shown'
       );
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Record that these Needs-you rows LEFT the card by age, unanswered
+   * (A1-R11, slice 7): one `expired` reaction with sub-reason `aged_out` per
+   * (gap, entity), written by the lead-response cron with the row's own
+   * `user_id` (never a caller's).
+   *
+   * At most once each: the partial UNIQUE `(user_id, gap_id, entity_id) WHERE
+   * sub_reason = 'aged_out'` (20261147) holds it. PostgREST cannot name a
+   * partial index as a conflict target (S6-D1), so the keys already recorded
+   * are read first and only the new ones inserted; a race that still meets the
+   * index (23505) falls back to one insert per row, each duplicate skipped.
+   * Returns how many were new. Never throws; a failure is logged once.
+   */
+  async recordAgedOut(userId: string, rows: AgedOutInput[]): Promise<RepositoryResult<number>> {
+    if (rows.length === 0) return { data: 0, error: null };
+    const methodLogger = this.logger.child({ method: 'recordAgedOut', userId, rows: rows.length });
+
+    try {
+      const gapIds = [...new Set(rows.map(row => row.gapId))];
+      const entityIds = [...new Set(rows.map(row => row.entityId))];
+      const { data: existing, error: readError } = await this.supabase
+        .from('owner_insight_history')
+        .select('gap_id, entity_id')
+        .eq('user_id', userId) // mandatory: CLAUDE.md rule 4
+        .eq('sub_reason', 'aged_out')
+        .in('gap_id', gapIds)
+        .in('entity_id', entityIds)
+        .limit(PAGE_SIZE);
+      if (readError) throw readError;
+
+      const seen = new Set((existing ?? []).map(row => `${row.gap_id}|${row.entity_id}`));
+      const fresh = rows.filter((row, index, all) => {
+        const key = `${row.gapId}|${row.entityId}`;
+        return !seen.has(key) && all.findIndex(other => `${other.gapId}|${other.entityId}` === key) === index;
+      });
+      if (fresh.length === 0) return { data: 0, error: null };
+
+      const payload = fresh.map(row => ({
+        reaction: 'expired',
+        sub_reason: 'aged_out',
+        surface: 'system',
+        gap_id: row.gapId,
+        recommendation_type: row.recommendationType,
+        job_id: row.jobId,
+        action_id: row.actionId,
+        entity_type: row.entityType,
+        entity_id: row.entityId,
+        contact_id: row.contactId,
+        created_by_sender: row.createdBySender,
+        user_id: userId, // last, from the processed row (tenant-isolation-guard)
+      }));
+
+      const { error } = await this.supabase.from('owner_insight_history').insert(payload);
+      if (!error) return { data: payload.length, error: null };
+      if ((error as { code?: string }).code !== UNIQUE_VIOLATION) throw error;
+
+      /* Another run recorded some of them between the read and the write. */
+      let written = 0;
+      for (const one of payload) {
+        const { error: oneError } = await this.supabase.from('owner_insight_history').insert(one);
+        if (!oneError) written += 1;
+        else if ((oneError as { code?: string }).code !== UNIQUE_VIOLATION) throw oneError;
+      }
+      return { data: written, error: null };
+    } catch (error) {
+      methodLogger.error({ err: error }, 'Failed to record the rows that aged out');
       return { data: null, error: error as Error };
     }
   }

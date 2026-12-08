@@ -51,7 +51,7 @@ import { useLanguage } from '@/lib/business-os/LanguageContext';
 import type { CurrencyCode } from '@/lib/business-os/LanguageContext';
 // One definition, in the registry that owns the vocabulary. Declared here too,
 // the two would drift the first time an action was added.
-import type { GapAction, GapId, GapItem } from '@/lib/business-os/gaps/types';
+import type { GapAction, GapId, GapItem, HeldItemFacts } from '@/lib/business-os/gaps/types';
 /* Learning Loop Phase A slice 6 (A1): a press names its row so the route records the reaction. */
 import { needsYouContext } from '@/lib/business-os/gaps/reactionContext';
 import { rowActionFor } from '@/lib/business-os/gaps/actions';
@@ -62,6 +62,8 @@ import { RefundGapBlock } from '@/components/business-os/insight/RefundGapBlock'
    Every gap type, unconditionally: the flag that used to gate this is gone, and
    `canRun` decides per CONTROL whether a button can be drawn. */
 import { NeedsYouItemCard } from '@/components/business-os/insight/NeedsYouItemCard';
+/* Learning Loop Phase A slice 7: a message held for the owner's OK has its own three answers. */
+import { HeldSendCard } from '@/components/business-os/insight/HeldSendCard';
 import {
   presentGap,
   ageInWords,
@@ -382,6 +384,8 @@ export interface GapItemView {
    * a press inside `needsYou`, so the reaction carries the creating sender.
    */
   createdBy?: string | null;
+  /** `held_for_approval` only (slice 7): the held send, from its decision row. */
+  held?: HeldItemFacts | null;
 }
 
 export interface GapView {
@@ -1247,6 +1251,8 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
      * twice is the dead end this whole change exists to close.
      */
     transactionId?: string;
+    /** The row the refund answers (SA carry C6-1), so the route records the reaction. */
+    needsYou?: ReturnType<typeof reactionOf>['needsYou'];
   } | null>(null);
   /**
    * The lapsed quote whose extend dialog is open, if any.
@@ -1984,6 +1990,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         name: item.name,
         /* Where the client named a charge, the dialog opens on it. */
         transactionId: item.refundChosenTransactionId ?? undefined,
+        needsYou: reactionOf(gap, item).needsYou,
       });
       return;
     }
@@ -2353,6 +2360,36 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
     });
 
     const key = rowKey(gap, item);
+
+    /*
+     * A MESSAGE HELD FOR THE OWNER'S OK (slice 7, A2-R4, A2-R5).
+     *
+     * Its own three answers (Send, Edit and send, Don't send), each posting to
+     * the held-sends route with the row named, so this host's `canRun` and
+     * `commit` are not taught a fourth vocabulary. No "Not now": a held item
+     * already expires in three days with nothing sent (D-4), and hiding it
+     * would only shorten the owner's time to answer.
+     */
+    if (gap.id === 'held_for_approval' && item.held) {
+      return (
+        <HeldSendCard
+          held={item.held}
+          card={card}
+          who={item.name}
+          createdBy={item.createdBy}
+          t={t}
+          /*
+           * Called after a successful press (the short delay lets "Sent." be
+           * read), or when the owner dismisses a "not sent, because..." answer
+           * herself: that reason is never cleared on a timer (SA CR7-3).
+           */
+          onSettled={() => {
+            setTimeout(() => setClearedRows(prev => new Set(prev).add(key)), 700);
+            setTimeout(() => onChanged?.(), 1200);
+          }}
+        />
+      );
+    }
 
     /*
      * One POST, the shape every direct answer on this card shares: show
@@ -2733,6 +2770,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
           prefillAmount: Number.isFinite(asked) && asked > 0 ? asked : undefined,
           transactionId: item.refundChosenTransactionId ?? undefined,
           reasonKey: item.noteKey?.replace('payments.refund.reason.', ''),
+          needsYou: reactionOf(gap, item).needsYou,
         });
       }
     };
@@ -3150,6 +3188,8 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                    shows it chosen instead of asking a second time. */
                 transactionId: item.refundChosenTransactionId ?? undefined,
                 reasonKey: item.noteKey?.replace('payments.refund.reason.', ''),
+                /* The row the refund answers (SA carry C6-1). */
+                needsYou: reactionOf(gap, item).needsYou,
                 /*
                  * ───────────────────────────────────────────────────────────
                  * NOT THE CLIENT'S OWN WORDS. This box is now what they READ.
@@ -5280,6 +5320,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
           prefillAmount={refunding.prefillAmount}
           prefillReasonKey={refunding.reasonKey}
           prefillReasonNote={refunding.reasonNote}
+          needsYou={refunding.needsYou}
           isRTL={isRTL}
           onSuccess={() => {
             setRefunding(null);

@@ -1647,6 +1647,19 @@ export interface NeedsYouExposureInput {
   createdBySender: string | null;
 }
 
+/** A Needs-you row that left the card by age, unanswered (A1-R11, slice 7). */
+export interface AgedOutInput {
+  gapId: string;
+  recommendationType: string;
+  jobId: string | null;
+  actionId: string | null;
+  entityType: string;
+  /** The thread, else the activity: one record per conversation that aged out. */
+  entityId: string;
+  contactId: string | null;
+  createdBySender: string | null;
+}
+
 /** A row the owner put away with "Not now", still hidden at the time of the read. */
 export interface ActiveHideRow {
   gap_id: string;
@@ -1716,6 +1729,45 @@ export interface ClaimClientSendInput {
   minInterval: string | null;
   /** Only for a hold. */
   holdDays: number | null;
+}
+
+/**
+ * One held send as Needs-you lists it (Learning Loop Phase A slice 7, A2-R4):
+ * a live hold, or one that expired and the briefing has not named yet (OQ-8).
+ * The columns the card and the release route need, nothing else.
+ */
+export type HeldSendRow = Pick<
+  ClientSendDecisionRow,
+  | 'id'
+  | 'job_id'
+  | 'entity_type'
+  | 'entity_id'
+  | 'contact_id'
+  | 'sender'
+  | 'reasons'
+  | 'inputs'
+  | 'origin'
+  | 'message'
+  | 'hold_status'
+  | 'held_at'
+  | 'expires_at'
+  | 'resolved_at'
+>;
+
+/** A live hold, keyed the way the resolver asks about an entity (slice 7, task 7.7). */
+export interface LiveHoldKey {
+  jobId: string;
+  entityId: string;
+}
+
+/** One row `expire_held_sends` expired (20261149), for the cron's audit line. */
+export interface ExpiredHeldSend {
+  id: string;
+  userId: string;
+  jobId: string;
+  entityType: string;
+  entityId: string;
+  sender: string;
 }
 
 /** What the claim RPC answers. */

@@ -196,7 +196,20 @@ export type GapId =
    * from doing it — `transactions.refund` is `movesMoney`, which no automated
    * path may reach.
    */
-  | 'refund_requested';
+  | 'refund_requested'
+  /**
+   * A message to a client the pre-send gate HELD for the owner's OK
+   * (Learning Loop Phase A slice 7, A2-R4, D-3).
+   *
+   * Every row is one `client_send_decisions` decision with `decision = 'hold'`:
+   * a chaser, an agent or the advisor was about to send, and a check said the
+   * owner should look first (slice 8's A3 checks). Approvals happen only here,
+   * in the app (D-2): Send, Edit and send, or Don't send. Nothing is sent by
+   * silence: after three days the item expires (D-4) and the row says "Not
+   * sent: you didn't get to it" until the briefing has named it once, at most
+   * a day (OQ-8). `blocksOn: 'owner'` without qualification.
+   */
+  | 'held_for_approval';
 
 /**
  * What the owner can do about a gap, if anything.
@@ -890,6 +903,39 @@ export interface GapItem {
   lastCancellationAt?: string;
   clientUpcoming?: number;
   upcomingDates?: string[];
+  /**
+   * The held send this row is (only `held_for_approval`, slice 7). Read from
+   * the decision row, never from a press (SA condition on S6-D7): the sender
+   * here is the one the gate recorded.
+   */
+  held?: HeldItemFacts;
+}
+
+/**
+ * One held send as the card shows it (A2-R4): who would have sent what, why
+ * it waits, and what the owner may do. Every field comes from the decision row
+ * (`client_send_decisions`), read user-scoped.
+ */
+export interface HeldItemFacts {
+  /** The decision row: what the release route is posted to. */
+  decisionId: string;
+  jobId: JobId;
+  /** Who was about to send it (`chaser:chase_invoices`, `agent:...`). */
+  sender: string;
+  /** Why it waits, as codes the card translates (`held.reason.<code>`). */
+  reasons: string[];
+  heldAt: string;
+  expiresAt: string;
+  /** `expired`: the three days ran out and nothing was sent (D-4). */
+  state: 'held' | 'expired';
+  /** Send is offered: the job has a release path (invoice chase, quote follow-up). */
+  releasable: boolean;
+  /** Edit and send is offered: the release path takes an owner note for this message (section 2.3). */
+  editable: boolean;
+  /** The channel a payment reminder would have gone by, where it has one. */
+  channel?: string;
+  /** What the message was about, as stored on the hold: its subject, an invoice number, a quote title. */
+  subject?: string;
 }
 
 export interface GapDefinition {
