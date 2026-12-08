@@ -212,6 +212,9 @@ describe('3. the gaps route\'s unmanned set is unchanged', () => {
 
   it('the route reads the set from the helper, not from an inline copy', () => {
     const route = readFileSync(join(process.cwd(), 'app', 'api', 'business-os', 'gaps', 'route.ts'), 'utf8');
-    expect(route).toContain('const unmanned = unmannedGapIds(OPERATIONAL_AUTOMATIONS, automations);');
+    /* Since slice 5a (C4-3) the answers come from the resolver's facts, the same
+       read `autoReplyOn` uses; the set is still the helper's, never an inline copy. */
+    expect(route).toContain('const unmanned = unmannedGapIds(OPERATIONAL_AUTOMATIONS, automationAnswers);');
+    expect(route).toContain('enabled: (handlerFacts.chasersOn as readonly string[]).includes(automation.id),');
   });
 });

@@ -16,6 +16,17 @@
 const sendEmail = jest.fn(async () => ({ sent: true, provider: 'resend' }));
 const reads: Array<Record<string, unknown> | null> = [];
 
+/* Learning Loop Phase A 5b: the send now passes the one pre-send gate. This
+   file is about what the send does once it may send; the gate's decisions are
+   proven in lib/business-os/jobs/__tests__. */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
+jest.mock('@/lib/business-os/jobs/loadHandlerFacts', () => ({
+  createHandlerFactsCache: () => async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+  loadHandlerFacts: async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+}));
+
 jest.mock('@/lib/logger', () => {
   const log = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(), child: () => log };
   return { createLogger: () => log };
@@ -73,7 +84,7 @@ it('refuses when the same address had one this week, and sends nothing', async (
   reads.push(ATTEMPT);          // the attempt itself: abandoned, has an email
   reads.push({ id: 'other' });  // a sibling attempt mailed inside the window
 
-  const outcome = await sendOneRecovery('a1', 'u1');
+  const outcome = await sendOneRecovery('a1', 'u1', 'agent:recover_abandoned_checkouts');
 
   expect(outcome.sent).toBe(false);
   /* Not the status check: the attempt above is abandoned. */
@@ -85,7 +96,7 @@ it('sends when the address has had nothing recent', async () => {
   reads.push(ATTEMPT);
   reads.push(null);             // nothing inside the window
 
-  const outcome = await sendOneRecovery('a1', 'u1');
+  const outcome = await sendOneRecovery('a1', 'u1', 'agent:recover_abandoned_checkouts');
 
   expect(outcome.sent).toBe(true);
   expect(sendEmail).toHaveBeenCalledTimes(1);

@@ -125,7 +125,27 @@ export function scheduleOf(item: MoneyItem, t: (key: string) => string): Schedul
   if (item.plan) {
     return item.plan.periods.map(period => ({
       key: period.id,
-      label: `${t('payments.period') || 'Payment'} ${period.installmentNumber}`,
+      /*
+       * "Payment 2 OF 2", not "Payment 2".
+       *
+       * A bare ordinal answers half the question. "Payment 2" beside an
+       * amount does not say whether the arrangement is finished or has four
+       * more periods to run, which is the first thing an owner wants to know
+       * about money that has not arrived — and the row above already prints
+       * "1/2 paid", so the page held the figure and the line did not use it.
+       *
+       * Falls back to the old wording while a dictionary lacks the key, like
+       * the rest of this page's newer copy: `t()` returns the key itself for a
+       * missing entry, so a miss must never be rendered.
+       */
+      label:
+        t('payments.period_of') !== 'payments.period_of'
+          ? t('payments.period_of')
+              .replace('{number}', String(period.installmentNumber))
+              .replace('{count}', String(item.plan?.installmentCount ?? 0))
+          : `${t('payments.period') || 'Payment'} ${period.installmentNumber}`,
+      /* The invoice that bills this period, where one does. See `reference`. */
+      reference: period.invoiceNumber ?? null,
       /* Paid: the day it arrived. Not yet: the day it is due. */
       date: period.paidAt ?? period.dueDate ?? null,
       dateKind: period.paidAt ? 'paid' : 'due',
@@ -332,6 +352,14 @@ export function refundNoteFor(
 export interface ScheduleRow {
   key: string;
   label: string;
+  /**
+   * The invoice this line was billed as, where it was billed as one.
+   *
+   * Drawn beside the label so a period and the invoice carrying it are
+   * visibly one piece of money. Absent on a card-billed period, which raises
+   * no invoice, and on an entry row, which IS the invoice.
+   */
+  reference?: string | null;
   date: string | null;
   dateKind: string;
   status: string;
@@ -745,6 +773,14 @@ export function MoneyOrderDrawer({
                     <div className="flex flex-wrap items-baseline justify-between gap-2">
                       <span className="text-[14px] font-semibold text-[var(--v2-text-primary)]">
                         {row.label}
+                        {/* The invoice this period was billed as, so the line
+                            and the invoice list name one piece of money. Set
+                            only on an invoice-backed period — see `reference`. */}
+                        {row.reference && (
+                          <span className="ms-1.5 font-normal text-[12.5px] text-[var(--v2-text-muted)]">
+                            {row.reference}
+                          </span>
+                        )}
                       </span>
                       <span className="text-[14px] font-bold text-[var(--v2-text-primary)]">
                         {formatCurrency(row.amount, row.currency)}

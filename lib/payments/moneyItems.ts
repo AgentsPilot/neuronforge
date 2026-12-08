@@ -207,6 +207,18 @@ export interface MoneyPeriod {
   /** The invoice raised for this period, once one has been. */
   invoiceId?: string | null;
   /**
+   * That invoice's NUMBER, so the schedule can name the money the way the
+   * owner and the client both already do.
+   *
+   * An invoice-backed period is one piece of money with two names — "Payment
+   * 2" here, `INV-00032` everywhere else — and until the row carried this,
+   * nothing on the page connected them. Joined on `invoiceId` from invoices
+   * the caller has already read, exactly like `refundedAmount`. Optional so a
+   * caller that has not been updated still type-checks; absent reads as a
+   * period with no invoice to name.
+   */
+  invoiceNumber?: string | null;
+  /**
    * The day the schedule was written, which is when this money was agreed.
    *
    * The counterpart of `MoneyEntry.raisedAt`, and carried for the same reason:

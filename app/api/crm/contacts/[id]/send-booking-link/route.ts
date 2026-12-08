@@ -12,7 +12,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getUser } from '@/lib/auth';
 import { createLogger } from '@/lib/logger';
 import { sendBookingLink } from '@/lib/services/LeadBookingLinkService';
+import { jobForNeedsYouAction } from '@/lib/business-os/gaps/actions';
 import { z } from 'zod';
+import { needsYouFieldSchema, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
 
 const logger = createLogger({ module: 'SendBookingLinkAPI' });
 
@@ -26,6 +28,8 @@ const logger = createLogger({ module: 'SendBookingLinkAPI' });
  */
 const SendSchema = z.object({
   service_id: z.string().uuid().nullish(),
+  /* Learning Loop Phase A slice 6: the Needs-you row this press answers, if any (SR-9). */
+  ...needsYouFieldSchema,
 });
 
 interface RouteParams {
@@ -50,6 +54,14 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       serviceId: validated.service_id ?? null,
       // A person clicked Send, in reply to an enquiry. Transactional.
       trigger: 'owner',
+      /* S-17 (Learning Loop Phase A 5b): the owner acting, recorded through
+         the gate as an `owner` row, never held or refused; after it went, the
+         queued invite and chase for this person close `sent_by_owner`. The
+         job is read from the one Needs-you action map (S4-D1). A stranger who
+         emailed in is recorded as `email_enquiry` inside the service. */
+      sender: 'owner',
+      jobId: jobForNeedsYouAction('send_booking_link') ?? 'lead_enquiry',
+      origin: { route: 'crm/contacts/send-booking-link' },
     });
 
     if (!outcome.ok) {
@@ -68,6 +80,20 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         detail: outcome.detail,
       });
     }
+
+    /*
+     * The owner's reaction (A1-R5), after the service said yes: the contact is
+     * one it read user-scoped. Never changes this answer (A1-R10).
+     */
+    await recordNeedsYouReaction({
+      userId: user.id,
+      context: validated.needsYou,
+      pressed: 'send_booking_link',
+      entityType: 'crm_contact',
+      entityId: contactId,
+      contactId,
+      logger: requestLogger,
+    });
 
     return NextResponse.json({
       success: true,

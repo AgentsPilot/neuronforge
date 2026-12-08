@@ -37,6 +37,7 @@ import { supabaseServer } from '@/lib/supabaseServer';
 import { BookingEmailService } from '@/lib/services/BookingEmailService';
 import { intakeAppliesToService } from '@/lib/business-os/intakeReach';
 import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
+import { createHandlerFactsCache } from '@/lib/business-os/jobs/loadHandlerFacts';
 
 const logger = createLogger({ service: 'IntakeReminderService' });
 
@@ -182,6 +183,9 @@ export class IntakeReminderService {
   /** Send to each booking, one at a time. Unchanged from the single-read version. */
   private async sendEach(due: DueBooking[]): Promise<IntakeReminderResult> {
     const result: IntakeReminderResult = { considered: due.length, sent: 0, skipped: 0, failed: 0 };
+    /* One resolver load per business per run (SA R-3). */
+    const factsFor = createHandlerFactsCache();
+    let deferred = 0;
 
     for (const booking of due) {
       /*
@@ -202,7 +206,25 @@ export class IntakeReminderService {
          */
         const email = await BookingEmailService.sendIntakeFormRequest(booking.id, booking.user_id, {
           reminder: true,
+          /*
+           * S-23 (Learning Loop Phase A 5b), and F-5: the gate's claim row is
+           * written before the send, so two overlapping hourly runs cannot
+           * both pass, and the intake chaser and the owner's press count
+           * against the same one-a-day claim.
+           */
+          sender: 'chaser:intake_reminder',
+          origin: { action: 'intake_reminder' },
+          facts: await factsFor(booking.user_id),
         });
+
+        /*
+         * Who handles it could not be read: NOT stamped, so the next hourly
+         * run asks again while the meeting is still ahead (SA SR-11).
+         */
+        if (email.deferred) {
+          deferred++;
+          continue;
+        }
 
         if (email.sent) {
           result.sent++;
@@ -232,6 +254,9 @@ export class IntakeReminderService {
         // the next run should try again while the meeting is still ahead.
       }
     }
+
+    /* Logged once per run, not once per booking (SA SR-11). */
+    if (deferred > 0) logger.warn({ deferred }, 'Some intake reminders wait: who handles them could not be read this run');
 
     logger.info(result, 'Intake reminders processed');
     return result;

@@ -468,6 +468,19 @@ export const AUDIT_EVENTS = {
   // the allow-list) is not audited (SA Q-S5); the row keeps the reason.
   BOS_ISSUE_REPORT_ACKNOWLEDGED: 'BOS_ISSUE_REPORT_ACKNOWLEDGED',
   BOS_ISSUE_REPORT_ACKNOWLEDGEMENT_FAILED: 'BOS_ISSUE_REPORT_ACKNOWLEDGEMENT_FAILED',
+  // Learning Loop Phase A slice 7 (A2, requirement section on audit): a client
+  // message the pre-send gate HELD for the owner's OK, and what became of it.
+  // RELEASED: the owner pressed Send and it went. RELEASED_EDITED: Edit and
+  // send, with her note. REJECTED: Don't send. EXPIRED: three days with no
+  // answer, nothing sent (D-4), written by the lead-response cron with the
+  // held row's own user_id. Entity: the decision's own entity (the invoice or
+  // the proposal), id = its id. Details: { decision_id, job_id, sender,
+  // reasons } and nothing else: never the message, a note or an address.
+  // Non-blocking at every call site.
+  BOS_HELD_SEND_RELEASED: 'BOS_HELD_SEND_RELEASED',
+  BOS_HELD_SEND_RELEASED_EDITED: 'BOS_HELD_SEND_RELEASED_EDITED',
+  BOS_HELD_SEND_REJECTED: 'BOS_HELD_SEND_REJECTED',
+  BOS_HELD_SEND_EXPIRED: 'BOS_HELD_SEND_EXPIRED',
 
   // ==========================================
   // BUSINESS OS AUTOMATION AGENTS (owner-initiated)
@@ -1503,6 +1516,23 @@ export const EVENT_METADATA: Record<string, EventMetadata> = {
   [AUDIT_EVENTS.BOS_ISSUE_REPORT_ACKNOWLEDGEMENT_FAILED]: {
     severity: 'warning',
     description: 'The confirmation email to the customer who sent a Business OS problem report could not be sent and was closed as failed (ids and the reference only, no delivery code)',
+  },
+  // Learning Loop Phase A slice 7: 'info', the owner's own decisions about her own clients.
+  [AUDIT_EVENTS.BOS_HELD_SEND_RELEASED]: {
+    severity: 'info',
+    description: 'The owner approved a client message that was held for her OK, and it was sent (ids, the job and the sender only)',
+  },
+  [AUDIT_EVENTS.BOS_HELD_SEND_RELEASED_EDITED]: {
+    severity: 'info',
+    description: 'The owner added a note to a client message held for her OK, and it was sent (ids, the job and the sender only, never the note)',
+  },
+  [AUDIT_EVENTS.BOS_HELD_SEND_REJECTED]: {
+    severity: 'info',
+    description: 'The owner chose not to send a client message that was held for her OK (ids, the job and the sender only)',
+  },
+  [AUDIT_EVENTS.BOS_HELD_SEND_EXPIRED]: {
+    severity: 'info',
+    description: 'A client message held for the owner\'s OK expired after three days with no answer; nothing was sent (ids, the job and the sender only)',
   },
   [AUDIT_EVENTS.BUSINESS_DATA_PURGE_BLOCKED]: {
     severity: 'warning',

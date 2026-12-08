@@ -33,6 +33,16 @@ import { generateBookingRecoveryEmail } from '@/lib/email/templates/booking-reco
 import type { Locale } from '@/lib/i18n/config';
 import { emailLikePattern } from '@/lib/utils/emailMatch';
 import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
+import {
+  preSendGate,
+  mayProceed,
+  refusalReason,
+  recordSendFailed,
+  isDefiniteRejection,
+} from '@/lib/business-os/jobs/preSendGate';
+import { createHandlerFactsCache } from '@/lib/business-os/jobs/loadHandlerFacts';
+import type { GateSender } from '@/lib/business-os/jobs/jobs';
+import type { HandlerFacts } from '@/lib/business-os/jobs/whoHandles';
 
 const logger = createLogger({ module: 'abandonedRecovery' });
 
@@ -83,7 +93,10 @@ interface RecoverableAttempt {
  */
 export async function sendOneRecovery(
   attemptId: string,
-  userId: string
+  userId: string,
+  /* Who is sending (Learning Loop Phase A 5b, S-27): the agent of the run, or
+     the owner from chat. Required, no default (OQ-12). */
+  sender: GateSender
 ): Promise<{
   sent: boolean;
   reason?: string;
@@ -152,9 +165,18 @@ export async function sendOneRecovery(
     return { sent: false, skipped: true, reason: `already mailed within ${ONE_PER_ADDRESS_DAYS} days` };
   }
 
-  const sent = await deliverRecovery(attempt as RecoverableAttempt, log);
+  const delivery = await deliverRecovery(attempt as RecoverableAttempt, log, {
+    sender,
+    origin: { action: 'abandoned_bookings.remind' },
+  });
 
-  if (!sent) return { sent: false, reason: 'send failed' };
+  /* The gate stopped it, or could not tell who handles it: nothing sent and
+     nothing wrong. Not stamped, so a deferred one is asked again (SR-11). */
+  if (delivery.refused || delivery.deferred) {
+    return { sent: false, skipped: true, reason: delivery.reason ?? 'gate_refused' };
+  }
+  if (delivery.skipped) return { sent: false, skipped: true, reason: delivery.reason ?? 'mailed_recently' };
+  if (!delivery.sent) return { sent: false, reason: 'send failed' };
 
   /*
    * Refresh the stamp, so the check above can see this send on the next run.
@@ -271,16 +293,45 @@ export async function sendAbandonedRecoveries(
   );
 
   let sent = 0;
+  let deferred = 0;
+  /* One resolver load per business per run (SA R-3). */
+  const factsFor = createHandlerFactsCache();
 
   for (const attempt of attempts) {
-    /* Stamped first, so a crash halfway through this loop cannot leave a row
-       that gets mailed twice on the next run. */
-    await stamp(attempt.id, log);
+    if (!attempt.email) {
+      /* Nothing to retry: stamped so it leaves the index (see the header). */
+      await stamp(attempt.id, log);
+      continue;
+    }
 
-    if (!attempt.email) continue;
+    /*
+     * Stamped first, so a crash halfway through this loop cannot leave a row
+     * that gets mailed twice on the next run: the stamp now goes on the moment
+     * the gate has passed, still BEFORE the transport (Learning Loop Phase A
+     * 5b, S-26). A deferral leaves the row UNSTAMPED, so the next run asks
+     * again (SA SR-11); a refusal is stamped, as every other skip here is.
+     */
+    let stamped = false;
+    const delivery = await deliverRecovery(attempt, log, {
+      sender: 'chaser:abandoned_recovery',
+      origin: { action: 'abandoned_recovery_sweep' },
+      facts: await factsFor(attempt.user_id),
+      beforeSend: async () => {
+        await stamp(attempt.id, log);
+        stamped = true;
+      },
+    });
 
-    if (await deliverRecovery(attempt, log)) sent += 1;
+    if (delivery.deferred) {
+      deferred += 1;
+      continue;
+    }
+    if (!stamped) await stamp(attempt.id, log);
+    if (delivery.sent) sent += 1;
   }
+
+  /* Logged once per run, not once per row (SA SR-11). */
+  if (deferred > 0) log.warn({ deferred }, 'Some recoveries wait: who handles them could not be read this run');
 
   return sent;
 }
@@ -316,7 +367,7 @@ export async function sendAbandonedRecoveries(
  * disagree about it — the whole reason this function exists.
  * ─────────────────────────────────────────────────────────────────────────────
  */
-const ONE_PER_ADDRESS_DAYS = 7;
+export const ONE_PER_ADDRESS_DAYS = 7;
 
 async function mailedRecently(attempt: RecoverableAttempt, log: typeof logger): Promise<boolean> {
   const since = new Date(Date.now() - ONE_PER_ADDRESS_DAYS * 86_400_000).toISOString();
@@ -353,18 +404,79 @@ async function mailedRecently(attempt: RecoverableAttempt, log: typeof logger): 
   return Boolean(data);
 }
 
+/** What one delivery did. Never throws. */
+interface RecoveryDelivery {
+  sent: boolean;
+  /** This function's own week window refused it (nothing wrong). */
+  skipped?: true;
+  /** The pre-send gate refused it: another sender works the job, or its interval holds. */
+  refused?: true;
+  /** The gate could not tell who handles the job: not sent, ask again later. */
+  deferred?: true;
+  reason?: string;
+}
+
 async function deliverRecovery(
   attempt: RecoverableAttempt,
-  log: typeof logger
-): Promise<boolean> {
-  if (!attempt.email) return false;
+  log: typeof logger,
+  gateInput: {
+    /* Required (Phase A 5b, OQ-12): the sweep, or the agent of the run. */
+    sender: GateSender;
+    origin: { action: string };
+    facts?: HandlerFacts;
+    /** Runs once the gate has passed, before the transport (the sweep's stamp). */
+    beforeSend?: () => Promise<void>;
+  }
+): Promise<RecoveryDelivery> {
+  if (!attempt.email) return { sent: false };
 
   if (await mailedRecently(attempt, log)) {
     log.info({ attemptId: attempt.id }, 'Recovery skipped: this address had one this week');
-    return false;
+    return { sent: false, skipped: true, reason: `already mailed within ${ONE_PER_ADDRESS_DAYS} days` };
   }
 
   try {
+    /*
+     * The person, if they are in the CRM: the job's entity (Phase A 5b). Read
+     * before the gate, user-scoped, and reused for the send record below.
+     */
+    const { data: contact } = await supabaseServer
+      .from('crm_contacts')
+      .select('id')
+      .eq('user_id', attempt.user_id)
+      /* Case-insensitive and escaped, like every other contact lookup — an
+         address stored as the visitor typed it is otherwise missed, and the
+         recovery mail is then filed against no contact at all. */
+      .ilike('email', emailLikePattern(attempt.email))
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    const contactId = (contact?.id as string | undefined) ?? null;
+
+    /*
+     * THE ONE GATE (Learning Loop Phase A 5b, S-26, S-27). One recovery per
+     * person per `ONE_PER_ADDRESS_DAYS`, whoever asks: keyed on the contact,
+     * else on the lowercased address (`JOB_KEYS.abandoned_checkout`). The
+     * sweep owns the job while its switch is on; the agent works the tail
+     * when it can act; the advisor nudge is refused wherever either does.
+     */
+    const gate = await preSendGate({
+      userId: attempt.user_id,
+      jobId: 'abandoned_checkout',
+      entity: { type: 'contact', id: contactId ?? `email:${attempt.email.trim().toLowerCase()}` },
+      contactId,
+      sender: gateInput.sender,
+      origin: { ...gateInput.origin, rowId: attempt.id },
+      ...(gateInput.facts ? { facts: gateInput.facts } : {}),
+    });
+    if (gate.defer) return { sent: false, deferred: true, reason: refusalReason(gate) };
+    if (!mayProceed(gate)) {
+      log.info({ attemptId: attempt.id, reasons: gate.reasons }, 'Recovery not sent: the gate refused it');
+      return { sent: false, refused: true, reason: refusalReason(gate) };
+    }
+
+    if (gateInput.beforeSend) await gateInput.beforeSend();
+
     const locale = (attempt.locale as Locale) || 'en';
     const branding = await resolveEmailBranding(attempt.user_id, locale);
 
@@ -390,6 +502,8 @@ async function deliverRecovery(
       ownerUserId: attempt.user_id,
     });
 
+    if (!result.sent && isDefiniteRejection(result)) await recordSendFailed(gate, attempt.user_id);
+
     /*
      * ── IT HAS TO FIND THE CONTACT, OR IT IS NOT RECORDED AT ALL ────────
      *
@@ -408,22 +522,12 @@ async function deliverRecovery(
      * CRM for walking away.
      *
      * No `bookingId`: there is no booking, which is the entire subject.
+     *
+     * The contact was read above, before the gate (Phase A 5b).
      */
-    const { data: contact } = await supabaseServer
-      .from('crm_contacts')
-      .select('id')
-      .eq('user_id', attempt.user_id)
-      /* Case-insensitive and escaped, like every other contact lookup — an
-         address stored as the visitor typed it is otherwise missed, and the
-         recovery mail is then filed against no contact at all. */
-      .ilike('email', emailLikePattern(attempt.email))
-      .order('created_at', { ascending: true })
-      .limit(1)
-      .maybeSingle();
-
     await recordEmailSend({
       userId: attempt.user_id,
-      contactId: (contact?.id as string) ?? null,
+      contactId,
       toEmail: attempt.email,
       subject,
       bodyHtml: html,
@@ -431,10 +535,10 @@ async function deliverRecovery(
       result,
     });
 
-    return result.sent;
+    return { sent: result.sent };
   } catch (err) {
     log.error({ err, attemptId: attempt.id }, 'Could not send a recovery email');
-    return false;
+    return { sent: false };
   }
 }
 async function stamp(attemptId: string, log: typeof logger): Promise<void> {

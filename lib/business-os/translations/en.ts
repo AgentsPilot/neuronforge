@@ -939,6 +939,9 @@ export const en = {
     'staff.say.stopped_ours': '{name} stopped on a fault on our side. We are fixing it.',
     'staff.say.did_nothing': 'I checked, and nothing needed doing.',
     'staff.say.caught_up': 'All caught up.',
+    /* Phase A 5b, 5.11: sends the gate left to someone else, this week. */
+    'staff.skipped_one': '1 skipped: someone else handles it',
+    'staff.skipped_other': '{n} skipped: someone else handles it',
     'staff.say.next': 'Next round {when}.',
     'staff.did.chase_overdue_invoices_one': 'I chased 1 late invoice.',
     'staff.did.chase_overdue_invoices_other': 'I chased {n} late invoices.',
@@ -1418,6 +1421,7 @@ export const en = {
     'gaps.card.because.cancelled': 'The job is cancelled and the payment has not moved. Sometimes that is right. It is here so the decision gets made rather than forgotten.',
     'gaps.card.when_back_to_you': 'When should this come back to you?',
     'gaps.card.via_form': 'Came through the enquiry form on your site',
+    'gaps.card.via_email_enquiry': 'Came in by email. Nothing is sent to them automatically.',
     'gaps.card.fact.waiting_for': '· {age} waiting',
     'gaps.card.fact.known': 'Known to you',
     'gaps.card.fact.no_bookings': '· no bookings with you',
@@ -1641,6 +1645,46 @@ export const en = {
     'gaps.due_now': 'any moment',
     'gaps.due_in': 'in {n} min',
     'gaps.refused.generic': 'That did not go through.',
+    /* Learning Loop Phase A slice 6 (A1-R7): "Not now" on every Needs-you row. */
+    'needsYou.notNow': 'Not now',
+    'needsYou.hiddenUntilTomorrow': 'This will be hidden until tomorrow.',
+    // Learning Loop Phase A slice 7: a client message held for the owner's OK (A2, D-2, D-4).
+    'gaps.lead.say.held_for_approval': 'A message to {name} is waiting for your OK.',
+    'gaps.kind.held_for_approval': 'Waiting for your OK',
+    'held.title': 'Waiting for your OK',
+    'held.send': 'Send',
+    'held.editAndSend': 'Edit and send',
+    'held.dontSend': 'Don\'t send',
+    'held.noteLabel': 'Add a note above the message',
+    'held.expired': 'Not sent: you didn\'t get to it',
+    'held.notOpenAnyMore.invoicePaid': 'Not sent: this invoice was paid in the meantime.',
+    'held.notOpenAnyMore.quoteAnswered': 'Not sent: the client already answered this quote.',
+    'held.notOpenAnyMore.gone': 'Not sent: this is no longer open.',
+    'held.noLongerWaiting': 'This message is no longer waiting for you.',
+    'held.notSent': 'The message was not sent. Try again.',
+    'held.done.sent': 'Sent.',
+    'held.done.notSent': 'Not sent.',
+    'held.held': 'held',
+    'held.figure_of': 'to {name}',
+    'held.figure_of_client': 'to a client',
+    'held.facts': 'What would have gone out',
+    'held.in_app_only': 'You decide here, in the app. Nothing goes out until you do.',
+    'held.fact.client': 'Client',
+    'held.fact.message': 'The message',
+    'held.fact.amount': 'Amount',
+    'held.fact.sender': 'Would have sent it',
+    'held.fact.why': 'Why it waits',
+    'held.fact.expires': 'Not sent unless you say so by',
+    'held.sender.automatic': 'An automatic sender',
+    'held.reason.generic': 'It needs your eye before it goes.',
+    'held.reason.amount_over_normal': 'More than twice what you usually charge.',
+    'held.reason.amount_over_normal_usual': 'More than twice your usual amount of {usual}.',
+    'held.reason.never_paid': "This client hasn't paid you before.",
+    'held.reason.not_enough_history': 'Not enough history yet: fewer than {count} paid invoices or payments in this currency.',
+    'held.reason.check_unreadable': "We couldn't check this one, so it waits for you.",
+    'held.notConfirmed': 'We could not confirm it was sent. It may have gone: check before sending it again.',
+    'held.unreadable': 'Could not check this just now. Nothing was sent. Try again.',
+    'held.dismiss': 'Got it',
     'gaps.refused.no_contact_email': 'They left no email address.',
     'gaps.refused.no_client_email': 'They left no email address.',
     'gaps.refused.already_reminded': 'They were already reminded this week. One reminder a week per quote.',
@@ -5119,6 +5163,9 @@ export const en = {
     'payments.paid_one': 'paid',
     'payments.payments_lower': 'payments',
     'payments.period': 'Payment',
+    /* A schedule line. "Payment 2" alone never says whether the plan is
+       finished or has four periods left to run. */
+    'payments.period_of': 'Payment {number} of {count}',
     'payments.payment': 'Payment',
     'payments.installment_payment': 'Payment {n} of {count}',
     'payments.payment_plan': 'Payment plan',
@@ -5510,6 +5557,28 @@ export const en = {
        client had asked for. The choice is offered in the dialog now. */
     'payments.refund.group_notice': 'This returns all {count} payments in full. To return part of the money, pick a single payment below.',
     'payments.refund.pick_payment': 'Or return part of one payment',
+    /*
+     * WHICH CHARGE A ROW IS, when a payment plan took the money in stages.
+     *
+     * Without it the picker shows two identical-looking card payments a week
+     * apart and the owner has to guess what they are. The figures come from
+     * the payment's own `metadata`, written when the plan charged it.
+     */
+    'payments.refund.installment_of': 'Payment {number} of {count}',
+    /* The four questions, in the order they are asked. */
+    'payments.refund.step.amount': 'How much',
+    'payments.refund.step.reason': 'Reason',
+    'payments.refund.step.else': 'What else',
+    'payments.refund.step.check': 'Check it',
+    /* The charge the CLIENT named on their own form. */
+    'payments.refund.their_payment': 'The payment they asked about',
+    /* The same row on the read-back, where the owner may have picked it
+       themselves — so it must not claim the client chose it. */
+    'payments.refund.the_payment': 'The payment',
+    'payments.refund.nothing_yet': 'Nothing has happened yet',
+    'payments.refund.cannot_undo_short': 'This cannot be undone',
+    /* The read-back's amount row on a partial refund. */
+    'payments.refund.amount_of_max': '{amount} of {max}',
     'payments.refund.group_notice_partial': 'Some payments here cannot be returned automatically. Refund those from their own payment row.',
     'payments.refund.group_notice_manual': 'Payments taken by hand — cash, a transfer, a cheque — have to be given back by hand and recorded on their own payment row.',
     'payments.plan.cancel_title': 'Stop this payment plan',

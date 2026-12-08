@@ -17,6 +17,10 @@ import { supabaseServer } from '@/lib/supabaseServer';
 import { appointmentDetailsBetween } from '@/lib/scheduling/appointmentFacts';
 import { createLogger } from '@/lib/logger';
 import { agentRepository } from '@/lib/repositories/AgentRepository';
+/* Learning Loop Phase A slice 7: held sends are read through their one store. */
+import { clientSendDecisionRepository } from '@/lib/repositories/ClientSendDecisionRepository';
+import { crmContactRepository } from '@/lib/repositories/CRMContactRepository';
+import { heldItemFrom } from '@/lib/business-os/held/heldItem';
 import type { GapDefinition, GapItem } from './types';
 import { CLIENT_CANCELLED_PREFIX } from '@/lib/services/bookingCancellationReason';
 import { PLAN_STOPPED_STATUSES } from '@/lib/payments/planStatus';
@@ -28,6 +32,11 @@ import {
   overdueMilestones,
 } from '@/lib/payments/overdueMilestones';
 import { coveredByAgent } from './coverage';
+import {
+  ENQUIRY_CONTACT_FILTER,
+  EMAIL_ENQUIRY_VIA,
+  enquiryJobFor,
+} from '@/lib/business-os/leads/emailEnquiry';
 /* Pass 2: the facts a card states about a row that already exists. Separate so
    no read there can add or remove a row. See the module note. */
 import {
@@ -44,13 +53,21 @@ import {
 
 const logger = createLogger({ service: 'BusinessGaps' });
 
-/** How the enquiry routes stamp somebody who filled a form. */
-const FORM_SOURCES = ['website_form', 'conversion_page'];
+/* How the enquiry routes stamp somebody who filled a form: `FORM_SOURCES`,
+   now `ENQUIRY_FORM_SOURCES` in `lib/business-os/leads/emailEnquiry.ts`, one
+   list so this gap and the email-enquiry rule cannot drift (Phase A 5a-X). */
 /** And somebody who asked what something costs. */
 const QUOTE_SOURCE = 'quote_request';
 
-/** Every way the owner can have answered an enquiry. */
-const ANSWERED_ACTIVITIES = ['booking_link_sent', 'booking_link_chase'];
+/** Every way the owner can have answered an enquiry. Exported for the age-out (one list). */
+export const ANSWERED_ACTIVITIES = ['booking_link_sent', 'booking_link_chase'];
+
+/**
+ * How long an unanswered enquiry stays on the card. Exported, because the
+ * enquiry that ages out of this window is RECORDED (A1-R11, SA ruling on
+ * S7-D10): the cron's age-out reads this same number.
+ */
+export const ENQUIRY_UNANSWERED_DAYS = 14;
 
 /**
  * How far back the cancelled-booking scan reads. See the note at its use: this
@@ -162,10 +179,21 @@ const enquiryUnanswered: GapDefinition = {
          * an email an agent had found and filed, with no sign it came from the
          * inbox at all.
          */
-        .select('id, first_name, last_name, email, custom_fields, source_metadata, created_at')
+        /*
+         * AND THE STRANGER WHO EMAILED IN (Learning Loop Phase A 5a-X).
+         *
+         * The receptionist files somebody who wrote to the mailbox with
+         * `create_contacts` and the `email-enquiry` tag, no `source`. The old
+         * source-only filter (form sources alone) never saw them: the owner got the alert
+         * email and nothing on this card to act on. One read now selects both
+         * kinds from what is already stored, so a contact filed before this
+         * change shows too, and nothing is written or backfilled. `source` and
+         * `tags` are read to tell the two apart (`enquiryJobFor`).
+         */
+        .select('id, first_name, last_name, email, custom_fields, source, tags, source_metadata, created_at')
         .eq('user_id', userId)
-        .in('source', FORM_SOURCES)
-        .gte('created_at', daysAgo(now, 14))
+        .or(ENQUIRY_CONTACT_FILTER)
+        .gte('created_at', daysAgo(now, ENQUIRY_UNANSWERED_DAYS))
         .order('created_at', { ascending: true })
         .limit(50);
 
@@ -189,6 +217,12 @@ const enquiryUnanswered: GapDefinition = {
            */
           const attribution = (r.source_metadata ?? null) as
             { via?: string; provider?: string } | null;
+          /* OQ-14: only the owner answers somebody who emailed in. The row
+             carries its own job, so no automatic sender can take it. */
+          const jobId = enquiryJobFor({
+            source: r.source as string | null,
+            tags: (r.tags ?? null) as string[] | null,
+          });
 
           /* The service they named and what they wrote, kept apart so the
              card can say each in its own place. `note` is unchanged. */
@@ -202,7 +236,11 @@ const enquiryUnanswered: GapDefinition = {
             since: r.created_at as string,
             ...(serviceInterest ? { serviceInterest } : {}),
             ...(enquiryMessage ? { enquiryMessage } : {}),
-            ...(attribution?.via ? { via: attribution.via } : {}),
+            ...(jobId === 'email_enquiry'
+              ? { via: EMAIL_ENQUIRY_VIA, jobId }
+              : attribution?.via
+                ? { via: attribution.via }
+                : {}),
             /* WHICH mailbox the agent was reading. Stored beside `via` by
                `captureEnquiry` and, like it, a key rather than a sentence. */
             ...(attribution?.provider ? { viaProvider: attribution.provider } : {}),
@@ -3738,6 +3776,15 @@ const deliveryUnconfirmed: GapDefinition = {
  * window is the backstop for that, and for an owner who went on holiday.
  * ─────────────────────────────────────────────────────────────────────────────
  */
+/**
+ * How long a client's waiting reply stays on the card (the window below).
+ *
+ * Exported, because the row that ages out of this window is RECORDED, not
+ * dropped in silence (A1-R11): the lead-response cron's age-out step reads this
+ * same number, so the fourteen days have one definition (SA SR-5, slice 7).
+ */
+export const CLIENT_REPLY_WAITING_DAYS = 14;
+
 const clientReplyWaiting: GapDefinition = {
   id: 'client_reply_waiting',
   blocksOn: 'owner',
@@ -3752,7 +3799,7 @@ const clientReplyWaiting: GapDefinition = {
         .select('contact_id, activity_type, title, description, activity_date, created_at, source_capability, source_thread_id, draft_body, source_draft_id')
         .eq('user_id', userId)
         .in('activity_type', ['reply_drafted', 'reply_needs_owner'])
-        .gte('created_at', daysAgo(now, 14))
+        .gte('created_at', daysAgo(now, CLIENT_REPLY_WAITING_DAYS))
         .order('created_at', { ascending: true })
         .limit(50);
 
@@ -4235,6 +4282,42 @@ const clientNeedsAWord: GapDefinition = {
     }),
 };
 
+/**
+ * A message to a client the pre-send gate held for the owner's OK
+ * (Learning Loop Phase A slice 7, A2-R4, D-3, OQ-8).
+ *
+ * Read from the one store (`client_send_decisions`, `decision = 'hold'`), never
+ * a second list: every live hold, and every expired one the briefing has not
+ * named yet and that expired under a day ago. The contact names come in one
+ * user-scoped read. Stale the moment it exists: the owner is the only one who
+ * can answer, and the clock is three days.
+ *
+ * Takes no coverage argument: no agent works a held send (`findGaps` then
+ * applies coverage centrally, and no agent declares this gap).
+ */
+const heldForApproval: GapDefinition = {
+  id: 'held_for_approval',
+  blocksOn: 'owner',
+  staleAfterHours: 0,
+  action: null,
+  find: (userId, now) =>
+    safely('held_for_approval', async () => {
+      const { data: rows, error } = await clientSendDecisionRepository.listForNeedsYou(userId, now);
+      if (error) throw error;
+      if (!rows || rows.length === 0) return [];
+
+      const contactIds = [...new Set(rows.map(row => row.contact_id).filter((id): id is string => Boolean(id)))];
+      const { data: people } = contactIds.length
+        ? await crmContactRepository.listBasic(userId, { ids: contactIds })
+        : { data: [] };
+      const named = new Map((people ?? []).map(person => [person.id, personName(person)]));
+
+      return rows
+        .map(row => heldItemFrom(row, row.contact_id ? named.get(row.contact_id) : null))
+        .filter((item): item is GapItem => item !== null);
+    }),
+};
+
 export const GAP_DEFINITIONS: GapDefinition[] = [
   enquiryUnanswered,
   clientReplyWaiting,
@@ -4260,6 +4343,8 @@ export const GAP_DEFINITIONS: GapDefinition[] = [
   deliveryUnconfirmed,
   /* The only row here about the CLIENT's conduct rather than the owner's. */
   clientNeedsAWord,
+  /* Slice 7: a send the gate held for the owner's OK (A2-R4). */
+  heldForApproval,
 ];
 
 /* ------------------------------------------------------------------ helpers */

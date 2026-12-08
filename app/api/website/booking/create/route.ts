@@ -1055,7 +1055,8 @@ export async function POST(request: NextRequest) {
           : undefined),
         // Send intake form request email
         // This helps clients prepare for their appointment
-        BookingEmailService.sendIntakeFormRequest(booking.id, ownerId),
+        /* The client's own booking, answered at once: not a job send (Phase A 5b). */
+        BookingEmailService.sendIntakeFormRequest(booking.id, ownerId, { sender: 'client:own_action' }),
       ]);
 
       if (confirmation.status === 'rejected') {

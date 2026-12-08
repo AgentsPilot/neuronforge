@@ -27,6 +27,7 @@ import { briefingLines, type BriefingLanguage } from '@/lib/business-os/briefing
 import { generateDailyBriefingEmail } from '@/lib/email/templates/daily-briefing';
 import { resolveEmailBranding } from '@/lib/email/branding';
 import { sendEmail } from '@/lib/notifications/emailTransport';
+import { clientSendDecisionRepository } from '@/lib/repositories/ClientSendDecisionRepository';
 
 const logger = createLogger({ service: 'DailyBriefingDispatchService' });
 
@@ -318,6 +319,25 @@ async function dispatchOne(userId: string, day: BusinessDay): Promise<DispatchOu
     { userId, date: day.date, lines: lines.length, provider: result.provider },
     'Morning briefing sent'
   );
+
+  /*
+   * THE BRIEFING HAS NAMED THE EXPIRED HELD MESSAGES (Learning Loop Phase A
+   * slice 7, OQ-8): they leave the Needs-you card now. Only after the email
+   * went, so a briefing that failed never hides them; at most a day either way
+   * (the card stops reading them 24 hours after they expired). The repository
+   * logs a failure once; the briefing's outcome does not change. The email has
+   * already gone, so nothing here may throw: a throw would mark a sent
+   * briefing failed and let it be sent again.
+   */
+  try {
+    const expiredNamed = facts.outlook?.heldExpired?.decisionIds ?? [];
+    if (expiredNamed.length > 0) {
+      await clientSendDecisionRepository.markBriefed(userId, expiredNamed);
+    }
+  } catch (err) {
+    logger.error({ err, userId, date: day.date }, 'Could not mark expired held sends as briefed');
+  }
+
   return { sent: true, reason: 'sent' };
 }
 

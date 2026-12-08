@@ -22,6 +22,7 @@
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
+import { preSendGate } from '@/lib/business-os/jobs/preSendGate';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getUser } from '@/lib/auth';
@@ -88,6 +89,16 @@ async function refundWholeBooking(input: {
   // One email for the whole booking. Told per period, a client with a
   // twelve-month plan would receive twelve refund confirmations at once.
   if (input.notifyContact && group.refundedTotal > 0) {
+    /* N-6 (Learning Loop Phase A 5b): the owner's refund notice, recorded
+       through the one gate (`refund` is `owner_only`: never refused). */
+    await preSendGate({
+      userId: input.userId,
+      jobId: 'refund',
+      entity: { type: 'payment', id: input.transactionIds[0] },
+      contactId: null,
+      sender: 'owner',
+      origin: { route: 'scheduling/bookings/[id]/refund' },
+    });
     BookingEmailService.sendRefundConfirmation(input.bookingId, input.userId, {
       refundAmount: group.refundedTotal,
       originalAmount: state.collected,
@@ -279,6 +290,15 @@ export async function POST(
     // Only after the money actually moved. Fired before, this told clients
     // about refunds that had failed.
     if (notify_contact) {
+      /* N-6 (Phase A 5b): recorded through the one gate, never refused. */
+      await preSendGate({
+        userId: user.id,
+        jobId: 'refund',
+        entity: { type: 'payment', id: target.transactionId },
+        contactId: null,
+        sender: 'owner',
+        origin: { route: 'scheduling/bookings/[id]/refund' },
+      });
       BookingEmailService.sendRefundConfirmation(bookingId, user.id, {
         refundAmount: outcome.amount,
         originalAmount: Number(settled?.amount ?? outcome.amount),

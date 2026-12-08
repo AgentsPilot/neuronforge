@@ -66,8 +66,21 @@ export interface HandlerFacts {
   /** The same pass keyed by gap (`coverageByBoth().byGap`), for the gap
       definitions that take coverage as their third argument. */
   coverageByGap: ReadonlyMap<GapId, number>;
-  /** Live claims and holds. Empty until slice 5 builds the decision store. */
-  claims: readonly never[];
+  /**
+   * The live HOLDS of this business (Learning Loop Phase A slice 7, task 7.7):
+   * one (job, entity) per send waiting for the owner's OK. A held entity is
+   * the owner's (A2-R4): no automatic sender may send for it while the owner
+   * decides. Live pass claims are not carried here: the gate reads them through
+   * the claim RPC itself (S5a-D11), and nothing displays them.
+   */
+  claims: readonly HandlerClaim[];
+}
+
+/** One live hold, as the resolver reads it. */
+export interface HandlerClaim {
+  kind: 'hold';
+  jobId: JobId;
+  entityId: string;
 }
 
 /** What a failed read hands every surface: nothing is known, so the owner. */
@@ -91,11 +104,25 @@ export interface HandlerEntity {
    * the entity is with; the resolver then checks that sender can act.
    */
   claim?: 'chaser' | 'agent' | null;
+  /**
+   * WHICH chaser or agent made the claim, where the caller knows (the gate
+   * does: it is the sender). A job can have two senders of one kind: the
+   * intake job has `chase_intake` and `intake_reminder`, the client-reply job
+   * the Gmail and the Outlook receptionist. Without this the resolver would
+   * name the first one that can act, and refuse the other one's own row
+   * (Learning Loop Phase A 5b). Ignored unless it is a sender of this job.
+   */
+  claimant?: SenderId;
   /** Days into the job's clock (days past due for an invoice). */
   ageDays?: number;
   /** When the job's clock started (an invoice's due date), so `until` can be
       a date. */
   since?: string;
+  /**
+   * The entity itself (an invoice id, a proposal id, a namespaced key), so a
+   * live hold on it can be found (slice 7). Absent: no hold is looked for.
+   */
+  entityId?: string;
 }
 
 export type Handler = 'chaser' | 'agent' | 'owner' | 'nobody';
@@ -177,11 +204,41 @@ export function whoHandles(jobId: JobId, entity: HandlerEntity, facts: HandlerFa
   const asOwner = (): WhoHandles => ({ jobId, handler: 'owner', readState: 'ok', automatic });
 
   /*
+   * A SEND HELD FOR THE OWNER'S OK MAKES THE ENTITY HERS (A2-R4, slice 7).
+   * While she decides, no chaser or agent sends for it, and every surface says
+   * it waits on her. First, before any claim or timeline: a hold outranks
+   * whoever was working the entity when the check tripped.
+   */
+  if (
+    entity.entityId &&
+    facts.claims.some(claim => claim.kind === 'hold' && claim.jobId === jobId && claim.entityId === entity.entityId)
+  ) {
+    return asOwner();
+  }
+
+  /*
    * THE GAP ALREADY DECIDED WHICH SENDER HAS THIS ROW. The resolver decides
    * whether that sender can act. A chaser claim with the chaser off, or an
    * agent claim with the agent gated, stopped or starved, is the owner's.
    */
   if (entity.claim !== undefined) {
+    /* The named claimant first, when it is this job's and can act. */
+    const [claimantKind, claimantId] = (entity.claimant ?? '').split(':', 2);
+    if (entity.claim === 'chaser' && claimantKind === 'chaser') {
+      const named = chasers.find(entry => entry.id === claimantId && facts.chasersOn.includes(entry.id));
+      if (named) return { ...asOwner(), handler: 'chaser', sender: `chaser:${named.id}` };
+    }
+    if (entity.claim === 'agent' && claimantKind === 'agent') {
+      const named = agents.find(entry => entry.id === claimantId && agentCanAct(entry, facts));
+      if (named) {
+        return {
+          ...asOwner(),
+          handler: 'agent',
+          sender: `agent:${named.id}`,
+          until: untilDate(entity.since, facts.liveAgents.get(named.id) ?? null),
+        };
+      }
+    }
     if (entity.claim === 'chaser' && chaser) return asChaser();
     if (entity.claim === 'agent' && agent) return asAgent();
     return asOwner();
@@ -266,4 +323,31 @@ export function senderLabelKey(sender: SenderId | undefined): string | null {
   if (kind === 'chaser') return chaserById(id)?.labelKey ?? null;
   if (kind === 'agent') return agentById(id)?.nameKey ?? null;
   return null;
+}
+
+/**
+ * The live agents that can actually act, with their stop rule in days: the
+ * coverage map the advisor ranking and its "handled by" label read.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * SA ruling on the detect cron's own coverage read (slice 4 carry C4-2,
+ * Learning Loop Phase A 5a). The cron read `coverageByBoth` itself, beside the
+ * snapshot's load, and counted every live agent. A gated agent (S2-D9) or a
+ * starved one (S2-D10) sends nothing, so it must neither damp a card nor be
+ * named on it as handling the work. Same shape as `liveAgents`
+ * (`automation id -> stop day`), so the ranking join in `coveredDetectors.ts`
+ * is unchanged (S4-D6): only agents that cannot act drop out.
+ *
+ * Unknown facts give an empty map: no damp, nobody named. The display fails
+ * open to the owner.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export function actingAgentCoverage(facts: HandlerFacts): ReadonlyMap<string, number> {
+  const acting = new Map<string, number>();
+  if (facts.readState !== 'ok') return acting;
+  for (const [id, stopDay] of facts.liveAgents) {
+    const agent = agentById(id);
+    if (agent && agentCanAct(agent, facts)) acting.set(id, stopDay);
+  }
+  return acting;
 }

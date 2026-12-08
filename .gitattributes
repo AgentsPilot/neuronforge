@@ -81,3 +81,37 @@ supabase/migrations/20261144_chaser_switches_abandoned_and_intake.sql text eol=l
 supabase/SQL[[:space:]]Scripts/20261144_chaser_switches_abandoned_and_intake_rollback.sql text eol=lf
 scripts/precheck-chaser-switches-abandoned-intake.sql text eol=lf
 scripts/check-chaser-switches-abandoned-intake-migration.sql text eol=lf
+
+# Learning Loop Phase A slice 5a (M-1): migration 20261145, its rollback, the pre-check and the checker
+# are pasted in the SQL editor or run read-only and must stay LF on every checkout; the text test pins LF.
+# (20261146 and its rollback are covered by the operator_test_account_cleanup lines above.)
+supabase/migrations/20261145_client_send_decisions.sql text eol=lf
+supabase/SQL[[:space:]]Scripts/20261145_client_send_decisions_rollback.sql text eol=lf
+scripts/precheck-client-send-decisions.sql text eol=lf
+scripts/check-client-send-decisions-migration.sql text eol=lf
+scripts/precheck-test-account-cleanup-client-send-decisions.sql text eol=lf
+scripts/check-test-account-cleanup-client-send-decisions-migration.sql text eol=lf
+
+# Learning Loop Phase A slice 6 (M-2): migration 20261147, its rollback, the pre-check and the checker
+# are pasted in the SQL editor or run read-only and must stay LF on every checkout; the text test pins LF.
+# (20261148 and its rollback are covered by the operator_test_account_cleanup lines above.)
+supabase/migrations/20261147_owner_reactions_widen_history.sql text eol=lf
+supabase/SQL[[:space:]]Scripts/20261147_owner_reactions_widen_history_rollback.sql text eol=lf
+scripts/precheck-owner-reactions-widen-history.sql text eol=lf
+scripts/check-owner-reactions-widen-history-migration.sql text eol=lf
+scripts/precheck-test-account-cleanup-owner-reactions.sql text eol=lf
+scripts/check-test-account-cleanup-owner-reactions-migration.sql text eol=lf
+
+# Learning Loop Phase A slice 7 (M-3): migration 20261149, its rollback, the pre-check and the checker
+# are pasted in the SQL editor or run read-only and must stay LF on every checkout; the text test pins LF.
+supabase/migrations/20261149_expire_held_sends.sql text eol=lf
+supabase/SQL[[:space:]]Scripts/20261149_expire_held_sends_rollback.sql text eol=lf
+scripts/precheck-expire-held-sends.sql text eol=lf
+scripts/check-expire-held-sends-migration.sql text eol=lf
+
+# Learning Loop Phase A slice 8 (C7-1): migration 20261150, its rollback, the pre-check and the checker
+# are pasted in the SQL editor or run read-only and must stay LF on every checkout; the text test pins LF.
+supabase/migrations/20261150_claim_declined_holds.sql text eol=lf
+supabase/SQL[[:space:]]Scripts/20261150_claim_declined_holds_rollback.sql text eol=lf
+scripts/precheck-claim-declined-holds.sql text eol=lf
+scripts/check-claim-declined-holds-migration.sql text eol=lf

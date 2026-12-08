@@ -31,6 +31,8 @@ import {
   resolveRefundTargets,
 } from '@/lib/payments/RefundService';
 
+import { needsYouFieldSchema, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
+
 const logger = createLogger({ module: 'RefundsAPI' });
 const auditTrail = AuditTrailService.getInstance();
 
@@ -125,6 +127,8 @@ const RefundSchema = z
      * own `reason` field for why the money went back.
      */
     cancel_reason: z.enum(STOP_REASONS).optional(),
+    /* Learning Loop Phase A slice 6: the Needs-you row this refund answers, if any (SR-9). */
+    ...needsYouFieldSchema,
   })
   .refine(
     body => !!(body.transaction_id || body.invoice_id || body.booking_id),
@@ -297,6 +301,7 @@ export async function POST(request: NextRequest) {
       // one refunded plan is worse than none.
       if (body.notify_contact && group.refundedTotal > 0) {
         await notifyRefund({
+          sender: 'owner', // Phase A 5b, S-33: the owner's refund notice, recorded through the gate
           userId: user.id,
           transactionId: transactionIds[0],
           refundAmount: group.refundedTotal,
@@ -341,6 +346,18 @@ export async function POST(request: NextRequest) {
        * over money still held. The legs say exactly what happened.
        */
       const complete = group.succeeded === group.requested;
+
+      /* The owner's reaction (A1-R5), only when every leg went; never changes this answer (A1-R10). */
+      if (complete) {
+        await recordNeedsYouReaction({
+          userId: user.id,
+          context: body.needsYou,
+          pressed: 'refund',
+          entityType: 'payment_transaction',
+          entityId: transactionIds[0],
+          logger: requestLogger,
+        });
+      }
 
       return NextResponse.json(
         {
@@ -421,6 +438,7 @@ export async function POST(request: NextRequest) {
     // owner pressing "notify the client" deserves the send to have been
     // attempted before the dialog reports success.
     await notifyRefund({
+      sender: 'owner', // Phase A 5b, S-33: the owner's refund notice, recorded through the gate
       userId: user.id,
       transactionId,
       refundAmount: result.amount,
@@ -488,6 +506,16 @@ export async function POST(request: NextRequest) {
           body.cancel_reason
         )
       : null;
+
+    /* The owner's reaction (A1-R5), after the refund succeeded; never changes this answer (A1-R10). */
+    await recordNeedsYouReaction({
+      userId: user.id,
+      context: body.needsYou,
+      pressed: 'refund',
+      entityType: 'payment_transaction',
+      entityId: transactionId,
+      logger: requestLogger,
+    });
 
     return NextResponse.json({
       success: true,
@@ -756,6 +784,8 @@ async function cancelBookingBehind(
     const { data, error } = await cancelBooking({
       bookingId,
       userId,
+      /* The owner's refund dialog (Phase A 5b, S-33): an owner send. */
+      sender: 'owner',
       reason,
       cancelReason: reasonCode ?? null,
       cancelNote: reason ?? null,
@@ -1099,6 +1129,36 @@ export async function GET(request: NextRequest) {
               | string
               | undefined) ??
             null,
+          /**
+           * WHICH STAGE OF A PLAN THIS IS — "payment 1 of 2".
+           *
+           * ─────────────────────────────────────────────────────────────────
+           * A booking paid by a payment plan has one charge per period, no
+           * invoice on any of them, and nothing else that tells them apart.
+           * Live, on a cancelled booking holding ₪500: two card payments of
+           * ₪250, a week apart, no invoice number on either. The picker
+           * showed them as two unexplained charges and the owner read them
+           * as two separate invoices on one booking.
+           *
+           * The plan itself cannot answer it here. `livePlanFor` deliberately
+           * returns null once a plan is `completed`, because its job is the
+           * stop-plan decision and there is nothing left to stop — but the
+           * money it collected is still sitting there waiting to be returned,
+           * which is exactly when this dialog opens.
+           *
+           * So it is read off the PAYMENT, where the plan wrote it when it
+           * charged. Null whenever either half is missing: "payment 1 of
+           * null" is worse than saying nothing.
+           * ─────────────────────────────────────────────────────────────────
+           */
+          ...(() => {
+            const metadata = (row?.metadata as Record<string, unknown> | null) ?? null;
+            const number = Number(metadata?.installment_number);
+            const total = Number(metadata?.installment_count);
+            return Number.isFinite(number) && number > 0 && Number.isFinite(total) && total > 1
+              ? { installment_number: number, installment_count: total }
+              : {};
+          })(),
         };
       })
       /* Oldest first: an owner thinks in installment order, and "the first

@@ -59,6 +59,22 @@ import {
   type NudgeReason,
 } from '@/lib/email/templates/insight-actions';
 import type { Locale } from '@/lib/i18n/config';
+import {
+  preSendGate,
+  mayProceed,
+  refusalReason,
+  recordSendFailed,
+  isDefiniteRejection,
+  supersedeAfterOwnerSend,
+  type SendOrigin,
+} from '@/lib/business-os/jobs/preSendGate';
+import type { GateSender } from '@/lib/business-os/jobs/jobs';
+import type { HandlerFacts } from '@/lib/business-os/jobs/whoHandles';
+import { AGENT_TAIL_STARTS_AFTER_DAYS } from '@/lib/business-os/jobs/senderOrder';
+import { isStrangerEmailEnquiry } from '@/lib/business-os/leads/emailEnquiry';
+import { stillAStranger } from '@/lib/business-os/leads/stillAStranger';
+import { createHandlerFactsCache } from '@/lib/business-os/jobs/loadHandlerFacts';
+import { jobForProcess } from '@/lib/business-os/insight/kernel/TriggerableProcesses';
 
 const logger = createLogger({ service: 'InsightActionDispatchService' });
 
@@ -71,6 +87,13 @@ const logger = createLogger({ service: 'InsightActionDispatchService' });
 export const LEASE_SECONDS = 90;
 export const MAX_ATTEMPTS = 5;
 export const BATCH = 50;
+
+/**
+ * How long a row waits when the pre-send gate could not tell who handles the
+ * job (Learning Loop Phase A, J-R5 send half). The attempt is given back
+ * (SA SR-11), so this only spaces the retries.
+ */
+const GATE_DEFER_MS = 15 * 60_000;
 
 /**
  * How many of one kind a business may send in a day.
@@ -95,11 +118,13 @@ export interface DrainResult {
   sent: number;
   skipped: number;
   failed: number;
+  /** The gate could not tell who handles it; waiting, no attempt spent (Phase A 5a, SR-11). */
+  deferred?: number;
 }
 
 export async function drainInsightActions(): Promise<DrainResult> {
   const runnerId = crypto.randomUUID();
-  const result: DrainResult = { reaped: 0, claimed: 0, sent: 0, skipped: 0, failed: 0 };
+  const result: DrainResult = { reaped: 0, claimed: 0, sent: 0, skipped: 0, failed: 0, deferred: 0 };
 
   // Reaper first, so rows abandoned by a dead runner are eligible for this pass.
   result.reaped = (await insightActionRepository.reapStale(LEASE_SECONDS, MAX_ATTEMPTS)).length;
@@ -110,11 +135,21 @@ export async function drainInsightActions(): Promise<DrainResult> {
 
   logger.info({ runnerId, claimed: claimed.length, reaped: result.reaped }, 'Draining insight actions');
 
+  const factsFor = createHandlerFactsCache();
+
   for (const action of claimed) {
     try {
-      const outcome = await dispatch(action);
+      const outcome = await dispatch(action, factsFor);
 
-      if (outcome.sent) {
+      if (outcome.deferred) {
+        /* Not sent, not closed, attempt given back (SA SR-11). */
+        await insightActionRepository.defer(
+          action.id,
+          action.attempts,
+          new Date(Date.now() + GATE_DEFER_MS).toISOString()
+        );
+        result.deferred = (result.deferred ?? 0) + 1;
+      } else if (outcome.sent) {
         await insightActionRepository.markSent(action.id);
         result.sent += 1;
       } else {
@@ -129,6 +164,11 @@ export async function drainInsightActions(): Promise<DrainResult> {
       result.failed += 1;
       logger.error({ err: error, actionId: action.id, kind: action.kind }, 'Insight action failed');
     }
+  }
+
+  /* Logged once per run, not once per row (SA SR-11). */
+  if (result.deferred) {
+    logger.warn({ deferred: result.deferred }, 'Some insight actions wait: who handles them could not be read this run');
   }
 
   return result;
@@ -169,6 +209,22 @@ interface Outcome {
    * ───────────────────────────────────────────────────────────────────────────
    */
   skipped?: true;
+  /**
+   * The pre-send gate could not tell who handles the job (Learning Loop Phase
+   * A, J-R5 send half). Not sent and not a decision: a queue puts the row back
+   * to wait without spending an attempt, an agent simply does not stamp it so
+   * its next run asks again (SA SR-11).
+   */
+  deferred?: true;
+  /**
+   * HELD for the owner's OK (Learning Loop Phase A slice 7, A2-R3): nothing
+   * was sent, and the decision row is now a Needs-you item. Always with
+   * `skipped`, so a run that held a send is reported as successful, never
+   * failed; this flag is what lets the run's output count it as held.
+   */
+  held?: true;
+  /** The gate's decision row, when it recorded one. */
+  decisionId?: string | null;
 }
 
 /**
@@ -190,7 +246,11 @@ function outcomeFromSend(result: SendEmailResult): Outcome {
 }
 
 /** One row: check it is still true, render it, send it. */
-async function dispatch(action: InsightAction): Promise<Outcome> {
+async function dispatch(
+  action: InsightAction,
+  /** One facts load per user per run (Phase A 5b, SA R-3); absent, the gate loads its own. */
+  factsFor?: (userId: string) => Promise<HandlerFacts>
+): Promise<Outcome> {
   /*
    * The cap, counted at the choke point and excluding this row.
    *
@@ -222,9 +282,9 @@ async function dispatch(action: InsightAction): Promise<Outcome> {
     case 'chase_invoice':
       return chaseInvoice(action, ctx);
     case 'followup_nudge':
-      return followupNudge(action, ctx);
+      return followupNudge(action, ctx, factsFor ? await factsFor(action.user_id) : undefined);
     case 'booking_reminder':
-      return bookingReminder(action, ctx);
+      return bookingReminder(action, ctx, factsFor ? await factsFor(action.user_id) : undefined);
     default:
       // A kind the CHECK constraint allows but this file has not learned yet.
       // Skipped rather than failed: retrying will not teach it.
@@ -263,7 +323,16 @@ async function contextFor(userId: string, tone: EmailTone = 'friendly'): Promise
 async function chaseInvoice(action: InsightAction, ctx: Context): Promise<Outcome> {
   if (!action.invoice_id) return { sent: false, reason: 'no invoice on the action' };
 
-  return sendInvoiceChase(action.invoice_id, action.user_id, ctx);
+  /*
+   * The advisor is never the owner of `invoice_chase` (SA ruling W-Q11, A0-R22,
+   * J-R6). New enqueues are refused since slice 2; a row queued before that
+   * still drains, and reaches the gate as the advisor, which refuses it
+   * `owned_by:<handler>`. It is never sent and never held.
+   */
+  return sendInvoiceChase(action.invoice_id, action.user_id, ctx, {
+    sender: 'advisor:chase_overdue_invoices',
+    origin: { queue: 'insight_actions', rowId: action.id },
+  });
 }
 
 /**
@@ -290,7 +359,7 @@ async function chaseInvoice(action: InsightAction, ctx: Context): Promise<Outcom
 export async function sendInvoiceChase(
   invoiceId: string,
   userId: string,
-  ctx?: Context,
+  ctx: Context | undefined,
   /**
    * A PERSON asked for this one, right now.
    *
@@ -310,7 +379,26 @@ export async function sendInvoiceChase(
    * they have already sent is the worst thing this function can do.
    * ───────────────────────────────────────────────────────────────────────────
    */
-  options?: { askedByAPerson?: boolean }
+  options: {
+    askedByAPerson?: boolean;
+    /*
+     * Who is sending, for the one pre-send gate (Learning Loop Phase A 5a, SA
+     * OQ-12). Required, no default: `owner` for a person (the chase button, the
+     * chat), `agent:<id>` for an agent run, `advisor:chase_overdue_invoices`
+     * for a queued advisor row (refused, W-Q11).
+     */
+    sender: GateSender;
+    origin?: SendOrigin;
+    /** One facts load per run, when the caller has many invoices to ask about. */
+    facts?: HandlerFacts;
+    /**
+     * The owner's note above the chase's fixed copy (slice 7, "Edit and send"
+     * on a held chase, section 2.3). Only the held-sends release passes it;
+     * the template escapes it and never lets it replace the amount, the date
+     * or the pay link.
+     */
+    ownerNote?: string;
+  }
 ): Promise<Outcome> {
   /*
    * ───────────────────────────────────────────────────────────────────────────
@@ -335,7 +423,7 @@ export async function sendInvoiceChase(
    * `getUserReminderConfig` fails in, and for the same reason.
    * ───────────────────────────────────────────────────────────────────────────
    */
-  const { data: consent, error: consentError } = options?.askedByAPerson
+  const { data: consent, error: consentError } = options.askedByAPerson
     ? { data: null, error: null }
     : await supabaseServer
         .from('business_profiles')
@@ -348,7 +436,7 @@ export async function sendInvoiceChase(
   }
 
   if (
-    !options?.askedByAPerson &&
+    !options.askedByAPerson &&
     !(consent as { chase_invoices_enabled?: boolean } | null)?.chase_invoices_enabled
   ) {
     /* A no-op, not a failure: the owner has simply not asked for this, and a
@@ -571,7 +659,7 @@ export async function sendInvoiceChase(
     return { sent: false, reason: 'could not read this client chase history' };
   }
 
-  if (alreadyChased && alreadyChased.length > 0 && !options?.askedByAPerson) {
+  if (alreadyChased && alreadyChased.length > 0 && !options.askedByAPerson) {
     /* THE COOLDOWN, WORKING. The whole point of this agent running daily is
        that most days it finds nothing new to do. */
     return { sent: false, skipped: true, reason: `already chased within ${CHASE_COOLDOWN_DAYS} days` };
@@ -637,7 +725,12 @@ export async function sendInvoiceChase(
     });
 
   const todayKey = new Date().toISOString().slice(0, 10);
-  const tailBoundary = new Date(Date.now() - CHASE_COOLDOWN_DAYS * 86_400_000)
+  /*
+   * The agent's day-7 line, by its name (SA condition on S4-D4, slice 4 carry
+   * C4-5). It was `CHASE_COOLDOWN_DAYS`, the same number under the cooldown's
+   * name; the cooldown above stays the per-contact floor, as W-Q8 ruled.
+   */
+  const tailBoundary = new Date(Date.now() - AGENT_TAIL_STARTS_AFTER_DAYS * 86_400_000)
     .toISOString()
     .slice(0, 10);
 
@@ -665,7 +758,7 @@ export async function sendInvoiceChase(
    * ───────────────────────────────────────────────────────────────────────────
    */
   const siblings =
-    invoice.contact_id && !options?.askedByAPerson
+    invoice.contact_id && !options.askedByAPerson
       ? (
           await paymentInvoiceRepository.list(userId, {
             contactId: invoice.contact_id,
@@ -734,7 +827,59 @@ export async function sendInvoiceChase(
           branding: context.branding,
           locale: context.locale,
           tone: context.tone,
+          ownerNote: options.ownerNote ?? null,
         });
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE ONE PRE-SEND GATE (Learning Loop Phase A slice 5a, S-3, S-4, S-5).
+   *
+   * After every refusal above (consent, settled, refunded, not yet due, the
+   * per-contact cooldown) and immediately before the transport. The invoice is
+   * placed on its timeline by how late it is today: the chaser owns its
+   * milestones, the collection agent the stretch after the later of the last
+   * milestone and day 7 (W-Q8), the owner the rest. A person is recorded as
+   * `owner` and never refused. The invoice was read user-scoped above (SR-12).
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const gate = await preSendGate({
+    userId,
+    jobId: 'invoice_chase',
+    entity: { type: 'invoice', id: invoiceId, ageDays: daysOverdue, since: String(invoice.due_date) },
+    contactId: invoice.contact_id ?? null,
+    sender: options.sender,
+    origin: options.origin ?? {},
+    amount: Number(invoice.amount ?? 0),
+    currency: invoice.currency ?? null,
+    /* Every invoice the message asks for, the anchor first (SA CR8-1): a
+       statement names its siblings too, and each is checked in its own
+       currency. Read from the rows, not `items`, whose currency defaults. */
+    amounts: statementRows.map(row => ({ amount: Number(row.amount ?? 0), currency: row.currency ?? null })),
+    /* Stored only if the gate holds it (A2-R1): what the held card shows. */
+    message: {
+      kind: 'invoice_chase',
+      subject,
+      invoiceNumber: invoice.invoice_number ?? null,
+      clientName: invoice.client_name?.trim() || null,
+      dueDate: dueKey,
+      daysOverdue,
+      invoicesNamed: items.length,
+    },
+    ...(options.facts ? { facts: options.facts } : {}),
+  });
+
+  if (!mayProceed(gate)) {
+    /* Data, never an error (A2-R3): another sender owns it, it already went,
+       or it waits for the owner's OK (slice 7: the run still succeeds). */
+    return {
+      sent: false,
+      skipped: true,
+      reason: refusalReason(gate),
+      decisionId: gate.decisionId,
+      ...(gate.defer ? { deferred: true as const } : {}),
+      ...(gate.verdict === 'hold' ? { held: true as const } : {}),
+    };
+  }
 
   // Chasing an unpaid invoice is transactional: it is about a debt the
   // recipient already owes, not an attempt to sell them anything.
@@ -757,7 +902,17 @@ export async function sendInvoiceChase(
     urgent: daysOverdue > 0,
   });
 
+  /* A definite rejection releases the claim, so a retry is not blocked (W-Q5).
+     On the owner path that also means nothing is superseded below (SR-6). */
+  if (!sendResult.sent && isDefiniteRejection(sendResult)) await recordSendFailed(gate, userId);
+
   const outcome = outcomeFromSend(sendResult);
+
+  /* The owner's send went: close what the automatic senders had queued for this
+     invoice as `sent_by_owner`. Only now, never before (SR-6, J-R8). */
+  if (outcome.sent && options.sender === 'owner') {
+    await supersedeAfterOwnerSend({ userId, jobId: 'invoice_chase', entityId: invoiceId, decisionId: gate.decisionId });
+  }
 
   /*
    * Recorded only once it actually went.
@@ -806,7 +961,7 @@ export async function sendInvoiceChase(
           consolidated: items.length > 1 ? items.length : undefined,
           /* So a count of what the platform did on its own can leave out what
              the owner sent by pressing the button. */
-          askedByAPerson: options?.askedByAPerson ? true : undefined,
+          askedByAPerson: options.askedByAPerson ? true : undefined,
         },
       } as never);
 
@@ -833,11 +988,35 @@ export async function sendInvoiceChase(
  */
 const CHASE_SUPPRESSES_NUDGE_DAYS = 30;
 
-async function followupNudge(action: InsightAction, ctx: Context): Promise<Outcome> {
+async function followupNudge(action: InsightAction, ctx: Context, facts?: HandlerFacts): Promise<Outcome> {
   if (!action.contact_id) return { sent: false, reason: 'no contact on the action' };
 
   const { data: contact } = await crmContactRepository.findById(action.contact_id, action.user_id);
   if (!contact) return { sent: false, reason: 'contact no longer exists' };
+
+  /*
+   * OQ-14 (Learning Loop Phase A 5a-X): the advisor never writes first to a
+   * stranger who emailed in. The contact was read user-scoped just above; the
+   * gate's `email_enquiry` job refuses every sender but the owner, and the
+   * refusal is recorded. The job gate below (5b) runs for everyone else.
+   */
+  const contactFacts = contact as { source?: string | null; tags?: string[] | null };
+  /* Only while still a stranger (SA CR5a-2): once they booked, paid or were
+     written to, they are a client like any other. */
+  if (
+    isStrangerEmailEnquiry({ source: contactFacts.source ?? null, tags: contactFacts.tags ?? null }) &&
+    (await stillAStranger(action.user_id, action.contact_id))
+  ) {
+    const decision = await preSendGate({
+      userId: action.user_id,
+      jobId: 'email_enquiry',
+      entity: { type: 'contact', id: action.contact_id },
+      contactId: action.contact_id,
+      sender: 'advisor:send_followup_nudge',
+      origin: { queue: 'insight_actions', rowId: action.id },
+    });
+    return { sent: false, skipped: true, reason: refusalReason(decision) };
+  }
 
   /*
    * Has the lead-response queue already chased this person?
@@ -851,6 +1030,15 @@ async function followupNudge(action: InsightAction, ctx: Context): Promise<Outco
    * Checked HERE rather than at enqueue, for the same reason as every other
    * test in this file: the chase may go out after the nudge is queued, and a
    * check at enqueue time would miss exactly that ordering.
+   *
+   * KEPT AS A FLOOR BESIDE THE GATE (Learning Loop Phase A 5b, OQ-2, deviation
+   * S5b-D3 for SA). The gate's claim is now the one dedupe key for the
+   * nudge's job, and it refuses the nudge wherever the lead, rebook, win-back
+   * or abandoned senders work. This 30-day quiet period is wider than any of
+   * those intervals and spans every kind the queue sends (a meeting reminder
+   * keeps a rebook nudge back for a month today). Dropping it would send
+   * nudges that are not sent today, which this phase must not do, the same
+   * reason `CHASE_COOLDOWN_DAYS` stayed beside the invoice claim (W-Q8).
    */
   const since = new Date(Date.now() - CHASE_SUPPRESSES_NUDGE_DAYS * 86_400_000).toISOString();
   const { data: alreadyChased } = await supabaseServer
@@ -893,6 +1081,27 @@ async function followupNudge(action: InsightAction, ctx: Context): Promise<Outco
    * `ownerUserId` was missing here too, so the nudge went out in the platform's
    * name rather than the business's.
    */
+  /*
+   * THE ONE GATE (Learning Loop Phase A 5b, S-18, J-R7, OQ-2). The job is the
+   * detector's (W-Q3): a cold lead, a quiet client, a lapsed one, a checkout
+   * left at the payment step. Where a chaser or an agent works that job the
+   * advisor is refused `owned_by:<sender>`; where nobody does, it stands in for
+   * the owner who approved it, and the claim keeps one message per job per
+   * interval across every sender. A row with no detector (queued before the
+   * detector was stored) is the lead job, the process's own description.
+   */
+  const gate = await preSendGate({
+    userId: action.user_id,
+    jobId: jobForProcess('send_followup_nudge', action.detector_id) ?? 'lead_enquiry',
+    entity: { type: 'contact', id: action.contact_id },
+    contactId: action.contact_id,
+    sender: 'advisor:send_followup_nudge',
+    origin: { queue: 'insight_actions', rowId: action.id },
+    ...(facts ? { facts } : {}),
+  });
+  if (gate.defer) return { sent: false, deferred: true, decisionId: gate.decisionId };
+  if (!mayProceed(gate)) return { sent: false, skipped: true, reason: refusalReason(gate), decisionId: gate.decisionId };
+
   const sendResult = await sendEmail({
     kind: 'marketing',
     ownerUserId: action.user_id,
@@ -901,10 +1110,11 @@ async function followupNudge(action: InsightAction, ctx: Context): Promise<Outco
     subject,
     html,
   });
+  if (!sendResult.sent && isDefiniteRejection(sendResult)) await recordSendFailed(gate, action.user_id);
   return outcomeFromSend(sendResult);
 }
 
-async function bookingReminder(action: InsightAction, ctx: Context): Promise<Outcome> {
+async function bookingReminder(action: InsightAction, ctx: Context, facts?: HandlerFacts): Promise<Outcome> {
   if (!action.booking_id) return { sent: false, reason: 'no booking on the action' };
 
   /*
@@ -999,6 +1209,25 @@ async function bookingReminder(action: InsightAction, ctx: Context): Promise<Out
     tone: ctx.tone,
   });
 
+  /*
+   * THE ONE GATE (Learning Loop Phase A 5b, S-19). A booking the standing
+   * reminder (`remind_about_meeting`) covers is refused `owned_by:` it; with
+   * nobody automatic on the job the advisor stands in for the owner. The job
+   * is once per booking, so a second reminder for the same booking from any
+   * sender is refused `duplicate_within:booking_reminder`.
+   */
+  const gate = await preSendGate({
+    userId: action.user_id,
+    jobId: 'booking_reminder',
+    entity: { type: 'booking', id: action.booking_id },
+    contactId: booking.contact_id ?? null,
+    sender: 'advisor:send_reminder_sequence',
+    origin: { queue: 'insight_actions', rowId: action.id },
+    ...(facts ? { facts } : {}),
+  });
+  if (gate.defer) return { sent: false, deferred: true, decisionId: gate.decisionId };
+  if (!mayProceed(gate)) return { sent: false, skipped: true, reason: refusalReason(gate), decisionId: gate.decisionId };
+
   // A reminder about an appointment the recipient booked themselves.
   const sendResult = await sendEmail({
     kind: 'transactional',
@@ -1007,5 +1236,6 @@ async function bookingReminder(action: InsightAction, ctx: Context): Promise<Out
     html,
     ownerUserId: action.user_id,
   });
+  if (!sendResult.sent && isDefiniteRejection(sendResult)) await recordSendFailed(gate, action.user_id);
   return outcomeFromSend(sendResult);
 }

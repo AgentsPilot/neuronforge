@@ -13,7 +13,7 @@ import type { DetectionResult, InsightSeverity, SEVERITY_WEIGHTS } from '../dete
 import { mayRaiseAgain, type LatestInsightForDetector } from '../lifecycle/mayRaiseAgain';
 import { OPEN_STATUSES } from '../openStatuses';
 import { concernMultiplier, type RecordedConcerns } from './whatSheCaresAbout';
-import type { LearnedFace } from '../learn/types';
+import type { LearnedFace, ReactionCounts } from '../learn/types';
 
 const logger = createLogger({ module: 'InsightPrioritizer' });
 
@@ -44,7 +44,19 @@ export interface OwnerHistory {
    */
   detectorActions: Map<
     string,
-    { acted: number; dismissed: number; snoozed: number; automated: number; viewed: number }
+    {
+      acted: number;
+      dismissed: number;
+      snoozed: number;
+      automated: number;
+      viewed: number;
+      /**
+       * Advisor reactions recorded in the D-1 vocabulary (slice 6), beside the
+       * legacy actions above, never the same row twice. Used only at or above
+       * `MIN_REACTIONS_FOR_A_TYPE` (R-6).
+       */
+      reactions?: ReactionCounts;
+    }
   >;
   /**
    * How her followed advice turned out, per detector (A0-R14, R-6).
@@ -179,6 +191,30 @@ const OUTCOME_MAX_LIFT = 0.15;
 const OUTCOME_MAX_DROP = 0.1;
 
 /**
+ * Fewer reactions than this for a type, and they move nothing (R-6; slice 1
+ * D-3, carried to slice 6 task 6.7 by the SA).
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHAT IT GATES, AND WHAT IT DOES NOT.
+ *
+ * It gates the reactions recorded in the D-1 vocabulary (the `reaction`
+ * column, slice 6): `approved` and `edited` count as engaged, `dismissed` at
+ * the dismiss weight, `ignored` and `expired` at the "left" weight, all inside
+ * the existing rates, clamp and 10-point term (OQ-9). Two answers are not a
+ * pattern, so below three nothing moves.
+ *
+ * It does NOT gate the legacy disposition term (acted, automated, dismissed,
+ * snoozed, viewed), exactly as the SA ruled on D-3: applying it there would
+ * re-rank cards on history that has not changed, a difference A0.1 does not
+ * allow. The legacy term keeps its own floor, `MIN_PREFERENCE`.
+ *
+ * Advisor cards only. Needs-you reactions are captured in `learned.attention`
+ * for Phase B and never reach this term (R-6 scope).
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export const MIN_REACTIONS_FOR_A_TYPE = 3;
+
+/**
  * Turn what the LEARN face knows about her into the prioritizer's history.
  *
  * ─────────────────────────────────────────────────────────────────────────────
@@ -219,6 +255,7 @@ export function ownerHistoryFromLearned(
         snoozed: entry.snoozed,
         automated: entry.automated,
         viewed: entry.viewed,
+        ...(entry.fromReactions ? { reactions: entry.fromReactions } : {}),
       });
     }
 
@@ -415,14 +452,30 @@ export class InsightPrioritizer {
      * do. They are not in conflict and neither is a bug.
      * ─────────────────────────────────────────────────────────────────────────
      */
-    const engaged = actions.acted + actions.automated;
-    const left = Math.max(0, actions.viewed - engaged - actions.dismissed);
-    const total = engaged + actions.dismissed + left;
+    const legacyEngaged = actions.acted + actions.automated;
+    const legacyLeft = Math.max(0, actions.viewed - legacyEngaged - actions.dismissed);
+
+    /*
+     * The reactions in the D-1 vocabulary, mapped onto the SAME three rates
+     * (R-6), and only once there are enough of them to be a pattern. When
+     * there are none (every advisor row written so far) this adds zero to
+     * each count and the term is exactly the slice 1 term.
+     */
+    const reactions = actions.reactions;
+    const reactionCount = reactions
+      ? reactions.approved + reactions.edited + reactions.dismissed + reactions.ignored + reactions.expired
+      : 0;
+    const counted = reactions && reactionCount >= MIN_REACTIONS_FOR_A_TYPE ? reactions : null;
+
+    const engaged = legacyEngaged + (counted ? counted.approved + counted.edited : 0);
+    const dismissed = actions.dismissed + (counted ? counted.dismissed : 0);
+    const left = legacyLeft + (counted ? counted.ignored + counted.expired : 0);
+    const total = engaged + dismissed + left;
 
     if (total === 0) return this.clampPreference(NEUTRAL_PREFERENCE + outcomeShift);
 
     const engagedRate = engaged / total;
-    const dismissRate = actions.dismissed / total;
+    const dismissRate = dismissed / total;
     const leftRate = left / total;
 
     /*

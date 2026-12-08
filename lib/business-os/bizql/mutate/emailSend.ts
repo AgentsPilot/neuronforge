@@ -21,6 +21,15 @@
 
 import { sendEmail, type EmailAttachment, type EmailKind } from '@/lib/notifications/emailTransport';
 import {
+  preSendGate,
+  mayProceed,
+  refusalReason,
+  recordSendFailed,
+  isDefiniteRejection,
+  type SendOrigin,
+} from '@/lib/business-os/jobs/preSendGate';
+import type { GateSender } from '@/lib/business-os/jobs/jobs';
+import {
   wrapInBrandedTemplate,
   type BrandingData,
 } from '@/lib/email/templates/base-template';
@@ -29,6 +38,21 @@ export interface EmailOutcome {
   ok: boolean;
   provider?: string;
   error?: string;
+  /** The pre-send gate stopped it (Phase A 5b): a decision, not a failure. */
+  skipped?: boolean;
+}
+
+/**
+ * Who is sending and to whom, for the one pre-send gate (Learning Loop Phase A
+ * 5b, S-30, S-31). Required, like `kind`: a caller that cannot say who is
+ * sending cannot send.
+ */
+export interface EmailGateInput {
+  userId: string;
+  sender: GateSender;
+  /** The contact, from a user-scoped read or a user-scoped find; null when the row is not a contact. */
+  contactId: string | null;
+  origin: SendOrigin;
 }
 
 /**
@@ -119,6 +143,7 @@ export async function performEmail(
      * by accident.
      */
     kind: EmailKind;
+    gate: EmailGateInput;
   }
 ): Promise<EmailOutcome> {
   const branding = options.branding;
@@ -190,6 +215,26 @@ export async function performEmail(
    */
   const ownerUserId = typeof params.userId === 'string' ? params.userId : undefined;
 
+  /*
+   * THE ONE GATE (Learning Loop Phase A 5b, S-30, S-31). `client_message` is
+   * `owner_only`: no automatic sender is registered for it, so the gate
+   * records the send (an `owner` row from chat, a `pass` row from an agent)
+   * and refuses nothing (S5a-D2). Nothing sent today stops. No supersede after
+   * the owner's send: no automatic sender ever queues this job. A row that is
+   * not a contact is keyed on its address.
+   */
+  const gate = await preSendGate({
+    userId: options.gate.userId,
+    jobId: 'client_message',
+    entity: { type: 'contact', id: options.gate.contactId ?? `email:${to.trim().toLowerCase()}` },
+    contactId: options.gate.contactId,
+    sender: options.gate.sender,
+    origin: options.gate.origin,
+  });
+  if (!mayProceed(gate)) {
+    return { ok: false, skipped: true, error: refusalReason(gate) };
+  }
+
   const result = await sendEmail({
     ...(options.kind.kind === 'marketing'
       ? {
@@ -203,6 +248,8 @@ export async function performEmail(
     html,
     ...(attachments ? { attachments } : {}),
   });
+
+  if (!result.sent && isDefiniteRejection(result)) await recordSendFailed(gate, options.gate.userId);
 
   // Blocked is not an error the caller should retry: the recipient never agreed
   // to marketing, and that answer will not change on a second attempt.

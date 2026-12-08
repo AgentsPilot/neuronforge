@@ -399,6 +399,8 @@ export async function POST(
     const cancellation = await cancelBooking({
       bookingId,
       userId: booking.user_id,
+      /* The client cancelling from their own portal: answered, not a job (Phase A 5b). */
+      sender: 'client:own_action',
       /*
        * The prefix is the record of WHO cancelled, and the only thing that
        * distinguishes this from the owner doing it. Built by the service that

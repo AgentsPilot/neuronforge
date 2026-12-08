@@ -941,6 +941,9 @@ export async function POST(
           invoiceId: created.invoiceId,
           userId: proposal.user_id,
           request,
+          /* The client accepted the quote; the invoice follows their act. */
+          sender: 'system:proposal_accepted',
+          origin: { route: 'proposal/[token]' },
         });
 
         if (sent.error) {

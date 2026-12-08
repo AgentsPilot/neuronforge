@@ -745,6 +745,16 @@ export interface QueryContext {
   consumer?: 'chat' | 'detector' | 'kernel' | 'test';
 
   /**
+   * The agent row running this, when `consumer` is `kernel` (Learning Loop
+   * Phase A slice 5a). Handed down from the run itself (`StepExecutor` →
+   * `PluginExecuterV2` → the business-os executor), never from a plan's
+   * parameters. The send verbs turn it into the gate's `sender`
+   * (`agent:<catalogue id>`), so the gate can tell the job's own agent from any
+   * other. Absent outside an agent run.
+   */
+  agentId?: string;
+
+  /**
    * Internal, populated by the compiler's pre-pass. Maps
    * '<entity>.<field>' → classifier → this user's stored values, for fields
    * whose allowed values live in another table.

@@ -659,6 +659,18 @@ function toPromptShape(facts: BriefingFacts) {
    * Optional-chained: a caller whose facts predate this group would otherwise
    * throw here, and the briefing is best-effort by design.
    */
+  /*
+   * Slice 7 (D-3): messages held for the owner's OK, and the ones that
+   * expired unanswered. Counts only: the briefing points to the app, it never
+   * approves anything (D-2). Optional-chained like the group below.
+   */
+  if ((facts.outlook.heldForApproval?.count ?? 0) > 0) {
+    shape.heldForApprovalInApp = facts.outlook.heldForApproval!.count;
+  }
+  if ((facts.outlook.heldExpired?.count ?? 0) > 0) {
+    shape.heldExpiredNotSent = facts.outlook.heldExpired!.count;
+  }
+
   if ((facts.outlook.stagesToBill?.count ?? 0) > 0) {
     shape.stagesToBill = facts.outlook.stagesToBill.count;
     if (facts.outlook.stagesToBill.value && facts.outlook.stagesToBill.currency) {
@@ -809,6 +821,9 @@ export function findUnsupportedFigures(
   permit(outlook.repliesWaiting?.count ?? 0);
   permit(outlook.refunded?.count ?? 0);
   permit(outlook.refunded?.value);
+  /* Slice 7: held and expired counts are facts the prose may state. */
+  permit(outlook.heldForApproval?.count ?? 0);
+  permit(outlook.heldExpired?.count ?? 0);
 
   /*
    * The date is NOT permitted, and is no longer sent.
@@ -1259,6 +1274,17 @@ function outlookStatements(facts: BriefingFacts, language: BriefingLanguage): st
    * line such a day produced a briefing that said nothing about the reason it was
    * sent.
    */
+  /*
+   * Slice 7 (D-3, OQ-8): what waits for the owner's OK, in the app only
+   * (D-2), and what expired unanswered with nothing sent (D-4), named once.
+   */
+  if ((outlook.heldForApproval?.count ?? 0) > 0) {
+    lines.push(phrase.heldForApproval(outlook.heldForApproval!.count));
+  }
+  if ((outlook.heldExpired?.count ?? 0) > 0) {
+    lines.push(phrase.heldExpired(outlook.heldExpired!.count));
+  }
+
   if ((outlook.stagesToBill?.count ?? 0) > 0) {
     lines.push(
       phrase.stagesToBill(
@@ -1500,6 +1526,10 @@ interface FallbackPhrases {
   quotesOut: (n: number) => string;
   /** Phases waiting on the owner to mark done so they can be billed. */
   stagesToBill: (n: number, money?: string) => string;
+  /** Slice 7: client messages waiting for the owner's OK in the app (D-2, D-3). */
+  heldForApproval: (n: number) => string;
+  /** Slice 7: held messages that expired unanswered; nothing was sent (D-4). */
+  heldExpired: (n: number) => string;
 }
 
 /**
@@ -1639,6 +1669,14 @@ const FALLBACK: Record<BriefingLanguage, FallbackPhrases> = {
         ? 'One phase is waiting for you to mark it done and bill it'
         : `${n} phases are waiting for you to mark them done and bill them`) +
       (money ? `: ${money}.` : '.'),
+    heldForApproval: n =>
+      n === 1
+        ? '1 message to a client is waiting for your OK in the app.'
+        : `${n} messages to clients are waiting for your OK in the app.`,
+    heldExpired: n =>
+      n === 1
+        ? "1 held message was not sent: you didn't get to it."
+        : `${n} held messages were not sent: you didn't get to them.`,
   },
   es: {
     connectionBroken: (name, others) =>
@@ -1727,6 +1765,14 @@ const FALLBACK: Record<BriefingLanguage, FallbackPhrases> = {
         ? 'Una fase espera que la marques como hecha y la factures'
         : `${n} fases esperan que las marques como hechas y las factures`) +
       (money ? `: ${money}.` : '.'),
+    heldForApproval: n =>
+      n === 1
+        ? '1 mensaje a un cliente espera tu visto bueno en la app.'
+        : `${n} mensajes a clientes esperan tu visto bueno en la app.`,
+    heldExpired: n =>
+      n === 1
+        ? '1 mensaje retenido no se envió: no llegaste a verlo.'
+        : `${n} mensajes retenidos no se enviaron: no llegaste a verlos.`,
   },
   he: {
     connectionBroken: (name, others) =>
@@ -1818,6 +1864,11 @@ const FALLBACK: Record<BriefingLanguage, FallbackPhrases> = {
         ? 'שלב אחד מחכה שתסמן שבוצע ותחייב עליו'
         : `${n} שלבים מחכים שתסמן שבוצעו ותחייב עליהם`) +
       (money ? `: ${money}.` : '.'),
+    /* Gender-neutral: the message waits, nobody is addressed. */
+    heldForApproval: n =>
+      n === 1 ? 'הודעה אחת ללקוח ממתינה לאישור באפליקציה.' : `${n} הודעות ללקוחות ממתינות לאישור באפליקציה.`,
+    heldExpired: n =>
+      n === 1 ? 'הודעה אחת שהמתינה לאישור לא נשלחה: לא טופלה בזמן.' : `${n} הודעות שהמתינו לאישור לא נשלחו: לא טופלו בזמן.`,
   },
 };
 

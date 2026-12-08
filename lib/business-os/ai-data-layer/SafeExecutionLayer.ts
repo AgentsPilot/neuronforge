@@ -1919,7 +1919,8 @@ export class SafeExecutionLayer {
        * foreign key), and the service is where the bookings and the money rule
        * live. See `ContactLifecycleService`.
        */
-        const result = await removeContact({ contactId: id, userId: this.userId });
+        /* The owner from chat (Phase A 5b). */
+        const result = await removeContact({ contactId: id, userId: this.userId, sender: 'owner' });
         return result.error
           ? { success: false, error: result.error.message }
           : { success: true };

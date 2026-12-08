@@ -1557,6 +1557,20 @@ export interface OwnerReactionRow {
   detector_id: string | null;
   action: string | null;
   created_at: string;
+  /*
+   * Slice 6 (M-2, migration 20261147): the reaction columns. Optional on the
+   * type so a fixture of an advisor row written before M-2 still type-checks;
+   * the repository always selects them, and they read `null` on those rows.
+   */
+  reaction?: OwnerReaction | null;
+  sub_reason?: string | null;
+  recommendation_type?: string | null;
+  job_id?: string | null;
+  gap_id?: string | null;
+  action_id?: string | null;
+  draft_outcome?: string | null;
+  created_by_sender?: string | null;
+  surface?: string | null;
 }
 
 /** The actions `owner_insight_history.action` accepts (its CHECK, `20260801`). */
@@ -1575,4 +1589,193 @@ export interface LogInsightActionInput {
   category: string;
   severity: string;
   timeToActionSeconds?: number;
+}
+
+/*
+ * Learning loop Phase A, slice 6 (A1, migration 20261147): the reaction half of
+ * the same table. One vocabulary (D-1, A1-R1), one store (R-1), one writer
+ * (`OwnerReactionRepository`).
+ */
+
+/** The five reactions (`owner_insight_history.reaction` CHECK, 20261147). `viewed` is exposure, never a reaction. */
+export type OwnerReaction = 'approved' | 'edited' | 'dismissed' | 'ignored' | 'expired';
+
+/** Where the owner reacted (`owner_insight_history.surface` CHECK, 20261147). */
+export type OwnerReactionSurface = 'advisor' | 'needs_you' | 'briefing' | 'system';
+
+/** `draftOutcome.ts`'s vocabulary, kept as detail beside the reaction (A1-R9). */
+export type OwnerReactionDraftOutcome = 'sent_as_drafted' | 'edited' | 'no_draft' | 'unknown';
+
+/**
+ * One owner reaction to a Needs-you item or a held send (A1-R3, A1-R6).
+ *
+ * `gapId` is required: a Needs-you reaction always names its gap, and a
+ * reaction to a held send carries the held-item gap id too (SA SR-2), so a row
+ * never depends on `sendDecisionId` alone (that link is ON DELETE SET NULL).
+ * `userId` is the authenticated owner, or the processed row's own `user_id` in
+ * a cron; never a payload value.
+ */
+export interface RecordReactionInput {
+  userId: string;
+  reaction: OwnerReaction;
+  recommendationType: string;
+  gapId: string;
+  surface: OwnerReactionSurface;
+  jobId?: string | null;
+  actionId?: string | null;
+  subReason?: string | null;
+  entityType?: string | null;
+  entityId?: string | null;
+  contactId?: string | null;
+  createdBySender?: string | null;
+  draftOutcome?: OwnerReactionDraftOutcome | null;
+  sendDecisionId?: string | null;
+  /** Only with `reaction: 'dismissed'` ("Not now", A1-R7); the CHECK refuses it otherwise. */
+  hiddenUntil?: string | null;
+}
+
+/** One Needs-you row the owner was shown today (W-Q10): the rate denominator. */
+export interface NeedsYouExposureInput {
+  gapId: string;
+  recommendationType: string;
+  jobId: string | null;
+  actionId: string | null;
+  entityType: string;
+  /** Never null: the row's entity, else its contact, so the day's UNIQUE can dedupe it. */
+  entityId: string;
+  contactId: string | null;
+  createdBySender: string | null;
+}
+
+/** A Needs-you row that left the card by age, unanswered (A1-R11, slice 7). */
+export interface AgedOutInput {
+  gapId: string;
+  recommendationType: string;
+  jobId: string | null;
+  actionId: string | null;
+  entityType: string;
+  /** The thread, else the activity: one record per conversation that aged out. */
+  entityId: string;
+  contactId: string | null;
+  createdBySender: string | null;
+}
+
+/** A row the owner put away with "Not now", still hidden at the time of the read. */
+export interface ActiveHideRow {
+  gap_id: string;
+  entity_id: string | null;
+  contact_id: string | null;
+  hidden_until: string;
+}
+
+// ============================================================================
+// CLIENT SEND DECISIONS (Learning Loop Phase A slice 5a, migration 20261145)
+// ============================================================================
+
+/** The four decisions the pre-send gate records (`client_send_decisions.decision`). */
+export type ClientSendDecisionKind = 'pass' | 'hold' | 'refuse' | 'owner';
+
+/** The hold lifecycle on the same row (slice 7 moves it; nothing writes a hold before slice 8). */
+export type ClientSendHoldStatus =
+  | 'held'
+  | 'released'
+  | 'released_edited'
+  | 'rejected'
+  | 'expired'
+  | 'superseded';
+
+/** One `client_send_decisions` row, snake case, as PostgREST returns it. */
+export interface ClientSendDecisionRow {
+  id: string;
+  user_id: string;
+  job_id: string;
+  entity_type: string;
+  entity_id: string;
+  contact_id: string | null;
+  sender: string;
+  decision: ClientSendDecisionKind;
+  reasons: string[];
+  inputs: Record<string, unknown>;
+  origin: Record<string, unknown>;
+  message: Record<string, unknown> | null;
+  hold_status: ClientSendHoldStatus | null;
+  held_at: string | null;
+  expires_at: string | null;
+  resolved_at: string | null;
+  briefed_at: string | null;
+  send_failed_at: string | null;
+  created_at: string;
+}
+
+/**
+ * What `ClientSendDecisionRepository.claim` hands the claim RPC. Camel case in,
+ * an explicit allow-list out: the RPC call names every parameter, so nothing a
+ * caller adds reaches the row (tenant-isolation-guard step 3).
+ */
+export interface ClaimClientSendInput {
+  /** From the row being processed or `getUser()`, never from a payload. */
+  userId: string;
+  jobId: string;
+  entityType: string;
+  entityId: string;
+  contactId: string | null;
+  sender: string;
+  decision: ClientSendDecisionKind;
+  reasons: string[];
+  inputs: Record<string, unknown>;
+  origin: Record<string, unknown>;
+  message: Record<string, unknown> | null;
+  /** Postgres interval text (`'40 hours'`), `'0 seconds'` for no interval, or null for once per entity. */
+  minInterval: string | null;
+  /** Only for a hold. */
+  holdDays: number | null;
+}
+
+/**
+ * One held send as Needs-you lists it (Learning Loop Phase A slice 7, A2-R4):
+ * a live hold, or one that expired and the briefing has not named yet (OQ-8).
+ * The columns the card and the release route need, nothing else.
+ */
+export type HeldSendRow = Pick<
+  ClientSendDecisionRow,
+  | 'id'
+  | 'job_id'
+  | 'entity_type'
+  | 'entity_id'
+  | 'contact_id'
+  | 'sender'
+  | 'reasons'
+  | 'inputs'
+  | 'origin'
+  | 'message'
+  | 'hold_status'
+  | 'held_at'
+  | 'expires_at'
+  | 'resolved_at'
+>;
+
+/** A live hold, keyed the way the resolver asks about an entity (slice 7, task 7.7). */
+export interface LiveHoldKey {
+  jobId: string;
+  entityId: string;
+}
+
+/** One row `expire_held_sends` expired (20261149), for the cron's audit line. */
+export interface ExpiredHeldSend {
+  id: string;
+  userId: string;
+  jobId: string;
+  entityType: string;
+  entityId: string;
+  sender: string;
+}
+
+/** What the claim RPC answers. */
+export interface ClaimClientSendResult {
+  decisionId: string;
+  decision: ClientSendDecisionKind;
+  /** False when a pass or hold met a live claim and was recorded as a refusal instead. */
+  claimed: boolean;
+  conflictId: string | null;
+  conflictSender: string | null;
 }

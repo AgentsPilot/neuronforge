@@ -27,7 +27,10 @@
  * @module lib/business-os/gaps/needsYouPresenter
  */
 
-import type { GapId } from './types';
+import type { GapId, HeldItemFacts } from './types';
+/* Pure: names a sender the way the advisor card and the team card do. */
+import { senderLabelKey } from '@/lib/business-os/jobs/whoHandles';
+import { MIN_PAID_INVOICES } from '@/lib/business-os/jobs/sendChecks';
 
 /** Inline stroke paths, so no icon font and no emoji. */
 export const CARD_ICON = {
@@ -217,6 +220,8 @@ export interface PresentableItem {
   lastCancellationAt?: string | null;
   clientUpcoming?: number | null;
   upcomingDates?: string[] | null;
+  /** `held_for_approval` only (slice 7): the held send, from its decision row. */
+  held?: HeldItemFacts | null;
 }
 
 export interface PresentDeps {
@@ -2548,7 +2553,11 @@ function describeGap(
                     : 'gaps.via.agent';
               return say(key, say('gaps.via.agent', 'form submission, filed by the agent'));
             })()
-          : say('gaps.card.via_form', 'Came through the enquiry form on your site');
+          : item.via === 'email_enquiry'
+            ? /* A stranger who wrote to the mailbox (Phase A 5a-X). Says plainly
+                 that nothing goes to them unless the owner answers (OQ-14). */
+              say('gaps.card.via_email_enquiry', 'Came in by email. Nothing is sent to them automatically.')
+            : say('gaps.card.via_form', 'Came through the enquiry form on your site');
       const facts: PresentedCard['facts'] = [
         /* The service they named, kept apart from what they wrote. */
         ...(item.serviceInterest
@@ -2900,6 +2909,69 @@ function describeGap(
           'gaps.card.because.intake',
           'The client is the blocker but you carry the cost, and going ahead without it is a real choice.'
         ),
+      };
+    }
+
+    /* ── A send held for the owner's OK (slice 7, A2-R4) ─────────────── */
+    case 'held_for_approval': {
+      const held = item.held;
+      const expired = held?.state === 'expired';
+      const facts: PresentedCard['facts'] = [];
+      if (who) facts.push({ label: say('held.fact.client', 'Client'), value: who });
+      if (item.subject) facts.push({ label: say('held.fact.message', 'The message'), value: item.subject });
+      if (typeof item.value === 'number') {
+        facts.push({ label: say('held.fact.amount', 'Amount'), value: deps.money(item.value, item.currency) });
+      }
+      if (held?.sender) {
+        const nameKey = senderLabelKey(held.sender as Parameters<typeof senderLabelKey>[0]);
+        const named = nameKey ? t(nameKey) : '';
+        facts.push({
+          label: say('held.fact.sender', 'Would have sent it'),
+          value: named && named !== nameKey ? named : say('held.sender.automatic', 'An automatic sender'),
+        });
+      }
+      /* Short and concrete (slice 8): the usual amount beside "more than twice",
+         the history threshold beside "not enough history". Codes without their
+         own line read the generic one. */
+      const heldReasonLine = (reason: string): string => {
+        const generic = say('held.reason.generic', 'It needs your eye before it goes.');
+        const usual = held?.usual;
+        if (reason === 'amount_over_normal' && typeof usual === 'number') {
+          return say('held.reason.amount_over_normal_usual', 'More than twice your usual amount of {usual}.').replace(
+            '{usual}',
+            deps.money(usual, item.currency)
+          );
+        }
+        if (reason === 'not_enough_history') {
+          return say(
+            'held.reason.not_enough_history',
+            'Not enough history yet: fewer than {count} paid invoices or payments in this currency.'
+          ).replace('{count}', String(MIN_PAID_INVOICES));
+        }
+        return say(`held.reason.${reason}`, generic);
+      };
+      const why = (held?.reasons ?? [])
+        .map(heldReasonLine)
+        .filter((line, index, all) => all.indexOf(line) === index);
+      if (why.length > 0) facts.push({ label: say('held.fact.why', 'Why it waits'), value: why.join(' ') });
+      if (held?.expiresAt && !expired) {
+        facts.push({ label: say('held.fact.expires', 'Not sent unless you say so by'), value: when(held.expiresAt) });
+      }
+      return {
+        kind: expired ? say('held.expired', "Not sent: you didn't get to it") : say('held.title', 'Waiting for your OK'),
+        how: whenAgo(say('held.held', 'held'), waiting, say),
+        iconPath: CARD_ICON.send,
+        figure: typeof item.value === 'number' ? cash(item, deps) : item.subject || who,
+        figureOf: who
+          ? say('held.figure_of', 'to {name}').replace('{name}', who)
+          : say('held.figure_of_client', 'to a client'),
+        why: expired ? say('held.expired', "Not sent: you didn't get to it") : why[0],
+        primaryLabel: say('held.send', 'Send'),
+        primaryAction: 'send_held',
+        secondaries: [],
+        factsTitle: say('held.facts', 'What would have gone out'),
+        facts,
+        nothingToSend: say('held.in_app_only', 'You decide here, in the app. Nothing goes out until you do.'),
       };
     }
 

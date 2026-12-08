@@ -58,6 +58,23 @@ export interface CRMActivityRepositoryResult<T> {
  */
 export const LEAD_ALERT_SENT_ACTIVITY = 'lead_alert_sent';
 
+/** The two activity types a `client_reply_waiting` row is raised from (the gap's own list). */
+export const RAISED_REPLY_TYPES = ['reply_drafted', 'reply_needs_owner'];
+
+/** One page of the age-out reads, at PostgREST's max-rows (FF-1d: no single read above 1,000). */
+const AGE_OUT_PAGE = 1000;
+
+/** A raised client reply, as the age-out step reads it (slice 7, A1-R11). */
+export interface RaisedReplyRow {
+  id: string;
+  user_id: string;
+  contact_id: string;
+  activity_type: string;
+  source_thread_id: string | null;
+  source_capability: string | null;
+  created_at: string;
+}
+
 /** Which door the lead came through. */
 export type LeadAlertChannel = 'website' | 'email';
 
@@ -337,6 +354,141 @@ export class CRMActivityRepository {
       };
     } catch (error) {
       logger.error({ err: error, userId, activityType }, 'Failed to read activities for entities');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE CLIENT-REPLY AGE-OUT (Learning Loop Phase A slice 7, A1-R11, SA SR-5).
+   *
+   * A `client_reply_waiting` row leaves the card when it is older than the
+   * gap's window (`CLIENT_REPLY_WAITING_DAYS`). That drop is RECORDED as an
+   * `expired` reaction by the lead-response cron, not left silent. These three
+   * reads are what that step needs; the rule that combines them is pure
+   * (`lib/business-os/reactions/ageOutReplyWaits.ts`).
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+
+  /**
+   * ⟨unscoped-by-design⟩ The raised client replies of EVERY business whose
+   * window closed between `from` and `to` (the cron's age-out sweep, the
+   * `durable-queue-drain` precedent for a cron read across users). Each row
+   * carries its own `user_id`; every later read and write is scoped to it.
+   * Read-only, one bounded page.
+   */
+  async listRaisedRepliesBetween(
+    from: Date,
+    to: Date,
+    limit: number
+  ): Promise<CRMActivityRepositoryResult<RaisedReplyRow[]>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('crm_activities')
+        .select('id, user_id, contact_id, activity_type, source_thread_id, source_capability, created_at')
+        .in('activity_type', RAISED_REPLY_TYPES)
+        .not('contact_id', 'is', null)
+        .gte('created_at', from.toISOString())
+        .lt('created_at', to.toISOString())
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .limit(Math.min(Math.max(limit, 1), AGE_OUT_PAGE));
+
+      if (error) throw error;
+      return { data: (data ?? []) as RaisedReplyRow[], error: null };
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to read the client replies leaving the card');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * This business's raised replies for these contacts created at or after
+   * `since`: a newer row on the same conversation keeps it on the card, so the
+   * older one has not really left. User-scoped.
+   */
+  async listRaisedRepliesSince(
+    userId: string,
+    contactIds: string[],
+    since: Date
+  ): Promise<CRMActivityRepositoryResult<RaisedReplyRow[]>> {
+    if (contactIds.length === 0) return { data: [], error: null };
+    try {
+      const { data, error } = await this.supabase
+        .from('crm_activities')
+        .select('id, user_id, contact_id, activity_type, source_thread_id, source_capability, created_at')
+        .eq('user_id', userId)
+        .in('contact_id', contactIds)
+        .in('activity_type', RAISED_REPLY_TYPES)
+        .gte('created_at', since.toISOString())
+        .limit(AGE_OUT_PAGE);
+
+      if (error) throw error;
+      return { data: (data ?? []) as RaisedReplyRow[], error: null };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to read the newer client replies');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Which of these contacts carry an activity of one of these types (the
+   * enquiry age-out: answered by a booking link or its chase). User-scoped,
+   * read-only; `error` means "could not tell".
+   */
+  async contactIdsWithActivities(
+    userId: string,
+    contactIds: string[],
+    types: readonly string[]
+  ): Promise<CRMActivityRepositoryResult<Set<string>>> {
+    if (contactIds.length === 0) return { data: new Set(), error: null };
+    try {
+      const { data, error } = await this.supabase
+        .from('crm_activities')
+        .select('contact_id')
+        .eq('user_id', userId)
+        .in('contact_id', contactIds)
+        .in('activity_type', [...types])
+        .limit(AGE_OUT_PAGE);
+
+      if (error) throw error;
+      return {
+        data: new Set(
+          ((data ?? []) as Array<{ contact_id: string | null }>)
+            .map(row => row.contact_id)
+            .filter((id): id is string => Boolean(id))
+        ),
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to read which enquiries were answered');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The `reply_handled` closures for these contacts: a settled conversation
+   * did not age out, the owner closed it. User-scoped. Same reading as the gap
+   * (per thread; a closure with no thread settles the whole contact).
+   */
+  async listReplyClosures(
+    userId: string,
+    contactIds: string[]
+  ): Promise<CRMActivityRepositoryResult<Array<{ contact_id: string; source_thread_id: string | null }>>> {
+    if (contactIds.length === 0) return { data: [], error: null };
+    try {
+      const { data, error } = await this.supabase
+        .from('crm_activities')
+        .select('contact_id, source_thread_id')
+        .eq('user_id', userId)
+        .in('contact_id', contactIds)
+        .eq('activity_type', 'reply_handled')
+        .limit(AGE_OUT_PAGE);
+
+      if (error) throw error;
+      return { data: (data ?? []) as Array<{ contact_id: string; source_thread_id: string | null }>, error: null };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to read the client-reply closures');
       return { data: null, error: error as Error };
     }
   }

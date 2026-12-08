@@ -49,6 +49,13 @@ import { sendInvoice } from '@/lib/services/InvoiceDeliveryService';
 import { sendQuoteReminder } from '@/lib/services/ProposalSendService';
 import { marketingGate } from '@/lib/consent/marketingGate';
 import { BookingEmailService, getBusinessLocale } from '@/lib/services/BookingEmailService';
+import {
+  preSendGate,
+  mayProceed,
+  refusalReason,
+  recordSendFailed,
+  type GateDecision,
+} from '@/lib/business-os/jobs/preSendGate';
 
 const logger = createLogger({ service: 'LeadResponseDispatchService' });
 
@@ -68,7 +75,16 @@ interface DispatchOutcome {
   sent: boolean;
   reason?: string;
   detail?: string;
+  /**
+   * The pre-send gate could not tell who handles the job (Learning Loop Phase
+   * A, J-R5 send half): the row goes back to wait, not closed, with the attempt
+   * given back (SA SR-11).
+   */
+  deferred?: true;
 }
+
+/** How long a row waits after a gate deferral. Spaces retries; spends no attempt. */
+const GATE_DEFER_MS = 15 * 60_000;
 
 export interface DispatchResult {
   reaped: number;
@@ -125,11 +141,15 @@ export async function dispatchLeadResponses(options: DispatchOptions = {}): Prom
 
   const rows = await leadResponseRepository.claimDue(runnerId, batch);
   result.claimed = rows.length;
+  let deferred = 0;
 
   for (const row of rows) {
     try {
       const outcome = await dispatchOne(row);
-      if (outcome.sent) {
+      if (outcome.deferred) {
+        await leadResponseRepository.defer(row.id, row.attempts, new Date(Date.now() + GATE_DEFER_MS).toISOString());
+        deferred += 1;
+      } else if (outcome.sent) {
         await leadResponseRepository.markSent(row.id);
         result.sent += 1;
       } else {
@@ -140,6 +160,11 @@ export async function dispatchLeadResponses(options: DispatchOptions = {}): Prom
       // Deliberately left `processing`. See the module header.
       logger.error({ err, id: row.id, userId: row.user_id }, 'Lead response threw; leaving it to the reaper');
     }
+  }
+
+  /* Logged once per run, not once per row (SA SR-11). */
+  if (deferred > 0) {
+    logger.warn({ deferred }, 'Some lead responses wait: who handles them could not be read this run');
   }
 
   return result;
@@ -293,7 +318,21 @@ async function chaseQuote(
     }
   }
 
-  const outcome = await sendQuoteReminder(row.entity_id, row.user_id, { automated: true, variant });
+  const outcome = await sendQuoteReminder(row.entity_id, row.user_id, {
+    automated: true,
+    variant,
+    /* S-8: the quote chaser's queued row, through the one pre-send gate. */
+    sender: 'chaser:chase_quotes',
+    origin: { queue: 'lead_responses', rowId: row.id },
+  });
+
+  if (!outcome.ok && outcome.deferred) return { sent: false, deferred: true };
+
+  if (!outcome.ok && outcome.skipped) {
+    /* The gate stopped it: another sender owns the quote, or a nudge already
+       went this week. Ordinary, like the reasons below, never a send failure. */
+    return { sent: false, reason: outcome.reason };
+  }
 
   if (!outcome.ok) {
     /* Two different things. The guards above are reasons NOT to send and are
@@ -492,10 +531,40 @@ async function remindAboutMeeting(
     log.warn({ err: profileError }, 'Reminder audience unreadable; reminding both');
   }
 
-  const notifyClient = (profile as Record<string, unknown> | null)?.meeting_reminder_notify_client !== false;
   const notifyOwner = (profile as Record<string, unknown> | null)?.meeting_reminder_notify_owner !== false;
+  let notifyClient = (profile as Record<string, unknown> | null)?.meeting_reminder_notify_client !== false;
 
   if (!notifyClient && !notifyOwner) return { sent: false, reason: 'nobody_to_notify' };
+
+  /*
+   * THE ONE GATE, for the CLIENT's copy only (Learning Loop Phase A 5b, S-20).
+   * The owner's own heads-up reaches no client and is not a job. Once per
+   * booking across the reminder's senders: the advisor's reminder already
+   * sent for this booking refuses it `duplicate_within:booking_reminder`. A
+   * resent confirmation is its own job (`booking_confirmation`, SA CR5b-1)
+   * and never refuses it. The booking was read
+   * user-scoped above (SA SR-12).
+   */
+  let gate: GateDecision | null = null;
+  if (notifyClient) {
+    gate = await preSendGate({
+      userId: row.user_id,
+      jobId: 'booking_reminder',
+      entity: { type: 'booking', id: booking.id },
+      contactId: (booking.contact_id as string | null) ?? null,
+      sender: 'chaser:remind_about_meeting',
+      origin: { queue: 'lead_responses', rowId: row.id },
+    });
+    /* Who handles it could not be read: the row waits, attempt given back. */
+    if (gate.defer) return { sent: false, deferred: true };
+    if (!mayProceed(gate)) {
+      /* The client is not reminded; the owner's own copy still goes if asked for. */
+      if (!notifyOwner) return { sent: false, reason: refusalReason(gate) };
+      log.info({ reasons: gate.reasons, bookingId: booking.id }, 'Client reminder refused by the gate; owner copy only');
+      notifyClient = false;
+      gate = null;
+    }
+  }
 
   const outcome = await BookingEmailService.sendMeetingReminder(booking.id, row.user_id, {
     notifyClient,
@@ -503,6 +572,10 @@ async function remindAboutMeeting(
   });
 
   if (!outcome.sent) {
+    /* Nothing reached the client: release the claim so it does not block a
+       retry. `sendMeetingReminder` reports no provider detail, so this is the
+       one sender that treats "not sent" as definite; it never threw. */
+    if (gate) await recordSendFailed(gate, row.user_id);
     // An approved send that failed is an error, and the reason travels with
     // the row rather than being logged and discarded.
     log.error({ error: outcome.error, bookingId: booking.id }, 'Meeting reminder not sent');
@@ -643,13 +716,30 @@ async function inviteOrChaseLead(
     reminder: row.kind === 'chase',
     // A queue sent this, not a person. Solicitation, so it needs consent.
     trigger: 'automated',
+    /* S-13: the lead chaser's queued row, through the one pre-send gate. */
+    sender: 'chaser:reply_to_enquiries',
+    jobId: 'lead_enquiry',
+    origin: { queue: 'lead_responses', rowId: row.id },
     ...(opening ? { opening } : {}),
   });
 
+  /* Who handles it could not be read: the row waits, attempt given back (SR-11). */
+  if (!outcome.ok && outcome.reason === 'gate_deferred') return { sent: false, deferred: true };
+
   if (!outcome.ok) {
-    log.info({ reason: outcome.reason }, 'Lead response not sent');
-    return { sent: false, reason: outcome.reason };
+    log.info({ reason: outcome.reason, detail: outcome.detail }, 'Lead response not sent');
+    /* A gate refusal is closed with the gate's own reason (`owned_by:…`). */
+    return outcome.reason === 'gate_refused'
+      ? { sent: false, reason: outcome.detail ?? outcome.reason }
+      : { sent: false, reason: outcome.reason };
   }
+
+  /*
+   * F-3 HONESTY (Learning Loop Phase A 5b). An invitation that had already
+   * gone (the per-contact claim found one) sent nothing now, so the row is
+   * closed as skipped, not sent: the team's weekly count reads `sent` rows.
+   */
+  if (outcome.alreadySent) return { sent: false, reason: 'already_sent' };
 
   /*
    * Queue the single chase, two days out.
@@ -658,7 +748,7 @@ async function inviteOrChaseLead(
    * received reads as nonsense. The unique index makes this a no-op if one
    * already exists, which is what keeps "one chase" true.
    */
-  if (row.kind === 'invite' && !outcome.alreadySent) {
+  if (row.kind === 'invite') {
     await leadResponseRepository.enqueue({
       userId: row.user_id,
       contactId: row.contact_id,
@@ -698,7 +788,15 @@ async function chaseInvoice(
     return { sent: false, reason: 'already_settled' };
   }
 
-  const { error } = await sendInvoice({ invoiceId: row.entity_id, userId: row.user_id });
+  const { error } = await sendInvoice({
+    invoiceId: row.entity_id,
+    userId: row.user_id,
+    /* The legacy `invoice_chase` kind re-sends the invoice itself; no row of it
+       is queued any more (the sweep skips `carriedOutBy`). Recorded as what it
+       is: a system send of the invoice-delivery job (`owner_only`). */
+    sender: 'system:legacy_invoice_chase',
+    origin: { queue: 'lead_responses', rowId: row.id },
+  });
   if (error) {
     /*
      * `error`, not `info`. A chase the owner approved and the platform then
@@ -740,7 +838,16 @@ async function chaseIntake(
 
   const outcome = await BookingEmailService.sendIntakeFormRequest(row.entity_id, row.user_id, {
     reminder: true,
+    /* S-22: the intake chaser's queued row, through the one pre-send gate. */
+    sender: 'chaser:chase_intake',
+    origin: { queue: 'lead_responses', rowId: row.id },
   });
+
+  /* Who handles it could not be read: the row waits, attempt given back (SR-11). */
+  if (!outcome.sent && outcome.deferred) return { sent: false, deferred: true };
+  /* The gate stopped it: the day-before reminder or the owner already asked
+     today, or the chaser was switched off. Ordinary, never a send failure. */
+  if (!outcome.sent && outcome.skipped) return { sent: false, reason: outcome.error ?? 'gate_refused' };
 
   if (!outcome.sent) {
     // Same as the invoice chase: an approved send that failed is an error, and
@@ -770,7 +877,7 @@ async function chaseIntake(
  * and the owner can always write themselves. Same doctrine as
  * `IntakeReminderService`.
  */
-const CHASE_AFTER_MS = 5 * 24 * 60 * 60 * 1000;
+export const CHASE_AFTER_MS = 5 * 24 * 60 * 60 * 1000;
 
 /**
  * Find what the approved automations would act on, and queue it.
@@ -852,6 +959,19 @@ async function enqueueApprovedChases(): Promise<number> {
         const items = gaps.flatMap(gap => gap.items);
 
         for (const item of items) {
+          /*
+           * A ROW THAT DOES ANOTHER JOB IS NOT THIS CHASER'S (Learning Loop
+           * Phase A 5a-X, owner decision OQ-14).
+           *
+           * `enquiry_unanswered` also holds strangers who emailed in, and the
+           * owner decided the platform never writes first to them. Their rows
+           * carry `jobId: 'email_enquiry'`, which no chaser declares, so the
+           * sweep never queues them. Generic on purpose: any row whose own job
+           * differs from the chaser's job is skipped. The pre-send gate refuses
+           * the same send again (`never_automatic`) if anything else reaches it.
+           */
+          if (item.jobId && item.jobId !== automation.jobId) continue;
+
           const dueAt = whenDue(automation, item, row);
 
           /*

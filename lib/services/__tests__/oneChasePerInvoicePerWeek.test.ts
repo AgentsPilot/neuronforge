@@ -87,7 +87,19 @@ jest.mock('@/lib/payments/invoicePayLink', () => ({
   invoicePayLink: jest.fn().mockResolvedValue('https://example/pay'),
 }));
 
+/*
+ * The one pre-send gate (Learning Loop Phase A 5a) lets every send through
+ * here: these tests are about the cooldown and the statement, and the gate's
+ * own decisions are proven in `jobs/__tests__/preSendGate.test.ts`.
+ */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
+
 import { sendInvoiceChase } from '../InsightActionDispatchService';
+
+/* The collection agent, the sender these tests have always described (S-3). */
+const AS_THE_AGENT = { sender: 'agent:chase_overdue_invoices' as const };
 
 const USER = 'owner-1';
 const INVOICE = 'invoice-1';
@@ -138,7 +150,7 @@ describe('it asks before it sends', () => {
      * a client holding three late invoices passed three times in one run: each
      * invoice genuinely unchased, the person already written to twice.
      */
-    await sendInvoiceChase(INVOICE, USER, CONTEXT);
+    await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT);
 
     expect(findRecentByContact).toHaveBeenCalledTimes(1);
     expect(findRecentByInvoice).not.toHaveBeenCalled();
@@ -155,7 +167,7 @@ describe('it asks before it sends', () => {
   it('refuses when anything chased this client inside the window', async () => {
     findRecentByContact.mockResolvedValue({ data: [{ id: 'rem-earlier' }], error: null });
 
-    const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT);
+    const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT);
 
     expect(outcome.sent).toBe(false);
     expect(outcome.reason).toContain('already chased');
@@ -170,7 +182,7 @@ describe('it asks before it sends', () => {
      */
     findRecentByContact.mockResolvedValue({ data: null, error: new Error('database unreachable') });
 
-    const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT);
+    const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT);
 
     expect(outcome.sent).toBe(false);
     expect(sendEmail).not.toHaveBeenCalled();
@@ -186,7 +198,7 @@ describe('it asks before it sends', () => {
      * Asserted through the status list the call passes, since that is what
      * decides it.
      */
-    await sendInvoiceChase(INVOICE, USER, CONTEXT);
+    await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT);
 
     const [, , , statuses] = findRecentByContact.mock.calls[0];
     expect(statuses).toContain('pending');
@@ -195,7 +207,7 @@ describe('it asks before it sends', () => {
   it('does not count a cancelled or failed one', async () => {
     /* The owner called it off, or it never arrived. Neither is in the client's
        inbox, so neither may silence a week of chasing. */
-    const [, , , statuses] = (await sendInvoiceChase(INVOICE, USER, CONTEXT), findRecentByContact.mock.calls[0]);
+    const [, , , statuses] = (await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT), findRecentByContact.mock.calls[0]);
 
     expect(statuses).not.toContain('cancelled');
     expect(statuses).not.toContain('failed');
@@ -204,7 +216,7 @@ describe('it asks before it sends', () => {
 
 describe('it records what it sent', () => {
   it('writes an overdue reminder once the send is confirmed', async () => {
-    const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT);
+    const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT);
 
     expect(outcome.sent).toBe(true);
     expect(createReminder).toHaveBeenCalledTimes(1);
@@ -225,7 +237,7 @@ describe('it records what it sent', () => {
      */
     sendEmail.mockResolvedValue({ sent: false, blocked: 'no_consent' });
 
-    const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT);
+    const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT);
 
     expect(outcome.sent).toBe(false);
     expect(createReminder).not.toHaveBeenCalled();
@@ -248,7 +260,7 @@ describe('it records what it sent', () => {
      */
     sendEmail.mockResolvedValue({ sent: false, error: 'mailbox unavailable' });
 
-    await expect(sendInvoiceChase(INVOICE, USER, CONTEXT)).rejects.toThrow('mailbox unavailable');
+    await expect(sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT)).rejects.toThrow('mailbox unavailable');
 
     expect(createReminder).not.toHaveBeenCalled();
   });
@@ -261,7 +273,7 @@ describe('it records what it sent', () => {
      */
     createReminder.mockResolvedValue({ data: null, error: new Error('write failed') });
 
-    const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT);
+    const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT);
 
     expect(outcome.sent).toBe(true);
   });
@@ -273,7 +285,7 @@ describe('the checks that were already there still hold', () => {
        available, so it stays the first question asked. */
     findById.mockResolvedValue(invoice({ status: 'paid' }));
 
-    const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT);
+    const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT);
 
     expect(outcome.sent).toBe(false);
     expect(outcome.reason).toContain('paid');
@@ -285,7 +297,7 @@ describe('the checks that were already there still hold', () => {
     const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
     findById.mockResolvedValue(invoice({ due_date: tomorrow }));
 
-    const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT);
+    const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT);
 
     expect(outcome.sent).toBe(false);
     expect(outcome.reason).toContain('not due until');

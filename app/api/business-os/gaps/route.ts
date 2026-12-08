@@ -53,6 +53,12 @@ import { applicableAutomations, automationEvidence } from '@/lib/business-os/gap
 import { leadResponseRepository } from '@/lib/repositories/LeadResponseRepository';
 import { loadHandlerFacts } from '@/lib/business-os/jobs/loadHandlerFacts';
 import { jobHandlers, whoHandles } from '@/lib/business-os/jobs/whoHandles';
+// Learning Loop Phase A slice 6 (A1): "Not now", the creating sender, and what was shown.
+import { ownerReactionRepository } from '@/lib/repositories/OwnerReactionRepository';
+import { userPreferencesRepository } from '@/lib/repositories/UserPreferencesRepository';
+import { exposureDayFor, hideKey } from '@/lib/business-os/reactions/notNow';
+import { createdBySenderFor } from '@/lib/business-os/gaps/reactionContext';
+import { heldRecommendationType, needsYouRecommendationType, rowActionFor } from '@/lib/business-os/gaps/actions';
 
 const logger = createLogger({ module: 'BusinessGapsAPI' });
 
@@ -521,7 +527,26 @@ export async function GET(request: NextRequest) {
      */
     /* Computed in `unmannedGapIds` (moved there so it can be tested; it skips
        the switch-only entries with no gap, SA ruling W-Q2 / SR-8). */
-    const unmanned = unmannedGapIds(OPERATIONAL_AUTOMATIONS, automations);
+    /*
+     * ONE ANSWER TO "IS THE CHASER ON" (SA carry C4-3, Learning Loop Phase A 5a).
+     *
+     * `unmanned` and `autoReplyOn` now read the same facts the resolver and the
+     * send gate read (`getChaserSwitches`, the column). Applicability is decided
+     * once, by the list `operationalAutomations` already built: an automation
+     * this business is not offered is absent from it, so it counts as off here,
+     * exactly as before. A switch whose column is on for an automation not
+     * offered sends nothing anyway: every sender re-asks `automationApplies` at
+     * dispatch. `operationalAutomations` keeps its own read only for the team
+     * card's payload (its declined state and per-column retry).
+     */
+    const automationAnswers =
+      handlerFacts.readState === 'ok'
+        ? automations.map(automation => ({
+            id: automation.id,
+            enabled: (handlerFacts.chasersOn as readonly string[]).includes(automation.id),
+          }))
+        : automations;
+    const unmanned = unmannedGapIds(OPERATIONAL_AUTOMATIONS, automationAnswers);
     /* When the resolver could not read who handles what, no chaser is assumed
        to be on, so every chaser-owned gap comes back to the owner (J-R5:
        display fails open). Otherwise the owner's own answers, as before. */
@@ -611,7 +636,12 @@ export async function GET(request: NextRequest) {
      * refuses (SA carry S2-D9). Either way the row reads as the owner's.
      */
     const invoiceItems = (invoiceGap?.items ?? []).map(item => {
-      const who = whoHandles('invoice_chase', { claim: item.handledBy ?? null }, handlerFacts);
+      /* `entityId`: an invoice whose chase is held for the owner's OK is hers (slice 7). */
+      const who = whoHandles(
+        'invoice_chase',
+        { claim: item.handledBy ?? null, ...(item.entityId ? { entityId: item.entityId } : {}) },
+        handlerFacts
+      );
       const handledBy = who.handler === 'chaser' || who.handler === 'agent' ? who.handler : undefined;
       return handledBy === item.handledBy ? item : { ...item, handledBy };
     });
@@ -655,7 +685,7 @@ export async function GET(request: NextRequest) {
         ]
       : [];
 
-    const visible = [...mine, ...abandoned, ...spent, ...lateInvoices].map(gap => {
+    const listed = [...mine, ...abandoned, ...spent, ...lateInvoices].map(gap => {
       if (gap.id !== 'enquiry_unanswered') return gap;
 
       /*
@@ -672,6 +702,13 @@ export async function GET(request: NextRequest) {
       const items = gap.items.filter(item => {
         if (pendingByContact.has(item.contactId)) return false;
         if (!autoReplyOn) return true;
+        /* A row with its own job asks the resolver about THAT job. An email
+           enquiry (`email_enquiry`, OQ-14) has no automatic sender, so it is
+           never hidden behind the lead chaser's grace window: nobody but the
+           owner will answer it (Learning Loop Phase A 5a-X). */
+        if (item.jobId && item.jobId !== 'lead_enquiry' && whoHandles(item.jobId, {}, handlerFacts).handler === 'owner') {
+          return true;
+        }
 
         const age = now - new Date(item.since).getTime();
         return !(Number.isFinite(age) && age >= 0 && age < GRACE_MS);
@@ -696,6 +733,40 @@ export async function GET(request: NextRequest) {
        * nothing to say.
        */
       .filter(gap => gap.items.length > 0);
+
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * "NOT NOW" (Learning Loop Phase A slice 6, A1-R7, SA ruling R-6).
+     *
+     * A row the owner put away is left out until the start of her next
+     * business day (24 hours when no timezone was set), then comes back on its
+     * own. This is the ONLY way reactions touch this list: Needs-you is never
+     * re-ranked or hidden by reaction stats (R-6 scope; `coverage.ts`, never
+     * hide work). The count follows the rows, as for queued enquiries above.
+     *
+     * Fails OPEN: an unreadable hide list shows every row (one error line),
+     * because a lost "Not now" costs a glance and a lost row costs work.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    const shownAt = new Date();
+    const [hides, ownerZone] = await Promise.all([
+      ownerReactionRepository.listActiveHides(user.id, shownAt),
+      userPreferencesRepository.findTimezone(user.id),
+    ]);
+    if (hides.error) {
+      requestLogger.error({ err: hides.error, userId: user.id }, 'Could not read Not now answers; showing every row');
+    }
+    const hiddenKeys = new Set((hides.data ?? []).map(row => hideKey(row.gap_id, row.contact_id, row.entity_id)));
+    const visible =
+      hiddenKeys.size === 0
+        ? listed
+        : listed
+            .map(gap => {
+              const items = gap.items.filter(item => !hiddenKeys.has(hideKey(gap.id, item.contactId, item.entityId)));
+              const removed = gap.items.length - items.length;
+              return removed === 0 ? gap : { ...gap, items, count: Math.max(items.length, gap.count - removed) };
+            })
+            .filter(gap => gap.items.length > 0);
 
     /*
      * ───────────────────────────────────────────────────────────────────────
@@ -903,6 +974,13 @@ export async function GET(request: NextRequest) {
           offerAgent: item.offerAgent ?? null,
           since: item.since,
           entityId: item.entityId ?? null,
+          /* Who put this row on the list (A1-R6), echoed back on a press so the
+             reaction carries it. A label, never an authorisation input. */
+          createdBy: createdBySenderFor(gap.id, item),
+          /* A held send (slice 7): the decision's own facts, so the card can
+             offer Send, Edit and send, Don't send, or show it expired. Named
+             here for the reason below: this list is field by field. */
+          held: item.held ?? null,
           /*
            * The booking the row's button opens, where that is not `entityId`.
            *
@@ -1029,6 +1107,53 @@ export async function GET(request: NextRequest) {
         };
       }),
     }));
+
+    /*
+     * WHAT WAS SHOWN TODAY (SA ruling W-Q10): the denominator of every Needs-you
+     * rate Phase B will read. One batched insert, one row per (gap, item,
+     * business-local day), duplicates skipped by the database, so a reload
+     * writes nothing new. Rows hidden by "Not now" are already out of `gaps`.
+     * Awaited (SR-4) after the payload is built; its failure is one error line
+     * from the repository and never fails this read.
+     */
+    /*
+     * Built inside a try (SA CR6-1): the shown-rows record is a learning write,
+     * and a fault in building it must never cost the owner her list. One error
+     * line, then the payload goes out as it would have.
+     */
+    try {
+      await ownerReactionRepository.recordExposures(
+        user.id,
+        exposureDayFor(shownAt, ownerZone.data ?? null),
+        gaps.flatMap(gap =>
+          gap.items.map(item => {
+            /*
+             * The row's OWN action, by the same rule the card presses with
+             * (`rowActionFor`), so this exposure and every reaction to the row
+             * carry one type (A1-R2): a cancelled booking holding no money is
+             * `send_booking_link`, not the gap's `refund`.
+             */
+            const rowAction = rowActionFor(gap.id, gap.action, { value: item.value, planLive: item.planLive });
+            const typed = needsYouRecommendationType(gap.id, rowAction ?? undefined);
+            /* A held send is typed `<job>:<sender>` (A1-R2), the same as the
+               owner's answer to it and its expiry (slice 7). */
+            const held = item.held;
+            return {
+              gapId: gap.id,
+              recommendationType: held ? heldRecommendationType(held.jobId, held.sender) : typed.recommendationType,
+              jobId: held ? held.jobId : typed.jobId === 'none' ? null : typed.jobId,
+              actionId: rowAction ?? null,
+              entityType: item.entityId ? 'needs_you_item' : 'contact',
+              entityId: item.entityId ?? item.contactId,
+              contactId: item.contactId,
+              createdBySender: item.createdBy,
+            };
+          })
+        )
+      );
+    } catch (err) {
+      requestLogger.error({ err, userId: user.id }, 'Could not record which Needs-you rows were shown');
+    }
 
     /*
      * Every job's answer, for the advisor card (J-R6): it offers no send where

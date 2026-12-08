@@ -145,6 +145,8 @@ export const BUSINESS_OWNED_TABLES = [
   'email_sequences',
   // Leads
   'lead_responses',
+  // Every pre-send gate decision about a client send (20261145, Learning Loop Phase A)
+  'client_send_decisions',
   // What the business switched on
   'user_capabilities',
   // Queued actions the platform takes on the business's behalf

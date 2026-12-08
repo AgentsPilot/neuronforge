@@ -32,6 +32,17 @@ const BOOKINGS: Row[] = [
   { id: 'b-norow', user_id: 'u-norow', start_time: inADay, service: { sale_mode: null, is_scheduled: true } },
 ];
 
+/* Learning Loop Phase A 5b: the send now passes the one pre-send gate. This
+   file is about what the send does once it may send; the gate's decisions are
+   proven in lib/business-os/jobs/__tests__. */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
+jest.mock('@/lib/business-os/jobs/loadHandlerFacts', () => ({
+  createHandlerFactsCache: () => async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+  loadHandlerFacts: async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+}));
+
 jest.mock('@/lib/supabaseServer', () => ({
   supabaseServer: {
     from: (table: string) => {
@@ -115,7 +126,13 @@ describe('a business with the switch on', () => {
 
     expect(result.sent).toBe(1);
     expect(mockSendIntake).toHaveBeenCalledTimes(1);
-    expect(mockSendIntake).toHaveBeenCalledWith('b-on', 'u-on', { reminder: true });
+    /* 5b: the send also carries who is sending and what it is for, so the
+       pre-send gate can judge it; the reminder flag is what this file pins. */
+    expect(mockSendIntake).toHaveBeenCalledWith(
+      'b-on',
+      'u-on',
+      expect.objectContaining({ reminder: true, sender: 'chaser:intake_reminder' })
+    );
     expect(stampedIds()).toEqual(['b-on']);
   });
 

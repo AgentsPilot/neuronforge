@@ -1045,6 +1045,39 @@ export class CRMContactRepository {
    * Behavior-preserving replacement for the inline `crm_contacts` selects that previously
    * lived in ChatCommandExecutor (fuzzy matching, contact-by-ids, stage/search, name lookup).
    */
+  /**
+   * ⟨unscoped-by-design⟩ The enquiry contacts of EVERY business created between
+   * `from` and `to` (Learning Loop Phase A slice 7: the cron's age-out of
+   * `enquiry_unanswered`, SA ruling on S7-D10). Read-only, one bounded page,
+   * ascending so the oldest in the lookback are read first; each row carries
+   * its own `user_id`, and every later read and write is scoped to it
+   * (`tenant-isolation-guard`). `filter` is the gap's own enquiry filter
+   * (`ENQUIRY_CONTACT_FILTER`), passed in so it has one definition.
+   */
+  async listEnquiriesCreatedBetween(
+    filter: string,
+    from: Date,
+    to: Date,
+    limit: number
+  ): Promise<CRMContactRepositoryResult<Array<{ id: string; user_id: string; created_at: string }>>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('crm_contacts')
+        .select('id, user_id, created_at')
+        .or(filter)
+        .gte('created_at', from.toISOString())
+        .lt('created_at', to.toISOString())
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .limit(Math.min(Math.max(limit, 1), 1000));
+      if (error) throw error;
+      return { data: (data ?? []) as Array<{ id: string; user_id: string; created_at: string }>, error: null };
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to read the enquiries leaving the card');
+      return { data: null, error: error as Error };
+    }
+  }
+
   async listBasic(
     userId: string,
     options: { ids?: string[]; emails?: string[]; stage?: string; search?: string; limit?: number } = {}

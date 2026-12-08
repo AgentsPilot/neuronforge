@@ -60,6 +60,12 @@ import {
   type AutomationCadence,
 } from './types';
 import { refreshOneInstall } from './planRefresh';
+import { loadHandlerFacts } from '@/lib/business-os/jobs/loadHandlerFacts';
+import { agentCanAct, type HandlerFacts } from '@/lib/business-os/jobs/whoHandles';
+import { clientSendDecisionRepository } from '@/lib/repositories/ClientSendDecisionRepository';
+
+/** The window the team card's "{count} skipped" covers (Phase A 5b, 5.11). */
+const SKIPPED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 const logger = createLogger({ module: 'BusinessOS', service: 'AutomationAgents' });
 
@@ -184,6 +190,30 @@ export interface InstalledAutomation {
    */
   blocked: boolean;
   requires: string | null;
+
+  /**
+   * Installed and live, and still sending nothing, because the chaser it works
+   * beside is switched off (slice 4 carry C4-1, Learning Loop Phase A 5a).
+   *
+   * `blocked` means a requirement or a connection is missing. This is the
+   * other reason an agent does nothing: the collection agent while
+   * `chase_invoices` is off (S2-D9, `sendInvoiceChase` refuses), or the
+   * abandoned-checkout agent while `abandoned_recovery` is off (S2-D10, its
+   * find never selects anything). The resolver already calls both the owner's
+   * work; carrying it here is what lets the team card say the same thing
+   * instead of showing the agent as working. The chaser's id, or null.
+   */
+  idleBecauseChaserOff?: string | null;
+
+  /**
+   * Sends this agent was refused in the last seven days because someone else
+   * handles the job: a chaser owns it, the owner already wrote, the job's
+   * interval had not passed (Learning Loop Phase A 5b, task 5.11, A2-R3). The
+   * run still succeeded; this is what makes the skips visible. Counted from
+   * the one decision store, under the agent's own sender id. 0 when none or
+   * when the count could not be read.
+   */
+  skippedThisWeek?: number;
 
   /**
    * Required plugins this owner has no working connection to. Empty normally.
@@ -728,6 +758,10 @@ export async function installedAutomations(
   const { automationById } = await import('./catalog');
   const { automationApplies } = await import('@/lib/business-os/gaps/automationApplies');
   const cache = new Map<string, Promise<boolean>>();
+  /* The "who handles this" facts, loaded at most once per list read and only
+     if an agent asks (C4-1, Learning Loop Phase A 5a). */
+  let handlerFacts: Promise<HandlerFacts> | null = null;
+  const handlerFactsOnce = (): Promise<HandlerFacts> => (handlerFacts ??= loadHandlerFacts(userId));
 
   /*
    * The dead-lettered runs, in ONE read for the whole list.
@@ -748,6 +782,22 @@ export async function installedAutomations(
 
   /* And what each was configured with, for the same reason. */
   const answersByAgent = await answersFor(userId, (data || []).map(a => a.id));
+
+  /*
+   * What the gate refused each catalogue agent this week (5b, 5.11), in ONE
+   * read for the list. The gate names an agent by its catalogue id
+   * (`senderForRun`). A failed read counts as none and is logged by the
+   * repository: the line is a reassurance, never a figure anything acts on.
+   */
+  const catalogueIds = (data || [])
+    .map(a => (a.agent_config as { business_os_automation?: { id?: unknown } } | null)?.business_os_automation?.id)
+    .filter((v): v is string => typeof v === 'string' && v.length > 0);
+  const refused = await clientSendDecisionRepository.countRefusedBySendersSince(
+    userId,
+    catalogueIds.map(id => `agent:${id}`),
+    new Date(Date.now() - SKIPPED_WINDOW_MS)
+  );
+  const refusedBySender = refused.data ?? {};
 
   /*
    * One connection read for the whole list, like the dictionary above. Per row
@@ -977,6 +1027,21 @@ export async function installedAutomations(
           missing.length > 0 ||
           (requires ? !(await automationApplies(userId, automation as never, cache)) : false);
 
+        /*
+         * LIVE, AND STILL DOING NOTHING (C4-1). Asked of the one "who handles
+         * this" load, read once for the whole list, so the team card, the
+         * advisor card and the resolver say the same thing. Only for a live
+         * agent that is not already blocked: a blocked one has its own reason,
+         * and a paused one is shown as paused. Unknown facts name nobody.
+         */
+        let idleBecauseChaserOff: string | null = null;
+        if (automation && !blocked && automation.worksAlongside) {
+          const facts = await handlerFactsOnce();
+          if (facts.readState === 'ok' && facts.liveAgents.has(id) && !agentCanAct(automation, facts)) {
+            idleBecauseChaserOff = automation.worksAlongside;
+          }
+        }
+
         return {
           ...base,
           plugins: grants,
@@ -998,6 +1063,8 @@ export async function installedAutomations(
           cadence,
           stopAfterDays,
           blocked,
+          idleBecauseChaserOff,
+          skippedThisWeek: refusedBySender[`agent:${id}`] ?? 0,
           requires,
           missingPlugins: missing,
           stopped: ownerFacingFailure(stoppedByAgent.get(agent.id), say),

@@ -277,6 +277,9 @@ export async function POST(request: NextRequest) {
         useStripe: validated.use_stripe,
         request,
         logger: requestLogger,
+        /* The owner creating and sending in one press. */
+        sender: 'owner',
+        origin: { route: 'payments/invoices' },
       });
 
       delivery = sent.error

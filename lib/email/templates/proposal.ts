@@ -19,6 +19,7 @@ import {
 } from './base-template';
 import { emailTranslations, clientFacingCancelReason } from './translations';
 import { escapeHtml } from '@/lib/email/escapeHtml';
+import { ownerNoteHtml } from './ownerNote';
 
 export interface ProposalEmailData {
   title: string;
@@ -615,6 +616,12 @@ export interface QuoteReminderEmailData {
    * tell the client. Same layout, different words. Defaults to the reminder.
    */
   variant?: 'reminder' | 'extended' | 'last_call';
+  /**
+   * The owner's own words above the fixed copy (slice 7, "Edit and send" on a
+   * held quote reminder). Escaped by `ownerNoteHtml`; never replaces the total,
+   * the date or the link.
+   */
+  ownerNote?: string | null;
 }
 
 /**
@@ -679,6 +686,7 @@ export function generateQuoteReminderEmail(
   const subject = extended ? t.extendedSubject : lastCall ? t.lastCallSubject : t.subject;
 
   const content = `
+    ${ownerNoteHtml(data.ownerNote, c.ink)}
     <p style="margin: 0 0 16px;">${greeting}</p>
 
     <p style="margin: 0 0 16px;">

@@ -268,6 +268,31 @@ export interface BriefingFacts {
       value?: number;
       currency?: string;
     };
+
+    /**
+     * Client messages held for the owner's OK, waiting in the app
+     * (Learning Loop Phase A slice 7, D-3, A2-R8). The briefing says how many
+     * and that the answer is in the app; it never offers to approve from here
+     * (D-2: approvals only in the app). Optional: absent on facts built before
+     * slice 7, which reads as none.
+     */
+    heldForApproval?: {
+      count: number;
+      people: Array<{ name: string; note?: string }>;
+      value?: number;
+      currency?: string;
+    };
+
+    /**
+     * Held messages that expired unanswered: nothing was sent (D-4). Named
+     * ONCE: after a briefing carrying them is sent, their `decisionIds` are
+     * marked briefed and they leave the card (OQ-8, at most a day).
+     */
+    heldExpired?: {
+      count: number;
+      people: Array<{ name: string; note?: string }>;
+      decisionIds: string[];
+    };
   };
 
   /**
@@ -445,7 +470,16 @@ export async function buildBriefingFacts(
      */
     supabaseServer
       .from('payment_plan_installments')
-      .select('id, amount, currency, due_date, status, contact_id, booking_id, retry_count, next_retry_at')
+      /*
+       * `invoice_id` so the same money is not reported twice.
+       *
+       * An invoice-backed plan raises an invoice PER PERIOD, so that period is
+       * both an instalment row here and an issued invoice in `owed` above.
+       * Without this column there is no way to tell the two apart, and the
+       * briefing said "Tal Omer still owes $684.04" and "2 plan payments are
+       * due, $80 in total" about a $50 that was inside both.
+       */
+      .select('id, amount, currency, due_date, status, contact_id, booking_id, retry_count, next_retry_at, invoice_id')
       .eq('user_id', userId)
       .not('status', 'in', '("paid","cancelled","refunded")')
       .lte('due_date', day.date)
@@ -603,7 +637,14 @@ export function isQuietDay(
      * facts predate this field would otherwise make every day non-quiet and mail
      * somebody daily.
      */
-    (outlook.stagesToBill?.count ?? 0) === 0
+    (outlook.stagesToBill?.count ?? 0) === 0 &&
+    /*
+     * A message waiting for the owner's OK expires in three days and sends
+     * nothing (D-4), and an expired one is named once (OQ-8). Neither is a
+     * quiet day. Absent-safe, as above.
+     */
+    (outlook.heldForApproval?.count ?? 0) === 0 &&
+    (outlook.heldExpired?.count ?? 0) === 0
   );
 }
 
@@ -905,7 +946,50 @@ function summariseOutlook(
      * not mapped is found, counted by the dashboard, and never mentioned.
      */
     stagesToBill: fromGaps(gaps, ['stage_awaiting_completion']),
+    /*
+     * Slice 7 (A2-R7): the held gap, split by state. `fromGaps` is the only
+     * route a gap has into the briefing, so it is mapped here by hand.
+     */
+    ...heldGroups(gaps),
   };
+}
+
+/**
+ * The held gap as the briefing's two groups (slice 7, A2-R7, OQ-8): what
+ * waits for the owner's OK, and what expired unanswered, with the decisions
+ * to mark briefed once the briefing carrying them is sent. Exported for the
+ * test; pure.
+ */
+export function heldGroups(
+  gaps: GapResult[]
+): Pick<BriefingFacts['outlook'], 'heldForApproval' | 'heldExpired'> {
+  const expired = heldOnly(gaps, 'expired');
+  const named = fromGaps(expired, ['held_for_approval']);
+  return {
+    heldForApproval: fromGaps(heldOnly(gaps, 'held'), ['held_for_approval']),
+    heldExpired: {
+      count: named.count,
+      people: named.people,
+      decisionIds: expired.flatMap(gap =>
+        gap.items.map(item => item.held?.decisionId).filter((id): id is string => Boolean(id))
+      ),
+    },
+  };
+}
+
+/**
+ * The held gap with only the rows in one state (slice 7). The count follows
+ * the rows: the gap reads every held item of the business (at most a few), so
+ * the rows ARE the count.
+ */
+function heldOnly(gaps: GapResult[], state: 'held' | 'expired'): GapResult[] {
+  return gaps
+    .filter(gap => gap.id === 'held_for_approval')
+    .map(gap => {
+      const items = gap.items.filter(item => item.held?.state === state);
+      return { ...gap, items, count: items.length };
+    })
+    .filter(gap => gap.count > 0);
 }
 
 /** Fold one or more gaps into the count-and-names shape the briefing narrates. */
@@ -1026,6 +1110,8 @@ function truncate(value: string, max: number): string {
 }
 
 type InvoiceRow = {
+  /** Needed to tell an instalment that IS this invoice from one that is not. */
+  id?: unknown;
   status?: string | null;
   amount?: number | string | null;
   refunded_amount?: number | string | null;
@@ -1125,6 +1211,8 @@ interface InstalmentRow {
   booking_id?: string | null;
   retry_count?: number | null;
   next_retry_at?: string | null;
+  /** The invoice this period was raised as, where the plan raises one. */
+  invoice_id?: unknown;
 }
 
 /**
@@ -1151,6 +1239,17 @@ export function summariseMoney(
   /** Plan instalments already due and unpaid. Money owed on a schedule. */
   instalments: InstalmentRow[]
 ): BriefingFacts['money'] {
+  /*
+   * The invoices this briefing is ALREADY reporting as owed.
+   *
+   * Built from the same `rows` the owed list is, so the two can never drift:
+   * whatever reaches `owed` is exactly what an instalment is de-duplicated
+   * against. See `instalmentsDue` below for why.
+   */
+  const owedInvoiceIds = new Set<string>(
+    rows.map(row => (row.id == null ? '' : String(row.id))).filter(id => id !== '')
+  );
+
   const perInvoice: OwedAmount[] = rows
     .map(row => {
       const gross = toNumber(row.amount);
@@ -1247,8 +1346,35 @@ export function summariseMoney(
      * keeping to. Telling an owner "Dana owes ₪1,200" when Dana is three
      * payments into a four-payment plan misrepresents a client who is paying.
      */
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * NOT THE PERIODS THAT ARE ALREADY IN `owed`.
+     *
+     * A plan raises its money one of two ways. A Stripe SUBSCRIPTION charges
+     * the card and writes no invoice until it succeeds, so its pending period
+     * exists only here. An INVOICE-BACKED plan raises an invoice per period,
+     * which lands in `rows` above — so that period is counted twice, once as
+     * an invoice someone owes and once as a plan payment due.
+     *
+     * Live on 2026-12-08: Tal Omer's $50 was INV-00032 (overdue, inside the
+     * $684.04 owed) AND instalment 2 of 2 (inside "$80 of plan payments").
+     * Neither total was wrong alone; an owner reading both lines counted the
+     * $50 twice.
+     *
+     * Matched by invoice ID against the OWED SET, not by "has an invoice at
+     * all". The difference matters: a period whose invoice is still a draft,
+     * or was voided, is in no other line, and dropping it would delete money
+     * from the briefing rather than de-duplicate it. Only a period whose
+     * invoice the owner is already being told about is withheld.
+     *
+     * `rows` is capped by the caller's `limit`. A truncated invoice list means
+     * a period is not recognised and is reported twice, exactly as it is
+     * today — the failure direction is the old behaviour, never lost money.
+     * ───────────────────────────────────────────────────────────────────────
+     */
     instalmentsDue: instalments
       .filter(i => (Number(i.amount) || 0) > 0)
+      .filter(i => !(i.invoice_id != null && owedInvoiceIds.has(String(i.invoice_id))))
       .map(i => ({
         amount: Number(i.amount) || 0,
         currency: (i.currency || 'USD').toUpperCase(),
@@ -1256,6 +1382,13 @@ export function summariseMoney(
       })),
     // A card that failed and is queued to try again. A count: what the owner
     // does about it is the same however many there are.
+    /*
+     * Deliberately over the FULL list, not the de-duplicated one above. "A
+     * payment failed and is being retried" is a fact about a card, not about
+     * money owed, so it is not a second telling of anything in `owed` — and
+     * an invoice-backed period that keeps failing is exactly the one the owner
+     * most needs told. Do not switch this to the filtered array.
+     */
     retrying: instalments.filter(i => (Number(i.retry_count) || 0) > 0).length,
   };
 }
