@@ -5,7 +5,7 @@
 **Developer:** Dev
 **Requirement:** [BUSINESS_OS_LEARNING_LOOP_PHASE_B_REQUIREMENT.md](/docs/requirements/BUSINESS_OS_LEARNING_LOOP_PHASE_B_REQUIREMENT.md) (SA review: Approved with changes, 2026-12-08; owner decisions OB-1 to OB-9)
 **Date:** 2026-12-08
-**Status:** SA workplan review done 2026-12-08: **approved with changes** (see [SA Workplan Review](#sa-workplan-review)). WR-1 to WR-13 are folded into the slice text below (each marked with its WR id). **B-0: SA code review done, Fix Required (CR-1); CR-1 fixed by Dev, awaiting SA re-review** ([SA Code Review: B-0](#sa-code-review-b-0), [§15a](#15a-implementation-notes)). B-1 to B-6 not started.
+**Status:** SA workplan review done 2026-12-08: **approved with changes** (see [SA Workplan Review](#sa-workplan-review)). WR-1 to WR-13 are folded into the slice text below (each marked with its WR id). **B-0: SA code review done, Fix Required (CR-1); CR-1 fixed by Dev, awaiting SA re-review** ([SA Code Review: B-0](#sa-code-review-b-0), [§15a](#15a-implementation-notes)). **B-1: code complete on `fix/learning-loop-phase-b-1` (2026-12-08); SA code review CR-B1-1 to CR-B1-3 fixed; QA passed 2026-12-08** ([QA: B-1](#qa-b-1)); ENV-B0 closed by the owner's decision (§3.4). B-2 to B-6 not started.
 **Branch:** one branch per slice, created by RM at each slice's kickoff (proposed names in [§4](#4-slice-overview)). B-0 is on `fix/learning-loop-phase-b-0` (RM's name; the proposed `feature/learning-loop-b0-data-gaps` was not used). This file is not code; RM decides which slice's PR carries it (proposal: B-0).
 
 ## Overview
@@ -315,19 +315,25 @@ Pure `lib/business-os/learning-loop/weekRange.ts`: `resolveWeeks({ weeks } | { f
 
 ### 3.4 Counted since (B2-R8)
 
-Code constants in `lib/business-os/learning-loop/countedSince.ts`, each citing its PR (E-11). Dates are the merge day; DO confirms each against the Vercel production deploy's Ready time before B-1 merges and corrects the constant if a deploy landed a day later.
+Code constants in `lib/business-os/learning-loop/countedSince.ts`, each citing its PR and deploy (E-11). **Rule (SA CR-B1-2, ruling 10): each date is the first full UTC day after the Ready time of the deploy that put the writer live** (the first UTC day starting at or after it). Round up, never down. A week ending on or before the date is "not measured"; inside the week holding the date, only rows at or after 00:00 UTC of the date count, by each measure's anchor (reaction `created_at` for 1 to 3 and items shown, hold `resolved_at` for 4, the later message's `created_at` for 5, the first enquiry's `created_at` for 6).
 
-| Source | Counted since | PR |
-|---|---|---|
-| Needs-you reactions and exposures (measures 1 to 3, items shown) | 2026-12-08 | #768 (slice 6) |
-| Held-item reactions (measures 1 to 3) | 2026-12-08 | #771 (slice 7) |
-| Needs-you `expired` for `enquiry_unanswered` (measure 3) | 2026-12-08 | #771 (slice 7, C7-2) |
-| Advisor reactions (measure 3) | none needed (legacy rows since 2026-09) | |
-| Gate decisions, money and quote jobs (measure 5) | 2026-12-08 | #767 (5a) |
-| Gate decisions, every other job (measure 5) | 2026-12-08 | #768 (5b) |
-| Holds with a reason (measure 4) | 2026-12-08 | #772 (slice 8: first slice that can hold) |
-| Lead alert claim (measure 6 numerator) | 2026-12-08 | #764 (slice 3) |
-| G-1 non-alert records (measure 6) | the B-0 deploy date | set in B-1 from the B-0 merge record |
+**ENV-B0 evidence (Dev, 2026-12-08, read only):** merge commit from `gh pr view`; Ready time = the `success` `updated_at` of the `Vercel – neuronforge` status on that commit (`gh api repos/{owner}/{repo}/commits/<sha>/statuses`). On every one of these commits the `Vercel – agentspilot-prod` status is `success` with "Canceled by Ignored Build Step", and `origin/production` (head `323a30d3`, 2026-12-06) contains none of them: see the ⚠️ note below.
+
+| Source | Counted since | PR | Merge commit | Merged (UTC) | Ready, `Vercel – neuronforge` (UTC) |
+|---|---|---|---|---|---|
+| Needs-you reactions and exposures (measures 1 to 3, items shown) | 2026-12-09 | #768 (slice 6) | `574a7493` | 2026-12-08 16:26:40 | 2026-12-08 16:32:53 (a first success at 16:28:28 was followed by a second deploy of the same commit; the later one is taken) |
+| Held-item reactions (measures 1 to 3) | 2026-12-09 | #771 (slice 7) | `01814337` | 2026-12-08 17:36:51 | 2026-12-08 17:39:15 |
+| Needs-you `expired` for `enquiry_unanswered` (measure 3) | 2026-12-09 | #771 (slice 7, C7-2) | `01814337` | 2026-12-08 17:36:51 | 2026-12-08 17:39:15 |
+| Advisor reactions (measure 3) | none needed (legacy rows since 2026-09) | | | | |
+| Gate decisions, money and quote jobs (measure 5) | 2026-12-09 | #767 (5a) | `378de024` | 2026-12-08 14:36:47 | 2026-12-08 14:38:43 |
+| Gate decisions, every other job (measure 5) | 2026-12-09 | #768 (5b) | `574a7493` | 2026-12-08 16:26:40 | 2026-12-08 16:32:53 |
+| Holds with a reason (measure 4) | 2026-12-09 | #772 (slice 8: first slice that can hold) | `9b2f56a9` | 2026-12-08 20:17:15 | 2026-12-08 20:19:31 |
+| Lead alert claim (measure 6 numerator) | 2026-12-09 | #764 (slice 3) | `b66eceb1` | 2026-12-08 03:16:41 | 2026-12-08 03:19:11 |
+| G-1 non-alert records (measure 6) | 2026-12-09 | #774 (B-0) | `3c21177e` | 2026-12-08 22:18:49 | 2026-12-08 22:20:53 |
+
+> ⚠️ **Which deployment is "production" needs DO / TL to confirm.** `.github/ci/vercel-ignore-build.sh` says two Vercel projects build from this repo: a staging project that deploys `main` to its Production target, and a production project that deploys only the release branch (`DEPLOY_ONLY_BRANCH`). On these six commits, `Vercel – neuronforge` built and completed, and `Vercel – agentspilot-prod` skipped. The release branch `origin/production` contains none of the six merges, so if `agentspilot-prod` is the deployment real owners use, **none of these writers is live there yet**, and the dates above hold only for the `main` deployment. The constants follow the `main` deployment (the one that ran the writers). If the measures must describe the release deployment, every date moves to the first full UTC day after the release that carries them, and that is a decision for TL / SA, not a constant to guess now.
+
+> ✅ **Owner decision (2026-12-08, recorded by QA): the counted-since dates stand.** Real owners use the main deployment, Vercel project `neuronforge`. The production-branch project (`agentspilot-prod`) is not the one owners use. So the Ready times above are the right ones, every date stays `2026-12-09`, and ENV-B0 is closed. The ⚠️ question above is answered.
 
 ### 3.5 Tenant isolation (`tenant-isolation-guard`)
 
@@ -643,15 +649,17 @@ Rollback for ENV-B4: remove the variable and redeploy. Quiet rows stay but nothi
 - [x] ✅ 0.5 Re-count `console.*` in touched files: 0 in each (`alertOwnerOfEmailEnquiry.ts`, `events.ts`, `eventAudience.ts`, `filterOptions.ts`)
 
 ### Slice B-1
-- [ ] 1.1 `reactionMeaning.ts`; `attention.ts` imports it; existing tests green
-- [ ] 1.2 `minInterval.ts`; `preSendGate.ts` imports it; agreement test
-- [ ] 1.3 Admin readers on five repositories; `adminReadMethods` pins
-- [ ] 1.4 `weekRange.ts`, `weeklyMeasures.ts`, `doubleContact.ts`, `countedSince.ts` and their tests
-- [ ] 1.5 The route and its integration test
-- [ ] 1.6 `KNOWN_NON_GATE_IMPORTERS` entry; `npm run test:bos-entitlements`
-- [ ] 1.7 Register row and census in `ADMIN_IDENTIFICATION_AND_ACCESS.md`
-- [ ] 1.8 `oneReaderOfHistory` rules 5 and 6
-- [ ] 1.9 ENV-B0 counted-since confirmation
+- [x] ✅ 1.1 `reactionMeaning.ts`; `attention.ts` imports it; existing tests green
+- [x] ✅ 1.2 `minInterval.ts`; `preSendGate.ts` imports it; agreement test
+- [x] ✅ 1.3 Admin readers on five repositories; `adminReadMethods` pins
+- [x] ✅ 1.4 `weekRange.ts`, `weeklyMeasures.ts`, `doubleContact.ts`, `countedSince.ts` and their tests
+- [x] ✅ 1.5 The route and its integration test
+- [x] ✅ 1.6 `KNOWN_NON_GATE_IMPORTERS` entry; `npm run test:bos-entitlements` (380 suites, 10,689 tests, green)
+- [x] ✅ 1.7 Register row and census in `ADMIN_IDENTIFICATION_AND_ACCESS.md`
+- [x] ✅ 1.8 `oneReaderOfHistory` rules 5 and 6
+- [x] ✅ 1.9 ENV-B0 counted-since confirmation: dates set by the round-up rule from the `main` deploy's Ready times (§3.4); owner decision 2026-12-08: owners use the main deployment (Vercel `neuronforge`), so the dates stand (§3.4)
+- [x] ✅ 1.11 SA code review fixes CR-B1-1, CR-B1-2, CR-B1-3 and review point 9
+- [x] ✅ 1.10 (B-0 QA note) the `(result.reason ?? 'threw') as EmailEnquiryAlertReason` cast in `alertOwnerOfEmailEnquiry.ts` replaced by a checked map
 
 ### Slice B-2
 - [ ] 2.1 `LearningLoopMeasuresSection.tsx` with the range control
@@ -708,6 +716,30 @@ Rollback for ENV-B4: remove the variable and redeploy. Quiet rows stay but nothi
 | WR-10 | Chains end at `;` at their own depth, at a bracket closing their enclosing expression, or at the next `.from(` at their own depth (so a nested `Array.from(` does not end one). `AutomationManager.ts` is asserted to contain an `insights` chain and a deleting `insight_automations` chain, and to pass |
 | CR-1 fix | Both `AuditTrailService` mocks gained `flush`; the new test asserts one `flush` per non-alert (after the `log`), none on an alerted run, a rejected `flush` is harmless, and the failure assertions use the helper's message; `__resetAuditFlushChainForTests()` runs in `beforeEach` of both test files. Re-run of the same files and guards: 43 suites, 552 tests, green |
 | Tests run | `alertNotSentIsAudited.test.ts`, `noPerInsightDelete.guard.test.ts`, `alertOwnerOfEnquiry.test.ts`, all of `lib/audit/__tests__/`, `app/admin/audit-trail/__tests__/filterOptions.guard.test.ts`, `no-deletion-paths.guard.test.ts`, all of `lib/business-os/leads/__tests__/` and `lib/business-os/insight/__tests__/`, `receptionistAlertsOnce.guard.test.ts`: all green. No full suite, no tsc, no build (per instruction) |
+
+### B-1 (2026-12-08, Dev, branch `fix/learning-loop-phase-b-1`)
+
+| Item | Note |
+|---|---|
+| Shared module (SB-4) | `lib/business-os/insight/learn/reactionMeaning.ts` exports `REACTIONS`, `ACTIONS`, `asReaction`, `asAction`, `readRow`, `recommendationTypeOf`, `HELD_GAP_ID`, `itemKindOf` (S-5), `isNeedsYouSend` (S-4), `isNegative`, `isCleanApproval`, `countRun`. Imports only `type { ReactionEvent } from './types'` (pinned). `attention.ts` reads through it; `statsByType` now collects each type's events and runs `countRun` for `negativeRun` and `cleanApprovedRun` (same result as the incremental flags, existing attention and prioritizer tests unchanged and green). `isCleanApproval` is `approved` only: the writer already stores `no_draft` / `unknown` as `approved` (`recordNeedsYouReaction.reactionForDraftOutcome`), so A1-R9 holds without re-reading `draft_outcome` |
+| Interval resolver | `lib/business-os/jobs/minInterval.ts`: `minIntervalFor` (gate text) and `measuredIntervalFor` share one private `hoursOf` for `hours` and `sender_constant`. `minIntervalFor` is not literally derived from `measuredIntervalFor`, because `measuredIntervalFor` folds `owner_only` and `never_automatic` into `excluded` while the gate text differs (`'0 seconds'` vs null); the shared `hoursOf` keeps it one number. `preSendGate.ts` imports it and keeps no copy (source test). The unknown-constant log line is unchanged in wording and now comes from the `JobMinInterval` logger |
+| Admin readers | Six methods on five repositories, each `.eq('user_id', accountId)`, oldest first with an `id` tie-break, paged at 1,000, an `AdminReadCeilingError` at 20 pages, never a partial list; logs carry the account id and counts. New shared helper `lib/repositories/adminPagedRead.ts` (`ADMIN_READ_PAGE_SIZE = 1000`, `ADMIN_READ_MAX_PAGES = 20`, `ADMIN_READ_ID_CHUNK = 100`, `readAllPages`, `chunkIds`) so the "error at the ceiling" rule is written once. `listAdminEarlierMessagesForEntities` filters messages in the query (`decision in (pass, owner)`, `send_failed_at is null`) and holds ONE 20-page budget across its 100-id chunks. `listAdminContactIdsWithTag` reads `id` only, 100 ids per chunk (`.limit(100)`), refuses more than 20 chunks. `listAdminLeadAlertNotSentForAccount` selects `reason:details->>reason`, no other `details` key. Column constants exported and pinned in `adminReadMethods.guard`; behaviour in the new `learningLoopAdminReaders.test.ts` |
+| Reads in the route | Five in parallel (reactions, decisions, enquiry activities, G-1 records, archive cutoff), then two dependent ones (the once-per-entity lookback per job; the tag read on the enquiry contacts). ONE decisions read serves measures 4 and 5: it starts `max(largest hours interval, HOLD_DAYS × 24)` hours before the range (168 h today), which covers the earlier half of an `hours` pair and a hold created before the range but resolved inside it. The lookback reads earlier rows before that start, so the two never overlap (ids are de-duplicated anyway) |
+| Measures (6.3) | Measure 1 and 2 population: held items plus Needs-you sends (stored `job_id`); per type by `recommendationTypeOf`. Measure 3: negatives by item kind, each kind `null` in a week before its source started (advisor has no start). Measure 4: holds bucketed by `resolved_at`; `released` over `released` + `released_edited` + `rejected` + `expired`; `superseded` apart; live holds out; a hold under each distinct reason. Measure 5 (`doubleContact.ts`): pairs on `(user_id, job_id, entity_id)` (WR-5), the later message's week; automatic = `decision = 'pass'`; an automatic send after an owner press inside the interval is a double, owner after owner counts nothing; `refuse duplicate_within:*` = prevented. Measure 6: distinct contacts tagged `email-enquiry`, in the week of their first `enquiry_received` in the read; alerted (a `lead_alert_sent` for the contact) and no `threw` record = numerator; else a legitimate skip is out of the denominator, a not-an-enquiry record is out (counted apart from its own record's week), else a miss named `threw` > `send_failed` > `claim_failed` > `unreadable`, or `no_record`. Records with a reason outside the eleven are counted as `unclassifiedRecords`. Measure 6 is `not_measured` for a week starting before the audit archive cutoff (SB-6) |
+| Counted since (B2-R8) | `countedSince.ts`: one constant per source with its PR; per measure the latest of the sources it needs. A week ending on or before 00:00 UTC of the date is `not_measured` (never zero). G-1 records: 2026-12-08 (#774 merged 22:13 UTC); every date waits for ENV-B0 |
+| Weeks (B2-R5, W-Q6) | `weekRange.ts`: `weeks` mode labels `2026-12-14 to 2026-12-20 (UTC)` plus "This week so far: …"; `from` mode labels `Week 2: … (UTC)`, the first 12 blocks from the date, the last block `, so far` when partial |
+| Route | `requireAdmin` first; `invalid_account_id`; then `invalid_range` for: both params, `weeks` outside 1 to 12 or not an integer, a malformed or unreal `from`, a future `from` (UTC date), a **repeated key**, an **unknown key** (`.strict()`); 409 / 500 / 404 as the summary route. One failed read gives `{ status: 'error' }` only for its measures. Response `data: { accountId, range, weeks[], thisWeekSoFar, countedSince, measures }`, where each week carries its six measures and items shown, and the top-level `measures` gives each measure's source status and counted-since date (and measure 6's archive cutoff). Dev-only `details` on 500 |
+| G-1 cast (B-0 QA) | `alertOwnerOfEmailEnquiry.ts`: `SERVICE_REASON: Record<NonNullable<LeadAlertResult['reason']>, EmailEnquiryAlertReason>`, so a reason the service gains fails to compile until mapped; a missing (or, at run time, unknown) reason is still `threw`. `LEAD_ALERT_REASON_CLASS` is typed against the same union |
+| Guards | `oneReaderOfHistory` rule 5 (only the learning-loop route calls `listAdminReactionsForAccount`), rule 6 (only `reactionMeaning.ts` has a `case 'snoozed' / 'acted' / 'automated'` beside a reaction literal), each with fixtures that fail; `adminReadMethods` (six names in `ADMIN_METHODS`, exact columns); `enforcementPoints` (`KNOWN_NON_GATE_IMPORTERS`, symbols `['isBusinessOsTenant']`). Two guards outside the plan's list had to move: `theOrderReflectsWhatSheDoes.test.ts` pinned `const ACTIONS` inside `attention.ts` (now reads `reactionMeaning.ts` and checks `attention.ts` reads through `asAction`), and `businessOsEntitlements.imports.guard.test.ts` (RC-15) lists the route and its test beside the summary route, because the route passes `businessOsAccountPlanRepository` to the tenant check. `ownerAuditReads.guard` needed no entry: the route reads the archive source key from `ARCHIVE_SOURCES` rather than spelling the table name. `rangeCap` green with no baseline change |
+| Register | Row 128 and a Change History row; census from disk 117 handlers = 111 `requireAdmin` + 6 inline + 0 open, 91 files |
+| `console.*` | 0 in every touched code file. `docs/admin/ADMIN_IDENTIFICATION_AND_ACCESS.md` names `console.error` 3 times in prose (not code) |
+| Not in B-1 | `listAdminMessagesAllAccountsInWindow` and the `null` (all accounts) form of `listAdminEarlierMessagesForEntities` are B-3; rule 7 (quiet state) is B-4 |
+| SA CR-B1-1 (fixed) | `leadAlertMeasures` judges each person by their first enquiry: only `lead_alert_sent` activities and G-1 records at or after it and before that person's next `enquiry_received` in the read (no upper bound without one) decide the outcome, in the existing order. Records still count apart in their own week (`notAnEnquiry`, `unclassifiedRecords`). Tests: a `send_failed` first enquiry stays a miss when a later one is alerted (person once, in week 1); an alerted first plus an `already_alerted` second is reached once, in week 1; a `threw` in the second window does not unmark the first; a website-lead alert before the enquiry falls outside it (`already_alerted`, a legitimate skip) |
+| SA CR-B1-2 (fixed) | Every `SOURCE_COUNTED_SINCE` date is now the first full UTC day after Ready (2026-12-09 for all eight, evidence in §3.4). New `isCountedAt(since, rowIso)` beside `isCounted`, applied per anchor: reaction `created_at` (1, 2, items shown; measure 3 per kind's own date), hold `resolved_at` (4), the later message's `created_at` through a new optional `countFrom` on `computeDoubleContact` (5; the earlier half may be older; prevented doubles too), the first enquiry's `created_at` (6, and G-1 records counted apart). Test: in the week holding the date, a rightly-skipped enquiry before the date and an alerted one after give 1 / 1, plus the same edge for measures 1 to 5 and items shown. `countedSince.ts` header and §3.4 rewritten |
+| SA CR-B1-3 (fixed) | `const AUDIT_ARCHIVE_SOURCE: ArchiveSourceKey = 'audit_trail'` with a corrected comment; `ownerAuditReads.guard` re-run green (admin API files are outside its scope) |
+| SA point 9 (done) | The top-level `countedSince` is removed from the response; each measure's date stays in `measures.<m>.countedSince` (the route test pins both) |
+| Re-run after the fixes | `lib/business-os/learning-loop/` (3 suites), the route test, `ownerAuditReads.guard`, `oneReaderOfHistory.guard`, `adminReadMethods.guard`, `admin-authz-surface.guard`, `rangeCap.source.guard`, `businessOsEntitlements.imports.guard`: green. `npm run test:bos-entitlements`: 380 suites, 10,689 tests, green |
+| Tests run | New: `reactionMeaning.test.ts`, `minInterval.test.ts`, `weekRange.test.ts`, `doubleContact.test.ts`, `weeklyMeasures.test.ts`, `learningLoopAdminReaders.test.ts`, the route's `route.test.ts` (7 suites, 143 tests). Guards and neighbours: all of `lib/business-os/insight/learn/__tests__/`, `lib/business-os/insight/prioritizer/__tests__/`, `lib/business-os/jobs/__tests__/` (gate tests after the move), `lib/business-os/leads/__tests__/`, `alertOwnerOfEnquiry.test.ts`, `ownerAuditReads.guard`, `admin-authz-surface.guard`, all of `lib/repositories/__tests__/` (167 suites, 3,729 tests), `npm run test:bos-entitlements` (380 suites, 10,689 tests): all green. No full suite, no tsc, no build (per instruction) |
 
 ---
 
@@ -843,9 +875,168 @@ Renumbered on TL's instruction: **20261152** (table) and **20261153** (generated
 #### Code Approved for QA: No, not until CR-1 is done
 Once CR-1 is in and its tests are green, B-0 goes to QA without another SA pass. SA checks CR-1 against the diff at handover.
 
+### SA Code Review: B-1
+
+**Code Review by SA, 2026-12-08**
+**Status:** 🔄 Fix Required (two Medium items, CR-B1-1 and CR-B1-2, and one Low, CR-B1-3; everything else approved)
+
+Read: the B-1 part of the uncommitted diff on `fix/learning-loop-phase-b-1` (the money, payments and translation files in the folder belong to another session and were not reviewed). New: `reactionMeaning.ts`, `jobs/minInterval.ts`, `repositories/adminPagedRead.ts`, `learning-loop/{weekRange,countedSince,doubleContact,weeklyMeasures}.ts`, the route and every new test. Modified: `attention.ts`, `preSendGate.ts`, `alertOwnerOfEmailEnquiry.ts`, the five repositories, `types.ts`, the guards, the register. Ran: the route test, all of `lib/business-os/learning-loop/`, `lib/business-os/jobs/__tests__/`, `lib/business-os/insight/learn/__tests__/`, `lib/business-os/leads/__tests__/`, `theOrderReflectsWhatSheDoes`, `learningLoopAdminReaders`, `adminReadMethods.guard`, `businessOsEntitlements.imports.guard`, `enforcementPoints`, `ownerAuditReads.guard`, `admin-authz-surface.guard`, `rangeCap.source.guard`: 52 suites, 1,187 tests, all green. Jest cache cleared. No tsc, build or full suite (per instruction).
+
+**What is right.**
+- **Gate and route order.** `requireAdmin` is the first statement after the correlation id and logger, the same as the summary route, and `admin-authz-surface` is green. Then 400 / 409 (a pure check) / 500 or 404, then the reads. Zod covers the id and the query. The 500 carries `details` only in development. Pino child with `correlationId` and `adminId`. One `info` line with the account id and counts.
+- **Read-only, no money, no owner text.** Every repository call is a read. The column constants carry no `title`, `description`, `message`, `inputs`, `origin`, `details` body, name or email, and `adminReadMethods` pins them. The G-1 read projects `details->>reason` only. The labels in the response are type ids, job ids and reason codes. `console.*` is 0 in every touched code file.
+- **Tenant scoping.** All six readers are `.eq('user_id', accountId)`, and the account id is admin-chosen, Zod-checked and tenancy-checked before any read. Each is pinned to `app/api/admin/**`, and the one-reader rule 5 pins the reaction reader to this route. Double contact keys on `(user_id, job_id, entity_id)`, WR-5 as ruled, with the two-account fixture.
+- **Paging and ceilings.** Each reader orders by time then `id`, pages at 1,000, and returns `AdminReadCeilingError` at 20 pages, never a partial list. The lookback holds one budget across its chunks. The tag read refuses more than 20 chunks before it queries. In the route a ceiling error becomes `{ status: 'error' }` for the affected measures only (tested for each source). `rangeCap` is green with no baseline change. One edge: exactly 20 full pages with nothing after them also errors. That is the conservative direction and is acceptable.
+- **SB-4 module.** `reactionMeaning.ts` is pure (its imports are pinned). `attention.ts` reads through it with the same behaviour: `countRun` over newest-first events equals the old incremental flags, and the attention and prioritizer tests are unchanged and green. Rule 6 has fixtures that fail, and its true negative (a tally `case 'snoozed'` with no reaction literal) is right.
+- **Measures 1 to 4 against 6.3.** Measure 1 and 2 population is held plus Needs-you sends, keyed on the stored job (S-4). Exposures are excluded. `isCleanApproval = approved` is correct because the writer already maps `no_draft` / `unknown` to `approved`. Measure 3 counts by item kind (S-5) through the shared `isNegative`, and an advisor `snoozed` counts as a dismissal (A1-R1). Measure 4 buckets by `resolved_at`, puts `superseded` apart, leaves live holds out, and counts a two-reason hold under each reason. The 168 h decisions lookback covers a hold created before the range (`HOLD_DAYS` is 3, so four days of margin).
+- **Entitlements checklist (`business-os-entitlements`).** ✅ The only importer in the diff is the route, with `['isBusinessOsTenant']` in `KNOWN_NON_GATE_IMPORTERS`, matching its imports exactly. ✅ It is truly not a gate: no `check()` or `decide()`, nothing refused by plan, and a 404 for a non-tenant only. ✅ No tier name or capability id literal. ✅ No capability or `BASE` change, so no snapshot is needed. ✅ No removal. ✅ The Dev reports `npm run test:bos-entitlements` green on the diff (380 suites). QA reruns it on the final diff after CR-B1-1 to CR-B1-3.
+
+#### Code Review Comments
+
+1. `lib/business-os/learning-loop/weeklyMeasures.ts` `leadAlertMeasures`: **CR-B1-1: tie measure 6's outcome to the enquiry it counts.** Today the alert set and each contact's G-1 reasons are pooled across the whole read, while the person is counted in the week of their first enquiry. Two results are wrong:
+   - (a) A first enquiry with `send_failed` (claim released), followed by a later enquiry that was alerted, counts as **reached** in the first week. That breaks the 6.5 line "a `send_failed` is a miss".
+   - (b) A week's figure depends on which later weeks the range includes.
+
+   **Change:** for each person, take only the `lead_alert_sent` activities and G-1 records created **at or after the first enquiry and before that person's next `enquiry_received` in the read** (no upper bound when there is no next one). Then apply the existing order (alerted and no `threw`, legitimate skip, not an enquiry, miss by name, `no_record`). Records still count apart in their own week for `notAnEnquiry` and `unclassifiedRecords`, as now. Keep the lower edge as the enquiry itself, not earlier: the claim and the G-1 row are written by the run the enquiry starts. A website-lead alert shortly before an email enquiry will then fall outside the window and the person reads as `already_alerted`, a legitimate skip, which is SB-6's meaning. **Tests:** (a) as a fixture → one miss `send_failed` in week 1; a second enquiry with `already_alerted` after an alerted first → reached once, in the first week; a `threw` on the second enquiry's window does not unmark an alerted first. — Priority: **Medium**
+
+2. `lib/business-os/learning-loop/countedSince.ts` and `weeklyMeasures.ts`: **CR-B1-2: a counted-since date is a whole UTC day after the writer was live, and rows before it are not counted (B2-R8, ruling 10).** As built, the check is per week only (`weekEnd > since`). So the week that holds the date counts every row in it, including rows from before the writer shipped. For measure 6 this produces false misses: the claim (#764) existed before G-1 (#774, merged 22:13 UTC), so an enquiry on 2026-12-07 or early on 12-08 that was rightly skipped has no record and reads as `no_record`, a miss.
+   - **Change (rule):** every `SOURCE_COUNTED_SINCE` date is the **first UTC day that starts at or after** the production deploy's Ready time. Round up, never down: a part-day before the writer was live is "not measured", never counted. Set `leadAlertNotSent` to **`2026-12-09`** now. ENV-B0 applies the same rule to every other constant (all of them merged on 12-08, so they will most likely become `2026-12-09` too) and records the Ready times.
+   - **Change (rows):** inside a counted week, count only anchor rows at or after the measure's date: reaction `created_at` (measures 1 to 3, and for measure 3 the date of each kind), hold `resolved_at` (4), the later message's `created_at` (5; the earlier half may be older), and the first enquiry's `created_at` (6). Write it once (for example `isCountedAt(since, rowIso)` beside `isCounted`).
+   - **Test:** a week that holds the date, with one rightly-skipped enquiry before the date (no record) and one alerted after it, gives 1 / 1, not 1 / 2.
+   - Update the `countedSince.ts` header and §3.4 so the rule reads "first full UTC day after Ready". — Priority: **Medium**
+
+3. `app/api/admin/business-os/accounts/[accountId]/learning-loop/route.ts:76`: **CR-B1-3: name the archive source explicitly.** `ARCHIVE_SOURCES[0].key` depends on the source's position: a source added ahead of it would silently point the cutoff at another table, and since `[0]` narrows to whatever is first, the type would not catch it. The workaround is also unnecessary: `ownerAuditReads.guard` exempts `app/api/admin/**` already (`isAdminApi`, in `violation()`), so the route may spell it. **Change:** `const AUDIT_ARCHIVE_SOURCE: ArchiveSourceKey = 'audit_trail';` (`ArchiveSourceKey` from `@/lib/archiving/config`), and correct the comment above it. No allow-list entry is needed. Re-run `ownerAuditReads.guard`. — Priority: **Low**
+
+#### Rulings on the Dev's points
+
+1. **`adminPagedRead.ts` as a new shared helper (CLAUDE.md rule 7): approved as a pattern.** No paging helper existed: each repository had its own loop, and `OwnerReactionRepository.listSince` stops at newest-first, which is the opposite rule. A table-free helper module in `lib/repositories/` has precedent (`supabaseErrorCodes.ts`). It writes the "error at the ceiling, never partial" rule once, which is what SB-4 asked for. Conditions: it stays server-only and table-free. It is for admin and measure reads that must be exact, not for owner-facing lists. Existing readers are not retrofitted in this slice. B-3's all-accounts reader uses it.
+2. **`minIntervalFor` / `measuredIntervalFor` split over a private `hoursOf`: approved.** The gate's text for `owner_only` (`'0 seconds'`) and the measure's `excluded` are different facts, so the measure cannot be derived from the text. One `hoursOf` keeps the number single. The agreement test over every `JOB_IDS` entry and the "gate keeps no copy" source test hold it. The gate's behaviour is unchanged, and the gate tests are green after the move.
+3. **One decisions read for measures 4 and 5, starting `max(largest hours interval, HOLD_DAYS × 24)` before the range: approved.** 168 h today covers the earlier half of every `hours` pair and every hold resolved in range (holds live 72 h). The once-per-entity lookback starts where this read starts, so the two do not overlap, and ids are de-duplicated anyway. If a future `hours` interval or `HOLD_DAYS` grows, the formula follows it.
+4. **Narrower `listAdminEarlierMessagesForEntities` (`decision in (pass, owner)`, `send_failed_at is null` in the query) and the chunk limits: approved.** These are exactly measure 5's population, so filtering in the query only cuts rows. One 20-page budget across 100-id chunks matches §3.1. A tag read of at most 20 × 100 ids, with `.limit(100)` per chunk, cannot be cut silently. The `null` (all accounts) form stays in B-3, with WR-5.
+5. **The two guard edits outside the plan: both approved.** `theOrderReflectsWhatSheDoes` keeps its intent: the action list is pinned where it now lives, and `attention.ts` is pinned to read through `asAction`. `businessOsEntitlements.imports.guard` (RC-15) must list the route and its test, because the route passes `businessOsAccountPlanRepository` to the tenancy check, the same as the summary route.
+6. **Avoiding `ownerAuditReads.guard` through `ARCHIVE_SOURCES[0].key`: not accepted.** Use an explicit typed literal (CR-B1-3). Admin API files are already outside that guard's scope, so no allow-list entry is needed either.
+7. **Stricter route validation (`.strict()`, repeated key refused): approved.** Both answer the existing `invalid_range` code, so B-2's error-copy table gains nothing new. A repeated `weeks` or an unknown key is a malformed request, and guessing which value wins would be worse. Note for B-2: the client must send only `weeks` or `from`, with no cache-buster parameter.
+8. **The Dev's readings.**
+   - **Counted since:** the per-measure "latest of its sources" is approved. The week-level-only check is not: see CR-B1-2.
+   - **Measure 5, "automatic = `pass`": approved.** A `pass` is always a send that went through the claim (chaser, agent, advisor stand-in, system). A released hold leaves an `owner` row. So "later is `pass`" is exactly "later is automatic". An automatic send after an owner message inside the interval is a double by 6.3's wording, and if the claim allowed it, the measure is right to show it. Consecutive pairing in time order is the right reading of "pairs".
+   - **Measure 6:** distinct people, each in the week of their first enquiry in the read, is approved. A second enquiry from the same person is `already_alerted` anyway, so counting people and counting enquiries give the same rate. But the outcome must be tied to that enquiry: see CR-B1-1. `unclassifiedRecords` is a good tripwire: keep it.
+9. **Response shape: approved.** The shape is `data: { accountId, range, weeks[], thisWeekSoFar, countedSince, measures }`, each week carries its seven figures, and `measures` gives each source's status and counted-since date, plus measure 6's archive cutoff. It is enough for B-2 with no second call. See the optimisation note on the duplicated `countedSince`.
+10. **The G-1 counted-since date: `2026-12-09`, not `2026-12-08`.** B-0 merged at 22:13 UTC, so on 2026-12-08 most enquiries had no G-1 record, and a skip there would read as a miss. A day-granular constant must round **up** to the first full UTC day after the Ready time. This applies to every source (ENV-B0), and the computation must also drop rows from before the date inside the week that holds it (CR-B1-2).
+
+#### Optimisation Suggestions
+- `countedSince` appears twice in the response: top-level `countedSince` (the whole `MEASURE_COUNTED_SINCE`) and `measures.<m>.countedSince`. Keep one, preferably the per-measure one, before B-2 binds to either. Not blocking.
+- `ArchiveRepository.getLatestCutoff` reads only `succeeded` runs, while a `partial` run may already have moved rows newer than that cutoff. SB-6 named this method, and no G-1 row can be archived before about March 2027 at 90-day retention, so nothing is wrong today. Record it as a follow-up: before then, take the cutoff from any run that moved rows.
+- `measuredIntervalFor` loads three sender modules by dynamic import on every request. That is harmless, but if it ever shows in cold-start time, resolve the intervals once per instance.
+
+#### Code Approved for QA: No, not until CR-B1-1, CR-B1-2 and CR-B1-3 are done
+Once the three are in, with their tests green, and ENV-B0 has set the constants by the round-up rule, B-1 goes to QA without another SA pass. SA checks the three against the diff at handover. QA reruns `npm run test:bos-entitlements` on the final diff.
+
 ---
 
 ## QA Testing Report
+
+### QA: B-1
+
+**QA — 2026-12-08**
+**Test mode:** full (the B-1 acceptance lines, edge cases and error paths), plus regression over the neighbouring suites
+**Strategy used:** A (Jest unit tests and source guards), plus B (the route integration test, every repository mocked), plus C (a QA-written probe of the pure modules against hand counts, run with `tsx` from the scratchpad and deleted afterwards), plus the G8 no-network gate. No D: B-1 has no UI.
+**Focus:** api (route, measures), security (admin gate, one-account scope, no owner text or money), schema (Zod range)
+**Skipped:** the full suite, tsc and build (per instruction). A live read against a real account was skipped too: `.env.local` is the live database, and the fixture hand counts cover the arithmetic.
+**Input source:** TL prompt
+
+#### SA fixes, checked against the diff
+| Item | Where | Result |
+|---|---|---|
+| CR-B1-1: measure 6 per person, in the first enquiry's own window | `weeklyMeasures.ts` `leadAlertMeasures`: `inWindow = at >= first && at < next`, applied to both the alerts and the G-1 records; `next` is the person's next later enquiry, else `Infinity`. Then the SB-6 order: alerted without `threw`, then a legitimate skip, then not an enquiry, then the named miss, then `no_record`. Records still count apart in their own week (`notAnEnquiry`, `unclassifiedRecords`) | ✅ As specified. Four tests pin (a), the `already_alerted` second, the `threw` in the second window and the website-lead alert before the enquiry |
+| CR-B1-2: dates round up, and rows are cut inside the week by each anchor | `countedSince.ts`: all eight sources are `2026-12-09`, each with its PR, commit and Ready time; `isCountedAt` compares instants, so `+00:00` and `Z` times agree. Anchors: reaction `created_at` for 1, 2 and items shown; each kind's own date for 3; `resolved_at` for 4; the later message for 5, through `computeDoubleContact(…, countFrom)`, including prevented doubles; the first enquiry's `created_at` for 6, and the G-1 records counted apart | ✅ As specified. The 1 / 1 (not 1 / 2) test is present, and so is the same edge for measures 1 to 5 and items shown |
+| CR-B1-3: an explicit `'audit_trail'` literal | route line 77: `const AUDIT_ARCHIVE_SOURCE: ArchiveSourceKey = 'audit_trail'`, with the comment corrected. The route test asserts `getLatestCutoff('audit_trail')`. `ownerAuditReads.guard` is green | ✅ |
+| Point 9: no top-level `countedSince` | The response `data` is `{ accountId, range, weeks, thisWeekSoFar, measures }`; each `measures.<m>.countedSince` remains. The route test pins `data.countedSince === undefined` | ✅ |
+
+#### Edge cases probed by QA (scratch script, hand counts)
+| Case | Result |
+|---|---|
+| A week before the date gives `not_measured` for 1, 2, 4, 5, 6 and items shown. Measure 3 gives `{ advisor: 0, needsYou: null, held: null }` (advisor has no start) | ✅ |
+| An empty counted week gives `ok`, with numerator and denominator 0 and `rate: null` ("no data"), never 0%, and every count 0 | ✅ |
+| Measure 6 in the week holding the date (enquiry at 23:59:59.999 on 12-08 not counted; an alerted enquiry at 00:00:00.000 on 12-09 counted through a `+00:00` alert time; a website alert before the enquiry plus `already_alerted` as a skip; `threw` with a kept claim as a miss; an untagged contact out; `no_enquiry` counted apart; an unknown reason as `unclassifiedRecords`; a `no_contact` record before the date not counted) | ✅ 1 / 2, filed 4, skips 1, notAnEnquiry 1, misses.threw 1, unclassified 1 |
+| Archive cutoff inside week 1 gives week 1 `not_measured` and week 2 `ok` | ✅ |
+| Double contact: the same job and entity under two accounts gives 0; across jobs 0; across entities 0; same key inside 24 h gives 1 (`Z` against `+00:00`); exactly at the interval gives 0; three in a row give 2 consecutive pairs; with `countFrom`, the pair whose later half is before the date is dropped, and the next pair, whose earlier half is older, counts | ✅ |
+| `from` more than 12 weeks back gives the first 12 blocks from the date, none partial, `until` the end of block 12; `from` today gives one partial block; `from` 12 weeks and a day back gives 12 blocks ending yesterday | ✅ |
+| Ceiling: `readAllPages` returns `AdminReadCeilingError` and no rows at 20 full pages; the chunked lookback shares one page budget; the tag read refuses more than 20 chunks before any query; the route turns any reader error or throw into that measure's `error` only | ✅ Repository tests and route tests |
+| Invalid range gives 400 `invalid_range` for: both params, `weeks` 0, 13, 4.5, `abc` or empty, a malformed `from`, `2026-02-30`, a future `from`, a repeated key, an unknown key. A bad id gives `invalid_account_id`. No read happens before any of these | ✅ Route test, 12 cases |
+
+#### Route review
+- `requireAdmin(baseLogger)` is the first awaited call. Only the correlation id and the logger are built before it. 401 and 403 are tested with no tenancy call and no read.
+- The order is 400, then 409 (`isPlatformAccount`, pure, before the tenancy read), then 500 `tenant_check_failed` (tenancy `null`), then 404 `not_a_business_os_account`. A throw gives 500 with `details` only in development. Each case is tested.
+- Read-only: the mocked repositories expose only read methods, and each read runs once per request.
+- No owner text: the reaction columns hold no `title`, the activity columns no `title` or `description`, and the decision columns no `inputs`, `origin` or `message`. The G-1 read projects only `details->>reason`, and the contact read selects only `id`. The route test checks the response text for no `amount`, `currency`, `title`, `name`, `email` or `message` key. The labels are recommendation types, detector ids, job ids and reason codes.
+- No money: no amount column is selected anywhere in the six readers.
+- Every reader is `.eq('user_id', accountId)` on one admin-selected account.
+- `console.*` count is 0 in the route and in every new module.
+
+#### Test Coverage
+| Acceptance Criterion | Tested? | Result | Notes |
+|---|---|---|---|
+| 401 / 403 before any read | ✅ | Pass | Route test; `admin-authz-surface.guard` green (handler gated from birth, register row 128) |
+| 400 / 409 / 404 / 500 | ✅ | Pass | Route test, incl. the 500 with no internal details |
+| The six measures equal a hand count on a fixture | ✅ | Pass | `weeklyMeasures.test.ts` hand-counted week A, plus the QA probe above |
+| Empty week is "no data", pre-source week is "not measured" | ✅ | Pass | Unit tests, plus probe |
+| One unreadable source affects only its measures | ✅ | Pass | Route test (reactions, a throwing reader, cutoff, lookback) and unit tests (each input null) |
+| Ceiling is an error, never partial | ✅ | Pass | `learningLoopAdminReaders.test.ts` |
+| Double contact pairs only within one (account, job, entity) | ✅ | Pass | WR-5 test, plus probe (account, job, entity each varied) |
+| `from` > 12 weeks, partial week, Monday alignment | ✅ | Pass | `weekRange.test.ts`, plus probe |
+| No write method called | ✅ | Pass | Mocks expose reads only |
+| No money, no `insights.title` | ✅ | Pass | Column constants pinned by `adminReadMethods.guard`; response key scan |
+| SB-4: one reader of history, the gate keeps no interval copy | ✅ | Pass | `oneReaderOfHistory.guard` rules 5 and 6, `reactionMeaning` purity pin, `minInterval` agreement and "no copy" tests, `theOrderReflectsWhatSheDoes` |
+| Entitlements registration | ✅ | Pass | `npm run test:bos-entitlements`: 380 suites green |
+| G8: no test reaches the network | ✅ | Pass | 0 refusals |
+
+**Happy path confirmed:** the default 12 weeks plus this week so far, with every measure computed and every source `ok`.
+**Failure paths confirmed:** 401, 403, 400 (12 forms), 409, 404, 500 (tenancy and throw), each source failing on its own, and the ceiling error.
+
+#### Issues Found
+
+##### Bugs (must fix before commit)
+None.
+
+##### Performance Issues (should fix)
+None. Five reads run in parallel, then the lookbacks (one per once-per-entity job), then the tag read. All are paged or chunked, with one ceiling.
+
+##### Edge Cases (nice to fix)
+1. **Measure 6 at the end of a closed `from` range.** When `from` is more than 12 weeks back, `until` is the end of block 12, not now. The activity and G-1 reads stop at `until`. If an enquiry lands in the last seconds of block 12, the alert or record from its run can fall just after `until`, and the enquiry then reads as a `no_record` miss. The `weeks` mode and any `from` range that reaches today are not affected, because `until` is now. Possible fix: read measure 6's alerts and records to `min(until + a small margin, now)`, still bucketing by the enquiry. Severity: Low.
+2. **A zero-length block at an exact boundary.** At exactly 00:00:00.000 UTC on a Monday, `thisWeekSoFar` has `start === end` and reads "so far". The same happens with `from` = today at exactly midnight. It holds no rows, so every figure is zero or "no data". Cosmetic only. Severity: Low.
+3. **For B-2: show measure 6's denominator as given, never derive it.** `notAnEnquiry` counts records in their own week, including records with no contact id and records of people who were never filed. So `filed − legitimateSkips − notAnEnquiry` does not always equal `denominator`. The route is right; this is a note for the drawer copy. Severity: Low.
+4. **(Informational) The ceiling is exact at 20,000 rows.** A read of exactly 20 full pages is reported as an error even when nothing is cut. That is conservative and matches "never partial". No change needed.
+
+#### ENV-B0
+Owner decision, recorded in §3.4: real owners use the main deployment (Vercel project `neuronforge`), so the counted-since dates `2026-12-09` stand. The production-branch project is not the one owners use. ENV-B0 is closed.
+
+#### Test Outputs / Logs
+```text
+npx jest --ci lib/business-os/learning-loop/__tests__/ "app/api/admin/business-os/accounts/\[accountId\]/learning-loop/" \
+  lib/business-os/insight/learn/__tests__/ lib/business-os/jobs/__tests__/ lib/business-os/leads/__tests__/ \
+  lib/repositories/__tests__/ lib/business-os/insight/prioritizer/__tests__/ \
+  lib/admin/__tests__/admin-authz-surface.guard.test.ts lib/business-os/entitlements/__tests__/ \
+  lib/audit/__tests__/ownerAuditReads.guard.test.ts
+Test Suites: 273 passed, 273 total
+Tests:       6061 passed, 6061 total
+(route test + learning-loop/: 4 suites, 75 tests, all PASS)
+
+npm run test:bos-entitlements
+Test Suites: 380 passed, 380 total
+Tests:       10689 passed, 10689 total
+
+NO_NETWORK_RECORD_DIR=<scratch> npx jest --config jest.gate.config.js --ci <same paths>
+Test Suites: 273 passed, 273 total
+Tests:       6061 passed, 6061 total
+record files: 11, refusal lines (non-{"worker"}): 0
+```
+Afterwards the Jest cache was cleared (`npx jest --clearCache`), and the scratch record dir and probe script were deleted. `git status` matches the starting state apart from this workplan.
+
+#### Final Status
+- [x] All acceptance criteria pass — ready for commit
+- [ ] Issues found — Dev must address before commit
+
+---
 
 ### QA: B-0
 
@@ -939,6 +1130,10 @@ Afterwards the Jest cache was cleared (`npx jest --clearCache`) and the scratch 
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-08 | QA: B-1 (pass); ENV-B0 closed | CR-B1-1, CR-B1-2, CR-B1-3 and point 9 confirmed in the diff. Six measures checked against hand counts on edge cases (empty week vs not measured, counted-since cut inside the week, measure 6 windows, double contact per account, job and entity, `from` more than 12 weeks back, ceiling errors, 12 invalid-range forms). Route: gate first, 401/403/400/404/409/500, read-only, no owner text, no money. 273 suites, 6061 tests green; `test:bos-entitlements` 380 suites green; G8 gate 0 refusals. No bugs; three Low edge cases. Owner decision recorded in §3.4: owners use the main deployment (Vercel `neuronforge`), so the 2026-12-09 dates stand |
+| 2026-12-08 | B-1: SA review fixes and ENV-B0 | CR-B1-1 (measure 6 per person by their first enquiry's own window), CR-B1-2 (counted-since dates rounded up to the first full UTC day after Ready, all 2026-12-09; rows before the date not counted inside its week), CR-B1-3 (explicit typed archive source), point 9 (one `countedSince` per measure). §3.4 carries the ENV-B0 evidence and an open question on which Vercel project is production |
+| 2026-12-08 | SA code review: B-1 (Fix Required, CR-B1-1 to CR-B1-3) | Gate, Zod, error format, Pino, read-only, no money or owner text, per-account scoping, paging and ceiling errors, SB-4 module and the entitlements checklist approved. CR-B1-1: measure 6's outcome is tied to the enquiry it counts. CR-B1-2: counted-since dates round up to the first full UTC day after Ready (G-1: 2026-12-09), and rows before the date are not counted in the week that holds it. CR-B1-3: the archive source is an explicit typed literal. Ten rulings on the Dev's points recorded |
+| 2026-12-08 | B-1 implemented | Shared `reactionMeaning.ts` (SB-4), `minInterval.ts` moved out of the gate, six paged admin readers erroring at their ceiling, pure `weekRange` / `countedSince` / `doubleContact` (WR-5) / `weeklyMeasures` (incl. `LEAD_ALERT_REASON_CLASS`), `GET /api/admin/business-os/accounts/[accountId]/learning-loop` with its integration test, register row 128, `KNOWN_NON_GATE_IMPORTERS` entry, one-reader rules 5 and 6. B-0 QA's reason cast replaced by a checked map. See §15a |
 | 2026-12-08 | QA: B-0 (pass) | All 11 G-1 reasons give one row with `{ reason }` only, sent through `logAndFlush`; WR-6, non-blocking and S3-8 confirmed. G-5 guard mutation-checked against the real tree (it fails on the literal and the constant form) and green with the change removed. 108 suites, 1689 tests green; G8 gate 0 refusals. No bugs; one Low pre-existing edge case (the service-reason cast) noted for B-1 |
 | 2026-12-08 | SA code review: B-0 (Fix Required, CR-1) | G-1 and G-5 approved; WR-6 and WR-10 built as ruled. CR-1: the G-1 audit row uses `logAndFlush` with the service instance as its sink, not a bare queued `log()`. Rulings on the three open points recorded. Guard header gains two out-of-scope lines (SA). B-4 migrations renumbered to 20261152 (table) and 20261153 (generated cleanup) because PR #769 claims 20261151 |
 | 2026-12-08 | B-0 implemented; WR-1 to WR-13 folded in | WR-1 to WR-13 written into the slice text they belong to (§2.1, §2.2, §2.3, §2.5, §2.6, §2.7, §2.8, §3.5, §5, B-0 to B-6, §13 ENV-B5). `InsightPrioritizer.ts` path corrected to `lib/business-os/insight/prioritizer/`. E-7 corrected per WR-12. B-0 code complete: G-1 audit row per non-alert (WR-6 proof object), `BOS_LEAD_ALERT_NOT_SENT` registered (events, audience, filter group), G-5 per-chain guard (WR-10). See §15a |

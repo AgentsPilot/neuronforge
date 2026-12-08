@@ -30,7 +30,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabaseServer as defaultSupabase } from '@/lib/supabaseServer';
 import { createLogger, type Logger } from '@/lib/logger';
+import { ADMIN_READ_MAX_PAGES, AdminReadCeilingError, chunkIds, readAllPages } from './adminPagedRead';
 import type {
+  AdminEarlierMessageRow,
+  AdminSendDecisionRow,
   AgentRepositoryResult as RepositoryResult,
   ClaimClientSendInput,
   ClaimClientSendResult,
@@ -81,6 +84,18 @@ const LIVE_HOLDS_LIMIT = 500;
 
 const HELD_COLUMNS =
   'id, job_id, entity_type, entity_id, contact_id, sender, reasons, inputs, origin, message, hold_status, held_at, expires_at, resolved_at';
+
+/**
+ * What the learning loop's admin measures read (Phase B, B2-R10, SA SB-4):
+ * keys, times, the decision and its reason codes. Never `inputs`, `origin` or
+ * `message` (a message body, an amount). Pinned by `adminReadMethods.guard.test.ts`.
+ */
+export const ADMIN_DECISION_COLUMNS =
+  'id, user_id, created_at, job_id, entity_id, sender, decision, reasons, hold_status, resolved_at, send_failed_at';
+
+/** What the once-per-entity lookback reads: enough to pair two messages, nothing else. */
+export const ADMIN_EARLIER_MESSAGE_COLUMNS =
+  'id, user_id, created_at, job_id, entity_id, sender, decision, send_failed_at';
 
 /** The expiry RPC's row (20261149). Names chosen there to avoid plpgsql OUT-variable clashes. */
 interface ExpireRpcRow {
@@ -451,6 +466,100 @@ export class ClientSendDecisionRepository {
       this.logger.error({ err: error, userId, count: ids.length }, 'Could not mark expired held sends as briefed');
       return { data: null, error: error as Error };
     }
+  }
+
+  /**
+   * ⟨unscoped by design, admin only⟩ Every gate decision of ONE admin-selected
+   * account created in `[since, until)`, oldest first (learning loop Phase B,
+   * B2-R10, SA ruling SB-4): hold precision (measure 4) and double contact
+   * (measure 5) are computed from these rows.
+   *
+   * Its only caller is the admin learning-loop measures route, behind
+   * `requireAdmin` (pinned by `adminReadMethods.guard.test.ts`). Paged at
+   * 1,000 under a total order; an ERROR at the ceiling, never a partial list.
+   * Logs carry the account id and counts only.
+   */
+  async listAdminDecisionsForAccount(
+    accountId: string,
+    window: { since: Date; until: Date }
+  ): Promise<RepositoryResult<AdminSendDecisionRow[]>> {
+    const result = await readAllPages<AdminSendDecisionRow>('listAdminDecisionsForAccount', (from, to) =>
+      this.supabase
+        .from('client_send_decisions')
+        .select(ADMIN_DECISION_COLUMNS)
+        .eq('user_id', accountId) // one admin-selected account (B2-R10)
+        .gte('created_at', window.since.toISOString())
+        .lt('created_at', window.until.toISOString())
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to)
+        .then(answer => ({ data: answer.data as AdminSendDecisionRow[] | null, error: answer.error }))
+    );
+    if (result.error || !result.data) {
+      this.logger.error({ err: result.error, method: 'listAdminDecisionsForAccount', accountId }, 'Admin decision read failed');
+      return { data: null, error: result.error };
+    }
+    this.logger.info(
+      { method: 'listAdminDecisionsForAccount', accountId, rows: result.data.rows.length },
+      'Admin read an account\'s send decisions'
+    );
+    return { data: result.data.rows, error: null };
+  }
+
+  /**
+   * ⟨unscoped by design, admin only⟩ The double-contact lookback for a
+   * once-per-entity job (`booking_reminder`, `client_reply`): the messages of
+   * ONE admin-selected account for this job and these entities created before
+   * `before` (SA "Admin pieces": never an unbounded range scan).
+   *
+   * Messages only: `pass` and `owner` rows that did not definitely fail to
+   * send. Entities go in `.in()` chunks of 100; every chunk is paged, and the
+   * chunks share ONE budget of 20 pages. At the budget it returns an ERROR.
+   * The caller pairs on `(user_id, job_id, entity_id)` (SA WR-5).
+   * Its only caller is the admin learning-loop measures route.
+   */
+  async listAdminEarlierMessagesForEntities(
+    accountId: string,
+    jobId: string,
+    entityIds: readonly string[],
+    before: Date
+  ): Promise<RepositoryResult<AdminEarlierMessageRow[]>> {
+    const method = 'listAdminEarlierMessagesForEntities';
+    const rows: AdminEarlierMessageRow[] = [];
+    let pagesLeft = ADMIN_READ_MAX_PAGES;
+    for (const chunk of chunkIds(entityIds)) {
+      if (pagesLeft <= 0) {
+        const error = new AdminReadCeilingError(method, rows.length);
+        this.logger.error({ err: error, method, accountId, jobId }, 'Admin lookback read failed');
+        return { data: null, error };
+      }
+      const result = await readAllPages<AdminEarlierMessageRow>(
+        method,
+        (from, to) =>
+          this.supabase
+            .from('client_send_decisions')
+            .select(ADMIN_EARLIER_MESSAGE_COLUMNS)
+            .eq('user_id', accountId) // one admin-selected account (B2-R10)
+            .eq('job_id', jobId)
+            .in('entity_id', chunk)
+            .in('decision', ['pass', 'owner'])
+            .is('send_failed_at', null)
+            .lt('created_at', before.toISOString())
+            .order('created_at', { ascending: true })
+            .order('id', { ascending: true })
+            .range(from, to)
+            .then(answer => ({ data: answer.data as AdminEarlierMessageRow[] | null, error: answer.error })),
+        pagesLeft
+      );
+      if (result.error || !result.data) {
+        this.logger.error({ err: result.error, method, accountId, jobId }, 'Admin lookback read failed');
+        return { data: null, error: result.error };
+      }
+      rows.push(...result.data.rows);
+      pagesLeft -= result.data.pagesUsed;
+    }
+    this.logger.info({ method, accountId, jobId, entities: entityIds.length, rows: rows.length }, 'Admin read a once-per-entity lookback');
+    return { data: rows, error: null };
   }
 
   /**

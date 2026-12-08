@@ -811,7 +811,20 @@ export function RefundModal({
               .replace('{count}', String(payment.installment_count))
           : null
         : null,
-      payment.invoice_number,
+      /*
+       * ISOLATED, because the segment before it ends in a digit.
+       *
+       * This row joins "תשלום 1 מתוך 2" to a Latin invoice number. Under RTL
+       * the bidi algorithm pulls that trailing "2" into the Latin run, and the
+       * row reads "מתוך INV-000612": the invoice gains a digit it does not
+       * have and the count is lost. Seen live on the money page the day the
+       * instalment label was added.
+       *
+       * `\u2068`/`\u2069` (first-strong isolate) rather than `<bdi>`, because
+       * this builds a plain string — the same pair `LiveDashboard` and the CRM
+       * contact drawer already use for exactly this.
+       */
+      payment.invoice_number ? `\u2068${payment.invoice_number}\u2069` : null,
       /* `payments.payment_method.*` is the existing key family —
          `payments.method.*` does not exist, and `t()` on a missing key would
          print the key itself into the row. */

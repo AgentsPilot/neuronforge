@@ -1909,6 +1909,65 @@ export const he = {
     'payments.copy_payment_link': 'העתק קישור לתשלום',
     'payments.resend': 'שלח שוב',
     'payments.void_invoice': 'בטל חשבונית',
+    /* פעולות כסף הנקראות על שם מה שקרה, לשורת הפעולות במגירה. */
+    'payments.outcome.send_reminder': 'שליחת תזכורת',
+    'payments.outcome.paid_elsewhere': 'הלקוח שילם בדרך אחרת',
+    'payments.outcome.not_collecting': 'לא נגבה את הכסף הזה',
+    'payments.outcome.return_money': 'להחזיר את הכסף ללקוח',
+    'payments.outcome.record_return': 'לרשום שהחזרנו את הכסף',
+    /*
+     * «פעולות סופיות», after two failed attempts, both killed by Hebrew roots.
+     *
+     *   «אי אפשר לבטל»  — לבטל is BOTH undo and cancel, so it read "cannot
+     *                     cancel" above an option that cancels the invoice.
+     *   «אין דרך חזרה»  — חזרה shares its root with להחזיר and חוזר, so the
+     *                     paid case read "no return / return the money /
+     *                     the money returns": one root, three lines.
+     *
+     * «סופי» shares a root with neither, and says the thing plainly. English
+     * and Spanish never had the collision — undo/void, deshacer/anular — but
+     * they take the same wording so the three stay one idea.
+     */
+    'payments.cannot_be_undone': 'פעולות סופיות',
+    /* המצב, לפני הכפתורים. רק מתוך מה שהשורה עצמה יודעת. */
+    'payments.next.draft': 'החשבונית עדיין לא נשלחה ללקוח.',
+    'payments.next.late_one': 'הכסף לא הגיע. התאריך לתשלום היה אתמול.',
+    /* צורת הזוגי בעברית: «לפני יומיים», לא «לפני 2 ימים». */
+    'payments.next.late_two': 'הכסף לא הגיע. התאריך לתשלום היה לפני יומיים.',
+    'payments.next.late_many': 'הכסף לא הגיע. התאריך לתשלום עבר לפני {days} ימים.',
+    /* שאלה במקום, עם התוצאה מעל הכפתור שגורם לה. */
+    'payments.confirm.void_named': '{invoice} תבוטל. {amount} יירדו ממה שהלקוח חייב.',
+    'payments.confirm.void': 'החשבונית תבוטל. {amount} יירדו ממה שהלקוח חייב.',
+    'payments.something_else': 'קרה משהו אחר',
+    'payments.next_step': 'הצעד הבא',
+    /* מה שבעלת העסק קוראת כשפעולה נכשלת. הנוסח של השרת נשאר ביומן. */
+    'payments.failed.send': 'לא הצלחנו לשלוח את החשבונית. אפשר לנסות שוב.',
+    'payments.failed.mark_paid': 'לא הצלחנו לסמן את החשבונית כשולמה. אפשר לנסות שוב.',
+    'payments.failed.void': 'לא הצלחנו לבטל את החשבונית. אפשר לנסות שוב.',
+    'payments.failed.link': 'לא הצלחנו להעתיק את קישור התשלום. אפשר לנסות שוב.',
+    'payments.failed.pdf': 'לא הצלחנו להוריד את הקובץ. אפשר לנסות שוב.',
+    'payments.failed.generic': 'הפעולה לא הצליחה. אפשר לנסות שוב.',
+    /* ומה שהיא קוראת כשזה הצליח. שליחת מייל ללקוח אינה פעולה שקטה. */
+    'payments.done.send': 'החשבונית נשלחה ללקוח.',
+    'payments.done.reminder': 'התזכורת נשלחה ללקוח.',
+    'payments.done.mark_paid': 'נרשם שהחשבונית שולמה.',
+    'payments.done.void': 'החשבונית בוטלה.',
+    'payments.done.link': 'קישור התשלום הועתק.',
+    'payments.done.pdf': 'הקובץ הורד.',
+    'payments.done.generic': 'בוצע.',
+    'payments.no_invoice_yet': 'עדיין לא הופקה חשבונית לתשלום הזה, ולכן אין מה לשלוח או לסמן כשולם.',
+    /* שורה אחת מתחת לכל אפשרות, שאומרת מה הבחירה הזאת תעשה. */
+    'payments.hint.paid_elsewhere': 'במזומן, בהעברה או בכל דרך אחרת. נסמן את החשבונית כשולמה.',
+    'payments.hint.link': 'כדי לשלוח ללקוח בדרך אחרת.',
+    'payments.hint.pdf': 'קובץ לשמירה או להעברה.',
+    'payments.hint.stripe': 'נפתח בלשונית חדשה. שום דבר לא משתנה.',
+    'payments.hint.not_collecting': 'החשבונית מבוטלת ומפסיקה להיחשב כחוב.',
+    /* NOT a restatement of its own title. The press is safe: it opens the
+       refund window, where the amount and the reason are confirmed. */
+    'payments.hint.return_money': 'ייפתח חלון לאישור הסכום והסיבה.',
+    'payments.confirm.mark_paid_yes': 'לסמן כשולם',
+    'payments.confirm.keep': 'לא, להשאיר',
+    'payments.confirm.void_yes': 'כן, לבטל',
 
     'payments.void_title': 'לבטל את החשבונית?',
     'payments.void_body_draft': 'החשבונית הזו מעולם לא נשלחה, כך שביטולה משפיע רק על הרישומים שלך. היא תישאר ברשימה מסומנת כמבוטלת.',

@@ -114,6 +114,12 @@ const ALLOWED = new Set(
     // (SA R-8). An admin route, gated by `requireAdmin`.
     'app/api/admin/business-os/accounts/[accountId]/summary/route.ts',
     'app/api/admin/business-os/accounts/[accountId]/summary/__tests__/route.test.ts',
+    // ── Learning loop Phase B slice B-1, 2026-12-08 — the per-business measures ─
+    // Same as the summary route: passes the plan repository to `isBusinessOsTenant`
+    // and nothing else, READ ONLY. An admin route, gated by `requireAdmin`. Its
+    // test replaces the repository with an empty fake.
+    'app/api/admin/business-os/accounts/[accountId]/learning-loop/route.ts',
+    'app/api/admin/business-os/accounts/[accountId]/learning-loop/__tests__/route.test.ts',
     // The redemption's production wiring. It may call exactly THREE plan-state
     // writes, `provisionFromInvite` (the champion finalise), from Slice 5b
     // `provisionFromFriendInvite` (the friend finalise, T-19) and, from plan

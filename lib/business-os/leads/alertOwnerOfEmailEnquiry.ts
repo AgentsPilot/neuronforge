@@ -59,7 +59,7 @@ import {
   LEAD_ALERT_SENT_ACTIVITY,
 } from '@/lib/repositories/CRMActivityRepository';
 import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
-import { notifyOwnerOfEmailEnquiry } from '@/lib/services/LeadAlertService';
+import { notifyOwnerOfEmailEnquiry, type LeadAlertResult } from '@/lib/services/LeadAlertService';
 import { AuditTrailService } from '@/lib/services/AuditTrailService';
 import { AUDIT_EVENTS } from '@/lib/audit/events';
 import { logAndFlush, type AuditFlushContext } from '@/lib/audit/boundedAuditFlush';
@@ -118,6 +118,20 @@ const skip = (reason: EmailEnquiryAlertReason): EmailEnquiryAlertOutcome => ({
   skipped: true,
   reason,
 });
+
+/**
+ * Each reason the alert service can answer, as this function's own reason
+ * (Phase B, B-0 QA note). A checked map rather than a cast: a reason the
+ * service gains later fails to compile here until it is mapped, so it can
+ * never reach the G-1 record, or the admin measure's reason table
+ * (`learning-loop/weeklyMeasures.ts` `LEAD_ALERT_REASON_CLASS`), unclassed.
+ */
+const SERVICE_REASON: Readonly<Record<NonNullable<LeadAlertResult['reason']>, EmailEnquiryAlertReason>> = {
+  disabled: 'disabled',
+  no_owner_email: 'no_owner_email',
+  send_failed: 'send_failed',
+  threw: 'threw',
+};
 
 /** Outcomes of the send that certainly sent nothing, so the claim is released. */
 const DEFINITELY_NOT_SENT = new Set(['disabled', 'no_owner_email', 'send_failed']);
@@ -297,7 +311,9 @@ async function alertOnce(
     return { alerted: true, skipped: false, reason: null };
   }
 
-  const reason = (result.reason ?? 'threw') as EmailEnquiryAlertReason;
+  /* No reason (or, at run time, one outside the type) is an unknown outcome:
+     read as `threw`, which keeps the claim. */
+  const reason: EmailEnquiryAlertReason = (result.reason && SERVICE_REASON[result.reason]) || 'threw';
 
   /*
    * Release the claim when nothing certainly went, so the timeline never says

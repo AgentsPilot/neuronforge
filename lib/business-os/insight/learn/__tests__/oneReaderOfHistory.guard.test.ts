@@ -21,6 +21,14 @@
  *      the gaps route, which FILTERS "Not now" rows with it and interprets
  *      nothing; reaction writes go only through `recordReaction` /
  *      `recordExposures` on the same repository.
+ *   5. (Phase B, SA SB-4) the admin measures' reader,
+ *      `listAdminReactionsForAccount`, is called only from `app/api/admin/**`
+ *      (behind `requireAdmin`), and selects for the admin route only;
+ *   6. (Phase B, SA SB-4) a row is GIVEN A MEANING in one module:
+ *      `learn/reactionMeaning.ts`. No other file maps a legacy action to a
+ *      reaction (a `case 'snoozed'` / `'acted'` / `'automated'` beside a
+ *      reaction literal), so `learnAttention` and the admin measures cannot
+ *      drift apart.
  *
  * Writes go through the same repository: `InsightRepository.logHistory`
  * delegates to `logInsightAction` (A0-R9), so no exception is needed for it.
@@ -41,6 +49,8 @@ import path from 'path';
 const ROOTS = ['lib', 'app', 'components', 'hooks'];
 const THE_REPOSITORY = 'lib/repositories/OwnerReactionRepository.ts';
 const THE_INTERPRETER = 'lib/business-os/insight/learn/attention.ts';
+/** Where a row's meaning lives (Phase B, SB-4). */
+const THE_MEANING = 'lib/business-os/insight/learn/reactionMeaning.ts';
 
 /** Every product source file under the scanned roots. */
 function productSources(): string[] {
@@ -97,6 +107,24 @@ function callsTheReader(src: string): boolean {
   return /\.listSince\(/.test(code(src));
 }
 
+/** Does this source call the admin measures' reader (rule 5)? */
+function callsTheAdminReader(src: string): boolean {
+  return /\.listAdminReactionsForAccount\(/.test(code(src));
+}
+
+/**
+ * Does this source map a legacy action to a reaction (rule 6)? A `case` on one
+ * of the legacy action names that only the A1-R1 mapping has reason to switch
+ * on, in a file that also names a reaction of the D-1 vocabulary.
+ */
+function mapsLegacyActions(src: string): boolean {
+  const body = code(src);
+  return (
+    /case\s+['"`](?:snoozed|acted|automated)['"`]\s*:/.test(body) &&
+    /['"`](?:approved|edited|ignored|expired)['"`]/.test(body)
+  );
+}
+
 const sources = productSources();
 const read = (file: string) => fs.readFileSync(path.join(process.cwd(), file), 'utf8');
 
@@ -134,6 +162,26 @@ describe('the guard can fail', () => {
 
   it('catches a second caller of the reader', () => {
     expect(callsTheReader('await new OwnerReactionRepository(db).listSince(userId, since)')).toBe(true);
+  });
+
+  it('catches a caller of the admin reader (rule 5)', () => {
+    expect(callsTheAdminReader('await ownerReactionRepository.listAdminReactionsForAccount(id, w)')).toBe(true);
+    expect(callsTheAdminReader('// .listAdminReactionsForAccount( lives in the admin route')).toBe(false);
+  });
+
+  it('catches a second A1-R1 mapping (rule 6)', () => {
+    const secondMapping = `
+      switch (row.action) {
+        case 'acted':
+          return 'approved';
+        case "snoozed": return 'dismissed';
+      }
+    `;
+    expect(mapsLegacyActions(secondMapping)).toBe(true);
+    /* A switch on the actions that never names a reaction maps nothing to one. */
+    expect(mapsLegacyActions("switch (a) { case 'snoozed': held.snoozed += 1; }")).toBe(false);
+    /* Nor does a comment explaining the mapping. */
+    expect(mapsLegacyActions("/* case 'snoozed': 'expired' */")).toBe(false);
   });
 });
 
@@ -194,6 +242,26 @@ describe('one selector, one interpreter', () => {
       'lib/business-os/reactions/ageOutReplyWaits.ts',
       'lib/business-os/reactions/recordNeedsYouReaction.ts',
     ]);
+  });
+
+  it('only app/api/admin/** calls the admin measures reader (rule 5, SB-4)', () => {
+    const calling = sources.filter(file => callsTheAdminReader(read(file)));
+
+    expect(calling).toEqual(['app/api/admin/business-os/accounts/[accountId]/learning-loop/route.ts']);
+  });
+
+  it('a legacy action is mapped to a reaction only in reactionMeaning.ts (rule 6, SB-4)', () => {
+    expect(sources).toContain(THE_MEANING);
+    const mapping = sources.filter(file => mapsLegacyActions(read(file)));
+
+    expect(mapping).toEqual([THE_MEANING]);
+  });
+
+  it('learnAttention and the admin measures both read rows through the shared module', () => {
+    expect(code(read(THE_INTERPRETER))).toMatch(/from '\.\/reactionMeaning'/);
+    expect(code(read('lib/business-os/learning-loop/weeklyMeasures.ts'))).toMatch(
+      /from '@\/lib\/business-os\/insight\/learn\/reactionMeaning'/
+    );
   });
 
   it('logHistory delegates to the one writer', () => {
