@@ -43,6 +43,9 @@ import {
 } from '@/lib/repositories/SchedulingRepository';
 import { crmActivityRepository } from '@/lib/repositories/CRMActivityRepository';
 import { refundRequestRepository } from '@/lib/repositories/RefundRequestRepository';
+import { senderForRun } from '@/lib/business-os/jobs/senderForRun';
+import { isStrangerEmailEnquiry } from '@/lib/business-os/leads/emailEnquiry';
+import { stillAStranger } from '@/lib/business-os/leads/stillAStranger';
 import {
   cancelBooking,
   createBooking,
@@ -559,6 +562,9 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
       const { sendBookingLink } = await import('@/lib/services/LeadBookingLinkService');
 
       const outcome = await sendBookingLink(contactId, ctx.userId, {
+        /* Who is sending (Learning Loop Phase A 5a): an agent run's own agent,
+           or the owner from chat. Read from the run, never from the plan. */
+        sender: await senderForRun(ctx),
         opening: typeof data?.opening === 'string' ? data.opening : undefined,
         /*
          * The plan's claim that this message is about the same kind of work
@@ -575,6 +581,13 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
         reminder: true,
         trigger: 'automated',
       });
+
+      /* A stranger who emailed in is answered by the owner only (OQ-14). The
+         refusal is data, not an error: the agent behaved, it simply may not
+         write first to that person (A2-R3, Phase A 5a-X). */
+      if (!outcome.ok && outcome.reason === 'owner_only') {
+        return { data: { sent: false, skipped: true, contactId, reason: 'owner_only:email_enquiry' }, error: null };
+      }
 
       if (!outcome.ok) {
         return { data: null, error: new Error(`Could not send the invite: ${outcome.reason}`) };
@@ -596,6 +609,38 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
           error: new Error(
             `${contact.first_name || 'That contact'} has no email address on file.`
           ),
+        };
+      }
+
+      /*
+       * OQ-14 (Learning Loop Phase A 5a-X): an agent never writes first to a
+       * stranger who emailed in. The contact was read user-scoped just above;
+       * the gate's `email_enquiry` job refuses every sender but the owner and
+       * records it. The owner composing a message in chat is not refused here.
+       * The rest of this verb's gating is slice 5b.
+       */
+      if (
+        ctx.consumer === 'kernel' &&
+        isStrangerEmailEnquiry({
+          source: (contact as { source?: string | null }).source ?? null,
+          tags: (contact as { tags?: string[] | null }).tags ?? null,
+        }) &&
+        /* Only while still a stranger (SA CR5a-2): a tagged contact who became
+           a client is written to like any client. */
+        (await stillAStranger(ctx.userId, contactId))
+      ) {
+        const { preSendGate } = await import('@/lib/business-os/jobs/preSendGate');
+        const decision = await preSendGate({
+          userId: ctx.userId,
+          jobId: 'email_enquiry',
+          entity: { type: 'contact', id: contactId },
+          contactId,
+          sender: await senderForRun(ctx),
+          origin: { action: 'contacts.send', ...(ctx.agentId ? { agentId: ctx.agentId } : {}) },
+        });
+        return {
+          data: { sent: false, skipped: true, contactId, reason: decision.reasons[0] ?? 'owner_only:email_enquiry' },
+          error: null,
         };
       }
 
@@ -849,7 +894,12 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
       const invoiceId = requireTargetId(q);
       const { sendInvoiceChase } = await import('@/lib/services/InsightActionDispatchService');
 
-      const outcome = await sendInvoiceChase(invoiceId, ctx.userId);
+      /* S-3 (agent) or the owner from chat: the run decides, never the plan
+         (Learning Loop Phase A 5a). The gate's refusal comes back as `skipped`. */
+      const outcome = await sendInvoiceChase(invoiceId, ctx.userId, undefined, {
+        sender: await senderForRun(ctx),
+        origin: { action: 'invoices.remind', ...(ctx.agentId ? { agentId: ctx.agentId } : {}) },
+      });
 
       /*
        * ───────────────────────────────────────────────────────────────────────
@@ -913,6 +963,9 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
         // chat we prefer the branded PDF: it works for every business, whether
         // or not they have finished Stripe onboarding.
         useStripe: false,
+        /* S-6 from chat (owner), S-7 from an agent run (Phase A 5a). */
+        sender: await senderForRun(ctx),
+        origin: { action: 'invoices.send', ...(ctx.agentId ? { agentId: ctx.agentId } : {}) },
       });
 
       if (result.error) return { data: null, error: result.error };
@@ -971,7 +1024,10 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
         return created as RepoResult<unknown>;
       }
 
-      const outcome = await sendProposal(created.data.id, ctx.userId);
+      const outcome = await sendProposal(created.data.id, ctx.userId, {
+        sender: await senderForRun(ctx),
+        origin: { action: 'proposals.create_and_send', ...(ctx.agentId ? { agentId: ctx.agentId } : {}) },
+      });
 
       if (!outcome.ok) {
         return {
@@ -1015,7 +1071,20 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
          owner asking in chat. See `sendQuoteReminder`. */
       const outcome = await sendQuoteReminder(proposalId, ctx.userId, {
         automated: ctx.consumer === 'kernel',
+        /* S-9 (agent) or the owner from chat (Learning Loop Phase A 5a). */
+        sender: await senderForRun(ctx),
+        origin: { action: 'proposals.remind', ...(ctx.agentId ? { agentId: ctx.agentId } : {}) },
       });
+
+      /* The gate stopped it, or could not tell who handles it: data, never an
+         error, so an agent that behaved is not reported broken (A2-R3). A
+         deferral leaves nothing stamped, so the next run asks again (SR-11). */
+      if (!outcome.ok && outcome.skipped) {
+        return {
+          data: { reminded: false, skipped: true, proposalId, reason: outcome.reason ?? null },
+          error: null,
+        };
+      }
 
       if (!outcome.ok) {
         return {
@@ -1031,7 +1100,10 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
       const proposalId = requireTargetId(q);
       const { sendProposal } = await import('@/lib/services/ProposalSendService');
 
-      const outcome = await sendProposal(proposalId, ctx.userId);
+      const outcome = await sendProposal(proposalId, ctx.userId, {
+        sender: await senderForRun(ctx),
+        origin: { action: 'proposals.send', ...(ctx.agentId ? { agentId: ctx.agentId } : {}) },
+      });
 
       if (!outcome.ok) {
         return {

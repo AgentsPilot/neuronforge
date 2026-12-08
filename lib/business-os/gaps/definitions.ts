@@ -28,6 +28,11 @@ import {
   overdueMilestones,
 } from '@/lib/payments/overdueMilestones';
 import { coveredByAgent } from './coverage';
+import {
+  ENQUIRY_CONTACT_FILTER,
+  EMAIL_ENQUIRY_VIA,
+  enquiryJobFor,
+} from '@/lib/business-os/leads/emailEnquiry';
 /* Pass 2: the facts a card states about a row that already exists. Separate so
    no read there can add or remove a row. See the module note. */
 import {
@@ -44,8 +49,9 @@ import {
 
 const logger = createLogger({ service: 'BusinessGaps' });
 
-/** How the enquiry routes stamp somebody who filled a form. */
-const FORM_SOURCES = ['website_form', 'conversion_page'];
+/* How the enquiry routes stamp somebody who filled a form: `FORM_SOURCES`,
+   now `ENQUIRY_FORM_SOURCES` in `lib/business-os/leads/emailEnquiry.ts`, one
+   list so this gap and the email-enquiry rule cannot drift (Phase A 5a-X). */
 /** And somebody who asked what something costs. */
 const QUOTE_SOURCE = 'quote_request';
 
@@ -162,9 +168,20 @@ const enquiryUnanswered: GapDefinition = {
          * an email an agent had found and filed, with no sign it came from the
          * inbox at all.
          */
-        .select('id, first_name, last_name, email, custom_fields, source_metadata, created_at')
+        /*
+         * AND THE STRANGER WHO EMAILED IN (Learning Loop Phase A 5a-X).
+         *
+         * The receptionist files somebody who wrote to the mailbox with
+         * `create_contacts` and the `email-enquiry` tag, no `source`. The old
+         * source-only filter (form sources alone) never saw them: the owner got the alert
+         * email and nothing on this card to act on. One read now selects both
+         * kinds from what is already stored, so a contact filed before this
+         * change shows too, and nothing is written or backfilled. `source` and
+         * `tags` are read to tell the two apart (`enquiryJobFor`).
+         */
+        .select('id, first_name, last_name, email, custom_fields, source, tags, source_metadata, created_at')
         .eq('user_id', userId)
-        .in('source', FORM_SOURCES)
+        .or(ENQUIRY_CONTACT_FILTER)
         .gte('created_at', daysAgo(now, 14))
         .order('created_at', { ascending: true })
         .limit(50);
@@ -189,6 +206,12 @@ const enquiryUnanswered: GapDefinition = {
            */
           const attribution = (r.source_metadata ?? null) as
             { via?: string; provider?: string } | null;
+          /* OQ-14: only the owner answers somebody who emailed in. The row
+             carries its own job, so no automatic sender can take it. */
+          const jobId = enquiryJobFor({
+            source: r.source as string | null,
+            tags: (r.tags ?? null) as string[] | null,
+          });
 
           /* The service they named and what they wrote, kept apart so the
              card can say each in its own place. `note` is unchanged. */
@@ -202,7 +225,11 @@ const enquiryUnanswered: GapDefinition = {
             since: r.created_at as string,
             ...(serviceInterest ? { serviceInterest } : {}),
             ...(enquiryMessage ? { enquiryMessage } : {}),
-            ...(attribution?.via ? { via: attribution.via } : {}),
+            ...(jobId === 'email_enquiry'
+              ? { via: EMAIL_ENQUIRY_VIA, jobId }
+              : attribution?.via
+                ? { via: attribution.via }
+                : {}),
             /* WHICH mailbox the agent was reading. Stored beside `via` by
                `captureEnquiry` and, like it, a key rather than a sentence. */
             ...(attribution?.provider ? { viaProvider: attribution.provider } : {}),

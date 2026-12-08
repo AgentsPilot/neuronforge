@@ -4573,6 +4573,7 @@ export const he = {
     'gaps.card.because.cancelled': 'העבודה בוטלה והתשלום לא זז. לפעמים זה נכון. זה כאן כדי שההחלטה תתקבל ולא תישכח.',
     'gaps.card.when_back_to_you': 'מתי להחזיר את זה אליך?',
     'gaps.card.via_form': 'הגיעה דרך טופס הפנייה באתר שלך',
+    'gaps.card.via_email_enquiry': 'הגיעה פנייה במייל. שום הודעה לא נשלחת אליהם אוטומטית.',
     'gaps.card.fact.waiting_for': '· ממתינה {age}',
     'gaps.card.fact.known': 'מוכר לך',
     'gaps.card.fact.no_bookings': '· בלי הזמנות אצלך',

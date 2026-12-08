@@ -40,6 +40,16 @@ const createActivity = jest.fn();
 const sendEmail = jest.fn();
 const recordEmailSend = jest.fn();
 
+/*
+ * The one pre-send gate (Learning Loop Phase A 5a) lets every send through
+ * here: this file is about what the send function does once it may send. The
+ * gate's own decisions (including W-Q11, the queued advisor chase refused) are
+ * proven in `lib/business-os/jobs/__tests__/preSendGate.test.ts`.
+ */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
+
 jest.mock('@/lib/repositories/ProposalRepository', () => ({
   proposalRepository: { findById: (...a: unknown[]) => findById(...a) },
 }));
@@ -98,6 +108,9 @@ process.env.BOOKING_TOKEN_SECRET = 'test-secret-for-quote-reminder-links';
 
 import { sendQuoteReminder } from '../ProposalSendService';
 
+/* The owner pressing remind: the calls these tests have always made (S-10). */
+const AS_THE_OWNER = { sender: 'owner' as const };
+
 const USER = 'owner-1';
 const QUOTE = 'proposal-1';
 const CONTACT = 'contact-1';
@@ -132,7 +145,7 @@ beforeEach(() => {
 
 describe('it asks before it sends', () => {
   it('reads this quote nudge history over seven days', async () => {
-    await sendQuoteReminder(QUOTE, USER);
+    await sendQuoteReminder(QUOTE, USER, AS_THE_OWNER);
 
     expect(findRecentForEntity).toHaveBeenCalledTimes(1);
     const [userId, entityId, type, since] = findRecentForEntity.mock.calls[0];
@@ -148,7 +161,7 @@ describe('it asks before it sends', () => {
   it('refuses when this quote was nudged inside the window', async () => {
     findRecentForEntity.mockResolvedValue({ data: [{ id: 'act-earlier' }], error: null });
 
-    const outcome = await sendQuoteReminder(QUOTE, USER);
+    const outcome = await sendQuoteReminder(QUOTE, USER, AS_THE_OWNER);
 
     expect(outcome.ok).toBe(false);
     expect(outcome.reason).toBe('already_reminded');
@@ -164,7 +177,7 @@ describe('it asks before it sends', () => {
      */
     findRecentForEntity.mockResolvedValue({ data: null, error: new Error('database unreachable') });
 
-    const outcome = await sendQuoteReminder(QUOTE, USER);
+    const outcome = await sendQuoteReminder(QUOTE, USER, AS_THE_OWNER);
 
     expect(outcome.ok).toBe(false);
     expect(outcome.reason).toBe('history_unreadable');
@@ -172,7 +185,7 @@ describe('it asks before it sends', () => {
   });
 
   it('sends when the window is clear', async () => {
-    const outcome = await sendQuoteReminder(QUOTE, USER);
+    const outcome = await sendQuoteReminder(QUOTE, USER, AS_THE_OWNER);
 
     expect(outcome.ok).toBe(true);
     expect(sendEmail).toHaveBeenCalledTimes(1);
@@ -181,7 +194,7 @@ describe('it asks before it sends', () => {
 
 describe('it records what it sent', () => {
   it('writes the nudge to the client timeline once the send is confirmed', async () => {
-    await sendQuoteReminder(QUOTE, USER);
+    await sendQuoteReminder(QUOTE, USER, AS_THE_OWNER);
 
     expect(createActivity).toHaveBeenCalledTimes(1);
     const row = createActivity.mock.calls[0][0] as Record<string, unknown>;
@@ -203,7 +216,7 @@ describe('it records what it sent', () => {
      * would notice: the write succeeds, the read finds nothing, and the client
      * gets a nudge a day.
      */
-    await sendQuoteReminder(QUOTE, USER);
+    await sendQuoteReminder(QUOTE, USER, AS_THE_OWNER);
 
     const written = createActivity.mock.calls[0][0] as Record<string, unknown>;
     const [, readEntityId, readType] = findRecentForEntity.mock.calls[0];
@@ -219,7 +232,7 @@ describe('it records what it sent', () => {
      */
     sendEmail.mockResolvedValue({ sent: false, error: 'mailbox unavailable' });
 
-    const outcome = await sendQuoteReminder(QUOTE, USER);
+    const outcome = await sendQuoteReminder(QUOTE, USER, AS_THE_OWNER);
 
     expect(outcome.ok).toBe(false);
     expect(createActivity).not.toHaveBeenCalled();
@@ -234,7 +247,7 @@ describe('it records what it sent', () => {
      */
     sendEmail.mockResolvedValue({ sent: false, error: 'mailbox unavailable' });
 
-    await sendQuoteReminder(QUOTE, USER);
+    await sendQuoteReminder(QUOTE, USER, AS_THE_OWNER);
 
     expect(recordEmailSend).toHaveBeenCalledTimes(1);
     expect(createActivity).not.toHaveBeenCalled();
@@ -245,7 +258,7 @@ describe('it records what it sent', () => {
        retry that definitely duplicates. */
     createActivity.mockResolvedValue({ data: null, error: new Error('write failed') });
 
-    const outcome = await sendQuoteReminder(QUOTE, USER);
+    const outcome = await sendQuoteReminder(QUOTE, USER, AS_THE_OWNER);
 
     expect(outcome.ok).toBe(true);
   });
@@ -257,7 +270,7 @@ describe('the check that was already there still holds', () => {
        outcome available, so it stays the first question asked. */
     findById.mockResolvedValue(quote({ status: 'accepted' }));
 
-    const outcome = await sendQuoteReminder(QUOTE, USER);
+    const outcome = await sendQuoteReminder(QUOTE, USER, AS_THE_OWNER);
 
     expect(outcome.ok).toBe(false);
     expect(outcome.reason).toBe('already_answered');
@@ -271,7 +284,7 @@ describe('the check that was already there still holds', () => {
      * normal case for a nudge, so passing the status check must NOT be enough
      * to send — the history is still consulted.
      */
-    await sendQuoteReminder(QUOTE, USER);
+    await sendQuoteReminder(QUOTE, USER, AS_THE_OWNER);
 
     expect(findById).toHaveBeenCalled();
     expect(findRecentForEntity).toHaveBeenCalled();

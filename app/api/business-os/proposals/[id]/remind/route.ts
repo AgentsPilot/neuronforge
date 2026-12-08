@@ -22,6 +22,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getUser } from '@/lib/auth';
 import { createLogger } from '@/lib/logger';
 import { sendQuoteReminder } from '@/lib/services/ProposalSendService';
+import { jobForNeedsYouAction } from '@/lib/business-os/gaps/actions';
 import { AuditTrailService } from '@/lib/services/AuditTrailService';
 
 const logger = createLogger({ module: 'ProposalRemindAPI' });
@@ -41,7 +42,18 @@ export async function POST(
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 
-    const outcome = await sendQuoteReminder(id, user.id);
+    /*
+     * The owner acting (J-R8, S-10, Learning Loop Phase A 5a): recorded through
+     * the gate as `owner`, never refused. Only after the nudge SUCCEEDS are the
+     * chaser's queued chase and last call for this quote closed `sent_by_owner`
+     * (SR-6). The job is read from the one Needs-you action map (S4-D1).
+     */
+    const pressJob = jobForNeedsYouAction('chase_quote');
+    requestLogger.info({ proposalId: id, job: pressJob }, 'Owner asked to nudge a quote');
+    const outcome = await sendQuoteReminder(id, user.id, {
+      sender: 'owner',
+      origin: { route: 'business-os/proposals/[id]/remind', action: 'chase_quote' },
+    });
 
     if (!outcome.ok) {
       /*

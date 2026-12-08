@@ -175,6 +175,10 @@ DECLARE
     'email_sequences',
     -- Leads
     'lead_responses',
+    -- Every pre-send gate decision about a client send (20261145). Existing
+    -- databases get the constraint from 20261145; naming it here is what makes
+    -- a FRESH install correct, the same pairing as `crm_client_standing`.
+    'client_send_decisions',
     -- What the business switched on
     'user_capabilities',
     -- Business chat

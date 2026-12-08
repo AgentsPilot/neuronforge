@@ -399,7 +399,13 @@ export async function billStage(
        * billed-and-sent when nothing had left. The returned error is the only
        * thing that knows.
        */
-      const sent = await sendInvoice({ invoiceId, userId, request: options.request });
+      const sent = await sendInvoice({
+        invoiceId,
+        userId,
+        request: options.request,
+        /* A billed stage: the owner's mark or the stage's own date set it off. */
+        sender: 'system:stage_billing',
+      });
 
       if (sent.error) {
         log.error(

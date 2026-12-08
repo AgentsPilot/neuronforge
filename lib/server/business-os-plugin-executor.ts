@@ -2,7 +2,7 @@
 
 import { UserPluginConnections } from './user-plugin-connections';
 import { PluginManagerV2 } from './plugin-manager-v2';
-import { BasePluginExecutor } from './base-plugin-executor';
+import { BasePluginExecutor, type PluginRunContext } from './base-plugin-executor';
 import { runBusinessQuery } from '@/lib/business-os/bizql';
 import { executeMutate } from '@/lib/business-os/bizql/mutate/MutateExecutor';
 import { CATALOG } from '@/lib/business-os/catalog';
@@ -48,7 +48,8 @@ export class BusinessOsPluginExecutor extends BasePluginExecutor {
   protected async executeSpecificAction(
     connection: any,
     actionName: string,
-    parameters: any
+    parameters: any,
+    runContext?: PluginRunContext
   ): Promise<any> {
     // The ONLY source of tenant scoping. Deliberately not read from parameters:
     // a generated workflow must have no way to express "someone else's data".
@@ -66,7 +67,7 @@ export class BusinessOsPluginExecutor extends BasePluginExecutor {
 
     if (verb === 'find') return this.find(userId, entityKey, parameters);
     if (verb === 'aggregate') return this.aggregate(userId, entityKey, parameters);
-    return this.write(userId, entityKey, verb, parameters);
+    return this.write(userId, entityKey, verb, parameters, runContext?.agentId);
   }
 
   /**
@@ -211,7 +212,10 @@ export class BusinessOsPluginExecutor extends BasePluginExecutor {
     userId: string,
     entityKey: string,
     action: string,
-    parameters: any
+    parameters: any,
+    /* From the run, never from `parameters`: the send gate's `sender` is
+       derived from it (Learning Loop Phase A 5a, `senderForRun`). */
+    agentId?: string
   ): Promise<any> {
     const query: MutateQuery = {
       op: 'mutate',
@@ -225,7 +229,7 @@ export class BusinessOsPluginExecutor extends BasePluginExecutor {
     // inventing a value is not applied here — an agent's parameters come from a
     // reviewed workflow rather than a sentence, and there is no user request to
     // check them against. Blank and missing required fields are still refused.
-    const result = await executeMutate(query, { userId, consumer: 'kernel' });
+    const result = await executeMutate(query, { userId, consumer: 'kernel', ...(agentId ? { agentId } : {}) });
 
     return {
       applied: result.applied,

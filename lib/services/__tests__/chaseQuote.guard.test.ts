@@ -66,7 +66,10 @@ describe('chaseQuote', () => {
   it('goes through the shared send function, not its own email', () => {
     /* Marked `automated`: nobody pressed a button for this one, so it is held
        back for a week after the owner extends the quote. See `sendQuoteReminder`. */
-    expect(fn).toContain('sendQuoteReminder(row.entity_id, row.user_id, { automated: true, variant })');
+    /* Since Learning Loop Phase A 5a it also names itself to the one pre-send
+       gate, as the quote chaser (S-8). */
+    expect(fn).toContain('sendQuoteReminder(row.entity_id, row.user_id, {\n    automated: true,\n    variant,');
+    expect(fn).toContain("sender: 'chaser:chase_quotes',");
     expect(fn).not.toMatch(/sendEmail|generateProposalEmail/);
   });
 

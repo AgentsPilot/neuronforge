@@ -295,6 +295,83 @@ export class LeadResponseRepository {
     });
   }
 
+  /**
+   * Put a claimed row back to wait, WITHOUT spending a send attempt.
+   *
+   * The pre-send gate could not tell who handles the job (Learning Loop Phase
+   * A, J-R5 send half). Nothing is known to be wrong, so the row is neither
+   * closed nor skipped: it waits, and the attempt the claim spent is given
+   * back, so a passing read error never walks the row to the reaper's
+   * dead-letter limit (SA SR-11).
+   *
+   * ⟨unscoped-by-design⟩ — addressed by row id, which the runner only has
+   * because it claimed it. Conditional on `processing`.
+   */
+  async defer(id: string, attemptsSpent: number, nextAttemptAt: string): Promise<void> {
+    const { error } = await this.supabase
+      .from('lead_responses')
+      .update({
+        status: 'pending',
+        claimed_by: null,
+        claimed_at: null,
+        attempts: Math.max(0, attemptsSpent - 1),
+        next_attempt_at: nextAttemptAt,
+      })
+      .eq('id', id)
+      .eq('status', 'processing');
+
+    if (error) this.logger.error({ err: error, id }, 'Could not defer a lead response; the reaper will return it');
+  }
+
+  /**
+   * The owner sent it themselves: close what the automatic sender had queued
+   * for the same job and entity (J-R8, Learning Loop Phase A SR-6).
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE FIX TO `recordManualSend` ON CONFLICT (workplan §2.2).
+   *
+   * `recordManualSend` upserts with `ignoreDuplicates`, so when the sweep had
+   * already queued a `pending` row for the same thing, the owner's press wrote
+   * nothing and the pending row stayed pending: the next drain sent the
+   * automatic message on top of the owner's. `recordManualSend` is left as it
+   * is; this closes the pending row instead.
+   *
+   * Called ONLY after the owner's own send succeeded. A failed press must leave
+   * the automatic sender owning the job, so it can still cover for it.
+   *
+   * `pending` only. A row already claimed (`processing`) is mid-drain; it meets
+   * the owner's decision row at its own gate call and is refused there.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  async supersedePending(params: {
+    userId: string;
+    kinds: readonly LeadResponseKind[];
+    entityId: string;
+    /** The owner's decision row, when the gate recorded one. */
+    decisionId: string | null;
+  }): Promise<{ count: number; error: Error | null }> {
+    if (params.kinds.length === 0) return { count: 0, error: null };
+
+    const { data, error } = await this.supabase
+      .from('lead_responses')
+      .update({
+        status: 'skipped',
+        skip_reason: 'sent_by_owner',
+        ...(params.decisionId ? { error_message: `decision ${params.decisionId}` } : {}),
+      })
+      .eq('user_id', params.userId)
+      .eq('entity_id', params.entityId)
+      .in('kind', [...params.kinds])
+      .eq('status', 'pending')
+      .select('id');
+
+    if (error) {
+      this.logger.error({ err: error, ...params }, 'Could not close queued automatic sends after an owner send');
+      return { count: 0, error: error as Error };
+    }
+    return { count: (data ?? []).length, error: null };
+  }
+
   async markFailed(id: string, message: string): Promise<void> {
     await this.finish(id, { status: 'failed', error_message: message });
   }

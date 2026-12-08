@@ -198,6 +198,37 @@ export class InsightActionRepository {
   }
 
   /**
+   * Put a claimed row back to wait, WITHOUT spending a send attempt.
+   *
+   * The pre-send gate could not tell who handles the job (Learning Loop Phase
+   * A, J-R5 send half). Nothing is known to be wrong, so the row is neither
+   * closed nor failed: it waits, and the attempt the claim spent is given back,
+   * because the reaper dead-letters at its attempt limit and a passing read
+   * error must not make a send terminal (SA SR-11).
+   *
+   * ⟨unscoped-by-design⟩ — addressed by row id, which the runner only has
+   * because it claimed it. Conditional on `processing`, so a row another path
+   * already closed is left alone.
+   */
+  async defer(id: string, attemptsSpent: number, nextAttemptAt: string): Promise<void> {
+    const { error } = await this.supabase
+      .from('insight_actions')
+      .update({
+        status: 'pending',
+        claimed_by: null,
+        claimed_at: null,
+        attempts: Math.max(0, attemptsSpent - 1),
+        next_attempt_at: nextAttemptAt,
+      })
+      .eq('id', id)
+      .eq('status', 'processing');
+
+    if (error) {
+      logger.error({ err: error, id }, 'Could not defer an insight action; the reaper will return it');
+    }
+  }
+
+  /**
    * How many of a kind this business has had SENT in a window.
    *
    * Excludes the row being considered, which is the whole subtlety: the caller

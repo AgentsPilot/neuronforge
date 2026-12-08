@@ -105,7 +105,12 @@ async function runJob(request: NextRequest) {
 
     for (const invoice of abandoned ?? []) {
       try {
-        const result = await sendInvoice({ invoiceId: invoice.id, userId: invoice.user_id });
+        const result = await sendInvoice({
+          invoiceId: invoice.id,
+          userId: invoice.user_id,
+          sender: 'system:abandoned_proposal_invoice',
+          origin: { route: 'cron/abandoned-proposal-invoices' },
+        });
 
         // Reported, not thrown — a client with no email address is a permanent
         // condition, not a transient one, and must not stall the rest.

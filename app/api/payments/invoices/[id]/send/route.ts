@@ -48,7 +48,10 @@ export async function POST(
       useStripe: use_stripe,
       language,
       request,
-      logger: requestLogger
+      logger: requestLogger,
+      /* The owner pressing send (S-6): recorded through the gate, never refused. */
+      sender: 'owner',
+      origin: { route: 'payments/invoices/[id]/send', action: 'deliver_invoice' },
     });
 
     if (result.error) {

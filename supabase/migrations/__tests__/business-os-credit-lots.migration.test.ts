@@ -870,6 +870,11 @@ describe('L8: the charge path is pinned to 20261015 (T11a.4, OP-7, W11a-5)', () 
       // issue_report_outbox joined step B) moved the generator target on.
       join(MIGRATIONS_DIR, '20261138_operator_test_account_cleanup_issue_reports.sql'),
       join(SQL_SCRIPTS_DIR, '20261138_operator_test_account_cleanup_issue_reports_rollback.sql'),
+      // 20261140 (issue reporting 1.3a: issue_report_outbox joined step B) and its rollback, which
+      // restores 20261138: the same again, listed by name since 20261146 (Learning Loop Phase A
+      // slice 5a: client_send_decisions joined step A) moved the generator target on.
+      join(MIGRATIONS_DIR, '20261140_operator_test_account_cleanup_issue_report_outbox.sql'),
+      join(SQL_SCRIPTS_DIR, '20261140_operator_test_account_cleanup_issue_report_outbox_rollback.sql'),
     ];
     const allowed = new Set(
       [CHARGES_MIGRATION, CHARGES_ROLLBACK, ...indexOnly, ...testAccountCleanup].map((file) => relative(ROOT, file))

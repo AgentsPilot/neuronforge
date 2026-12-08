@@ -267,3 +267,30 @@ export function senderLabelKey(sender: SenderId | undefined): string | null {
   if (kind === 'agent') return agentById(id)?.nameKey ?? null;
   return null;
 }
+
+/**
+ * The live agents that can actually act, with their stop rule in days: the
+ * coverage map the advisor ranking and its "handled by" label read.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * SA ruling on the detect cron's own coverage read (slice 4 carry C4-2,
+ * Learning Loop Phase A 5a). The cron read `coverageByBoth` itself, beside the
+ * snapshot's load, and counted every live agent. A gated agent (S2-D9) or a
+ * starved one (S2-D10) sends nothing, so it must neither damp a card nor be
+ * named on it as handling the work. Same shape as `liveAgents`
+ * (`automation id -> stop day`), so the ranking join in `coveredDetectors.ts`
+ * is unchanged (S4-D6): only agents that cannot act drop out.
+ *
+ * Unknown facts give an empty map: no damp, nobody named. The display fails
+ * open to the owner.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export function actingAgentCoverage(facts: HandlerFacts): ReadonlyMap<string, number> {
+  const acting = new Map<string, number>();
+  if (facts.readState !== 'ok') return acting;
+  for (const [id, stopDay] of facts.liveAgents) {
+    const agent = agentById(id);
+    if (agent && agentCanAct(agent, facts)) acting.set(id, stopDay);
+  }
+  return acting;
+}

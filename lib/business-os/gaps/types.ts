@@ -1,4 +1,5 @@
 import type { AgentCoverage } from './coverage';
+import type { JobId } from '@/lib/business-os/jobs/jobs';
 /**
  * Work that started and stopped.
  *
@@ -763,6 +764,20 @@ export interface GapItem {
    * recorded has the channel and not the account it came from.
    */
   viaProvider?: string;
+  /**
+   * The job THIS row does, where it is not the job its gap's chaser does.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * Learning Loop Phase A slice 5a (owner fix 5a-X, OQ-14). `enquiry_unanswered`
+   * holds two kinds of enquiry: a form lead, which the `reply_to_enquiries`
+   * chaser may answer (`lead_enquiry`), and a stranger who emailed in, which
+   * only the owner may answer (`email_enquiry`). Absent means the gap's own
+   * job. The sweep skips a row whose job is not its chaser's, and the gaps
+   * route asks the resolver about the row's job, so an email enquiry is never
+   * hidden behind a chaser that will not answer it.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  jobId?: JobId;
   /**
    * A payment plan that is STILL CHARGING this client.
    *

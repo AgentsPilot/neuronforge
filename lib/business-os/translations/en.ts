@@ -1418,6 +1418,7 @@ export const en = {
     'gaps.card.because.cancelled': 'The job is cancelled and the payment has not moved. Sometimes that is right. It is here so the decision gets made rather than forgotten.',
     'gaps.card.when_back_to_you': 'When should this come back to you?',
     'gaps.card.via_form': 'Came through the enquiry form on your site',
+    'gaps.card.via_email_enquiry': 'Came in by email. Nothing is sent to them automatically.',
     'gaps.card.fact.waiting_for': '· {age} waiting',
     'gaps.card.fact.known': 'Known to you',
     'gaps.card.fact.no_bookings': '· no bookings with you',

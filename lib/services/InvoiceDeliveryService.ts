@@ -57,6 +57,13 @@ import { generateInvoicePDFAsync } from '@/lib/pdf/InvoicePDFGenerator';
 import { supabaseServer } from '@/lib/supabaseServer';
 import type { Locale } from '@/lib/i18n/config';
 import { recordEmailSend } from '@/lib/notifications/recordEmailSend';
+import {
+  preSendGate,
+  mayProceed,
+  supersedeAfterOwnerSend,
+  type SendOrigin,
+} from '@/lib/business-os/jobs/preSendGate';
+import type { GateSender } from '@/lib/business-os/jobs/jobs';
 import { currentStripeMode } from '@/lib/business-os/billing/stripeMode';
 
 const logger = createLogger({ service: 'InvoiceDeliveryService' });
@@ -107,7 +114,10 @@ export class InvoiceNotSendableError extends Error {
       | 'cancelled'
       | 'no_client_email'
       | 'no_business_profile'
-      | 'invoicing_incomplete',
+      | 'invoicing_incomplete'
+      /* The pre-send gate refused it (Learning Loop Phase A 5a). Unreachable
+         for the owner_only invoice job today. */
+      | 'gate_refused',
     /**
      * Exactly which invoice fields are missing, for `invoicing_incomplete`.
      *
@@ -131,6 +141,15 @@ export interface SendInvoiceParams {
   language?: Locale;
   request?: NextRequest;
   logger?: ContextLogger;
+  /**
+   * Who is sending, for the one pre-send gate (Learning Loop Phase A 5a, S-6,
+   * S-7; SA OQ-12). Required, no default: `owner` for the send buttons and the
+   * chat, `agent:<id>` for an agent run, a `system:` sender for an invoice the
+   * client's or the owner's own act set off (an accepted quote, a billed stage).
+   * `invoice_delivery` is `owner_only`: the gate records and refuses nobody.
+   */
+  sender: GateSender;
+  origin?: SendOrigin;
 }
 
 export interface SendInvoiceOutcome {
@@ -300,6 +319,32 @@ export async function sendInvoice(
   }
 
   const resend = alreadyWithTheClient(invoice.status);
+
+  /*
+   * THE ONE PRE-SEND GATE (Learning Loop Phase A slice 5a), after every refusal
+   * above and before either pipe (Stripe or email). The invoice was read
+   * user-scoped above (SR-12). Record only for this `owner_only` job: no sender
+   * is refused, and a lost record does not stop a send.
+   */
+  const gate = await preSendGate({
+    userId,
+    jobId: 'invoice_delivery',
+    entity: { type: 'invoice', id: invoiceId },
+    contactId: invoice.contact_id ?? null,
+    sender: params.sender,
+    origin: params.origin ?? {},
+    amount: Number(invoice.amount ?? 0),
+    currency: invoice.currency ?? null,
+  });
+  if (!mayProceed(gate)) {
+    /* Unreachable for an `owner_only` job today; kept so a future rule on this
+       job cannot send past a refusal. */
+    return {
+      data: null,
+      error: new InvoiceNotSendableError('This invoice is not sent automatically.', 'gate_refused'),
+    };
+  }
+
   log.info({ userId, invoiceId, useStripe, resend }, 'Sending invoice');
 
   const { data: stripeAccount } = await stripeConnectRepository.findByUserId(userId);
@@ -451,6 +496,12 @@ export async function sendInvoice(
         source_entity_id: invoiceId,
       })
       .catch((err) => log.warn({ err }, 'CRM activity logging failed (non-blocking)'));
+  }
+
+  /* The owner's send went: close anything queued for this job and invoice (SR-6).
+     No chaser does invoice delivery, so today only a live hold could be closed. */
+  if (params.sender === 'owner') {
+    await supersedeAfterOwnerSend({ userId, jobId: 'invoice_delivery', entityId: invoiceId, decisionId: gate.decisionId });
   }
 
   return {

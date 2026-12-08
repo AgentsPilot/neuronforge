@@ -79,3 +79,28 @@ export async function loadHandlerFacts(userId: string): Promise<HandlerFacts> {
     return unknownHandlerFacts();
   }
 }
+
+/**
+ * One load per user per run, for a sender that works through many rows.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The payment-reminder drain claims up to a hundred rows across many businesses,
+ * and the gate asks "who handles this" for each. Loading the facts per row would
+ * be two reads per row; the SA ruling (R-3) is one batched load per sender run
+ * per user. So a drain makes one of these at the top of its run and hands
+ * `facts(userId)` to the gate. The promise is cached, not the value, so two rows
+ * of one business that arrive together still share one load. A failed load is
+ * cached too: it already fails to `unknown`, logged once, which is the point.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export function createHandlerFactsCache(): (userId: string) => Promise<HandlerFacts> {
+  const loads = new Map<string, Promise<HandlerFacts>>();
+  return (userId: string) => {
+    let load = loads.get(userId);
+    if (!load) {
+      load = loadHandlerFacts(userId);
+      loads.set(userId, load);
+    }
+    return load;
+  };
+}

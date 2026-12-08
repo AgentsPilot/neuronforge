@@ -43,6 +43,10 @@ export type JobId =
   | 'quote_follow_up'
   | 'quote_first_send'
   | 'lead_enquiry'
+  /* A stranger who wrote to the business by email and the receptionist filed
+     (Learning Loop Phase A slice 5a, owner decision OQ-14). Only the owner may
+     answer: no automatic sender may ever own it. */
+  | 'email_enquiry'
   | 'client_rebook'
   | 'client_win_back'
   | 'abandoned_checkout'
@@ -75,15 +79,22 @@ export type JobEntityType = 'invoice' | 'proposal' | 'contact' | 'booking' | 'th
  *                    sender's own floor and the claim's floor cannot drift.
  *   once_per_entity  one message per entity, ever (the existing per-entity
  *                    rule of that sender).
- *   owner_only       no automatic sender is allowed to own this job; owner
- *                    presses only, agent sends J-checked (ownership, claim).
+ *   owner_only       no automatic sender is registered for this job, so there
+ *                    is nobody to collide with. The gate RECORDS every send
+ *                    (owner, agent, `system:`) and refuses none: no ownership
+ *                    check, a zero interval, and a lost record does not stop
+ *                    the send (S5a-D2, SA code review slice 5a).
+ *   never_automatic  ONLY the owner may send it, ever. The gate refuses every
+ *                    other sender, whoever it is (OQ-14: nothing is sent
+ *                    automatically to a stranger who emailed in).
  * ─────────────────────────────────────────────────────────────────────────────
  */
 export type JobInterval =
   | { kind: 'hours'; hours: number; source: string }
   | { kind: 'sender_constant'; constant: string; module: string }
   | { kind: 'once_per_entity' }
-  | { kind: 'owner_only' };
+  | { kind: 'owner_only' }
+  | { kind: 'never_automatic' };
 
 export interface JobKey {
   entityType: JobEntityType;
@@ -124,6 +135,10 @@ export const JOB_KEYS: Readonly<Record<JobId, JobKey>> = {
       module: 'lib/services/LeadResponseDispatchService.ts',
     },
   },
+  /* OQ-14 (owner): the platform never writes first to somebody who emailed in.
+     No registry entry carries this job, so `whoHandles` answers `owner`, and
+     the gate refuses every sender that is not the owner. */
+  email_enquiry: { entityType: 'contact', minInterval: { kind: 'never_automatic' } },
   client_rebook: {
     entityType: 'contact',
     minInterval: { kind: 'hours', hours: QUIET_CLIENT_FLOOR_HOURS, source: 'SA ruling W-Q4' },
@@ -208,4 +223,63 @@ export const CATALOG_SEND_VERB_JOBS: Readonly<Record<string, JobId | 'from_agent
   'proposals.remind': 'quote_follow_up',
   'bookings.resend_confirmation': 'booking_reminder',
   'bookings.send_intake': 'intake_chase',
+};
+
+/**
+ * A send that no automatic sender of a job does and no person pressed for at
+ * that moment: an invoice issued because the client accepted a quote, a stage
+ * billed on its date, a quote's abandoned invoice re-sent by its own cron.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY IT IS A SENDER AT ALL (Learning Loop Phase A slice 5a).
+ *
+ * `sendInvoice` is the one shared function of the invoice-delivery job, so the
+ * gate sits inside it with a required `sender` (OQ-12). Some of its callers are
+ * neither the owner nor a registered chaser, agent or advisor process. They
+ * pass a `system:` sender, so the gate still records what went out and why.
+ * `invoice_delivery` is `owner_only`: there is no automatic owner to collide
+ * with, so the gate refuses none of them, and nothing sent today stops.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export type SystemSender =
+  | 'system:proposal_accepted'
+  | 'system:stage_billing'
+  | 'system:abandoned_proposal_invoice'
+  | 'system:legacy_invoice_chase';
+
+/** Every value the gate's required `sender` argument accepts. */
+export type GateSender = SenderId | SystemSender;
+
+/**
+ * Catalogue verbs that are NOT `risk: 'send'` but still email a client as a
+ * side effect, and the job each does (SA finding N-7, slice 4 carry C4-4).
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The J-R9 guard counts `risk: 'send'` verbs, so a verb that cancels a booking
+ * and, in passing, emails the client was invisible to it. These verbs are run
+ * from chat or, through the business-os plugin, by any agent a user builds.
+ *
+ *   JobId     the email does that job (the cancellation notice is the
+ *             `booking_cancel` job, the invoice a completed session raises is
+ *             `invoice_delivery`, the intake request a new booking sends is
+ *             `intake_chase`).
+ *   'notice'  a notice of the owner's own act that no automatic sender also
+ *             does (the reschedule notice, the payment receipt). It enters the
+ *             bypass guard's allow-list, not the gate (SA ruling on N-1 to N-6).
+ *
+ * Declared here beside `CATALOG_SEND_VERB_JOBS` for the same reason (S4-D2):
+ * a field on the catalogue action would move `CATALOG_VERSION`. The J-R9 guard
+ * holds this map equal, both ways, to the `MutateExecutor` handlers that reach
+ * `BookingLifecycleService`, `BookingEmailService`, the email transport, the
+ * session billing or the payment settlement. The gate wiring for these verbs
+ * is slice 5b; the declaration and its guard are 5a.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export const CATALOG_SIDE_EFFECT_SENDS: Readonly<Record<string, JobId | 'notice'>> = {
+  'bookings.cancel': 'booking_cancel',
+  'bookings.delete': 'booking_cancel',
+  'bookings.complete': 'invoice_delivery',
+  'bookings.create': 'intake_chase',
+  'bookings.reschedule': 'notice',
+  'invoices.mark_paid': 'notice',
 };

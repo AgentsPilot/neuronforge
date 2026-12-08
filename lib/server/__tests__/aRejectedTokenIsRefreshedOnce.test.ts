@@ -59,7 +59,8 @@ describe('a 401 is answered with a refresh, not a shrug', () => {
     /* The call is wrapped, and the retry runs the SAME action with the new
        connection rather than returning the refreshed token to nobody. */
     expect(src).toMatch(/catch \(firstError[\s\S]{0,400}refreshAfterRejection/);
-    expect(src).toContain('executeSpecificAction(refreshed, actionName, parameters)');
+    /* The retry also carries the same run identity (Phase A 5a, S5a-D4). */
+    expect(src).toContain('executeSpecificAction(refreshed, actionName, parameters, runContext)');
   });
 
   it('and watches that retry, because a second 401 means the grant is gone', () => {
