@@ -14,6 +14,12 @@ import { executeForEach } from '../mutate/ForEachExecutor';
 import { BizQLValidationError, type ForEachQuery, type QueryRow } from '../types';
 
 // Mocked so no test can ever reach a real provider.
+/* Learning Loop Phase A 5b: each send now passes the one pre-send gate. This
+   file is about fan-out safety; the gate is proven in jobs/__tests__, and a
+   unit test must not reach the network. */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
 jest.mock('@/lib/notifications/emailTransport', () => ({
   sendEmail: jest.fn(async () => ({ sent: true, provider: 'resend' as const })),
 }));
