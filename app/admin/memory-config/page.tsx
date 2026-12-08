@@ -608,9 +608,9 @@ export default function MemoryConfigPage() {
                       className="w-full px-4 py-2 bg-slate-800 text-white border border-slate-700 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent cursor-pointer"
                     >
                       <optgroup label="Claude Models">
-                        <option value="claude-3-haiku-20240307">Claude 3 Haiku (Fastest, Good Quality)</option>
-                        <option value="claude-3-5-haiku-20241022">Claude 3.5 Haiku (Fast & Smart)</option>
-                        <option value="claude-3-5-sonnet-20241022">Claude 3.5 Sonnet (Highest Quality)</option>
+                        <option value="claude-haiku-4-5-20251001">Claude Haiku 4.5 (Fastest, Good Quality)</option>
+                        <option value="claude-sonnet-4-6">Claude Sonnet 4.6 (Highest Quality)</option>
+                        <option value="claude-opus-4-6">Claude Opus 4.6 (Premium)</option>
                       </optgroup>
                       <optgroup label="OpenAI Models">
                         <option value="gpt-4o-mini">GPT-4o Mini (Best Cost/Quality)</option>
@@ -618,7 +618,7 @@ export default function MemoryConfigPage() {
                         <option value="gpt-3.5-turbo">GPT-3.5 Turbo (Legacy, Cheapest)</option>
                       </optgroup>
                     </select>
-                    <p className="text-xs text-slate-400 mt-1">AI model used to generate memory summaries from full execution logs. Needs strong comprehension and conciseness. Recommended: gpt-4o-mini for excellent quality at low cost (80% cheaper than gpt-4o), claude-3-haiku for fastest processing, gpt-4o-mini is the sweet spot. This model processes potentially thousands of summarizations per day, so cost matters significantly.</p>
+                    <p className="text-xs text-slate-400 mt-1">AI model used to generate memory summaries from full execution logs. Needs strong comprehension and conciseness. Recommended: gpt-4o-mini for excellent quality at low cost (80% cheaper than gpt-4o), claude-haiku-4-5 for fastest processing, gpt-4o-mini is the sweet spot. This model processes potentially thousands of summarizations per day, so cost matters significantly.</p>
                   </div>
 
                   <div>
@@ -1118,7 +1118,7 @@ export default function MemoryConfigPage() {
                     >
                       <option value="gpt-4o-mini">GPT-4o Mini</option>
                       <option value="gpt-4o">GPT-4o</option>
-                      <option value="claude-3-5-haiku-20241022">Claude 3.5 Haiku</option>
+                      <option value="claude-haiku-4-5-20251001">Claude Haiku 4.5</option>
                     </select>
                   </div>
 

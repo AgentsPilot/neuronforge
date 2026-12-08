@@ -345,12 +345,24 @@ export async function GET() {
      * already reads, so a model that can be billed is a model that can be
      * offered, and there is no second list to keep in step. Serving it from the
      * route keeps the catalogue server-side, which is where it lives.
+     *
+     * Anthropic is the one exception. Pricing keeps the retired Claude ids as
+     * history, so the cost of past calls can still be looked up — and for
+     * Anthropic "can be billed" therefore no longer means "can be called": a
+     * retired id answers 404 on every request. Offering one would let an admin
+     * save a dead model into live routing config. `ANTHROPIC_MODELS` is the
+     * provider's list of callable ids, so for Anthropic only the priced ids
+     * that are also in it are offered. Every other provider is unchanged.
      * ───────────────────────────────────────────────────────────────────────
      */
     const { inCodeTokenPrices } = await import('@/lib/ai/pricing');
+    const callableAnthropicModels = new Set<string>(Object.values(ANTHROPIC_MODELS));
     const availableModels: Record<string, string[]> = {};
     for (const [provider, models] of Object.entries(inCodeTokenPrices())) {
-      availableModels[provider] = Object.keys(models).sort();
+      const ids = Object.keys(models);
+      availableModels[provider] = (
+        provider === 'anthropic' ? ids.filter((id) => callableAnthropicModels.has(id)) : ids
+      ).sort();
     }
 
     return NextResponse.json({
