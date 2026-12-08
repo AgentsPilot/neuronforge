@@ -47,6 +47,8 @@ User triggers TL
 
 Environment work that is not part of a feature cycle enters through § DevOps (DO) Routing.
 
+A release (`main` → `production`) is not a feature cycle: TL triggers RM, QA and the approver in the order in [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md) §1.
+
 ## Handshake Rules
 
 | Step completed by | Next action |

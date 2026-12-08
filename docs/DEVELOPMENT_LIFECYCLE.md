@@ -1,6 +1,6 @@
 # Development Lifecycle (ALM)
 
-> **Last Updated**: 2026-12-07
+> **Last Updated**: 2026-12-08
 
 ## Overview
 
@@ -109,13 +109,15 @@ Releases are **on demand** — whenever there is something worth shipping and th
 | 1 | **Pick the release commit and cut the release branch** — the `main` commit currently deployed on Staging, read from Staging's version stamp (§5.4); create `release/vYYYY.MM.DD` at that SHA; RM opens the release PR `release/vYYYY.MM.DD` → `production` as a **draft**, titled with the version (§5.1), so steps 2–3 have somewhere to record (L18) | RM / approver | The branch exists at the SHA Staging reports; the draft release PR is open |
 | 2 | **Smoke test on Staging** — the scripted smoke test (S10.2); it first checks that Staging reports the release SHA | QA agent | Smoke report green and naming the SHA it tested, posted on the draft release PR |
 | 3 | **Manual check of what changed** — click through each changed feature on Staging | Approver | Approver comments "checked on Staging" on the release PR |
-| 4 | **Mark the release PR ready for review** — body = auto-generated notes + migration list + flags to flip | RM | PR ready for review, required checks green |
-| 5 | **Apply migrations to Production** if the release has any — *before* the code (§7) | Approver | Migration checker passes on Production |
+| 4 | **Mark the release PR ready for review** — body = auto-generated notes + migration list + flags to flip + Production settings needed (names only) | RM | PR ready for review, required checks green |
+| 5 | **Apply migrations to Production** if the release has any — *before* the code (§7) — and have each Production setting the PR lists set (DO plans it, the user sets it; `NEXT_PUBLIC_*` values are baked in at build time) | Approver | Migration checker passes on Production; each setting verified by DO |
 | 6 | **Approve and merge** the release PR with a **merge commit**; the `production` ruleset accepts no squash or rebase (L19) | Approver (Barak or Offir) | Merged; Vercel Production build starts |
 | 7 | **Post-deploy verify** — Production reports the commit the release PR's merge put on `production`, with the same tree as the release branch (§5.4), health endpoint green, smoke test against Production, error tracking quiet for 30 min | QA agent + approver | All four true; otherwise roll back (§6) |
-| 8 | **Publish** — tag, GitHub Release with notes, move released issues to *Released*, flip any flags listed in the PR | RM | Release published; on-duty person replies to customers whose reported bugs shipped |
+| 8 | **Publish** — tag, GitHub Release with notes, move released issues to *Released*; hand the PR's flags to flip to the TL, who routes them to DO under `env-change-protocol` (the user flips each; RM never does) | RM | Release published; flags handed to DO; on-duty person replies to customers whose reported bugs shipped |
 
 **Smoke test (steps 2 and 7, and the step-3 close check):** the QA agent follows the `release-smoke` procedure in [RELEASE_SMOKE_RUNBOOK.md](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md).
+
+**Steps 1, 4 and 8, the baseline and after a rollback:** RM (or the approver by hand) follows [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md). It refuses to start while the `production` ruleset allows squash or rebase, needs no approval, or requires branches to be up to date (R2).
 
 **A red Jest gate on the release PR can be expected (from step 1, when the draft opens; step 4 is where it is reviewed).** Its quarantine ratchet compares against `production`, so a quarantine addition or refusal-ceiling raise merged to `main` since the last release turns the Jest gate red on the release PR. The approver reviews it and merges through the pull-request bypass (R2, R3).
 
@@ -127,7 +129,7 @@ Releases are **on demand** — whenever there is something worth shipping and th
 
 ### 5.1 Versioning
 
-CalVer: **`vYYYY.MM.DD`**, with a suffix for a second release on the same day — `v2026.12.07`, `v2026.12.07.2`. The tag goes on the `production` merge commit. Hotfix releases are versioned the same way. There is no SemVer: nothing external pins to a version of this app.
+CalVer: **`vYYYY.MM.DD`**, with a suffix for a second release on the same day — `v2026.12.07`, `v2026.12.07.2`. The tag goes on the `production` merge commit. Hotfix releases are versioned the same way. There is no SemVer: nothing external pins to a version of this app. The date is the day the release branch is cut, in Israel time, fixed for the branch, PR, tag and Release. The first tag is a baseline on `production`'s head before the first release.
 
 ### 5.2 Release notes
 
@@ -161,6 +163,8 @@ The stamp is the **SHA, not the CalVer tag**: Vercel builds from a shallow clone
 ## 6. Hotfixes and rollback
 
 **Sev 1 → roll back first, fix second.** Vercel Instant Rollback restores the previous production build in seconds. It does **not** roll the database back — which is why every migration must be safe to run under the previous release (§7).
+
+After a rollback, RM tags the rolled-back merge commit and publishes its Release as *Rolled back — not live*, or, if the Release was already published, retitles it; either way it is never *latest*, the last live Release is, and the next release's notes start from the last live version (runbook §9).
 
 **Then fix — default is fix-forward:**
 
@@ -337,7 +341,7 @@ Each needs to exist before the process can run. "ClickUp" says whether it maps o
 | **R8** | Uptime monitor on `app.agentspilot.ai/api/health`, alerting admin@ | PROD-4 | New (with S8) |
 | **R9** | Error tracking installed with alerts routed to admin@ → Barak/Offir | PROD-4 | **S8.1 / S8.2** + **S0.18** |
 | **R10** | Scripted smoke test runnable by the QA agent against any base URL (Staging and Production). **SM-1 done** (PR #748): `npm run release:smoke -- --base-url --expect-sha --expect-env` checks the version stamp first (WRONG BUILD stops the run), then `/api/health`, three public pages, four signed-in API routes refusing an anonymous caller, and the stamp again at the end; GET only, no cookie, no secret, safe on Production ([requirement](/docs/requirements/R10_SMOKE_TEST_REQUIREMENT.md), [usage](/scripts/release-smoke/README.md), [workplan](/docs/workplans/r10-release-smoke-sm1-workplan.md)). **SM-2 done** (PR #757): QA `release-smoke` procedure ([runbook](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md)); step 7 passes the merge commit; the report no longer prints the base URL. **Open:** SM-3, signed-in checks (parked on U-4 and U-5) | PROD-4 | **S10.2** |
-| **R11** | `.github/release.yml` for grouped release notes; RM agent updated to cut the release branch, open release PRs from it, tag CalVer, publish Releases and move issues. **R11.1 done** (PR #762): `.github/release.yml` groups the notes Security · Features · Fixes · Internal · Other changes and leaves out `release`-labelled PRs; PR labels `feature`, `security`, `internal`, `release`, `hotfix` (created by R11.1's W-1, on Barak's approval) and `bug` (reused), all in §8.3; RM labels every PR it opens ([requirement](/docs/requirements/R11_RELEASE_PROCEDURE_REQUIREMENT.md), [workplan](/docs/workplans/r11-1-release-notes-config-workplan.md)). **Open:** R11.2 release runbook and RM file; R11.3 hotfix and merge-back; R11.4 released issues (after R1 and R5) | PROD-4 | New |
+| **R11** | `.github/release.yml` for grouped release notes; RM agent updated to cut the release branch, open release PRs from it, tag CalVer, publish Releases and move issues. **R11.1 done** (PR #762): `.github/release.yml` groups the notes Security · Features · Fixes · Internal · Other changes and leaves out `release`-labelled PRs; PR labels `feature`, `security`, `internal`, `release`, `hotfix` (created by R11.1's W-1, on Barak's approval) and `bug` (reused), all in §8.3; RM labels every PR it opens ([requirement](/docs/requirements/R11_RELEASE_PROCEDURE_REQUIREMENT.md), [workplan](/docs/workplans/r11-1-release-notes-config-workplan.md)). **R11.2 done** (PR #TBD): [release runbook](/docs/runbooks/RELEASE_RUNBOOK.md) for steps 1, 4 and 8, the baseline and after a rollback; RM file (keywords, gates, never-list) and TL pointer; §5 pointer, steps 4, 5 and 8 wording, §5.1, §6 ([workplan](/docs/workplans/r11-2-release-runbook-workplan.md)). **Open:** R11.3 hotfix and merge-back; R11.4 released issues (after R1 and R5); AC-5 and AC-6 at the first release or R18, which need R2 | PROD-4 | New |
 | **R12** | Agent definitions (TL, QA, RM, Dev) updated: file and reference GitHub issues, `Fixes #<n>` in PRs; CLAUDE.md points here | PROD-4 | New |
 | **R13** | **Staging data hygiene** — after the cutover, Staging holds test data only, so Staging credentials can go to outside contributors | PROD-3 | New |
 | **R14** | `CONTRIBUTING.md` + an access matrix: who holds which credentials and dashboards per environment | PROD-4 | Extends **S10.4** (F11/D6) |
@@ -356,6 +360,7 @@ Each needs to exist before the process can run. "ClickUp" says whether it maps o
 | Date | Change | Details |
 |---|---|---|
 | 2026-11-25 | Created | First version, from the ALM scoping session with the user: decisions L1–L12, preparations R1–R18 |
+| 2026-12-08 | R11.2 | [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md) linked from §5; step 4 lists Production settings, step 5 has them set before the merge, step 8 hands flags to DO (B-3, B-6); §5.1 Israel-time date and the baseline; §6 rollback sentence; R11 row records R11.2 |
 | 2026-12-07 | R11.1 | `.github/release.yml` (Security first, `*` catch-all, `release` excluded) with a Jest guard; PR labels `feature`, `security`, `internal`, `release`, `hotfix` (created by R11.1's W-1, on Barak's approval), `bug` reused; §5.2 order and §8.3 table updated (one label scheme, the commit-type mapping, `internal` vs `source:internal`); RM labels every PR it opens; R11 row records R11.2 to R11.4 as open |
 | 2026-12-06 | Draft release PR, merge commits only | Decisions L18 (release PR opened as a draft at step 1, ready for review at step 4; the hold rule's re-cut opens a new draft) and L19 (`production` accepts merge commits only; step 6 merges with one). Barak, 2026-12-06. R2 row notes the merge-method setting |
 | 2026-12-06 | R10 SM-2 | QA `release-smoke` procedure (PR #757; [runbook](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md)), linked under the §5 step table. §5 step 7 corrected: Production reports the release PR's merge commit on `production` (same tree as the release branch), never the release-branch SHA. The smoke report no longer prints the base URL. R10 row: SM-2 done, SM-3 open |
