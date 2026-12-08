@@ -21,6 +21,7 @@
 import { createLogger } from '@/lib/logger';
 import type { Agent } from '@/lib/repositories/types';
 import { ProviderFactory } from '@/lib/ai/providerFactory';
+import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 import {
   MultiStepStructuralDetector,
   type StructuralIssue,
@@ -182,7 +183,7 @@ export class ConstrainedSemanticValidator {
 
       const response = await provider.chatCompletion(
         {
-          model: 'claude-sonnet-4-5-20250929', // Fast + accurate
+          model: ANTHROPIC_MODELS.CLAUDE_46_SONNET, // Fast + accurate
           temperature: 0.1, // Minimize hallucinations
           messages: [
             {

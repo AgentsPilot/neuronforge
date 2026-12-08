@@ -2,6 +2,7 @@
 // Centralized AIS Configuration Service - SINGLE SOURCE OF TRUTH for all AIS ranges
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 
 export interface AISRange {
   min: number;
@@ -733,7 +734,7 @@ export class AISConfigService {
    * Database table: model_routing_config
    * Rows:
    * - low: { model: 'gpt-4o-mini', provider: 'openai' }
-   * - medium: { model: 'claude-3-5-haiku-20241022', provider: 'anthropic' }
+   * - medium: { model: 'claude-haiku-4-5-20251001', provider: 'anthropic' }
    * - high: { model: 'gpt-4o', provider: 'openai' }
    *
    * ELIMINATES: Hardcoded DEFAULT_CONFIG in ModelRouter
@@ -747,7 +748,7 @@ export class AISConfigService {
   }> {
     const fallbackConfig = {
       low: { model: 'gpt-4o-mini', provider: 'openai' as const },
-      medium: { model: 'claude-3-5-haiku-20241022', provider: 'anthropic' as const },
+      medium: { model: ANTHROPIC_MODELS.CLAUDE_45_HAIKU, provider: 'anthropic' as const },
       high: { model: 'gpt-4o', provider: 'openai' as const }
     };
 

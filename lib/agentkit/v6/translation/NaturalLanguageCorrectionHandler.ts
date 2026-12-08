@@ -162,7 +162,7 @@ What is the correction intent?`
     // Get provider from factory for centralized token tracking
     const providerName = this.modelProvider === 'openai' ? PROVIDERS.OPENAI : PROVIDERS.ANTHROPIC
     const provider = ProviderFactory.getProvider(providerName)
-    const model = this.modelProvider === 'openai' ? OPENAI_MODELS.GPT_4O_MINI : ANTHROPIC_MODELS.SONNET_4
+    const model = this.modelProvider === 'openai' ? OPENAI_MODELS.GPT_4O_MINI : ANTHROPIC_MODELS.CLAUDE_46_SONNET
     const context: CallContext = {
       userId: 'system',
       feature: 'v6_pipeline',

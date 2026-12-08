@@ -16,6 +16,8 @@
  * - Service degradation
  */
 
+import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider'
+
 export interface ProviderConfig {
   provider: 'anthropic' | 'openai'
   model?: string
@@ -78,7 +80,7 @@ function isRetryableError(error: any): boolean {
  * Get default model for a provider
  */
 function getDefaultModel(provider: 'anthropic' | 'openai'): string {
-  return provider === 'anthropic' ? 'claude-opus-4.5' : 'gpt-5.2'
+  return provider === 'anthropic' ? ANTHROPIC_MODELS.CLAUDE_46_OPUS : 'gpt-5.2'
 }
 
 /**

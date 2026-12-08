@@ -8,6 +8,7 @@ import { OpenAIProvider } from '@/lib/ai/providers/openaiProvider';
 import { AuditTrailService } from '@/lib/services/AuditTrailService';
 import { AUDIT_EVENTS } from '@/lib/audit/events';
 import { ProviderFactory } from '@/lib/ai/providerFactory';
+import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 import { SystemConfigService } from '@/lib/services/SystemConfigService';
 import { MemoryInjector } from '@/lib/memory/MemoryInjector';
 import { MemorySummarizer } from '@/lib/memory/MemorySummarizer';
@@ -241,7 +242,7 @@ export async function runAgentKit(
         // Simple tier-based routing (matching orchestration config defaults)
         if (aisScore < 3.0) {
           // Fast tier
-          selectedModel = 'claude-3-haiku-20240307';
+          selectedModel = ANTHROPIC_MODELS.CLAUDE_45_HAIKU;
           selectedProvider = 'anthropic';
           routingReasoning = `Fast tier (AIS: ${aisScore.toFixed(1)}) - Simple task`;
         } else if (aisScore < 6.5) {
@@ -251,7 +252,7 @@ export async function runAgentKit(
           routingReasoning = `Balanced tier (AIS: ${aisScore.toFixed(1)}) - Moderate complexity`;
         } else {
           // Powerful tier
-          selectedModel = 'claude-3-5-sonnet-20241022';
+          selectedModel = ANTHROPIC_MODELS.CLAUDE_46_SONNET;
           selectedProvider = 'anthropic';
           routingReasoning = `Powerful tier (AIS: ${aisScore.toFixed(1)}) - Complex task`;
         }

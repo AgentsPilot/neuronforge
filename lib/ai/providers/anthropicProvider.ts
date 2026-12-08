@@ -9,33 +9,25 @@ import { AIAnalyticsService } from '@/lib/analytics/aiAnalytics';
 import { getModelMaxOutputTokens } from '../context-limits';
 
 /**
- * Anthropic model name constants
- * Use these instead of raw strings when specifying models
+ * Anthropic model name constants — the CALLABLE Claude models only.
+ * Use these instead of raw strings when specifying models.
+ *
+ * Why the list is short: every id Anthropic has retired is deliberately absent,
+ * not kept "marked retired". A retired id returns 404 on every call, and
+ * removing its constant turns each leftover caller into a type error that a
+ * full-repo `tsc` reports (`next build` ignores type errors, so read the tsc
+ * output).
+ *
+ * Why not 4.7 or later: this provider always sends `temperature`, which
+ * Claude 4.7+ rejects with a 400. Moving past 4.6 needs a provider change first.
  */
 export const ANTHROPIC_MODELS = {
-  // Claude 4.5 Series (Latest - Fall 2025)
-  CLAUDE_45_OPUS: 'claude-opus-4-5-20251101', // Most intelligent model - best for production code, sophisticated agents, and complex office tasks
-  CLAUDE_45_SONNET: 'claude-sonnet-4-5-20250929', // Best balance of intelligence, speed, and cost - ideal for complex agents and coding
+  // Claude 4.6 Series
+  CLAUDE_46_OPUS: 'claude-opus-4-6', // Most capable - complex reasoning and long agent workflows
+  CLAUDE_46_SONNET: 'claude-sonnet-4-6', // Best balance of intelligence, speed, and cost - the default
+
+  // Claude 4.5 Series
   CLAUDE_45_HAIKU: 'claude-haiku-4-5-20251001', // Fastest model with near-frontier intelligence - best for low-latency, high-volume tasks
-
-  // Claude 4.1 Series
-  CLAUDE_41_OPUS: 'claude-opus-4-1-20250805', // Enhanced agentic tasks, real-world coding, and reasoning
-
-  // Claude 4 Series
-  CLAUDE_4_OPUS: 'claude-opus-4-20250514', // World-class coding with sustained performance on long-running agent workflows
-  CLAUDE_4_SONNET: 'claude-sonnet-4-20250514', // Superior coding and reasoning - great balance of capability and speed
-
-  // Claude 3.7 Series
-  CLAUDE_37_SONNET: 'claude-3-7-sonnet-20250219', // Hybrid reasoning model - choose between rapid responses or step-by-step thinking
-
-  // Claude 3.5 Series (Legacy but still available)
-  CLAUDE_35_SONNET: 'claude-3-5-sonnet-20241022', // Legacy model - consider migrating to Claude 4.5 Sonnet
-  CLAUDE_35_HAIKU: 'claude-3-5-haiku-20241022', // Cost-effective for simple tasks where speed matters
-
-  // Claude 3 Series (Legacy)
-  CLAUDE_3_OPUS: 'claude-3-opus-20240229', // Deprecated - migrate to Claude 4.1 Opus or Claude 4.5 Opus
-  CLAUDE_3_SONNET: 'claude-3-sonnet-20240229', // Retired - migrate to Claude 4.5 Sonnet
-  CLAUDE_3_HAIKU: 'claude-3-haiku-20240307' // Budget option for basic tasks - consider Claude 4.5 Haiku for better quality
 } as const;
 
 export type AnthropicModelName = typeof ANTHROPIC_MODELS[keyof typeof ANTHROPIC_MODELS];
@@ -77,7 +69,7 @@ export class AnthropicProvider extends BaseAIProvider {
   private client: Anthropic;
 
   /** Default model for Anthropic */
-  readonly defaultModel = ANTHROPIC_MODELS.CLAUDE_45_SONNET;
+  readonly defaultModel = ANTHROPIC_MODELS.CLAUDE_46_SONNET;
 
   /** Fallback max tokens - prefer using getMaxOutputTokens(model) for model-specific limits */
   readonly defaultMaxTokens = 4096;

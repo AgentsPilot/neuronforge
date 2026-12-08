@@ -7,6 +7,7 @@ import { buildIntentSystemPrompt } from './intent-system-prompt';
 import { buildIntentSystemPromptV2 } from './intent-system-prompt-v2';
 import { buildIntentUserPrompt, type EnhancedPrompt } from './intent-user-prompt';
 import { ProviderFactory } from '@/lib/ai/providerFactory';
+import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 import { systemConfigRepository } from '@/lib/repositories/SystemConfigRepository';
 import { createLogger } from '@/lib/logger';
 
@@ -18,7 +19,7 @@ const logger = createLogger({ module: 'IntentGenerator', service: 'V6' });
  * Model/provider resolution priority:
  *   1. Function args (provider, model) — for external override (e.g., test scripts)
  *   2. system_settings_config DB keys: agent_generation_ai_provider, agent_generation_ai_model
- *   3. Hardcoded defaults: anthropic / claude-sonnet-4-5-20250929
+ *   3. Code defaults: anthropic / ANTHROPIC_MODELS.CLAUDE_46_SONNET (claude-sonnet-4-6)
  */
 async function callLLMJson(args: {
   system: string;
@@ -41,7 +42,7 @@ async function callLLMJson(args: {
   }
 
   providerName = providerName || 'anthropic';
-  modelName = modelName || 'claude-sonnet-4-5-20250929';
+  modelName = modelName || ANTHROPIC_MODELS.CLAUDE_46_SONNET;
 
   logger.info({ provider: providerName, model: modelName }, '[IntentGen] Calling LLM for Intent Contract generation');
 

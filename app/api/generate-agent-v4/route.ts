@@ -8,6 +8,7 @@ import { V4WorkflowGenerator, WorkflowGenerationInput } from '@/lib/agentkit/v4/
 import { AuditTrailService } from '@/lib/services/AuditTrailService';
 import { AUDIT_EVENTS } from '@/lib/audit/events';
 import { AIAnalyticsService } from '@/lib/analytics/aiAnalytics';
+import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 import { createLogger } from '@/lib/logger';
 // 2026-05-31: USE_AGENT_GENERATION_ENHANCED_TECHNICAL_WORKFLOW_REVIEW retired.
 // Route now V4-only (V6 is the production primary). 2026-12-06: the V4
@@ -362,7 +363,7 @@ export async function POST(req: NextRequest) {
         user_id: user.id,
         session_id: sessionId,
         provider: 'anthropic',
-        model_name: 'claude-sonnet-4-20250514',
+        model_name: ANTHROPIC_MODELS.CLAUDE_46_SONNET,
         endpoint: 'messages',
         feature: 'agent_generation',
         component: 'generate-agent-v4',

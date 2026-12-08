@@ -236,7 +236,7 @@ export class CompressionService implements ICompressionService {
 
       // Use Haiku for fast, cost-effective compression
       const response = await provider.chatCompletion({
-        model: ANTHROPIC_MODELS.HAIKU_35,
+        model: ANTHROPIC_MODELS.CLAUDE_45_HAIKU,
         max_tokens: targetTokens + 100, // Allow some buffer
         temperature: 0.3, // Lower temperature for more consistent compression
         messages: [
@@ -268,7 +268,7 @@ export class CompressionService implements ICompressionService {
         qualityScore,
         strategy: 'semantic',
         metadata: {
-          model: ANTHROPIC_MODELS.HAIKU_35,
+          model: ANTHROPIC_MODELS.CLAUDE_45_HAIKU,
           targetTokens,
           intent,
           aggressiveness: policy.aggressiveness,

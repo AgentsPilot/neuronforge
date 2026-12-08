@@ -5,6 +5,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { requireAdmin } from '@/lib/admin/requireAdminRoute';
 import { createLogger } from '@/lib/logger';
+import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 import {
   snapshotNormalizationRanges,
   snapshotAllAgentScores,
@@ -396,7 +397,7 @@ export async function GET() {
       tier2Max: 6.9,
       tier1Model: 'gpt-4o-mini',
       tier1Provider: 'openai',
-      tier2Model: 'claude-3-5-haiku-20241022',
+      tier2Model: ANTHROPIC_MODELS.CLAUDE_45_HAIKU,
       tier2Provider: 'anthropic',
       tier3Model: 'gpt-4o',
       tier3Provider: 'openai',
@@ -423,7 +424,7 @@ export async function GET() {
         perStepRouting.tier1Provider = tier1.provider || 'openai';
       } else if (item.config_key === 'pilot_routing_tier2_model') {
         const tier2 = JSON.parse(item.config_value);
-        perStepRouting.tier2Model = tier2.model || 'claude-3-5-haiku-20241022';
+        perStepRouting.tier2Model = tier2.model || ANTHROPIC_MODELS.CLAUDE_45_HAIKU;
         perStepRouting.tier2Provider = tier2.provider || 'anthropic';
       } else if (item.config_key === 'pilot_routing_tier3_model') {
         const tier3 = JSON.parse(item.config_value);

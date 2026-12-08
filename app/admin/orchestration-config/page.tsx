@@ -277,9 +277,9 @@ export default function OrchestrationConfigPage() {
     enabled: false,
     compressionEnabled: false,
     aisRoutingEnabled: false,
-    modelFast: 'claude-3-haiku-20240307',
+    modelFast: 'claude-haiku-4-5-20251001',
     modelBalanced: 'gpt-4o-mini',
-    modelPowerful: 'claude-3-5-sonnet-20241022',
+    modelPowerful: 'claude-sonnet-4-6',
     fastTierMaxScore: 3.0,
     balancedTierMaxScore: 6.5,
     routingStrategy: {

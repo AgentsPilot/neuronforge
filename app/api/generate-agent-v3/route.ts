@@ -22,6 +22,7 @@ import { generateAgentTwoStage } from '@/lib/agentkit/twostage-agent-generator';
 import { AuditTrailService } from '@/lib/services/AuditTrailService';
 import { AUDIT_EVENTS } from '@/lib/audit/events';
 import { AIAnalyticsService } from '@/lib/analytics/aiAnalytics';
+import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 
 export const runtime = 'nodejs';
 
@@ -240,7 +241,7 @@ export async function POST(req: Request) {
       user_id: user.id,
       session_id: sessionId,
       provider: 'anthropic',
-      model_name: 'claude-sonnet-4-20250514',
+      model_name: ANTHROPIC_MODELS.CLAUDE_46_SONNET,
       endpoint: 'messages',
       feature: 'agent_generation',
       component: 'generate-agent-v3',

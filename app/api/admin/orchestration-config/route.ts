@@ -6,6 +6,7 @@ import { createClient } from '@supabase/supabase-js';
 
 import { requireAdmin } from '@/lib/admin/requireAdminRoute';
 import { createLogger } from '@/lib/logger';
+import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 
 const logger = createLogger({ module: 'OrchestrationConfigAdminAPI' });
 export const dynamic = 'force-dynamic';
@@ -73,9 +74,9 @@ export async function GET() {
       enabled: false,
       compressionEnabled: false,
       aisRoutingEnabled: false,
-      modelFast: 'claude-3-haiku-20240307',
+      modelFast: ANTHROPIC_MODELS.CLAUDE_45_HAIKU,
       modelBalanced: 'gpt-4o-mini',
-      modelPowerful: 'claude-3-5-sonnet-20241022',
+      modelPowerful: ANTHROPIC_MODELS.CLAUDE_46_SONNET,
       fastTierMaxScore: 3.0,
       balancedTierMaxScore: 6.5,
       routingStrategy: {

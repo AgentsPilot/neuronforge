@@ -244,11 +244,11 @@ export async function POST(req: NextRequest) {
     // Use AI Analytics Anthropic Provider
     const anthropicProvider = new AnthropicProvider(process.env.ANTHROPIC_API_KEY!, aiAnalytics)
 
-    console.log('📊 Making tracked enhancement AI call with CONSISTENT agent ID (Claude Sonnet 4)')
+    console.log('📊 Making tracked enhancement AI call with CONSISTENT agent ID (Claude Sonnet 4.6)')
 
     const anthropicResponse = await anthropicProvider.chatCompletion(
       {
-        model: ANTHROPIC_MODELS.CLAUDE_4_SONNET,
+        model: ANTHROPIC_MODELS.CLAUDE_46_SONNET,
         messages: [
           {
             role: 'system',

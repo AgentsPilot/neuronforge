@@ -162,9 +162,9 @@ export async function designWorkflowStructure(
       setTimeout(() => reject(new Error('Stage 1 API timeout after 60 seconds')), 60000);
     });
 
-    // Call Claude Sonnet 4 with tool use via ProviderFactory
+    // Call Claude Sonnet 4.6 with tool use via ProviderFactory
     const responsePromise = provider.chatCompletionWithTools({
-      model: ANTHROPIC_MODELS.SONNET_4,
+      model: ANTHROPIC_MODELS.CLAUDE_46_SONNET,
       max_tokens: 4096,
       temperature: 0.3, // Low temperature for consistency
       messages: [

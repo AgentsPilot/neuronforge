@@ -17,6 +17,7 @@ import type {
   IIntentClassifier,
 } from './types';
 import { ProviderFactory } from '@/lib/ai/providerFactory';
+import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 import { platformAccountId } from '@/lib/platformAccount';
 import { createLogger } from '@/lib/logger';
 
@@ -711,7 +712,7 @@ Respond with ONLY valid JSON, no additional text.`;
 
       const completion = await provider.chatCompletion(
         {
-          model: 'claude-3-sonnet-20240229', // Use Sonnet for better reasoning with context
+          model: ANTHROPIC_MODELS.CLAUDE_46_SONNET, // Use Sonnet for better reasoning with context
           messages: [{ role: 'user', content: enhancedPrompt }],
           temperature: 0.1,
           max_tokens: 200,

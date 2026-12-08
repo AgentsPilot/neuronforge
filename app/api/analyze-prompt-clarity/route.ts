@@ -408,7 +408,7 @@ export async function POST(request: NextRequest) {
 ;
       anthropicResponse = await anthropicProvider.chatCompletion(
         {
-          model: ANTHROPIC_MODELS.CLAUDE_4_SONNET,
+          model: ANTHROPIC_MODELS.CLAUDE_46_SONNET,
           messages: [
             {
               role: 'system',

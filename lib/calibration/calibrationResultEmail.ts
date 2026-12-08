@@ -5,13 +5,14 @@
 
 import { NotificationService } from '@/lib/pilot/NotificationService';
 import { ProviderFactory } from '@/lib/ai/providerFactory';
+import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 import { createLogger } from '@/lib/logger';
 
 const logger = createLogger({ module: 'CalibrationResultEmail', service: 'v6-calibration' });
 
 // Mirrors the model used elsewhere in the calibration subsystem
 // (ConstrainedSemanticValidator) — fast + accurate for short summaries.
-const SUMMARY_MODEL = 'claude-sonnet-4-5-20250929';
+const SUMMARY_MODEL = ANTHROPIC_MODELS.CLAUDE_46_SONNET;
 
 export interface CalibrationResultEmailInput {
   to: string;

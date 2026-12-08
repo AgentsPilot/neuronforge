@@ -17,6 +17,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabaseAdmin } from '../supabaseAdmin';
+import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 import type {
   RoutingContext,
   RoutingDecision,
@@ -826,7 +827,7 @@ export class RoutingService implements IRoutingService {
     const defaults: Record<ModelTier, Partial<ModelConfig>> = {
       fast: {
         provider: 'anthropic',
-        model: 'claude-3-haiku-20240307',
+        model: ANTHROPIC_MODELS.CLAUDE_45_HAIKU,
         maxTokens: 2048,
         temperature: 0.7,
         costPerToken: 0.00000025, // $0.25 per 1M tokens
@@ -834,7 +835,7 @@ export class RoutingService implements IRoutingService {
       },
       balanced: {
         provider: 'anthropic',  // ✅ Using Anthropic for Claude Haiku
-        model: 'claude-3-haiku-20240307',  // ✅ Claude Haiku for balanced tier
+        model: ANTHROPIC_MODELS.CLAUDE_45_HAIKU,  // ✅ Claude Haiku for balanced tier
         maxTokens: 4096,
         temperature: 0.7,
         costPerToken: 0.00000025, // $0.25 per 1M tokens (Claude Haiku pricing)
@@ -842,7 +843,7 @@ export class RoutingService implements IRoutingService {
       },
       powerful: {
         provider: 'anthropic',
-        model: 'claude-3-5-sonnet-20241022',
+        model: ANTHROPIC_MODELS.CLAUDE_46_SONNET,
         maxTokens: 8192,
         temperature: 0.7,
         costPerToken: 0.000003, // $3 per 1M tokens
@@ -879,9 +880,9 @@ export class RoutingService implements IRoutingService {
    */
   private getDefaultModel(tier: ModelTier): string {
     const models: Record<ModelTier, string> = {
-      fast: 'claude-3-haiku-20240307',
-      balanced: 'claude-3-haiku-20240307',  // ✅ Claude Haiku for balanced tier
-      powerful: 'claude-3-5-sonnet-20241022',
+      fast: ANTHROPIC_MODELS.CLAUDE_45_HAIKU,
+      balanced: ANTHROPIC_MODELS.CLAUDE_45_HAIKU,  // ✅ Claude Haiku for balanced tier
+      powerful: ANTHROPIC_MODELS.CLAUDE_46_SONNET,
     };
     return models[tier];
   }

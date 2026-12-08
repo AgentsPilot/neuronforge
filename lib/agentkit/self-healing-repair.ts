@@ -73,9 +73,9 @@ export async function repairInvalidStep(
         activity_name: `repair_step_attempt_${attempts}`,
       };
 
-      // Ask Sonnet 4 to fix ONLY this step via ProviderFactory
+      // Ask Sonnet 4.6 to fix ONLY this step via ProviderFactory
       const response = await provider.chatCompletionWithTools({
-        model: ANTHROPIC_MODELS.SONNET_4,
+        model: ANTHROPIC_MODELS.CLAUDE_46_SONNET,
         max_tokens: 2000,
         temperature: 0.1, // Low temperature for precise fixes
         messages: [{
