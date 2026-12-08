@@ -571,7 +571,7 @@ Look for other notable patterns: performance changes, failures, data quality iss
       };
 
       const response = await provider.chatCompletion({
-        model: ANTHROPIC_MODELS.CLAUDE_4_SONNET,  // Using Claude 4 Sonnet (fast and capable for insights)
+        model: ANTHROPIC_MODELS.CLAUDE_46_SONNET,  // Claude Sonnet 4.6 (fast and capable for insights)
         max_tokens: 1000,
         temperature: 0.3,  // Low temperature for consistency
         messages: [{

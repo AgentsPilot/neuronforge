@@ -20,6 +20,9 @@ import {
   Target,
   BarChart3
 } from 'lucide-react';
+import { clientLogger } from '@/lib/logger/client';
+
+const logger = clientLogger.child({ module: 'AdminOrchestrationConfigPage' });
 
 interface OrchestrationConfig {
   // Master controls
@@ -218,11 +221,9 @@ function TierModelSelect({
 
 const AVAILABLE_MODELS = {
   claude: [
-    { value: 'claude-3-5-sonnet-20241022', label: 'Claude 3.5 Sonnet (Most Capable)', tier: 'powerful' },
-    { value: 'claude-3-5-haiku-20241022', label: 'Claude 3.5 Haiku (Fast & Smart)', tier: 'balanced' },
-    { value: 'claude-3-haiku-20240307', label: 'Claude 3 Haiku (Fastest)', tier: 'fast' },
-    { value: 'claude-3-opus-20240229', label: 'Claude 3 Opus (Premium)', tier: 'powerful' },
-    { value: 'claude-3-sonnet-20240229', label: 'Claude 3 Sonnet', tier: 'balanced' },
+    { value: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (Best Balance)', tier: 'powerful' },
+    { value: 'claude-haiku-4-5-20251001', label: 'Claude Haiku 4.5 (Fastest)', tier: 'fast' },
+    { value: 'claude-opus-4-6', label: 'Claude Opus 4.6 (Premium)', tier: 'powerful' },
   ],
   openai: [
     { value: 'gpt-4o', label: 'GPT-4o (Flagship)', tier: 'powerful' },
@@ -277,9 +278,9 @@ export default function OrchestrationConfigPage() {
     enabled: false,
     compressionEnabled: false,
     aisRoutingEnabled: false,
-    modelFast: 'claude-3-haiku-20240307',
+    modelFast: 'claude-haiku-4-5-20251001',
     modelBalanced: 'gpt-4o-mini',
-    modelPowerful: 'claude-3-5-sonnet-20241022',
+    modelPowerful: 'claude-sonnet-4-6',
     fastTierMaxScore: 3.0,
     balancedTierMaxScore: 6.5,
     routingStrategy: {
@@ -421,7 +422,7 @@ export default function OrchestrationConfigPage() {
         if (data.complexityThresholds) setComplexityThresholds(data.complexityThresholds);
       }
     } catch (err) {
-      console.error('Error fetching orchestration config:', err);
+      logger.error({ err }, 'Error fetching orchestration config');
       setError(err instanceof Error ? err.message : 'Failed to load configuration');
     } finally {
       setLoading(false);
@@ -453,7 +454,7 @@ export default function OrchestrationConfigPage() {
       setSuccess('✅ Orchestration configuration saved successfully!');
       setTimeout(() => setSuccess(null), 5000);
     } catch (err) {
-      console.error('Error saving orchestration config:', err);
+      logger.error({ err }, 'Error saving orchestration config');
       setError(err instanceof Error ? err.message : 'Failed to save configuration');
     } finally {
       setSaving(false);
@@ -702,7 +703,7 @@ export default function OrchestrationConfigPage() {
                     <strong>How routing works:</strong> Each task gets a complexity score (0-10). The system compares this score to your AIS Routing Thresholds to select the appropriate tier, then uses the model you've configured for that tier.
                   </p>
                   <p className="text-xs text-purple-200">
-                    💡 <strong>Cost Optimization:</strong> Using claude-3-haiku for Fast tier, claude-3-5-haiku for Balanced, and claude-3-5-sonnet for Powerful provides excellent quality at 60-80% cost savings vs. using premium models for everything.
+                    💡 <strong>Cost Optimization:</strong> Using claude-haiku-4-5 for Fast and Balanced tiers and claude-sonnet-4-6 for Powerful provides excellent quality at 60-80% cost savings vs. using premium models for everything.
                   </p>
                 </div>
 
@@ -718,7 +719,7 @@ export default function OrchestrationConfigPage() {
                     catalogue={catalogue}
                     accent="focus:ring-green-500"
                   />
-                  <p className="text-xs text-slate-400 mt-2">Used for simple, straightforward tasks with complexity scores below the Fast Tier Max threshold. Examples: Basic data retrieval, simple API calls, data validation, format conversion, status checks. These tasks don't require advanced reasoning or extensive context understanding. Recommended models: claude-3-haiku (fastest, cheapest), gpt-4o-mini (good balance), claude-3-5-haiku (newest fast model). Fast tier handles 60-70% of typical workflow tasks at fraction of the cost.</p>
+                  <p className="text-xs text-slate-400 mt-2">Used for simple, straightforward tasks with complexity scores below the Fast Tier Max threshold. Examples: Basic data retrieval, simple API calls, data validation, format conversion, status checks. These tasks don't require advanced reasoning or extensive context understanding. Recommended models: claude-haiku-4-5 (fastest Claude), gpt-4o-mini (good balance). Fast tier handles 60-70% of typical workflow tasks at fraction of the cost.</p>
                 </div>
 
                 {/* Balanced Tier */}
@@ -733,7 +734,7 @@ export default function OrchestrationConfigPage() {
                     catalogue={catalogue}
                     accent="focus:ring-blue-500"
                   />
-                  <p className="text-xs text-slate-400 mt-2">Used for moderate complexity tasks with scores between Fast Max and Balanced Max thresholds. Examples: Multi-step workflows, data transformation, moderate reasoning, summarization, business logic execution, error handling. These tasks require some reasoning capability but don't need flagship model power. Recommended models: claude-3-5-haiku (excellent capability-to-cost ratio), gpt-4o-mini, claude-3-sonnet. Balanced tier handles 25-30% of tasks and provides sweet spot for cost-performance.</p>
+                  <p className="text-xs text-slate-400 mt-2">Used for moderate complexity tasks with scores between Fast Max and Balanced Max thresholds. Examples: Multi-step workflows, data transformation, moderate reasoning, summarization, business logic execution, error handling. These tasks require some reasoning capability but don't need flagship model power. Recommended models: claude-haiku-4-5 (excellent capability-to-cost ratio), gpt-4o-mini, claude-sonnet-4-6. Balanced tier handles 25-30% of tasks and provides sweet spot for cost-performance.</p>
                 </div>
 
                 {/* Powerful Tier */}
@@ -748,7 +749,7 @@ export default function OrchestrationConfigPage() {
                     catalogue={catalogue}
                     accent="focus:ring-purple-500"
                   />
-                  <p className="text-xs text-slate-400 mt-2">Used for high complexity tasks scoring above Balanced Max threshold. Examples: Complex reasoning, code generation, advanced data analysis, creative problem-solving, multi-step decision trees, strategic planning. These tasks require flagship model capabilities for quality results. Recommended models: claude-3-5-sonnet (best overall), gpt-4o (strong reasoning), claude-3-opus (maximum capability). Powerful tier handles 5-15% of tasks but ensures critical/complex operations get the best available AI. Most expensive but essential for quality.</p>
+                  <p className="text-xs text-slate-400 mt-2">Used for high complexity tasks scoring above Balanced Max threshold. Examples: Complex reasoning, code generation, advanced data analysis, creative problem-solving, multi-step decision trees, strategic planning. These tasks require flagship model capabilities for quality results. Recommended models: claude-sonnet-4-6 (best overall), gpt-4o (strong reasoning), claude-opus-4-6 (maximum capability). Powerful tier handles 5-15% of tasks but ensures critical/complex operations get the best available AI. Most expensive but essential for quality.</p>
                 </div>
               </div>
             )}
@@ -1001,7 +1002,7 @@ export default function OrchestrationConfigPage() {
                       ))}
                     </optgroup>
                   </select>
-                  <p className="text-xs text-slate-400 mt-2">The default AI model used for AgentKit agentic execution when orchestration doesn't override with a specific tier selection. This is the fallback model for function calling, tool use, and autonomous reasoning. Recommended: claude-3-5-haiku for best balance of speed, capability, and cost. Use gpt-4o-mini for maximum cost efficiency (80% cheaper than gpt-4o). Use claude-3-5-sonnet for most capable reasoning. Note: This can be overridden by Model Tier Configuration based on task complexity.</p>
+                  <p className="text-xs text-slate-400 mt-2">The default AI model used for AgentKit agentic execution when orchestration doesn't override with a specific tier selection. This is the fallback model for function calling, tool use, and autonomous reasoning. Recommended: claude-haiku-4-5 for best balance of speed, capability, and cost. Use gpt-4o-mini for maximum cost efficiency (80% cheaper than gpt-4o). Use claude-sonnet-4-6 for most capable reasoning. Note: This can be overridden by Model Tier Configuration based on task complexity.</p>
                 </div>
 
                 {/* Temperature */}

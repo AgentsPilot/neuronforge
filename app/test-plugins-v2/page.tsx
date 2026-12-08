@@ -68,24 +68,10 @@ const MODELS_BY_PROVIDER: Record<ProviderOption, { value: string; label: string 
     { value: 'gpt-3.5-turbo', label: 'GPT-3.5 Turbo (Legacy)' }
   ],
   anthropic: [
-    // Claude 4.5 Series (Latest)
-    { value: 'claude-opus-4-5-20251101', label: 'Claude 4.5 Opus (Most Intelligent)' },
-    { value: 'claude-sonnet-4-5-20250929', label: 'Claude 4.5 Sonnet (Best Balance)' },
-    { value: 'claude-haiku-4-5-20251001', label: 'Claude 4.5 Haiku (Fastest)' },
-    // Claude 4.1 Series
-    { value: 'claude-opus-4-1-20250805', label: 'Claude 4.1 Opus (Agentic)' },
-    // Claude 4 Series
-    { value: 'claude-opus-4-20250514', label: 'Claude 4 Opus (Coding)' },
-    { value: 'claude-sonnet-4-20250514', label: 'Claude 4 Sonnet (Reasoning)' },
-    // Claude 3.7 Series
-    { value: 'claude-3-7-sonnet-20250219', label: 'Claude 3.7 Sonnet (Hybrid)' },
-    // Claude 3.5 Series (Legacy)
-    { value: 'claude-3-5-sonnet-20241022', label: 'Claude 3.5 Sonnet (Legacy)' },
-    { value: 'claude-3-5-haiku-20241022', label: 'Claude 3.5 Haiku (Legacy)' },
-    // Claude 3 Series (Legacy)
-    { value: 'claude-3-opus-20240229', label: 'Claude 3 Opus (Legacy)' },
-    { value: 'claude-3-sonnet-20240229', label: 'Claude 3 Sonnet (Retired)' },
-    { value: 'claude-3-haiku-20240307', label: 'Claude 3 Haiku (Budget)' }
+    // Claude 4.6 / 4.5 Series
+    { value: 'claude-opus-4-6', label: 'Claude Opus 4.6 (Most Intelligent)' },
+    { value: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (Best Balance)' },
+    { value: 'claude-haiku-4-5-20251001', label: 'Claude 4.5 Haiku (Fastest)' }
   ],
   kimi: [
     // K2 Series (Latest)
@@ -686,7 +672,7 @@ const AI_SERVICE_TEMPLATES = {
     provider: "openai",
     // Model options per provider:
     // OpenAI: "gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "gpt-4", "gpt-3.5-turbo"
-    // Anthropic: "claude-opus-4-20250514", "claude-sonnet-4-20250514", "claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022"
+    // Anthropic: "claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"
     // Kimi: "kimi-k2-0905-preview", "kimi-k2-thinking", "kimi-k2-0711-preview"
     model: "gpt-4o"
   },
@@ -1464,7 +1450,7 @@ export default function TestPluginsPage() {
       // Set default provider/model for v5 wrapper (not stored in template, injected at execution)
       if (selectedAIService === 'test/generate-agent-v5-test-wrapper') {
         setSelectedProvider('anthropic');
-        setSelectedModel('claude-sonnet-4-20250514');
+        setSelectedModel('claude-sonnet-4-6');
       }
     }
   }, [selectedAIService]);

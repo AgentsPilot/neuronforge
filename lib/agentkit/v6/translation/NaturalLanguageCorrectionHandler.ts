@@ -19,6 +19,9 @@ import { ProviderFactory, PROVIDERS } from '@/lib/ai/providerFactory'
 import { OPENAI_MODELS } from '@/lib/ai/providers/openaiProvider'
 import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider'
 import type { CallContext } from '@/lib/ai/providers/baseProvider'
+import { createLogger } from '@/lib/logger'
+
+const logger = createLogger({ module: 'V6', service: 'NaturalLanguageCorrectionHandler' })
 
 // ============================================================================
 // Types
@@ -51,7 +54,7 @@ export class NaturalLanguageCorrectionHandler {
   private modelProvider: 'openai' | 'anthropic'
 
   constructor(modelProvider: 'openai' | 'anthropic' = 'openai') {
-    console.log('[CorrectionHandler] Initializing with provider:', modelProvider)
+    logger.debug({ modelProvider }, 'Initializing correction handler')
     this.modelProvider = modelProvider
     // ProviderFactory handles LLM client initialization - no direct SDK instantiation needed
   }
@@ -60,12 +63,13 @@ export class NaturalLanguageCorrectionHandler {
    * Handle user correction
    */
   async handleCorrection(request: CorrectionRequest): Promise<CorrectionResult> {
-    console.log('[CorrectionHandler] Processing correction:', request.userMessage)
+    // User text is never logged verbatim — its length is enough to trace the call
+    logger.info({ userMessageLength: request.userMessage?.length ?? 0 }, 'Processing correction')
 
     try {
       // Extract correction intent using LLM
       const intent = await this.extractCorrectionIntent(request)
-      console.log('[CorrectionHandler] Intent extracted:', intent.type)
+      logger.info({ intentType: intent.type }, 'Correction intent extracted')
 
       // Apply correction to IR
       const updatedIR = this.applyCorrection(request.currentIR, intent)
@@ -74,7 +78,7 @@ export class NaturalLanguageCorrectionHandler {
       const validation = validateIR(updatedIR)
 
       if (!validation.valid) {
-        console.log('[CorrectionHandler] ✗ Updated IR is invalid:', validation.errors)
+        logger.warn({ errorCount: validation.errors.length }, 'Updated IR is invalid')
         return {
           success: false,
           errors: validation.errors
@@ -84,14 +88,14 @@ export class NaturalLanguageCorrectionHandler {
       // Generate change summary
       const changes = this.describeChanges(request.currentIR, updatedIR, intent)
 
-      console.log('[CorrectionHandler] ✓ Correction applied successfully')
+      logger.info('Correction applied successfully')
       return {
         success: true,
         updatedIR: validation.normalizedIR,
         changes
       }
     } catch (error) {
-      console.error('[CorrectionHandler] ✗ Error:', error)
+      logger.error({ err: error }, 'Correction failed')
       return {
         success: false,
         errors: [error instanceof Error ? error.message : 'Unknown error']
@@ -162,7 +166,7 @@ What is the correction intent?`
     // Get provider from factory for centralized token tracking
     const providerName = this.modelProvider === 'openai' ? PROVIDERS.OPENAI : PROVIDERS.ANTHROPIC
     const provider = ProviderFactory.getProvider(providerName)
-    const model = this.modelProvider === 'openai' ? OPENAI_MODELS.GPT_4O_MINI : ANTHROPIC_MODELS.SONNET_4
+    const model = this.modelProvider === 'openai' ? OPENAI_MODELS.GPT_4O_MINI : ANTHROPIC_MODELS.CLAUDE_46_SONNET
     const context: CallContext = {
       userId: 'system',
       feature: 'v6_pipeline',
@@ -203,7 +207,7 @@ What is the correction intent?`
    * Apply correction to IR
    */
   private applyCorrection(ir: ExtendedLogicalIR, intent: CorrectionIntent): ExtendedLogicalIR {
-    console.log('[CorrectionHandler] Applying correction...')
+    logger.debug({ intentType: intent.type }, 'Applying correction')
 
     const updatedIR = JSON.parse(JSON.stringify(ir)) // Deep clone
 
@@ -264,7 +268,7 @@ What is the correction intent?`
       : 0
 
     if (deliveryIndex === -1) {
-      console.warn('[CorrectionHandler] Delivery method not found, modifying first delivery')
+      logger.warn('Delivery method not found, modifying first delivery')
     }
 
     const delivery = ir.delivery[deliveryIndex >= 0 ? deliveryIndex : 0]
@@ -278,7 +282,7 @@ What is the correction intent?`
    */
   private modifyAIOperation(ir: ExtendedLogicalIR, changes: Record<string, any>): void {
     if (!ir.ai_operations || ir.ai_operations.length === 0) {
-      console.warn('[CorrectionHandler] No AI operations to modify')
+      logger.warn('No AI operations to modify')
       return
     }
 
@@ -291,7 +295,7 @@ What is the correction intent?`
    */
   private addStep(ir: ExtendedLogicalIR, changes: Record<string, any>): void {
     // This would need more sophisticated logic based on step type
-    console.warn('[CorrectionHandler] Add step not fully implemented')
+    logger.warn('Add step not fully implemented')
   }
 
   /**

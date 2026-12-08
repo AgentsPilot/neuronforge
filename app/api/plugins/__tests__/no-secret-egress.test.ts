@@ -133,7 +133,7 @@ jest.mock('@/lib/ai/providers/anthropicProvider', () => ({
   AnthropicProvider: class {
     chatCompletion = (...args: unknown[]) => chatCompletion(...args);
   },
-  ANTHROPIC_MODELS: { CLAUDE_4_SONNET: 'claude-sonnet-test' },
+  ANTHROPIC_MODELS: { CLAUDE_46_SONNET: 'claude-sonnet-test' },
 }));
 jest.mock('@/lib/analytics/aiAnalytics', () => ({
   AIAnalyticsService: class {

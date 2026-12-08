@@ -102,7 +102,7 @@ export class StepPlanExtractor {
     try {
       response = await this.anthropicProvider.chatCompletion(
         {
-          model: ANTHROPIC_MODELS.CLAUDE_4_SONNET,
+          model: ANTHROPIC_MODELS.CLAUDE_46_SONNET,
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userPrompt },

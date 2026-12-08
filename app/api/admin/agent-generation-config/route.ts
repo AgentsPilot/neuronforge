@@ -6,6 +6,7 @@ import { createClient } from '@supabase/supabase-js';
 
 import { requireAdmin } from '@/lib/admin/requireAdminRoute';
 import { createLogger } from '@/lib/logger';
+import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 
 const logger = createLogger({ module: 'AgentGenerationConfigAdminAPI' });
 const supabase = createClient(
@@ -40,7 +41,7 @@ export async function GET() {
       .like('key', 'agent_generation_%');
 
     if (error) {
-      console.error('Error fetching agent generation config:', error);
+      requestLogger.error({ err: error }, 'Error fetching agent generation config');
       return NextResponse.json(
         { success: false, error: 'Failed to fetch configuration' },
         { status: 500 }
@@ -48,7 +49,7 @@ export async function GET() {
     }
 
     // Fetch available models from ai_model_pricing
-    const { data: models, error: modelsError } = await supabase
+    const { data: pricedModels, error: modelsError } = await supabase
       .from('ai_model_pricing')
       .select('provider, model_name, input_cost_per_token, output_cost_per_token')
       .is('retired_date', null)
@@ -56,8 +57,20 @@ export async function GET() {
       .order('model_name');
 
     if (modelsError) {
-      console.error('Error fetching models:', modelsError);
+      requestLogger.error({ err: modelsError }, 'Error fetching available models');
     }
+
+    // `ai_model_pricing` keeps retired Claude rows with `retired_date` unset so
+    // the cost of past calls can still be looked up, but a retired id answers
+    // 404 on every request — offering one lets an admin save a dead model into
+    // live V6 generation settings. `ANTHROPIC_MODELS` is the provider's list of
+    // callable ids, so for Anthropic only priced rows that are also in it are
+    // offered. Every other provider is unchanged. Same rule as
+    // /api/admin/orchestration-config (RETIRED_CLAUDE_MODELS_WORKPLAN R-2).
+    const callableAnthropicModels = new Set<string>(Object.values(ANTHROPIC_MODELS));
+    const models = (pricedModels ?? []).filter(
+      (m) => m.provider !== 'anthropic' || callableAnthropicModels.has(m.model_name)
+    );
 
     // Parse settings into structured config with defaults
     const config = {
@@ -110,10 +123,10 @@ export async function GET() {
     return NextResponse.json({
       success: true,
       config,
-      available_models: models || []
+      available_models: models
     });
   } catch (error) {
-    console.error('Error in agent-generation-config GET:', error);
+    requestLogger.error({ err: error }, 'Failed to fetch agent generation configuration');
     return NextResponse.json(
       { success: false, error: 'Internal server error' },
       { status: 500 }
@@ -225,7 +238,7 @@ export async function PUT(request: NextRequest) {
         );
 
       if (error) {
-        console.error(`Error updating ${setting.key}:`, error);
+        requestLogger.error({ err: error, settingKey: setting.key }, 'Failed to update agent generation setting');
         return NextResponse.json(
           { success: false, error: `Failed to update ${setting.key}` },
           { status: 500 }
@@ -235,7 +248,7 @@ export async function PUT(request: NextRequest) {
 
     return NextResponse.json({ success: true, message: 'Configuration updated successfully' });
   } catch (error) {
-    console.error('Error in agent-generation-config PUT:', error);
+    requestLogger.error({ err: error }, 'Failed to update agent generation configuration');
     return NextResponse.json(
       { success: false, error: 'Internal server error' },
       { status: 500 }

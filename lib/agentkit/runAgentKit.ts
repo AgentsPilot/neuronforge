@@ -8,12 +8,16 @@ import { OpenAIProvider } from '@/lib/ai/providers/openaiProvider';
 import { AuditTrailService } from '@/lib/services/AuditTrailService';
 import { AUDIT_EVENTS } from '@/lib/audit/events';
 import { ProviderFactory } from '@/lib/ai/providerFactory';
+import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 import { SystemConfigService } from '@/lib/services/SystemConfigService';
 import { MemoryInjector } from '@/lib/memory/MemoryInjector';
 import { MemorySummarizer } from '@/lib/memory/MemorySummarizer';
 import { UserMemoryService } from '@/lib/memory/UserMemoryService';
 import type { RunCallAttribution } from '@/lib/memory/runCallAttribution';
 import { v4 as uuidv4 } from 'uuid';
+import { createLogger } from '@/lib/logger';
+
+const logger = createLogger({ module: 'AgentKit' });
 
 // Note: AI Analytics tracking happens automatically via OpenAIProvider and BaseProvider
 // No need to initialize AIAnalyticsService or Supabase separately here
@@ -57,7 +61,7 @@ export interface AgentKitExecutionResult {
 function generateOutputInstructions(outputSchema: any[], triggerCondition?: any): string {
   // Backward compatibility: If no output_schema, use legacy logic
   if (!outputSchema || outputSchema.length === 0) {
-    console.log('⚠️ No output_schema found, using legacy trigger_condintion logic');
+    logger.info('No output_schema found, using legacy trigger_condintion logic');
     const triggerConfig = triggerCondition?.error_handling || {};
     const deliveryMethod = triggerConfig.on_failure || 'alert';
 
@@ -157,10 +161,10 @@ export async function runAgentKit(
 ): Promise<AgentKitExecutionResult> {
   const startTime = Date.now();
   const toolCalls: AgentKitExecutionResult['toolCalls'] = [];
+  // Every line for this run carries its ids, so one run can be followed end to end
+  const log = logger.child({ agentId: agent.id, userId, executionId, sessionId });
 
-  console.log(`🤖 AgentKit: Starting execution for "${agent.agent_name}"`);
-  console.log(`📦 Required plugins: ${agent.plugins_required.join(', ')}`);
-  console.log(`👤 User: ${userId}`);
+  log.info({ pluginsRequired: agent.plugins_required }, 'AgentKit execution started');
 
   // INTELLIGENT MODEL ROUTING
   // Select optimal model based on agent complexity (AIS score)
@@ -186,7 +190,7 @@ export async function runAgentKit(
   // Check if per-step routing (Pilot workflows) already selected a model
   if (agent.model_preference) {
     // Per-step routing has already made a decision - respect it
-    console.log('🎯 Per-Step Routing Decision (Pilot workflow) - using pre-selected model');
+    log.info('Per-step routing decision (Pilot workflow), using pre-selected model');
 
     const preference = agent.model_preference;
 
@@ -203,12 +207,12 @@ export async function runAgentKit(
 
     routingReasoning = 'Per-step routing selection (Pilot workflow)';
 
-    console.log('🎯 Model Selected (Per-Step):', {
+    log.info({
       model: selectedModel,
       provider: selectedProvider,
       reasoning: routingReasoning,
       source: 'pilot_per_step_routing'
-    });
+    }, 'Model selected (per-step)');
   } else {
     // No per-step routing decision - check agent-level routing
 
@@ -220,13 +224,13 @@ export async function runAgentKit(
         false
       );
     } catch (configError) {
-      console.error('⚠️  Failed to fetch routing config, defaulting to disabled:', configError);
+      log.error({ err: configError }, 'Failed to fetch routing config, defaulting to disabled');
       ROUTING_ENABLED = false;
     }
 
     if (ROUTING_ENABLED) {
       // Agent-level routing (AIS-based) is enabled
-      console.log('🎯 Agent-Level Routing ENABLED - selecting optimal model based on AIS score');
+      log.info('Agent-level routing enabled, selecting model by AIS score');
 
       try {
         // Fetch AIS score from agent_intensity_metrics
@@ -241,7 +245,7 @@ export async function runAgentKit(
         // Simple tier-based routing (matching orchestration config defaults)
         if (aisScore < 3.0) {
           // Fast tier
-          selectedModel = 'claude-3-haiku-20240307';
+          selectedModel = ANTHROPIC_MODELS.CLAUDE_45_HAIKU;
           selectedProvider = 'anthropic';
           routingReasoning = `Fast tier (AIS: ${aisScore.toFixed(1)}) - Simple task`;
         } else if (aisScore < 6.5) {
@@ -251,27 +255,27 @@ export async function runAgentKit(
           routingReasoning = `Balanced tier (AIS: ${aisScore.toFixed(1)}) - Moderate complexity`;
         } else {
           // Powerful tier
-          selectedModel = 'claude-3-5-sonnet-20241022';
+          selectedModel = ANTHROPIC_MODELS.CLAUDE_46_SONNET;
           selectedProvider = 'anthropic';
           routingReasoning = `Powerful tier (AIS: ${aisScore.toFixed(1)}) - Complex task`;
         }
 
-        console.log('🎯 Model Selected (Agent-Level):', {
+        log.info({
           model: selectedModel,
           provider: selectedProvider,
           reasoning: routingReasoning,
           intensity_score: aisScore
-        });
+        }, 'Model selected (agent-level)');
       } catch (routingError) {
         // On error, fall back to default model
-        console.error('⚠️  Routing error, falling back to default GPT-4o:', routingError);
+        log.error({ err: routingError }, 'Routing error, falling back to default model');
         selectedModel = AGENTKIT_CONFIG.model;
         selectedProvider = 'openai';
         routingReasoning = 'Routing error - using default model';
       }
     } else {
       // Both routing systems disabled - use default model
-      console.log('🎯 All Routing DISABLED - using default GPT-4o');
+      log.info('All routing disabled, using default model');
       selectedModel = AGENTKIT_CONFIG.model;
       selectedProvider = 'openai';
       routingReasoning = 'All routing disabled - using system default';
@@ -291,7 +295,7 @@ export async function runAgentKit(
 
   if (memoryConfig.enabled) {
     try {
-      console.log('🧠 [Memory] Loading agent memory context...');
+      log.debug('Loading agent memory context');
 
       // Load memory with 3000ms timeout (increased from 1000ms to prevent premature timeouts)
       memoryContext = await Promise.race([
@@ -310,18 +314,18 @@ export async function runAgentKit(
       if (memoryContext) {
         memoryPrompt = memoryInjector.formatForPrompt(memoryContext);
         if (memoryConfig.debug_mode) {
-          console.log(`🧠 [Memory] Loaded ${memoryContext.token_count} tokens of memory context`);
+          log.debug({ memoryTokenCount: memoryContext.token_count }, 'Memory context loaded');
         }
       }
     } catch (error: any) {
       if (error.message.includes('timeout')) {
-        console.warn(`⏱️  [Memory] Loading timed out - proceeding without memory`);
+        log.warn('Memory loading timed out, proceeding without memory');
       } else {
-        console.warn(`⚠️  [Memory] Failed to load (non-critical):`, error.message);
+        log.warn({ err: error }, 'Memory load failed (non-critical)');
       }
     }
   } else {
-    console.log('🔇 [Memory] Memory disabled via config');
+    log.debug('Memory disabled via config');
   }
 
   // Get next run number for this agent
@@ -356,7 +360,7 @@ export async function runAgentKit(
     // Only error if plugins were expected but couldn't be loaded
     // Allow zero tools if plugins_required is empty (text-only processing for ai_processing steps)
     if (tools.length === 0 && agent.plugins_required && agent.plugins_required.length > 0) {
-      console.warn('⚠️ AgentKit: No plugins are connected, but plugins were required');
+      log.warn('No plugins are connected, but plugins were required');
       return {
         success: false,
         response: "No plugins are connected. Please connect the required plugins in Settings → Connected Apps to use this agent.",
@@ -369,11 +373,10 @@ export async function runAgentKit(
     }
 
     if (tools.length === 0) {
-      console.log('🔧 AgentKit: Running in text-only mode (no tools)');
+      log.info('Running in text-only mode (no tools)');
     } else {
-      console.log(`🔧 AgentKit: Loaded ${tools.length} available actions across ${agent.plugins_required.length} plugins`);
+      log.info({ toolCount: tools.length, pluginCount: agent.plugins_required.length }, 'Loaded available actions');
     }
-    console.log('\n📊 AGENTKIT DEBUG - TOOLS AVAILABLE:', JSON.stringify(tools, null, 2));
 
     // STEP 2: Build enhanced system prompt with plugin context
     const pluginContext = await getPluginContextPrompt(userId, agent.plugins_required);
@@ -411,9 +414,10 @@ IMPORTANT: When the user refers to "today", "now", "this week", etc., use the da
 - Provide specific results based on the actual data returned from function calls
 - Always use the most appropriate function for the task${outputInstructions}`;
 
-    console.log(`📬 AgentKit: Output instructions generated from schema`);
-    console.log(`📅 AgentKit: Current date context: ${readableDate}`);
-    console.log('\n📊 AGENTKIT DEBUG - SYSTEM PROMPT:\n', systemPrompt);
+    log.debug('Output instructions generated from schema');
+    log.debug({ readableDate }, 'Current date context');
+    // Prompt sizes only — prompts, user input and input values are never logged verbatim
+    log.debug({ systemPromptLength: systemPrompt.length }, 'System prompt built');
 
     // STEP 3: Build user message with input values context
     let enhancedUserInput = userInput;
@@ -429,7 +433,7 @@ ${Object.entries(inputValues)
 
 Please use these input values when executing the task.`;
 
-      console.log(`📋 AgentKit: Using ${Object.keys(inputValues).length} input values from configuration`);
+      log.debug({ inputValueCount: Object.keys(inputValues).length }, 'Using input values from configuration');
     }
 
     // STEP 4: Initialize conversation
@@ -438,16 +442,14 @@ Please use these input values when executing the task.`;
       { role: "user", content: enhancedUserInput }
     ];
 
-    console.log('\n📊 AGENTKIT DEBUG - USER INPUT:\n', enhancedUserInput);
-    console.log('\n📊 AGENTKIT DEBUG - INPUT VALUES:\n', JSON.stringify(inputValues, null, 2));
-    console.log('\n📊 AGENTKIT DEBUG - AGENT CONFIG:', {
-      agent_id: agent.id,
-      agent_name: agent.agent_name,
-      plugins_required: agent.plugins_required,
-      trigger_condintion: agent.trigger_condintion,
-      input_schema: agent.input_schema,
-      output_schema: agent.output_schema
-    });
+    log.debug({ userInputLength: enhancedUserInput.length, inputValueKeys: Object.keys(inputValues || {}) }, 'User input built');
+    // Shape only — names and schema descriptions are user-authored text
+    log.debug({
+      pluginsRequired: agent.plugins_required,
+      hasTriggerCondition: !!agent.trigger_condintion,
+      inputSchemaFieldCount: Array.isArray(agent.input_schema) ? agent.input_schema.length : 0,
+      outputSchemaFieldCount: Array.isArray(agent.output_schema) ? agent.output_schema.length : 0
+    }, 'Agent config');
 
     // STEP 5: Function calling loop
     let iteration = 0;
@@ -469,10 +471,10 @@ Please use these input values when executing the task.`;
 
     while (iteration < AGENTKIT_CONFIG.maxIterations) {
       iteration++;
-      console.log(`\n🔄 AgentKit: Iteration ${iteration}/${AGENTKIT_CONFIG.maxIterations}`);
+      log.debug({ iteration, maxIterations: AGENTKIT_CONFIG.maxIterations }, 'AgentKit iteration');
 
       // Log the request being sent to AI provider
-      console.log('\n📊 AGENTKIT DEBUG - AI PROVIDER REQUEST:', {
+      log.debug({
         model: selectedModel,
         provider: selectedProvider,
         temperature: AGENTKIT_CONFIG.temperature,
@@ -480,7 +482,7 @@ Please use these input values when executing the task.`;
         messages_count: messages.length,
         iteration: iteration,
         routing_enabled: ROUTING_ENABLED
-      });
+      }, 'AI provider request');
 
       // Call AI provider with function calling enabled + automatic analytics tracking via BaseProvider
       const completion = await aiProvider.chatCompletion(
@@ -520,8 +522,7 @@ Please use these input values when executing the task.`;
         );
 
         if (completion.usage.total_tokens > MAX_TOKENS_PER_ITERATION) {
-          console.error(`🔴 ITERATION TOKEN LIMIT EXCEEDED: ${completion.usage.total_tokens} tokens (limit: ${MAX_TOKENS_PER_ITERATION})`);
-          console.error(`   This iteration alone consumed ${completion.usage.total_tokens} tokens!`);
+          log.error({ iterationTokens: completion.usage.total_tokens, limit: MAX_TOKENS_PER_ITERATION }, 'Iteration token limit exceeded');
 
           // Log token limit exceeded to audit trail
           await auditTrail.log({
@@ -562,8 +563,7 @@ Please use these input values when executing the task.`;
         );
 
         if (totalTokens.total > MAX_TOTAL_EXECUTION_TOKENS) {
-          console.error(`🔴 CIRCUIT BREAKER TRIGGERED: ${totalTokens.total} total tokens (limit: ${MAX_TOTAL_EXECUTION_TOKENS})`);
-          console.error(`   Execution consumed ${totalTokens.total} tokens across ${iteration} iterations!`);
+          log.error({ totalTokens: totalTokens.total, limit: MAX_TOTAL_EXECUTION_TOKENS, iteration }, 'Circuit breaker triggered: total token limit exceeded');
 
           // Log circuit breaker triggered to audit trail
           await auditTrail.log({
@@ -599,40 +599,38 @@ Please use these input values when executing the task.`;
 
       const message = completion.choices[0].message;
 
-      console.log('\n📊 AGENTKIT DEBUG - OPENAI RESPONSE:', {
+      log.debug({
         has_content: !!message.content,
         content_length: message.content?.length || 0,
         has_tool_calls: !!message.tool_calls,
         tool_calls_count: message.tool_calls?.length || 0,
         tokens_used: completion.usage
-      });
+      }, 'AI provider response');
 
       // Check if OpenAI wants to call any tools
       if (!message.tool_calls || message.tool_calls.length === 0) {
         // No more tool calls - execution is complete!
-        console.log(`✅ AgentKit: Completed in ${iteration} iterations`);
-        console.log(`💰 Tokens used: ${totalTokens.total} (${totalTokens.prompt} prompt + ${totalTokens.completion} completion)`);
-        console.log('\n📊 AGENTKIT DEBUG - FINAL RESPONSE:\n', message.content);
+        log.info({ iterations: iteration, totalTokens: totalTokens.total, promptTokens: totalTokens.prompt, completionTokens: totalTokens.completion }, 'AgentKit completed');
+        log.debug({ finalResponseLength: message.content?.length || 0 }, 'Final response received');
 
         // NOTE: Token tracking happens automatically via openaiProvider.chatCompletion() at line 294
         // No manual tracking needed here to avoid duplicates
 
         // EXECUTION SUMMARY - Model usage tracking
-        console.log('\n' + '='.repeat(80));
-        console.log('📊 AGENTKIT EXECUTION SUMMARY');
-        console.log('='.repeat(80));
-        console.log(`🤖 Agent: ${agent.agent_name}`);
-        console.log(`🆔 Agent ID: ${agent.id}`);
-        console.log(`🤝 Model Used: ${selectedModel}`);
-        console.log(`🏢 Provider: ${selectedProvider.toUpperCase()}`);
-        console.log(`🎯 Routing: ${ROUTING_ENABLED ? 'ENABLED ✅' : 'DISABLED ❌'}`);
-        console.log(`💡 Reasoning: ${routingReasoning}`);
-        console.log(`🔄 Iterations: ${iteration} / ${AGENTKIT_CONFIG.maxIterations}`);
-        console.log(`🔧 Tool Calls: ${toolCalls.length} (${toolCalls.filter(tc => tc.success).length} successful)`);
-        console.log(`💰 Tokens: ${totalTokens.prompt} input + ${totalTokens.completion} output = ${totalTokens.total} total`);
-        console.log(`⏱️  Duration: ${Date.now() - startTime}ms`);
-        console.log(`✅ Status: SUCCESS`);
-        console.log('='.repeat(80) + '\n');
+        log.info({
+          model: selectedModel,
+          provider: selectedProvider,
+          routingEnabled: ROUTING_ENABLED,
+          routingReasoning,
+          iterations: iteration,
+          maxIterations: AGENTKIT_CONFIG.maxIterations,
+          toolCalls: toolCalls.length,
+          successfulToolCalls: toolCalls.filter(tc => tc.success).length,
+          promptTokens: totalTokens.prompt,
+          completionTokens: totalTokens.completion,
+          totalTokens: totalTokens.total,
+          durationMs: Date.now() - startTime,
+        }, 'AgentKit execution summary');
 
         // Log successful completion to audit trail
         await auditTrail.log({
@@ -711,7 +709,7 @@ Please use these input values when executing the task.`;
           // AI calls. The stored memory keeps its own id (see below).
           { sessionId, executionId }
         ).catch((err: any) => {
-          console.error('❌ [Memory] Async summarization failed (non-critical):', err);
+          log.error({ err }, 'Async memory summarization failed (non-critical)');
         });
 
         return executionResult;
@@ -724,7 +722,7 @@ Please use these input values when executing the task.`;
       // No manual tracking needed here to avoid duplicates
 
       // STEP 5: Execute tool calls using V2 Plugin System
-      console.log(`🔌 AgentKit: Executing ${message.tool_calls.length} tool call(s)...`);
+      log.info({ toolCallCount: message.tool_calls.length }, 'Executing tool calls');
 
       for (const toolCall of message.tool_calls) {
         // Type guard to ensure we have a function tool call
@@ -738,12 +736,12 @@ Please use these input values when executing the task.`;
         try {
           parameters = JSON.parse(toolCall.function.arguments);
         } catch (e) {
-          console.error(`❌ AgentKit: Failed to parse tool arguments for ${toolCall.function.name}:`, toolCall.function.arguments);
+          log.error({ toolName: toolCall.function.name, argumentsLength: toolCall.function.arguments?.length ?? 0 }, 'Failed to parse tool arguments');
           parameters = {};
         }
 
-        console.log(`  → ${pluginKey}.${actionName}(${Object.keys(parameters).join(', ')})`);
-        console.log('\n📊 AGENTKIT DEBUG - TOOL CALL PARAMS:', JSON.stringify(parameters, null, 2));
+        // Parameter names only — values are user data
+        log.info({ pluginKey, actionName, parameterKeys: Object.keys(parameters) }, 'Executing tool call');
 
         try {
           // Execute using V2 PluginExecuterV2!
@@ -760,10 +758,10 @@ Please use these input values when executing the task.`;
             parameters
           );
 
-          console.log('\n📊 AGENTKIT DEBUG - PLUGIN RESULT:', JSON.stringify(result, null, 2));
+          log.debug({ pluginKey, actionName, success: result.success }, 'Plugin result received');
 
           if (result.success) {
-            console.log(`    ✓ Success: ${result.message || 'OK'}`);
+            log.info({ pluginKey, actionName }, 'Tool call succeeded');
 
             // Log successful plugin execution to audit trail
             await auditTrail.log({
@@ -784,7 +782,7 @@ Please use these input values when executing the task.`;
               severity: 'info'
             });
           } else {
-            console.log(`    ✗ Failed: ${result.error || result.message}`);
+            log.warn({ pluginKey, actionName, error: result.error || result.message }, 'Tool call failed');
 
             // Log failed plugin execution to audit trail
             await auditTrail.log({
@@ -830,8 +828,7 @@ Please use these input values when executing the task.`;
             const allSame = lastNCalls.every(call => call === toolSignature);
 
             if (allSame) {
-              console.error(`🔴 LOOP DETECTED: ${toolSignature} called ${MAX_SAME_TOOL_REPEATS} times in a row!`);
-              console.error(`   Recent calls: ${recentToolCalls.join(' → ')}`);
+              log.error({ toolSignature, repeats: MAX_SAME_TOOL_REPEATS, recentToolCalls }, 'Loop detected: same tool called repeatedly');
 
               // Log loop detection to audit trail
               await auditTrail.log({
@@ -883,10 +880,11 @@ Please use these input values when executing the task.`;
 
             truncatedContent = truncated + `\n\n...[Response truncated for token efficiency. Original size: ${resultString.length} chars (${Math.ceil(resultString.length / 4)} tokens). Showing first ${MAX_TOOL_RESPONSE_CHARS} chars. Full data contains ${itemCount} items. Use your AI capabilities to process and analyze this data without requesting the full response again.]`;
 
-            console.warn(`⚠️  Tool response truncated to prevent token explosion:`);
-            console.warn(`    Original: ${resultString.length} chars (~${Math.ceil(resultString.length / 4)} tokens)`);
-            console.warn(`    Truncated: ${MAX_TOOL_RESPONSE_CHARS} chars (~${Math.ceil(MAX_TOOL_RESPONSE_CHARS / 4)} tokens)`);
-            console.warn(`    Saved: ~${Math.ceil((resultString.length - MAX_TOOL_RESPONSE_CHARS) / 4)} tokens`);
+            log.warn({
+              originalChars: resultString.length,
+              truncatedChars: MAX_TOOL_RESPONSE_CHARS,
+              savedTokens: Math.ceil((resultString.length - MAX_TOOL_RESPONSE_CHARS) / 4),
+            }, 'Tool response truncated to prevent token explosion');
           }
 
           messages.push({
@@ -896,7 +894,7 @@ Please use these input values when executing the task.`;
           });
 
         } catch (error: any) {
-          console.error(`    ✗ Execution error: ${error.message}`);
+          log.error({ err: error, pluginKey, actionName }, 'Tool execution error');
 
           // Track failed tool call
           toolCalls.push({
@@ -925,8 +923,7 @@ Please use these input values when executing the task.`;
     }
 
     // Max iterations reached - task is too complex
-    console.warn(`⚠️ AgentKit: Reached maximum iterations (${AGENTKIT_CONFIG.maxIterations})`);
-    console.log(`💰 Tokens used: ${totalTokens.total}`);
+    log.warn({ maxIterations: AGENTKIT_CONFIG.maxIterations, totalTokens: totalTokens.total }, 'AgentKit reached maximum iterations');
 
     // Log max iterations warning to audit trail
     await auditTrail.log({
@@ -957,7 +954,7 @@ Please use these input values when executing the task.`;
     };
 
   } catch (error: any) {
-    console.error('❌ AgentKit: Execution error:', error);
+    log.error({ err: error }, 'AgentKit execution error');
 
     // Log execution failure to audit trail
     await auditTrail.log({
@@ -1006,7 +1003,7 @@ async function summarizeExecutionAsync(
   attribution?: RunCallAttribution
 ): Promise<void> {
   try {
-    console.log(`🧠 [Memory] Starting async summarization for run #${runNumber}`);
+    logger.info({ agentId: agent.id, runNumber }, 'Starting async memory summarization');
 
     // Get recent runs for comparison context
     const recentRuns = await memoryInjector.getRecentRunsForSummarization(agent.id, 5);
@@ -1045,10 +1042,10 @@ async function summarizeExecutionAsync(
     // Call summarizer
     await summarizer.summarizeExecution(summarizationInput);
 
-    console.log(`✅ [Memory] Async summarization completed for run #${runNumber}`);
+    logger.info({ agentId: agent.id, runNumber }, 'Async memory summarization completed');
 
     // Extract user memories (preferences, context, patterns)
-    console.log(`🧠 [UserMemory] Extracting user preferences for run #${runNumber}`);
+    logger.info({ agentId: agent.id, runNumber }, 'Extracting user preferences');
     const userMemoryService = new UserMemoryService(supabase, process.env.OPENAI_API_KEY);
     await userMemoryService.extractMemoriesFromExecution(
       userId,
@@ -1060,10 +1057,10 @@ async function summarizeExecutionAsync(
       agent.system_prompt || agent.enhanced_prompt || agent.user_prompt,
       attribution
     );
-    console.log(`✅ [UserMemory] User preference extraction completed for run #${runNumber}`);
+    logger.info({ agentId: agent.id, runNumber }, 'User preference extraction completed');
 
   } catch (error) {
-    console.error('❌ [Memory] Async summarization error:', error);
+    logger.error({ err: error, agentId: agent.id, runNumber }, 'Async memory summarization error');
     // Don't throw - this is background processing
   }
 }

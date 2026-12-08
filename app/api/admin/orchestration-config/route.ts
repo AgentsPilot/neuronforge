@@ -6,6 +6,7 @@ import { createClient } from '@supabase/supabase-js';
 
 import { requireAdmin } from '@/lib/admin/requireAdminRoute';
 import { createLogger } from '@/lib/logger';
+import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 
 const logger = createLogger({ module: 'OrchestrationConfigAdminAPI' });
 export const dynamic = 'force-dynamic';
@@ -45,7 +46,7 @@ export async function GET() {
       );
 
     if (settingsError) {
-      console.error('[Orchestration Config API] Error fetching settings:', settingsError);
+      requestLogger.error({ err: settingsError }, 'Error fetching orchestration settings');
       return NextResponse.json(
         { success: false, error: settingsError.message },
         { status: 500 }
@@ -61,7 +62,7 @@ export async function GET() {
       );
 
     if (aisError) {
-      console.error('[Orchestration Config API] Error fetching AIS config:', aisError);
+      requestLogger.error({ err: aisError }, 'Error fetching AIS config');
       return NextResponse.json(
         { success: false, error: aisError.message },
         { status: 500 }
@@ -73,9 +74,9 @@ export async function GET() {
       enabled: false,
       compressionEnabled: false,
       aisRoutingEnabled: false,
-      modelFast: 'claude-3-haiku-20240307',
+      modelFast: ANTHROPIC_MODELS.CLAUDE_45_HAIKU,
       modelBalanced: 'gpt-4o-mini',
-      modelPowerful: 'claude-3-5-sonnet-20241022',
+      modelPowerful: ANTHROPIC_MODELS.CLAUDE_46_SONNET,
       fastTierMaxScore: 3.0,
       balancedTierMaxScore: 6.5,
       routingStrategy: {
@@ -325,7 +326,7 @@ export async function GET() {
           complexityThresholds[factor] = value;
         }
       } catch (err) {
-        console.warn('[Orchestration Config API] Failed to parse:', item.config_key, err);
+        requestLogger.warn({ err, configKey: item.config_key }, 'Failed to parse AIS config value');
       }
     });
 
@@ -344,12 +345,24 @@ export async function GET() {
      * already reads, so a model that can be billed is a model that can be
      * offered, and there is no second list to keep in step. Serving it from the
      * route keeps the catalogue server-side, which is where it lives.
+     *
+     * Anthropic is the one exception. Pricing keeps the retired Claude ids as
+     * history, so the cost of past calls can still be looked up — and for
+     * Anthropic "can be billed" therefore no longer means "can be called": a
+     * retired id answers 404 on every request. Offering one would let an admin
+     * save a dead model into live routing config. `ANTHROPIC_MODELS` is the
+     * provider's list of callable ids, so for Anthropic only the priced ids
+     * that are also in it are offered. Every other provider is unchanged.
      * ───────────────────────────────────────────────────────────────────────
      */
     const { inCodeTokenPrices } = await import('@/lib/ai/pricing');
+    const callableAnthropicModels = new Set<string>(Object.values(ANTHROPIC_MODELS));
     const availableModels: Record<string, string[]> = {};
     for (const [provider, models] of Object.entries(inCodeTokenPrices())) {
-      availableModels[provider] = Object.keys(models).sort();
+      const ids = Object.keys(models);
+      availableModels[provider] = (
+        provider === 'anthropic' ? ids.filter((id) => callableAnthropicModels.has(id)) : ids
+      ).sort();
     }
 
     return NextResponse.json({
@@ -360,7 +373,7 @@ export async function GET() {
       availableModels,
     });
   } catch (error) {
-    console.error('[Orchestration Config API] Exception:', error);
+    requestLogger.error({ err: error }, 'Failed to fetch orchestration configuration');
     return NextResponse.json(
       {
         success: false,
@@ -495,7 +508,7 @@ export async function PUT(request: NextRequest) {
         );
 
       if (error) {
-        console.error(`[Orchestration Config API] Failed to update ${setting.key}:`, error);
+        requestLogger.error({ err: error, settingKey: setting.key }, 'Failed to update orchestration setting');
         return NextResponse.json(
           { success: false, error: `Failed to update ${setting.key}: ${error.message}` },
           { status: 500 }
@@ -518,7 +531,7 @@ export async function PUT(request: NextRequest) {
           );
 
         if (error) {
-          console.error(`[Orchestration Config API] Failed to update weights for ${type}:`, error);
+          requestLogger.error({ err: error, weightType: type }, 'Failed to update AIS weights');
         }
       }
     }
@@ -538,7 +551,7 @@ export async function PUT(request: NextRequest) {
           );
 
         if (error) {
-          console.error(`[Orchestration Config API] Failed to update threshold for ${factor}:`, error);
+          requestLogger.error({ err: error, factor }, 'Failed to update AIS threshold');
         }
       }
     }
@@ -548,7 +561,7 @@ export async function PUT(request: NextRequest) {
       message: 'Orchestration configuration updated successfully',
     });
   } catch (error) {
-    console.error('[Orchestration Config API] Exception:', error);
+    requestLogger.error({ err: error }, 'Failed to update orchestration configuration');
     return NextResponse.json(
       {
         success: false,

@@ -17,6 +17,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabaseAdmin } from '../supabaseAdmin';
+import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 import type {
   RoutingContext,
   RoutingDecision,
@@ -25,6 +26,9 @@ import type {
   IntentType,
   IRoutingService,
 } from './types';
+import { createLogger } from '@/lib/logger';
+
+const logger = createLogger({ service: 'RoutingService' });
 
 // ============================================================================
 // STEP COMPLEXITY ANALYSIS (Migrated from TaskComplexityAnalyzer)
@@ -146,7 +150,7 @@ export class RoutingService implements IRoutingService {
         ]);
 
       if (error) {
-        console.warn('[RoutingService] Failed to load complexity config:', error);
+        logger.warn({ err: error }, 'Failed to load complexity config');
         this.setDefaultComplexityConfig();
         return;
       }
@@ -189,7 +193,7 @@ export class RoutingService implements IRoutingService {
             else if (factor === 'context_depth') config.thresholds.contextDepth = value;
           }
         } catch (parseError) {
-          console.warn(`[RoutingService] Failed to parse ${item.config_key}:`, parseError);
+          logger.warn({ err: parseError, configKey: item.config_key }, 'Failed to parse complexity config value');
         }
       });
 
@@ -207,14 +211,14 @@ export class RoutingService implements IRoutingService {
             stepWeight: strategyWeights.stepWeight || 0.4,
           };
         } catch (parseError) {
-          console.warn('[RoutingService] Failed to parse routing strategy:', parseError);
+          logger.warn({ err: parseError }, 'Failed to parse routing strategy');
         }
       }
 
       this.complexityConfig = config;
-      console.log('[RoutingService] Complexity configuration loaded from database');
+      logger.info('Complexity configuration loaded from database');
     } catch (err) {
-      console.error('[RoutingService] Exception loading complexity config:', err);
+      logger.error({ err }, 'Exception loading complexity config');
       this.setDefaultComplexityConfig();
     }
   }
@@ -243,7 +247,7 @@ export class RoutingService implements IRoutingService {
         stepWeight: 0.4,
       },
     };
-    console.log('[RoutingService] Using default complexity configuration');
+    logger.info('Using default complexity configuration');
   }
 
   /**
@@ -535,15 +539,20 @@ export class RoutingService implements IRoutingService {
         const weights = this.complexityConfig.routingStrategy;
         effectiveComplexity = (agentAIS * weights.aisWeight) + (stepComplexityScore * weights.stepWeight);
 
-        console.log(
-          `[Routing] Effective complexity: ${effectiveComplexity.toFixed(2)} ` +
-          `(Agent AIS: ${agentAIS.toFixed(2)} [${(weights.aisWeight * 100).toFixed(0)}%], ` +
-          `Step: ${stepComplexityScore.toFixed(2)} [${(weights.stepWeight * 100).toFixed(0)}%])`
+        logger.debug(
+          {
+            effectiveComplexity,
+            agentAIS,
+            aisWeight: weights.aisWeight,
+            stepComplexityScore,
+            stepWeight: weights.stepWeight,
+          },
+          'Effective complexity computed'
         );
       } else {
         // Fallback to agent AIS only
         effectiveComplexity = context.agentAIS?.combined_score || 5.0;
-        console.log(`[Routing] Using agent AIS only: ${effectiveComplexity.toFixed(2)}`);
+        logger.debug({ effectiveComplexity }, 'Using agent AIS only for complexity');
       }
 
       // Determine tier based on effective complexity
@@ -567,20 +576,23 @@ export class RoutingService implements IRoutingService {
         agentAIS: context.agentAIS,
       };
 
-      console.log(
-        `✅ [Routing] SELECTED MODEL FOR ${context.intent.toUpperCase()} INTENT:`,
-        `\n   📊 Tier: ${decision.tier}`,
-        `\n   🤖 Model: ${decision.model}`,
-        `\n   🏢 Provider: ${decision.provider}`,
-        `\n   💡 Reason: ${decision.reason}`,
-        `\n   📈 Effective Complexity: ${effectiveComplexity.toFixed(2)}/10`,
-        `\n   💰 Estimated Cost: $${estimatedCost.toFixed(6)}`,
-        `\n   ⏱️  Estimated Latency: ${estimatedLatency}ms`
+      logger.info(
+        {
+          intent: context.intent,
+          tier: decision.tier,
+          model: decision.model,
+          provider: decision.provider,
+          reason: decision.reason,
+          effectiveComplexity,
+          estimatedCost,
+          estimatedLatencyMs: estimatedLatency,
+        },
+        'Model selected'
       );
 
       return decision;
     } catch (error) {
-      console.error('[Routing] Error during routing:', error);
+      logger.error({ err: error }, 'Error during routing, using default decision');
       // Fallback to balanced tier on error
       return this.getDefaultDecision(context);
     }
@@ -612,7 +624,7 @@ export class RoutingService implements IRoutingService {
         ]);
 
       if (error || !data) {
-        console.warn('[Routing] Failed to load model config, using defaults');
+        logger.warn({ err: error, tier, intent }, 'Failed to load model config, using defaults');
         return this.getDefaultModelConfig(tier, intent);
       }
 
@@ -671,7 +683,7 @@ export class RoutingService implements IRoutingService {
 
       return modelConfig;
     } catch (error) {
-      console.error('[Routing] Error loading model config:', error);
+      logger.error({ err: error, tier, intent }, 'Error loading model config');
       return this.getDefaultModelConfig(tier, intent);
     }
   }
@@ -711,7 +723,7 @@ export class RoutingService implements IRoutingService {
         ]);
 
       if (error || !data) {
-        console.warn('[Routing] Failed to load tier thresholds, using defaults');
+        logger.warn({ err: error }, 'Failed to load tier thresholds, using defaults');
         this.tierThresholds = { fast: 3.0, balanced: 6.5 };
         return;
       }
@@ -726,9 +738,9 @@ export class RoutingService implements IRoutingService {
         balanced: parseFloat(config['orchestration_routing_balanced_tier_max_score'] || '6.5'),
       };
 
-      console.log('[Routing] Tier thresholds loaded:', this.tierThresholds);
+      logger.info({ tierThresholds: this.tierThresholds }, 'Tier thresholds loaded');
     } catch (error) {
-      console.error('[Routing] Error loading tier thresholds:', error);
+      logger.error({ err: error }, 'Error loading tier thresholds');
       this.tierThresholds = { fast: 3.0, balanced: 6.5 };
     }
   }
@@ -826,7 +838,7 @@ export class RoutingService implements IRoutingService {
     const defaults: Record<ModelTier, Partial<ModelConfig>> = {
       fast: {
         provider: 'anthropic',
-        model: 'claude-3-haiku-20240307',
+        model: ANTHROPIC_MODELS.CLAUDE_45_HAIKU,
         maxTokens: 2048,
         temperature: 0.7,
         costPerToken: 0.00000025, // $0.25 per 1M tokens
@@ -834,7 +846,7 @@ export class RoutingService implements IRoutingService {
       },
       balanced: {
         provider: 'anthropic',  // ✅ Using Anthropic for Claude Haiku
-        model: 'claude-3-haiku-20240307',  // ✅ Claude Haiku for balanced tier
+        model: ANTHROPIC_MODELS.CLAUDE_45_HAIKU,  // ✅ Claude Haiku for balanced tier
         maxTokens: 4096,
         temperature: 0.7,
         costPerToken: 0.00000025, // $0.25 per 1M tokens (Claude Haiku pricing)
@@ -842,7 +854,7 @@ export class RoutingService implements IRoutingService {
       },
       powerful: {
         provider: 'anthropic',
-        model: 'claude-3-5-sonnet-20241022',
+        model: ANTHROPIC_MODELS.CLAUDE_46_SONNET,
         maxTokens: 8192,
         temperature: 0.7,
         costPerToken: 0.000003, // $3 per 1M tokens
@@ -879,9 +891,9 @@ export class RoutingService implements IRoutingService {
    */
   private getDefaultModel(tier: ModelTier): string {
     const models: Record<ModelTier, string> = {
-      fast: 'claude-3-haiku-20240307',
-      balanced: 'claude-3-haiku-20240307',  // ✅ Claude Haiku for balanced tier
-      powerful: 'claude-3-5-sonnet-20241022',
+      fast: ANTHROPIC_MODELS.CLAUDE_45_HAIKU,
+      balanced: ANTHROPIC_MODELS.CLAUDE_45_HAIKU,  // ✅ Claude Haiku for balanced tier
+      powerful: ANTHROPIC_MODELS.CLAUDE_46_SONNET,
     };
     return models[tier];
   }
@@ -1018,7 +1030,7 @@ export class RoutingService implements IRoutingService {
 
       const trackingEnabled = configData?.value ?? true;
       if (!trackingEnabled) {
-        console.log('[RoutingService] Per-step tracking disabled, skipping log');
+        logger.debug('Per-step tracking disabled, skipping step routing record');
         return;
       }
 
@@ -1068,17 +1080,21 @@ export class RoutingService implements IRoutingService {
         .eq('step_id', stepId);
 
       if (error) {
-        console.error('[RoutingService] Failed to log step routing:', error);
+        logger.error({ err: error, stepId }, 'Failed to record step routing');
         // Don't throw - routing logging failures should not stop execution
       } else {
-        console.log(
-          `✅ [RoutingService] Logged routing for step ${stepId}: ` +
-          `complexity=${stepAnalysis.complexityScore.toFixed(1)}, ` +
-          `tier=${decision.tier}, model=${decision.model}`
+        logger.debug(
+          {
+            stepId,
+            complexityScore: stepAnalysis.complexityScore,
+            tier: decision.tier,
+            model: decision.model,
+          },
+          'Step routing recorded'
         );
       }
     } catch (err) {
-      console.error('[RoutingService] Step routing logging error:', err);
+      logger.error({ err, stepId }, 'Step routing record error');
       // Don't throw - non-critical failure
     }
   }
@@ -1102,16 +1118,21 @@ export class RoutingService implements IRoutingService {
       // This method is here for future enhancements if needed
 
       // For now, we'll just log confirmation
-      console.log(
-        `✅ [RoutingService] Step ${stepId} execution metrics: ` +
-        `tokens=${actualTokensUsed}, time=${actualExecutionTime}ms, ` +
-        `cost=$${actualCost.toFixed(6)}, success=${success}`
+      logger.debug(
+        {
+          stepId,
+          tokens: actualTokensUsed,
+          executionTimeMs: actualExecutionTime,
+          cost: actualCost,
+          success,
+        },
+        'Step execution metrics'
       );
 
       // Future: Could add comparison logic here (predicted vs actual)
       // Future: Could update routing memory / ML model with outcome
     } catch (err) {
-      console.error('[RoutingService] Step metrics update error:', err);
+      logger.error({ err, stepId }, 'Step metrics update error');
       // Don't throw - non-critical
     }
   }

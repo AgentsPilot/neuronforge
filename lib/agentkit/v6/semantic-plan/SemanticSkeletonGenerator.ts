@@ -38,7 +38,7 @@ export class SemanticSkeletonGenerator {
     this.logger = moduleLogger.child({ method: 'constructor' })
 
     this.config = {
-      model: config.model || ANTHROPIC_MODELS.SONNET_4_5,
+      model: config.model || ANTHROPIC_MODELS.CLAUDE_46_SONNET,
       temperature: config.temperature ?? 0.0, // Deterministic for structure generation
       max_tokens: config.max_tokens ?? 4000,
     }
