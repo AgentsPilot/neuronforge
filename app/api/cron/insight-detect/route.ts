@@ -52,6 +52,7 @@ import { CORRELATION_PATTERNS } from '@/lib/business-os/insight/correlation/patt
 import { correlatedDetectorId } from '@/lib/business-os/insight/correlation/correlatedDetectorId';
 import { coverageByBoth } from '@/lib/business-os/gaps/coverage';
 import { coveredDetectorIds } from '@/lib/business-os/insight/coverage/coveredDetectors';
+import { actingAgentCoverage } from '@/lib/business-os/jobs/whoHandles';
 import {
   coveredToDayForDetector,
   coveringAgentNames,
@@ -526,7 +527,16 @@ async function runJob(request: NextRequest) {
                * typechecks cleanly and silently covers nothing. Named
                * explicitly at every call below for that reason.
                */
-              const { byAutomation: coverage } = await coverageByBoth(userId);
+              /*
+               * FROM THE ONE "WHO HANDLES THIS" LOAD (SA ruling C4-2, Learning
+               * Loop Phase A 5a). The snapshot already loaded the handler facts;
+               * only agents that can actually act (live, not gated, not starved)
+               * damp a card or are named as handling it. The cron's own read is
+               * kept only for a run with no snapshot.
+               */
+              const coverage = state
+                ? actingAgentCoverage(state.handlers)
+                : (await coverageByBoth(userId)).byAutomation;
               const covered = coveredDetectorIds(
                 detections.map(d => d.detectorId),
                 coverage

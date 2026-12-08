@@ -5,7 +5,7 @@
 **Developer:** Dev
 **Requirement:** [BUSINESS_OS_LEARNING_LOOP_PHASE_A_REQUIREMENT.md](/docs/requirements/BUSINESS_OS_LEARNING_LOOP_PHASE_A_REQUIREMENT.md) (SA review: Approved with changes, 2026-12-07)
 **Date:** 2026-12-07
-**Status:** SA workplan review done: Approved with changes (see [SA Workplan Review](#sa-workplan-review)). Slice 1: Code Complete, awaiting SA code review (see [Slice 1 implementation notes](#slice-1-implementation-notes)); slices 2 to 8 not started. Slice 4: Code Complete, awaiting SA code review (see [Slice 4 implementation notes](#slice-4-implementation-notes))
+**Status:** SA workplan review done: Approved with changes (see [SA Workplan Review](#sa-workplan-review)). Slice 1: Code Complete, awaiting SA code review (see [Slice 1 implementation notes](#slice-1-implementation-notes)); slices 2 to 8 not started. Slice 4: Code Complete, awaiting SA code review (see [Slice 4 implementation notes](#slice-4-implementation-notes)). Slice 5a: Code Complete, awaiting SA code review (see [Slice 5a implementation notes](#slice-5a-implementation-notes)); migrations 20261145 and 20261146 written, not applied
 **Branch:** one branch per slice, created by RM at each slice's kickoff (proposed names in [§4](#4-slice-overview)). At the time of writing the folder is on `fix/invoice-card-follows-the-chaser`, which is already merged as #756. This workplan file is not code; RM decides which slice's PR carries it (proposal: slice 1).
 
 ## Overview
@@ -117,6 +117,16 @@ Every function that can reach a client, the job it serves, the sender id it pass
 | S-31 | `contacts.send` from chat (`ConfirmationStore`) | chat | `client_message` | `owner` | never |
 | S-32 | `/api/scheduling/bookings/[id]/cancel` (client notice) | Needs-you `cancel_booking` | `booking_cancel` | `owner` | never |
 | S-33 | `/api/payments/refunds` (client notice) | `RefundModal` | `refund` | `owner` | never |
+| S-34 | `proposals/[id]/extend` → `sendQuoteReminder` variant `extended` (N-1) | owner, "tell the client" | `quote_follow_up` | `owner` | never. **5a** |
+| S-35 | `scheduling/bookings/[id]/resend`, intake and confirmation variants (N-2) | owner | `intake_chase` / `booking_reminder` | `owner` | never. 5b |
+| S-36 | `scheduling/bookings/[id]` PATCH, intake request (N-3) | owner | `intake_chase` | `owner` | never. 5b |
+| S-37 | `business-os/refund-requests/decide` (N-4) | owner | `refund` | `owner` | never. 5b |
+| S-38 | `.../meeting-cancel` (N-6) | owner | `booking_cancel` | `owner` | never. 5b |
+| S-39 | `.../refund` (N-6) | owner | `refund` | `owner` | never. 5b |
+| S-40 | Catalogue side-effect verbs (N-7): `bookings.cancel`, `.delete`, `.complete`, `.create` (`CATALOG_SIDE_EFFECT_SENDS`) | chat or any agent | `booking_cancel` / `invoice_delivery` / `intake_chase` | `owner` or `agent:<id>` | none. Declared and guarded in 5a; gate wiring 5b |
+| S-41 | `sendInvoice` callers that are neither the owner nor a registered sender: accepted quote, billed stage, abandoned-quote cron, legacy `invoice_chase` kind | the client's or owner's own act | `invoice_delivery` | `system:<reason>` | record only (`owner_only`). **5a** |
+| S-42 | `send_booking_link` press on an email enquiry (5a-X) | owner | `email_enquiry` | `owner` | never. **5a** (every automatic sender refused, OQ-14) |
+| S-43 | `proposals/[id]/resend` → `resendProposal` (found in 5a, not in N-1 to N-7) | owner | `quote_first_send` | `owner` | never. 5b (SA ruling on S5a-D13; named in the bypass guard, CR5a-3) |
 
 **Not client senders (excluded from the list, with reason, in the guard's allow-list):** `LeadAlertService` owner alerts, `remind_about_meeting` with `notify_owner`, daily briefing, admin and auth mail, issue-report mail, `assess_refund_requests` (writes an opinion), `import_leads_from_sheet`, `auto_complete_meetings`. Dev completes the list during slice 4 by enumerating every importer of `lib/notifications/emailTransport` and `BookingEmailService`; any importer not in either list fails the guard.
 
@@ -837,6 +847,133 @@ Owner-approved, ships with slice 4, before slice 5. Seen in production (Hebrew, 
 - [ ] The bypass guard fails on a fixture sender without the gate.
 - [ ] Checker all `ok` with the full row count; no new advisor finding on touched objects.
 
+### Slice 5a implementation notes
+
+**Dev, 2026-12-08.** Branch `fix/learning-loop-slice-5a` (from the slice 4 commit, main workspace). Not committed. Per the owner rule, no `tsc`, build or Jest was run: every test below is written and **unrun**. Migrations 20261145 and 20261146 are written and **not applied**.
+
+**What 5a does, in one paragraph.** One store (`client_send_decisions`), one writer of it (`claim_client_send`, through `ClientSendDecisionRepository`), and one gate (`lib/business-os/jobs/preSendGate.ts`) called from inside each money and quote send function, which now takes a required `sender`. The gate answers in the order of §3.3: owner (recorded, never refused), ownership through slice 4's `whoHandles`, the claim (one message per job and entity per interval), then a placeholder for the slice 8 checks. Nothing is held. A send that definitely failed releases its claim (`send_failed_at`); an unreadable answer defers the queue row without spending an attempt. Owner presses close the queued automatic rows only after their own send succeeded.
+
+**SRs and rulings applied:** SR-1 (5a scope, temporary 5b allow-list), SR-6 (supersede after success; release on a definite failure), SR-11 (defer gives the attempt back; logged once per run), SR-12 (each shared function reads its entity user-scoped before the gate), W-Q5 (`send_failed_at`, definite rejection only), W-Q8 (agent window from `senderOrder`), W-Q9 (ever-claim untouched), W-Q11 (queued advisor chase refused `owned_by:<handler>`), W-Q14 (20261146 right after the deploy), C4-1 to C4-5, N-1, N-7 (declaration and guard), S4-D1 and S4-D4 conditions.
+
+**Files changed**
+
+| File | Change |
+|---|---|
+| `supabase/migrations/20261145_client_send_decisions.sql` (new) | M-1: table, CHECKs, three partial indexes, `business_fk`, RLS (owner SELECT only), no client write grant, `claim_client_send` (definer, fixed `search_path`, advisory lock, revoked) |
+| `supabase/SQL Scripts/20261145_client_send_decisions_rollback.sql` (new) | Drops the function and the table |
+| `scripts/precheck-client-send-decisions.sql`, `scripts/check-client-send-decisions-migration.sql` (new) | 9-row pre-check (incl. no CHECK on `payment_reminders.status`); 20-row checker (19 gates) |
+| `supabase/migrations/20261146_operator_test_account_cleanup_client_send_decisions.sql` + rollback (generated) | M-1b, stamp `fa50185c72f31d79`, chained on 20261140 |
+| `scripts/precheck-test-account-cleanup-client-send-decisions.sql`, `scripts/check-test-account-cleanup-client-send-decisions-migration.sql` (new) | 4-row pre-check (20261140 stamp live); 10-row checker incl. the md5 operator gate `99b8dd77…` |
+| `scripts/generate-test-account-cleanup-sql.ts`, `scripts/test-account-cleanup-{check,delete}.sql`, `lib/business-os/test-account-cleanup/cleanupFunctionVersion.generated.ts` | Generator bump (FUNCTION_MIGRATION, purpose, rollback consequence, G-18 review of `client_send_decisions_business_fk`); regenerated output |
+| `supabase/migrations/20260916_business_data_ownership.sql` | `client_send_decisions` added to the array (fresh-install pairing, the `crm_client_standing` precedent) |
+| `lib/business-os/purge/descriptors.ts`, `lib/business-os/businessOwnedTables.ts` | Descriptor (`reset`, export excluded, reason); business-owned |
+| `.gitattributes` | LF lines for the six pasted or read SQL files |
+| `lib/repositories/ClientSendDecisionRepository.ts` (new), `types.ts`, `index.ts` | `claim`, `markSendFailed`, `supersedeLiveHolds`, `findById` |
+| `lib/repositories/PaymentReminderRepository.ts` | `markSkipped`, `defer`, `supersedePending` |
+| `lib/repositories/LeadResponseRepository.ts` | `defer`, `supersedePending` (the §2.2 fix); `recordManualSend` unchanged |
+| `lib/repositories/InsightActionRepository.ts` | `defer` |
+| `lib/business-os/jobs/preSendGate.ts` (new) | The gate, `isDefiniteRejection`, `recordSendFailed`, `supersedeAfterOwnerSend` (queues derived from the chasers' `carriedOutBy` / `covers`) |
+| `lib/business-os/jobs/senderForRun.ts` (new) | Sender of a BizQL send verb from the run (`owner`, `agent:<catalogue id>`, `agent:<row id>`, `agent:unidentified`) |
+| `lib/business-os/jobs/jobs.ts` | `email_enquiry` job, `never_automatic` interval kind, `SystemSender`, `GateSender`, `CATALOG_SIDE_EFFECT_SENDS` |
+| `lib/business-os/jobs/loadHandlerFacts.ts`, `whoHandles.ts` | `createHandlerFactsCache` (one load per user per run); `actingAgentCoverage` (C4-2) |
+| `lib/business-os/jobs/testing/decisionStoreFake.ts`, `passingGate.ts` (new, test support) | In-memory copy of the claim rules; a pass-through gate for the older send tests |
+| `lib/services/PaymentReminderService.ts` | S-1/S-2: gate in `dispatchReminderRow` (required `sender`, facts cache); refused → `skipped`, unreadable → `defer`; `skipped` status; `sendReminder` takes a required sender |
+| `lib/services/InsightActionDispatchService.ts` | S-3/S-4/S-5: gate in `sendInvoiceChase` (required `sender` in `options`); owner supersede after success; W-Q11 advisor sender; drain defers; `tailBoundary` on the named constant; `followupNudge` refuses email enquiries (5a-X) |
+| `lib/services/ProposalSendService.ts` | S-8 to S-12, N-1: gate in `sendQuoteReminder` and `sendProposal`; weekly constant exported |
+| `lib/services/InvoiceDeliveryService.ts` | S-6/S-7, S-41: gate in `sendInvoice` (required `sender`) |
+| `lib/services/LeadResponseDispatchService.ts` | Quote chaser sends as `chaser:chase_quotes`; drain defers; legacy invoice kind as a system sender; sweep skips rows of another job (5a-X); `CHASE_AFTER_MS` exported |
+| `lib/services/LeadBookingLinkService.ts` | Email-enquiry rule through the gate (5a-X); optional `sender` (required in 5b) |
+| `lib/services/PaymentStageBillingService.ts`, `app/api/cron/abandoned-proposal-invoices/route.ts`, `app/api/proposal/[token]/route.ts`, `app/api/payments/invoices/route.ts` | `sendInvoice` callers name their sender |
+| `lib/business-os/bizql/mutate/MutateExecutor.ts`, `bizql/types.ts` | Send verbs pass `senderForRun(ctx)`; gate refusals as data; `contacts.send` from an agent refuses email enquiries; `QueryContext.agentId` |
+| `lib/server/base-plugin-executor.ts`, `plugin-executer-v2.ts`, `business-os-plugin-executor.ts`, `lib/pilot/StepExecutor.ts` | Optional `PluginRunContext { agentId, executionId }` handed from the run to the executor (S5a-D4) |
+| `app/api/payments/invoices/[id]/chase/route.ts`, `.../send/route.ts`, `app/api/business-os/proposals/[id]/{remind,extend,send}/route.ts` | Owner presses: `sender: 'owner'`; job read from `NEEDS_YOU_ACTIONS` |
+| `app/api/scheduling/bookings/[id]/intake/route.ts` | `recordManualSend` order fix: supersede pending `intake_chase` only after the owner's send succeeded |
+| `app/api/cron/insight-detect/route.ts` | C4-2: coverage from `state.handlers` through `agentCanAct`; own read only without a snapshot |
+| `app/api/business-os/gaps/route.ts` | C4-3: `unmanned` from the resolver's facts; 5a-X: an email enquiry is never hidden behind the lead chaser |
+| `lib/business-os/automations/install.ts`, `components/business-os/insight/YourStaffCard.tsx` | C4-1: `idleBecauseChaserOff`; the team card says the advisor card's sentence |
+| `lib/business-os/leads/emailEnquiry.ts` (new), `gaps/definitions.ts`, `gaps/types.ts`, `gaps/needsYouPresenter.ts`, `NeedsYouCard.tsx`, translations | 5a-X: one enquiry definition; `GapItem.jobId`; copy |
+| `lib/scheduling/abandonedRecovery.ts` | `ONE_PER_ADDRESS_DAYS` exported (the gate resolves it; used from 5b) |
+| Existing tests updated | `testAccountCleanupSql` (pins moved, 20261140 frozen, 20261146 block), `testAccountCleanupInboundFk.guard` (20260916 re-pinned), `business-os-credit-lots.migration`, `no-deletion-paths.guard`, `switchOnlyEntriesChangeNothing`, `chaseQuote.guard`, `oneChasePerInvoicePerWeek`, `oneNudgePerQuotePerWeek`, `InsightActionDispatchService`, `PaymentReminderService.drain` |
+
+**Tests added (unrun)**
+
+| File | Covers |
+|---|---|
+| `supabase/migrations/__tests__/client-send-decisions.migration.test.ts` | 20261145 text: one transaction, columns, CHECKs, partial claim index, business_fk + 20260916, RLS one SELECT policy, revokes, definer + `search_path`, lock before read and write, conflict rule with `send_failed_at`, refuse row, paste safety, LF lines, pre-check and checker shape |
+| `lib/repositories/__tests__/ClientSendDecisionRepository.test.ts` | Each method; RPC allow-list (injected `user_id` dropped); user-scoped updates; errors returned |
+| `lib/business-os/jobs/__tests__/preSendGate.test.ts` | Gate order; invoice timeline (chaser milestone, agent tail, past stop, gated agent); W-Q11; quote cross-sender within the week; switched-off chaser and user-built agent refused; unreadable defer; W-Q5 release vs keep; 40 h interval; `owner_only`; `never_automatic`; supersede derivation |
+| `lib/business-os/jobs/__tests__/everySenderPassesTheGate.guard.test.ts` | Bypass guard: gate before transport and required sender in each 5a function; one gate; every transport importer decided (gated, 5b list, or reasoned); fixtures |
+| `lib/repositories/__tests__/oneWriterPerStore.guard.test.ts` | Store guard for both stores, fixtures |
+| `lib/business-os/jobs/__tests__/gateDefersOnUnreadable.test.ts` | SR-11: each queue's `defer` gives the attempt back, `processing` only; each drain defers before it skips; one facts load per run |
+| `lib/business-os/jobs/__tests__/gateTenantIsolation.test.ts` | Sender from the run (foreign agent owns nothing); foreign invoice, quote, contact fail closed before the gate and the transport |
+| `lib/business-os/jobs/__tests__/ownerPressSupersedes.test.ts` | SR-6 order in each shared function and route; release before supersede; the intake order fix; `recordManualSend` unchanged |
+| `lib/business-os/jobs/__tests__/sideEffectSendsAreDeclared.guard.test.ts` | N-7: handlers reaching a client equal `CATALOG_SEND_VERB_JOBS` + `CATALOG_SIDE_EFFECT_SENDS`, both ways; fixture |
+| `lib/business-os/leads/__tests__/anEmailEnquiryIsTheOwners.guard.test.ts` | 5a-X / OQ-14 (below) |
+| `lib/services/__tests__/PaymentReminderService.drain.test.ts` (added cases) | Gate refusal → `skipped`; deferral → `defer` with attempts; dispatch as the chaser with the facts cache |
+
+**5a-X (owner-approved addition, 2026-12-08): email enquiries on Needs-you, owner only**
+
+- **Found live.** The receptionist files a stranger's email (`step5d` `create_contacts`, tag `email-enquiry`, activity `enquiry_received`) with `source` NULL. `enquiry_unanswered` read only `source IN FORM_SOURCES`, so the owner got the alert email and nothing to act on.
+- **Root fix, one definition, no write.** `lib/business-os/leads/emailEnquiry.ts` holds the form sources (moved from `definitions.ts`), the tag, and `enquiryJobFor`. The gap selects both kinds in one read (`source in (…)` or `tags @> {email-enquiry}`), so existing filed contacts show at once; no backfill, no plan change, so **no plan refresh is needed** for this fix. A form lead who also wrote stays a form lead. Rows of the email kind carry `jobId: 'email_enquiry'` and `via: 'email_enquiry'`; the card says "Came in by email. Nothing is sent to them automatically." (en/he/es, Hebrew neutral, no em dash) and offers the same Send booking link button.
+- **OQ-14 enforced in the gate and the resolver.** `email_enquiry` is a job no sender registry declares, so `whoHandles` answers `owner`; its interval kind is `never_automatic`, so the gate refuses every sender but the owner (`owner_only:email_enquiry`, recorded, never deferred). Belt and braces at each automatic path that writes to a contact: the sweep skips any row whose own job is not its chaser's; `sendBookingLink` (the lead chaser and every `contacts.invite` agent), `followupNudge` and agent `contacts.send` ask the rule and the gate first. The gaps route never hides an email enquiry behind the lead chaser's grace window.
+- **The owner's press** goes through `sendBookingLink` with `trigger: 'owner'`: an `owner` decision, never held.
+
+**What an owner can see change (for QA to record)**
+
+| # | Change | Why |
+|---|---|---|
+| V5-1 | The collection agent no longer chases days 8 to the owner's last milestone (default 14) while the chaser is on; refused `owned_by:chaser:chase_invoices` | W-Q8, as ruled |
+| V5-2 | A queued advisor `chase_invoice` row is closed `skipped` (`owned_by:…`) instead of sending | W-Q11 |
+| V5-3 | A queued reminder whose chaser was switched off after it was queued is closed `skipped` (`owned_by:owner`) | J-R2: the owner's latest choice wins |
+| V5-4 | An owner chase or quote nudge closes the pending automatic rows for that invoice or quote as `sent_by_owner` | J-R8, SR-6 |
+| V5-5 | A gated or starved agent no longer damps advisor cards or appears in their "handled by"; the team card shows it as needing the owner with the advisor card's sentence | C4-1, C4-2 (QA: ranking before/after) |
+| V5-6 | Email enquiries appear on Needs-you | 5a-X |
+
+**Deviations and decisions for SA code review**
+
+| # | What | Why |
+|---|---|---|
+| S5a-D1 | For jobs without a derived timeline (all but `invoice_chase`), the sender's own queue row or find is its `claim` on the entity (slice 4's resolver input); ownership then checks that this sender can act, and the claim's interval keeps one message per interval | A strict single owner for `quote_follow_up` would refuse every `follow_up_stalled_deals` send while `chase_quotes` is on, stopping sends that happen today. Today both already share `sendQuoteReminder`'s weekly limit, which the claim now enforces across queues. The advisor never claims an entity, so it is refused wherever a chaser or agent owns the job. User-built agents calling `invoices.remind` / `proposals.remind` own no job and are refused (reduces sends) |
+| S5a-D2 | `owner_only` jobs (`invoice_delivery`, `quote_first_send`, …) are record-only for non-owner senders: no ownership refusal, `0 seconds` interval, and a failed record does not stop the send | No automatic sender is registered for them, so there is nothing to collide with; refusing would stop user-built agent sends and client-triggered invoices that go out today |
+| S5a-D3 | `SystemSender` (`system:proposal_accepted`, `system:stage_billing`, `system:abandoned_proposal_invoice`, `system:legacy_invoice_chase`) | `sendInvoice` is the one shared function of `invoice_delivery` and has seven callers, four of them neither the owner nor a registered sender |
+| S5a-D4 | **New pattern, needs SA sign-off:** an optional `PluginRunContext { agentId, executionId }` passed `StepExecutor` → `PluginExecuterV2.execute` → `BasePluginExecutor.executeAction` → `executeSpecificAction` → business-os executor → `QueryContext.agentId` | The gate must know WHICH agent sends (only the job's own agent owns its window), and the plugin path carried no run identity. Generic: every plugin receives the same two ids, unread unless needed; nothing plugin-specific in the pilot; execution phase, not compilation (rule 8). Never read from plan parameters |
+| S5a-D5 | A live hold blocks a pass at any age, not only inside `p_min_interval` | Stricter (sends less); a held message must be decided before another automatic one goes |
+| S5a-D6 | A claim conflict is recorded by the RPC itself as a `refuse duplicate_within:<job>` row in the same transaction | A3-R8: every decision stored |
+| S5a-D7 | An overdue reminder is placed on the timeline by the milestone it was scheduled for (`metadata.overdueDays`), a before-due row at day 0 or earlier | The send-hour window can push a day-14 reminder past midnight; placing it by drain time would refuse a send the chaser owns |
+| S5a-D8 | `client_send_decisions` is business-owned: `business_fk` in its migration plus the 20260916 array (applied file edited, precedent `crm_client_standing`), inbound FK guard re-pinned; `contact_id` has no FK | A decision outlives the contact it named; the generator then needs only one G-18 entry |
+| S5a-D9 | An owner press does not supersede pending advisor `insight_actions` rows | They are refused at the gate (W-Q11) when they drain; same outcome, different reason |
+| S5a-D10 | The agent run summary "{count} skipped" copy and `teamWeek` count move to 5b | Refusals already return data (success); the count is display only |
+| S5a-D11 | `HandlerFacts.claims` stays `never[]` | The gate reads the claim RPC directly; nothing reads live claims from the facts in 5a. Holds arrive in slice 7 |
+| S5a-D12 | C4-3: `unmanned` and `autoReplyOn` now read the same facts; `operationalAutomations` keeps its own profile read for the team-card payload (declined state, per-column retry). Answer to SA: `chasersOn` means the column; applicability is the offered list, and every sender re-asks `automationApplies` at dispatch | As the SA allowed ("keeps its team-card payload") |
+| S5a-D13 | `proposals/[id]/resend` (`resendProposal`) is an owner client send not in N-1 to N-7; left ungated, listed as S-43 | Found while gating `ProposalSendService`; SA to rule (likely `owner`, `quote_first_send`, 5b) |
+| S5a-D14 | Older behavioural tests of the send functions mock the gate with `testing/passingGate.ts` | They test the send logic; the gate's decisions are tested in `preSendGate.test.ts`. Some of them (advisor `chase_invoice` sending) now describe a path the real gate refuses |
+| S5a-D15 | `sendProposal` gates before its draft→sent status claim; `sendInvoice` after its refusals and before either pipe | A refusal must never leave a quote marked sent that nobody received |
+| S5a-D16 | `sendBookingLink.sender` is optional in 5a | Only the 5a-X rule uses it; 5b makes it required with the full lead gate |
+
+**Flagged, not changed**
+- `console.*`: `lib/pilot/StepExecutor.ts` has **27** (one line touched for S5a-D4). Proposed: convert the whole file to Pino in its own change, on the owner's approval. Every other touched file: 0.
+- Deprecated direct `supabaseServer` reads remain in touched files (`sendInvoiceChase`, `sendQuoteReminder`, `sendProposal`, `LeadBookingLinkService`, `definitions.ts`, gaps route); none added.
+- Risk: a business with no `business_profiles` row would fail the `business_fk` on its decision row. Every 5a entity (reminders, invoices, proposals) is itself business-owned, so such a send cannot exist today; an owner press proceeds anyway, an automatic one defers.
+
+**Migration timing (supabase-ops §4, copied from the headers)**
+1. **20261145** (M-1): case 1. Additive; deployed code never names it. Apply **before the 5a PR merges**, after SA code review and the user's diff approval. Pre-check all 9 `ok`; checker rows 1 to 19 `FAIL` before, `ok` after (row 20 info). The 5a code calls the RPC and fails closed without it (automatic money and quote sends defer), so this apply must come first.
+2. **20261146** (M-1b, generated): **right after the 5a deploy is Ready, in the same sitting** (W-Q14), after 20261145. Pre-check all 4 `ok` (20261140 stamp live); checker rows 5, 6, 7, 8, 10 `FAIL` before, all 10 `ok` after. Between the two pastes the admin Danger Zone and self-service deletion refuse safely (G-10/G-18, then the version stamp).
+
+**Not done in slice 5a:** running the tests, typecheck, ship drill (QA, main session, RM); ENV-5; the module doc's "who handles this" section; the 5b items above.
+
+**QA run fixes (Dev, 2026-12-08).** QA's first run of the 5a tests had 8 failing suites caused by 5a (`v4-generator.test.ts` is older and out of scope). After these fixes all 8 pass (363 tests). Only those 8 files were run.
+
+| Suite | Cause | Fix |
+|---|---|---|
+| `purge/__tests__/no-deletion-paths.guard` | 20261146 moved `PREVIOUS_MIGRATION_FILE` on to 20261140, and 20261138 was added only to the login-delete list | 20261138 added to `SQL_AUTH_WRITE_ALLOW_LIST` (`ALL_AUTH_WRITE_SHAPES`), following the 20261134 entry. The pin test names 20261138 on its own and expects 20261140 as the previous file. No guard was relaxed |
+| `purge/__tests__/descriptors.invariant` | `client_send_decisions` was missing from `classification-baseline.json` | Baseline: level `reset`, a dated review note, `count` 170. The invariant's count is 170, with a dated comment |
+| `data-export/__tests__/exportClassification` | Totals were pinned at 169 | 170 = 39 include + 0 planned + 131 exclude, with dated comments. The descriptor was already `exclude(ACTIVITY)` |
+| `client-send-decisions.migration` | The "one SELECT" check counted `;` in the raw file, including the header's wrapper line and two check labels | The count now runs over `code()` (comments and literals removed), as the file's own header asks. It still requires exactly one statement ending `ORDER BY checks.ord;` |
+| `leads/__tests__/anEmailEnquiryIsTheOwners.guard` | A comment in `gaps/definitions.ts` quoted the old `.in('source', FORM_SOURCES)` literally | The comment is reworded. The guard is unchanged |
+| `bizql/__tests__/proposal-writes` | The test pinned `{ automated: false }` | It now expects `sender: 'owner'` and `origin: { action: 'proposals.remind' }`: SA 5a "one gate, required sender", where `MutateExecutor` names the sender through `senderForRun` |
+| `PaymentReminderService.settledGuard` | `dispatchReminderRow` needs a sender and calls the real gate, which failed closed (defer, `skipped`) on the outstanding invoice | The suite mocks the gate with `passingGateModule` (S5a-D14 as amended by CR5a-1) and passes `'chaser:chase_invoices'`. The outstanding case also asserts that the email is sent once. The settled cases answer before the gate and are unchanged |
+| `plugin-executer-profile-gate` | `executeAction` gets a fourth argument, the optional `PluginRunContext` (S5a-D4, approved) | The test expects `undefined` when none is given. A new case checks that a given context reaches the executor as its own argument and is not merged into the parameters (D4 condition 2) |
+
 ---
 
 ## 11. Slice 6: A1, reactions
@@ -1087,22 +1224,35 @@ Each has Dev's default. Items marked **(contradiction)** are places where the re
 - ✅ 4.9 Translations en/he/es (S4-D7, owner approves)
 
 ### Slice 5
-- ⬜ 5.1 SA rules W-Q5, W-Q8, W-Q9, W-Q14
-- ⬜ 5.2 Migration 20261145 + rollback + pre-check + checker + text test
-- ⬜ 5.3 Run the cleanup generator → 20261146 + rollback + checker
-- ⬜ 5.4 Purge descriptor and `businessOwnedTables` entry
-- ⬜ 5.5 `ClientSendDecisionRepository` + tests
-- ⬜ 5.6 `preSendGate` + tests (order, claim, owner supersede, unreadable defer)
-- ⬜ 5.7 Gate in every §2.1 function with the required `sender` argument
-- ⬜ 5.8 Owner routes record `owner` and supersede; `LeadResponseRepository.supersedePending` and `PaymentReminderRepository.supersedePending`
+Split by SA SR-1. **5a** (money and quote senders, S-1 to S-12, N-1, the store, the claim, the gate, C4-1 to C4-5, 5a-X) is below; **5b** (S-13 to S-33, N-2 to N-6, F-3, F-5, OQ-2) keeps the remaining items.
+
+**5a**
+- ✅ 5.1 SA rulings W-Q5 (`send_failed_at`), W-Q8 (agent window), W-Q9 (ever-claim kept; nothing in 5a touches it), W-Q14 (20261146 timing) applied
+- ✅ 5.2 Migration 20261145 + rollback + pre-check + checker + text test
+- ✅ 5.3 Cleanup generator run → 20261146 + rollback (generated) + pre-check + checker; drift test moved on
+- ✅ 5.4 Purge descriptor (`reset`, export excluded), `businessOwnedTables`, the 20260916 array, the inbound FK review
+- ✅ 5.5 `ClientSendDecisionRepository` + tests
+- ✅ 5.6 `preSendGate` + tests (order, claim, owner, unreadable defer, `owner_only`, `never_automatic`)
+- ✅ 5.7 (5a part) Gate with a required `sender` in S-1 to S-12 and N-1: `dispatchReminderRow`, `sendInvoiceChase`, `sendInvoice`, `sendQuoteReminder`, `sendProposal`
+- ✅ 5.8 (5a part) Owner routes record `owner` and supersede after success; `LeadResponseRepository.supersedePending`, `PaymentReminderRepository.supersedePending`; the `recordManualSend` order fix on the intake press
+- ✅ 5.10 (5a part) F-2: `tailBoundary` on `AGENT_TAIL_STARTS_AFTER_DAYS` (C4-5); `CHASE_COOLDOWN_DAYS` kept as the per-contact floor
+- ✅ 5.11 (5a part) Gate refusals return data, never an error; admin `skipped` label already present (shared status table). ⬜ The run summary "{count} skipped" copy moves to 5b (S5a-D10)
+- ✅ 5.12 Shipped plans read no field of a 5a send verb's output (`remind_invoices`, `remind_proposals`, `invite_contacts`): no plan change, no ENV-6
+- ✅ 5.13 Bypass guard (with the temporary 5b allow-list) and store guard, each with failing fixtures
+- ✅ 5.14 (5a part) Cross-sender invoice and quote cases, W-Q11 refusal, tenant tests, deferral tests
+- ✅ 5.15 Translations en/he/es (only 5a-X needed a string)
+- ✅ C4-1 team card, C4-2 detect cron, C4-3 one "is the chaser on", C4-4 `CATALOG_SIDE_EFFECT_SENDS` + guard, C4-5 owner routes read the action map
+- ✅ 5a-X email enquiries on Needs-you, owner-only (OQ-14)
+- ⬜ 5.16 ENV-5 (apply 20261145 before merge; 20261146 right after the deploy is Ready)
+- ⬜ Tests run (QA; owner rule: Dev runs no Jest, tsc or build)
+
+**5b**
+- ⬜ 5.7 Gate in S-13 to S-33 and N-2 to N-6; empty the bypass guard's temporary list
 - ⬜ 5.9 `followupNudge` private check replaced by the gate (OQ-2)
-- ⬜ 5.10 F-2 windows from `senderOrder`; F-3 interval claim and `alreadySent` honesty; F-5
-- ⬜ 5.11 Agent outcomes as data; run reports count skipped as success; admin `skipped` label
-- ⬜ 5.12 Grep shipped plans for send-output field reads; plan JSON change and ENV-6 if any
-- ⬜ 5.13 Bypass guard and store guard with failing fixtures
-- ⬜ 5.14 Cross-sender integration tests (invoice, quote, lead, quiet clients, abandoned, booking reminder, intake); tenant tests
-- ⬜ 5.15 Translations en/he/es
-- ⬜ 5.16 ENV-5
+- ⬜ 5.10 F-3 interval claim and `alreadySent` honesty; F-5
+- ⬜ 5.11 Run summary "{count} skipped" count and copy
+- ⬜ 5.14 Cross-sender lead, quiet clients, abandoned, booking reminder, intake
+- ⬜ S-43 `resendProposal` through the gate as `owner`, `quote_first_send`; remove it from `GATED_IN_5B_FUNCTIONS`
 
 ### Slice 6
 - ⬜ 6.1 Confirm the A1-R5 inventory (including the stage-complete route)
@@ -1533,6 +1683,79 @@ QA then runs the seven new files (`whoHandles`, `senderOrder`, `everySenderHasAJ
 
 ---
 
+## SA Code Review — Slice 5a
+
+**Reviewed by SA, 2026-12-08.** Branch `fix/learning-loop-slice-5a`, uncommitted working tree (61 modified files, 23 untracked paths). I reviewed by reading only (owner rule: no `tsc`, build or Jest). None of the new or changed tests has been run, so QA's first run is also their first execution. Migrations 20261145 and 20261146 are written and not applied.
+
+**Verdict:** 🔄 **Approved with three required changes (CR5a-1 to CR5a-3), for Dev, before QA.** The architecture is right: one store, one writer, one gate inside each shared send function with a required `sender`, `whoHandles` as the only ownership answer, and the claim keyed on (user, job, entity) whoever sends, so it is the cross-queue dedupe. Owner presses are recorded, never refused, and supersede only after success. A definite rejection releases the claim, and an unknown outcome keeps it. A deferral gives the attempt back in all three queues. The migration is lock-safe and tenant-safe. The required changes are about tests that would hide the real gate (CR5a-1), one OQ-14 rule that is wider than "a stranger" and would stop sends that go out today (CR5a-2), and one 5b sender the guard cannot see (CR5a-3). After those, it is **Yes** without a second SA pass, if the changes stay within the descriptions below.
+
+### What was checked
+
+| Check | Result |
+|---|---|
+| **One gate, required sender** (OQ-12, J-R2, R-3) | ✅ `preSendGate` is declared once (the guard asserts it). It is called inside `dispatchReminderRow`, `sendInvoiceChase`, `sendInvoice`, `sendQuoteReminder` and `sendProposal`, after each function's own refusals and before its transport. Each takes `sender: GateSender` with no default. Every caller found by grep names its sender: the queues name their chaser, `MutateExecutor` uses `senderForRun(ctx)`, the owner routes use `'owner'`, and the four non-owner, non-registered `sendInvoice` callers use `system:` senders (D3). `CapabilityEngine.sendInvoice` is a status update with no email, so it is not a sender |
+| **Order of answers** (§3.3) | ✅ owner, then `never_automatic`, then ownership through `whoHandles` (skipped for `owner_only`), then the claim, then the slice 8 placeholder. Unreadable facts give `refuse resolver_unreadable` with `defer: true`. A claim RPC failure gives `gate_unavailable` with `defer: true` (fails closed and retries), except on `owner_only` jobs (record-only, D2). An owner whose record failed still sends (`decision_unrecorded`) |
+| **Migration 20261145** | ✅ One transaction, idempotent, number free. The table has the R-1 columns, the CHECKs (decision, hold lifecycle, hold shape, `send_failed_at` only on pass/owner, keys not blank), and the partial claim index matching the conflict query. RLS is on, with one `SELECT` policy `auth.uid() = user_id` for `authenticated`, no write grant to `anon` or `authenticated`, and service role only. `claim_client_send` is `SECURITY DEFINER`, `search_path = public, pg_temp`, revoked from `PUBLIC, anon, authenticated` and granted to `service_role`, and validates its inputs. **Lock and race:** `pg_advisory_xact_lock` on (user, job, entity) is taken before the conflict read, and the RPC is one PostgREST transaction, so a second caller waits for the first to commit, and under READ COMMITTED its next statement sees the first row. Two concurrent automatic claims give one `pass` and one `refuse duplicate_within`. The post-condition block aborts on a wrong shape. **Tenant isolation** (`tenant-isolation-guard`): the conflict read and the insert both use `p_user_id`, which every caller takes from the processed row or `getUser()`. The repository passes the RPC parameters by name, so nothing a caller adds can reach the row. The two direct updates (`markSendFailed`, `supersedeLiveHolds`) are `.eq('user_id')` and conditional. Note: the lock key and the conflict read leave out `entity_type`. That is safe, because `JOB_KEYS` fixes one entity type per job |
+| **Pre-check and checker, 20261145** | ✅ Pre-check: 9 rows, read-only, catalog only. Rows 6 to 8 prove that `skipped` needs no DDL on any of the three queues, and row 9 proves the FK name is free. Checker: I walked rows 1 to 19 against the pre-apply state. Each reads `FAIL` (row 2's count is 0, row 13's count is 0, row 14 is guarded by `rel IS NOT NULL`, rows 15 to 19 are guarded by `fn`), and each reads `ok` after the apply. Row 20 is information only, and `query_to_xml` only runs when the table exists |
+| **20261146 (generated) and its scripts** | ✅ Generator bump only: `FUNCTION_MIGRATION`, purpose, rollback consequence, and the G-18 entry `client_send_decisions_business_fk / user_id`. The previous migration is 20261140, which is unedited. The stamp `fa50185c72f31d79` is pinned in `cleanupFunctionVersion.generated.ts` and in checker row 5. Checker rows 5, 6, 7, 8 and 10 read `FAIL` before the paste, and the md5 operator gate is row 10. **Timing:** as W-Q14 ruled. One consequence to state in the env step: the G-10/G-18 refusal window opens at the **20261145** paste (before merge), not at the deploy. Paste 20261145 as late as possible before the merge, so the Danger Zone and self-service deletion refuse for minutes, not hours |
+| **`send_failed_at` (W-Q5)** | ✅ It is set only through `recordSendFailed`, and only for a pass or owner row, when `isDefiniteRejection` is true: `blocked`, `provider: 'none'`, a provider 4xx, or (reminders) no address, SMS or in-app not sent. A throw or a 5xx keeps the claim. On the owner path a definite failure releases the owner row and supersedes nothing (SR-6) |
+| **Deferral does not consume a retry** (SR-11) | ✅ `payment_reminders`, `lead_responses` and `insight_actions` each have a `defer` that is conditional on `processing`, sets `pending`, sets `attempts = max(0, attempts - 1)` and pushes `next_attempt_at` by 15 minutes. Each claim RPC bumps `attempts` and returns it, and each claim honours `next_attempt_at` (checked in 2026-08-14, 20260914 and 20260917). Logged once per run. Agent verbs return `skipped` data and stamp nothing. Ad-hoc `sendReminder` leaves the created row `pending` |
+| **Owner-press ordering** (SR-6, J-R8) | ✅ In `sendInvoiceChase`, `sendQuoteReminder`, `sendProposal` and `sendInvoice`: owner row, then send, then `supersedeAfterOwnerSend` only on success. The intake route's §2.2 fix supersedes only after its send succeeded. `supersedePending` touches `pending` rows only, and is user-scoped and keyed by entity plus the kinds derived from the job's chasers (`carriedOutBy`, `covers`). A `processing` row meets the owner row at its own claim. The one unavoidable race is a row that already passed its claim before the owner pressed: both send. The owner is never refused, so that is accepted |
+| **Nothing sent today stops, except the ruled refusals** | ✅ with one exception (CR5a-2). The refusals I can see are exactly V5-1 (W-Q8 agent tail), V5-2 (W-Q11), V5-3 (chaser switched off after queueing), V5-4 (owner supersede), user-built agents calling `invoices.remind` / `proposals.remind` (D1, which reduces sends), and OQ-14. The invoice interval is the existing 40 h `MIN_HOURS_BETWEEN_REMINDERS`, and the quote interval is the existing `QUOTE_REMINDER_COOLDOWN_DAYS`, which `sendQuoteReminder` already enforced through `crm_activities` before the gate. So the claim adds no new floor for any sender that already shares the function. `owner_only` jobs refuse nobody (D2) |
+| **OQ-14 and the email-enquiry guard** | ✅ `email_enquiry` is `never_automatic` and no registry declares it. The gate refuses every non-owner sender before reading facts, and never defers. The sweep skips rows of another job. `sendBookingLink`, `followupNudge` and agent `contacts.send` ask the rule and then the gate. `ForEachExecutor`'s `send` is reachable only from chat and saved plans (owner). `sendPortalDoor` needs a booking. The guard has two failing fixtures (lines 61, 124) and checks both receptionist plans' tag. ⚠️ The rule's scope is CR5a-2 |
+| **D4 run identity** | ✅ See the ruling below |
+| **N-7, C4-1 to C4-5** | ✅ C4-1: `idleBecauseChaserOff` from one facts load per list, live agents only. C4-2: the detect cron uses `actingAgentCoverage(state.handlers)` and makes its own read only without a snapshot. C4-3: `unmanned` comes from the same facts, and applicability comes from the offered list (S5a-D12). C4-4: `CATALOG_SIDE_EFFECT_SENDS`, with the guard held equal both ways, and `BookingLifecycleService` classified per function. C4-5: the owner routes read `jobForNeedsYouAction`, and `tailBoundary` is on `AGENT_TAIL_STARTS_AFTER_DAYS` while `CHASE_COOLDOWN_DAYS` stays the per-contact floor |
+| **Logging, entitlements, rule 1** | ✅ 0 `console.*` in every touched product file except `lib/pilot/StepExecutor.ts` (**27**, one line touched). Flagged to the owner, with conversion proposed as its own change. Nothing imports `lib/business-os/entitlements/`. No new direct Supabase call. The existing direct reads in touched functions are not widened (`sendBookingLink` adds two columns to its existing user-scoped select) |
+
+### Rulings on S5a-D1 to S5a-D16
+
+| # | Ruling |
+|---|---|
+| S5a-D1 | **Accepted.** The question was whether it still stops two senders contacting one client for one job. **Yes, inside the job's interval.** The gate sits inside the one shared function of each job, and the claim is keyed on (user, job, entity) whatever the sender, under one advisory lock. So `chase_quotes` and `follow_up_stalled_deals` (both through `sendQuoteReminder`, both keyed on the proposal id) can never both send inside the week, and an owner press blocks both. What D1 relaxes is J-R2's "exactly one **active** sender" for non-timeline jobs, which becomes "any sender that can act, at most one message per interval". That keeps the sends that go out today, which a strict single owner would stop. It is recorded as a Phase A reading of J-R2: Dev adds it to the module doc's "who handles this" section, and the requirement's J-R2 line gets an annotation. The advisor never claims an entity, so it is always refused in a 5a function. The only advisor path in 5a is the W-Q11 invoice chase, so nothing the advisor sends today is lost |
+| S5a-D2 | **Accepted.** No sender registry names an `owner_only` job, so an ownership check would have no automatic owner to protect and would only refuse. Record-only with a 0 s interval (`created_at > now()`, which never matches an earlier row) refuses nothing and still leaves the trail A3-R8 wants. A lost record does not stop a client-triggered invoice. The `jobs.ts` comment that still said "agent sends J-checked" was changed by SA (below) |
+| S5a-D3 | **Accepted.** Four named `system:` senders, typed as a closed union, so they can never pass an ownership check (they never equal `whoHandles`' sender) and only reach record-only jobs. A `system:` sender on a non-`owner_only` job is a wiring fault that fails closed. Keep it that way |
+| S5a-D4 | **Approved as a new pattern (rule 7), with conditions.** `PluginRunContext { agentId, executionId }` is generic: the engine hands every plugin the same two ids, every executor but the business-os one ignores them, and no plugin name or field appears in `lib/pilot`. It comes from `ExecutionContext` (`this.agentId = agent.id`), never from `parameters`: the business-os executor reads it from its own argument, and `transformedParams` is untouched. It is optional at every layer (`execute`, `executeAction`, `executeSpecificAction`), so other executors and every existing caller compile unchanged. It is execution phase only: nothing in IntentContract, binding, IR or `ExecutionGraphCompiler` changes, so V6 §4 asks for no WP entry. The second `pluginExecuter.execute` call (`fetch_content`, :4828) is read-only and correctly does not pass it. **Conditions:** (1) the type stays these two optional ids. Any new field, or any other executor reading it, comes back to SA. (2) It is never merged into, or overridden by, `parameters`. (3) `senderForRun` resolves the catalogue id only from the user-scoped agent row (`findById(id, userId)`), as now. A user can only ever impersonate their own catalogue agent for their own clients, which is not a tenant breach |
+| S5a-D5 | **Accepted.** Stricter, and nothing writes a hold before slice 8 |
+| S5a-D6 | **Accepted.** Recording the duplicate inside the claim transaction is what A3-R8 needs, and it cannot race |
+| S5a-D7 | **Accepted.** Placing an overdue row by its own milestone (`metadata.overdueDays`) is right: the send-hour window must not move a row out of the chaser's window. A row drained very late (an outage) is still placed at its milestone, and the 40 h claim plus the agent's per-contact cooldown stop it doubling with the agent's tail |
+| S5a-D8 | **Accepted.** Editing the applied `20260916` here is acceptable. The edit is one name added to an idempotent `to_regclass`-guarded loop, which skips a missing table and skips an existing constraint. A re-run is a no-op on production, so the applied database needs nothing pasted, and nothing is asked of DO. `supabase-ops` has no rule against it for hand-written files (the "never edit once applied" rule is for the generated cleanup files, which are untouched here). There is precedent (`crm_client_standing`, `insight_measurements`), and the file's sha256 is re-pinned in `testAccountCleanupInboundFk.guard`. One correction for the record: on a fresh install this loop runs before 20261145 creates the table and **skips** it, so 20261145's own `business_fk` block is what makes every database correct. The array entry exists for the guards' FK inventory. The comment's "makes a FRESH install correct" repeats the `crm_client_standing` wording. I left it, because the file is hash-pinned |
+| S5a-D9 | **Accepted.** The same outcome: a queued advisor chase is refused at its own gate call |
+| S5a-D10 | **Accepted.** Refusals are already `skipped` data, so no agent reports failure. The acceptance line "reports success with the skipped count" is split: success in 5a, the visible count in 5b |
+| S5a-D11 | **Accepted.** The real type arrives in the slice that fills it (my slice 4 suggestion stands) |
+| S5a-D12 | **Accepted.** It answers C4-3: the column is the switch, and applicability is the offered list, re-asked by every sender at dispatch |
+| S5a-D13 | **Ruled: 5b, as `owner`, `quote_first_send`. It does not block 5a.** `quote_first_send` is `owner_only`, with no automatic sender and nothing to supersede, so leaving it ungated loses only a decision row. But the bypass guard is per file, and `ProposalSendService.ts` is in `GATED_FILES`, so the guard cannot see that `resendProposal` has no gate. That is CR5a-3. S-43 joins the 5b task list |
+| S5a-D14 | **Not accepted as is: CR5a-1.** `passingGate` passes every non-owner sender, so `InsightActionDispatchService.test.ts` still asserts that queued advisor `chase_invoice` rows are **sent** (":232 sends once per row", :242, :256, :268, :473), which is the exact path W-Q11 refuses. Those tests would stay green against the code that ships while describing behaviour it no longer has |
+| S5a-D15 | **Accepted.** Gating before `sendProposal`'s status claim means a refusal can never leave a quote marked `sent`. The refusal branch returns `alreadySent: true`, which would tell the owner it went. It is unreachable today, but give it its own reason when 5b or 8 makes it reachable |
+| S5a-D16 | **Accepted for 5a.** With no sender, an automated call is recorded as `agent:unidentified` and refused under the OQ-14 rule, which is the safe default. 5b makes it required |
+
+### Required changes
+
+| # | File:line | Change | Status |
+|---|---|---|---|
+| CR5a-1 | `lib/business-os/jobs/testing/passingGate.ts` :24-29; `lib/services/__tests__/InsightActionDispatchService.test.ts` :200-206, :232-277, :473 | **The pass-through gate must not pass what the real gate refuses.** In `passingGateModule`, any `advisor:` sender returns `{ verdict: 'refuse', decisionId: 'decision-test', reasons: ['owned_by:chaser:chase_invoices'], defer: false }`, as the real gate does for every advisor call in a 5a function (W-Q11, D1). Then rework the drain-mechanics cases that use `invoiceRow` (claim once, overlap, terminal, reap order, failed send retryable) onto a row kind that 5a does not gate (`booking_reminder`, or a `followup_nudge` row on a non-enquiry contact), so they still test the lease and claim. Add one case: a queued `chase_invoice` row drains to `skipped` with an `owned_by:` reason, and `sendEmail` is not called. The cases that refuse before the gate (paid, not yet due, due today, no due date, daily cap) may keep `invoiceRow` | ✅ Dev, 2026-12-08: `passingGateModule` refuses every `advisor:` sender with `owned_by:chaser:chase_invoices`, as the real gate. The drain-mechanics cases (send once per row, overlapping runners, terminal not re-claimed, reap before claim, failed send retryable) run on `booking_reminder` rows, which 5a does not gate. New case: a queued `chase_invoice` row drains to `skipped` with an `owned_by:` reason and `sendEmail` is not called. The pre-gate refusal cases keep `invoiceRow`. Not run |
+| CR5a-2 | `lib/business-os/leads/emailEnquiry.ts` :59; its send-time callers `MutateExecutor.ts` :623, `LeadBookingLinkService.ts` :178, `InsightActionDispatchService.ts` :964 | **OQ-14 says "a stranger who emailed in", but the tag lasts forever.** `isStrangerEmailEnquiry` is true for any contact carrying `email-enquiry` that did not come through a form, including one who has since booked, paid and become a client. At send time that refuses the rebook and win-back agents (`contacts.invite`, `contacts.send`) for such a client for good, and those agents send to them today. That is not one of the ruled refusals. **Fix, one of these:** (a) at the three send-time call sites, apply the rule only while the contact is still a stranger: no booking and not in a client stage. Dev picks the stored fact and verifies it with `business-os-schema-check`, and the gap and card side stays as it is. Or (b) TL takes it to the owner, and the owner's explicit ruling ("refuse forever, even after they become a client") is recorded under 5a-X. SA recommends (a), because it matches the owner's own word, "stranger", and keeps OQ-14 absolute where it applies. The guard gains one case either way: a tagged contact with a booking is refused (b) or allowed (a) | ✅ Dev, 2026-12-08: option (a). New `lib/business-os/leads/stillAStranger.ts` (server-only, repositories only): known when the business has written to them (an `email_sends` row with `sent_at`, the receptionist's step 4 test), or they have any booking, or a paid invoice; an unreadable read counts as a stranger (sends less). Applied at the three send-time sites only for automatic senders (`sendBookingLink` non-owner trigger, `followupNudge`, agent `contacts.send`); the owner press is always recorded as `owner`; gap and card unchanged. Tests: `stillAStranger.test.ts` (both sides, failed send, unreadable), `aClientWhoEmailedInIsAClient.test.ts` (stranger refused, client not refused, owner never asked), and the guard now requires `stillAStranger(` between the rule and the gate at each site. Not run |
+| CR5a-3 | `lib/business-os/jobs/__tests__/everySenderPassesTheGate.guard.test.ts` :89-96, :98-116 | **Make the guard see `resendProposal`.** Add a function-level 5b entry (`ProposalSendService.ts` / `resendProposal`, "gated in 5b (S-43, owner, quote_first_send)") with an assertion that it exists and does not yet call the gate. Then 5b's "list is empty" acceptance forces it in, and a file-level `GATED_FILES` entry can no longer hide an ungated function in the same file | ✅ Dev, 2026-12-08: `GATED_IN_5B_FUNCTIONS` in `everySenderPassesTheGate.guard.test.ts` names `ProposalSendService.ts` / `resendProposal` ("gated in 5b (S-43, owner, quote_first_send)"), asserting the function exists and does not yet call the gate, so 5b must remove it when it gates it. Not run |
+
+**Made by SA:** `lib/business-os/jobs/jobs.ts` (the `owner_only` doc comment): "agent sends J-checked (ownership, claim)" contradicted S5a-D2 and the gate. It now says the gate records every send on such a job and refuses none (zero interval, no ownership check, a lost record does not stop the send). It is a comment only, and no test pins it (grep checked).
+
+### Carried to slice 5b
+
+- S-43 `resendProposal` → `owner`, `quote_first_send` (D13). `sendBookingLink.sender` becomes required (D16). The run summary "{count} skipped" and the `teamWeek` count (D10). The module doc's "who handles this" section, with D1's reading of J-R2 and the two meanings of unknown.
+- `sendProposal`'s refusal branch gets its own outcome instead of `alreadySent: true` before any rule can make it reachable (D15).
+
+### Optimisation suggestions (non-blocking)
+
+- `senderForRun` treats every consumer that is not `kernel` as `owner`. Only `chat` (which includes saved plans) is a person. `detector`, `test` and `undefined` reach no send verb today, but mapping them to `agent:unidentified` would make an unknown caller fail closed rather than be counted as an owner press that supersedes queued rows.
+- A one-line note on `PluginRunContext` in `docs/PLUGIN_GENERATION_WORKFLOW.md`, so the next plugin author knows the two ids exist and must never come from parameters.
+- The bypass guard's "required sender" check slices the head at the first `)` in the body. In `sendInvoiceChase` the parameter comments contain parentheses, so the `sender?:` assertion may read a truncated head and pass trivially. Anchor it on the `options` parameter instead.
+- `lib/business-os/jobs/testing/` is test support under `lib/` that uses the `jest` global. `lib/testing/` is the existing home for that. Consider moving it there, or keep it and add a header line saying it must never be imported by product code (a store-guard-style source check would enforce it).
+
+### Code approved for QA: **No, not until CR5a-1 to CR5a-3 are done.** It is then **Yes** without a second SA pass, if the changes stay within the descriptions above.
+
+QA then runs every test in the two "Tests added" and "Existing tests updated" lists of the 5a implementation notes, plus `everySenderHasAJob.guard`, `whoHandles`, `surfacesAgree`, `failOpenToOwner` and the translation parity test. Then §10's acceptance list on the designated test account (never the chat eval account), with D10's split noted, V5-1 to V5-6, and the C4-2 ranking before and after. Migrations: 20261145 before merge, with pre-check 9/9 `ok`, checker rows 1 to 19 `FAIL` before and `ok` after. Then 20261146 right after the deploy is Ready, with checker rows 5, 6, 7, 8 and 10 `FAIL` before and all 10 `ok` after.
+
+---
+
 ## SA Review Notes
 
 **Reviewed by SA, 2026-12-07**
@@ -1545,6 +1768,7 @@ QA then runs the seven new files (`whoHandles`, `senderOrder`, `everySenderHasAJ
 4. Slice 3 code review: Approved with changes. CR3-1, made by SA: one plan-refresh write (`install.ts` `refreshPlan` delegates to `planRefresh.ts` `refreshOneInstall`), with the guard test following it. S3-2 is overruled and S3-1 and S3-3 to S3-11 are accepted. The plugin JSON was re-generated, is byte-identical to the tree and is purely additive. See [SA Code Review — Slice 3](#sa-code-review--slice-3). [SA: resolved]
 5. Slice 2 code review: Approved with changes. CR2-1 (a misplaced JSDoc in the advisor card) and CR2-2 (gender-neutral Hebrew in the briefing's `awaitingPayment`) were made by SA. S2-D1 to S2-D11 are accepted. S2-D11: the agent install on a cash card is not a per-invoice chase. S2-D9 and S2-D10 are carried to slice 4's resolver. Task 2.10 is closed (0 rows). ENV-1 waits for diff approval and for pre-check rows 5 and 6 to read 0. See [SA Code Review — Slice 2](#sa-code-review--slice-2). [SA: resolved]
 6. Slice 4 code review: Approved with one required change, CR4-1 (Dev): the advisor card's "an agent is handling this" must follow the resolver, so the S2-D10 state no longer reads as handled. S4-D1 to S4-D10 are accepted, with conditions on S4-D1, S4-D4, S4-D6 and S4-D9. N-1 to N-6 are ruled by job: a send that does a `JobId` job enters the gate as an `owner` row, and a pure notice of the owner's act goes to the allow-list. SA finding N-7 (side-effect sends through `BookingLifecycleService` and the non-`send` booking verbs) goes to 5a. The detect cron's coverage read moves in 5a (C4-2). C4-1 to C4-5 are carried to 5a. See [SA Code Review — Slice 4](#sa-code-review--slice-4). [SA: pending re-check, Dev CR4-1 done]
+7. Slice 5a code review: Approved with three required changes. CR5a-1: the pass-through test gate must refuse advisor senders, and the drain tests that assert advisor invoice chases are sent move onto an ungated row kind. CR5a-2: the OQ-14 rule applies at send time only while the contact is still a stranger, or the owner rules "forever". CR5a-3: the bypass guard names `resendProposal` as a 5b function. S5a-D1 to D16 are ruled: D4 (run identity through the plugin path) is approved as a new pattern with conditions, D8 (editing the applied idempotent 20260916 array) is accepted, D13 goes to 5b, and D14 is not accepted (CR5a-1). The `owner_only` comment in `jobs.ts` was fixed by SA. See [SA Code Review — Slice 5a](#sa-code-review--slice-5a). [SA: pending, Dev CR5a-1 to CR5a-3]
 
 ### Adjusted items (marked by SA)
 - §2.2, §3.3, §3.4, §3.6, §4, §5 (20261146, 20261148, M-1, M-2, M-3), slice 1 file table, §14 ENV-5 to ENV-7, risk R-7: updated in place, marked "(SA)".
@@ -1570,6 +1794,9 @@ QA then runs the seven new files (`whoHandles`, `senderOrder`, `everySenderHasAJ
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-08 | Slice 5a: CR5a-1 to CR5a-3 done (Dev) | Test gate refuses advisor senders and the drain tests moved onto `booking_reminder` rows, with a W-Q11 skipped case; OQ-14 refusal applies at send time only while the contact is still a stranger (`stillAStranger`: written to, booked or paid makes them known), tested both sides; `resendProposal` named as a 5b function in the bypass guard. Tests written, not run |
+| 2026-12-08 | SA code review, slice 5a: Approved with three required changes | Reviewed by reading only (no runs). Confirmed: one gate inside each shared send function with a required sender; `whoHandles` is the only ownership answer; one claim keyed on (user, job, entity) under an advisory lock is the cross-queue dedupe; owner presses are recorded, never refused, and supersede after success; `send_failed_at` is set only on a definite rejection; deferrals give the attempt back in all three queues. 20261145 is lock-safe and tenant-safe: RLS owner SELECT only, service-role writes, a definer RPC revoked from client roles. The checkers can fail. 20261146 is a clean generator bump. Rulings on S5a-D1 to D16: D4 run identity approved as a new pattern with conditions, D8 accepted, D13 goes to 5b, D14 not accepted. CR5a-1 (the test gate must refuse advisor senders), CR5a-2 (the OQ-14 rule applies only while the contact is a stranger, or the owner rules otherwise), CR5a-3 (the guard names `resendProposal`). SA fixed the `owner_only` comment in `jobs.ts`. `StepExecutor.ts` has 27 `console.*` (flagged). QA after the three changes |
+| 2026-12-08 | Slice 5a code complete (Dev) | One store (`client_send_decisions`, 20261145), one writer (`claim_client_send`), one gate (`preSendGate`) inside the money and quote send functions (S-1 to S-12, N-1) with a required `sender`. Owner presses recorded and supersede after success; definite failures release the claim; unreadable answers defer without spending an attempt. C4-1 to C4-5, N-7 declaration and guard, the `recordManualSend` order fix, and owner addition 5a-X (email enquiries on Needs-you, owner only, OQ-14). Generated 20261146. Tests written, not run. Migrations not applied. Deviations S5a-D1 to S5a-D16 for SA |
 | 2026-12-08 | Slice 4b code complete (Dev): receptionist note and draft | Owner fix shipped with slice 4. The client-reply card shows the agent's own note under the generic verdict. Receptionist prompt (Gmail and Outlook, identical): no gender guessing, first person as the owner, a general "what do you offer" question is drafted from the service list. Stray service link traced to the card's "Add a link" caret, fixed in `MailReplyBox`. Gender-neutral Hebrew on the suggested-reply lines. Three test files written, not run. Post-deploy: refresh the test account's plan only |
 | 2026-12-07 | SA code review, slice 4: Approved with one required change | Reviewed by reading only (no runs). Confirmed one system per job: `jobId` is on the three existing registries plus the SR-13 action map, with no fourth registry. `coversProcess` has no reader left. One pure resolver, `whoHandles`, is fed by one user-scoped batched loader and read by the gaps route (Needs-you rows and the advisor's `handlers`), `findGaps` (the briefing) and `BusinessState`. Display fails open to the owner. The J-R9 guard reads the registries and the plan JSON, and six fixtures prove it can fail. No send path changed. S4-D1 to S4-D10 accepted. CR4-1 (Dev): the advisor card's handling banner must follow the resolver (the S2-D10 false "handled"). N-1 to N-6 ruled by job (`owner` row vs allow-list). New finding N-7: side-effect sends through `BookingLifecycleService` and the non-`send` booking verbs. The detect cron coverage read and the team card are carried to 5a (C4-1 to C4-5). QA after CR4-1 |
 | 2026-12-07 | Slice 4 code complete (Dev) | One job id on every existing sender entry (`jobId` on chasers, agents, processes; one Needs-you action map), `coversProcess` removed, one pure resolver (`whoHandles`) fed by one batched loader (`loadHandlerFacts`), read by the gaps route (Needs-you rows and the advisor's `handlers`), `findGaps` (the briefing) and `buildBusinessState`. J-R6 on the advisor card; S2-D9 and S2-D10 covered; display fails open to the owner. No send path changed. Seven test files written, not run. Deviations S4-D1 to S4-D10 for SA code review |

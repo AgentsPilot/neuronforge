@@ -11,6 +11,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getUser } from '@/lib/auth';
 import { createLogger } from '@/lib/logger';
 import { sendProposal } from '@/lib/services/ProposalSendService';
+import { jobForNeedsYouAction } from '@/lib/business-os/gaps/actions';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { missingInvoiceFields, type InvoiceFields } from '@/lib/business-os/setup/profileReadiness';
 import { AuditTrailService } from '@/lib/services/AuditTrailService';
@@ -111,7 +112,14 @@ export async function POST(
       );
     }
 
-    const outcome = await sendProposal(id, user.id);
+    /* The owner sending the quote (S-11): recorded through the gate, never
+       refused. The job is read from the one Needs-you action map (S4-D1). */
+    const pressJob = jobForNeedsYouAction('send_quote');
+    requestLogger.info({ proposalId: id, job: pressJob }, 'Owner asked to send a quote');
+    const outcome = await sendProposal(id, user.id, {
+      sender: 'owner',
+      origin: { route: 'business-os/proposals/[id]/send', action: 'send_quote' },
+    });
 
     if (!outcome.ok) {
       return outcome.reason === 'not_found'

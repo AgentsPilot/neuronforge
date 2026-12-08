@@ -2548,7 +2548,11 @@ function describeGap(
                     : 'gaps.via.agent';
               return say(key, say('gaps.via.agent', 'form submission, filed by the agent'));
             })()
-          : say('gaps.card.via_form', 'Came through the enquiry form on your site');
+          : item.via === 'email_enquiry'
+            ? /* A stranger who wrote to the mailbox (Phase A 5a-X). Says plainly
+                 that nothing goes to them unless the owner answers (OQ-14). */
+              say('gaps.card.via_email_enquiry', 'Came in by email. Nothing is sent to them automatically.')
+            : say('gaps.card.via_form', 'Came through the enquiry form on your site');
       const facts: PresentedCard['facts'] = [
         /* The service they named, kept apart from what they wrote. */
         ...(item.serviceInterest

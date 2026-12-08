@@ -15,6 +15,8 @@ import { schedulingBookingRepository } from '@/lib/repositories/SchedulingReposi
 import { BookingEmailService } from '@/lib/services/BookingEmailService';
 import { AuditTrailService } from '@/lib/services/AuditTrailService';
 import { leadResponseRepository } from '@/lib/repositories/LeadResponseRepository';
+import { supersedeAfterOwnerSend } from '@/lib/business-os/jobs/preSendGate';
+import { jobForNeedsYouAction } from '@/lib/business-os/gaps/actions';
 
 const logger = createLogger({ module: 'IntakeEditAPI' });
 const auditTrail = AuditTrailService.getInstance();
@@ -286,6 +288,23 @@ export async function POST(
         kind: 'intake_chase',
         entityId: bookingId,
       });
+    }
+
+    /*
+     * AND THE ROW THE SWEEP ALREADY QUEUED (workplan §2.2, SA SR-6).
+     *
+     * `recordManualSend` ignores a duplicate, so when the sweep had already
+     * queued a `pending` `intake_chase` row for this booking, the press wrote
+     * nothing and the pending row stayed pending: the next drain chased on top
+     * of the owner. That row is closed now, as `sent_by_owner`, and ONLY here,
+     * after the owner's own send succeeded above: a failed press returned
+     * earlier and left the automation owning the chase. This booking's job is
+     * read from the one Needs-you action map. The full gate wiring of this
+     * route is slice 5b.
+     */
+    const pressJob = jobForNeedsYouAction('chase_intake');
+    if (pressJob) {
+      await supersedeAfterOwnerSend({ userId: user.id, jobId: pressJob, entityId: bookingId, decisionId: null });
     }
 
     // 6. Audit log (non-blocking)

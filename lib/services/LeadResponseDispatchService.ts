@@ -68,7 +68,16 @@ interface DispatchOutcome {
   sent: boolean;
   reason?: string;
   detail?: string;
+  /**
+   * The pre-send gate could not tell who handles the job (Learning Loop Phase
+   * A, J-R5 send half): the row goes back to wait, not closed, with the attempt
+   * given back (SA SR-11).
+   */
+  deferred?: true;
 }
+
+/** How long a row waits after a gate deferral. Spaces retries; spends no attempt. */
+const GATE_DEFER_MS = 15 * 60_000;
 
 export interface DispatchResult {
   reaped: number;
@@ -125,11 +134,15 @@ export async function dispatchLeadResponses(options: DispatchOptions = {}): Prom
 
   const rows = await leadResponseRepository.claimDue(runnerId, batch);
   result.claimed = rows.length;
+  let deferred = 0;
 
   for (const row of rows) {
     try {
       const outcome = await dispatchOne(row);
-      if (outcome.sent) {
+      if (outcome.deferred) {
+        await leadResponseRepository.defer(row.id, row.attempts, new Date(Date.now() + GATE_DEFER_MS).toISOString());
+        deferred += 1;
+      } else if (outcome.sent) {
         await leadResponseRepository.markSent(row.id);
         result.sent += 1;
       } else {
@@ -140,6 +153,11 @@ export async function dispatchLeadResponses(options: DispatchOptions = {}): Prom
       // Deliberately left `processing`. See the module header.
       logger.error({ err, id: row.id, userId: row.user_id }, 'Lead response threw; leaving it to the reaper');
     }
+  }
+
+  /* Logged once per run, not once per row (SA SR-11). */
+  if (deferred > 0) {
+    logger.warn({ deferred }, 'Some lead responses wait: who handles them could not be read this run');
   }
 
   return result;
@@ -293,7 +311,21 @@ async function chaseQuote(
     }
   }
 
-  const outcome = await sendQuoteReminder(row.entity_id, row.user_id, { automated: true, variant });
+  const outcome = await sendQuoteReminder(row.entity_id, row.user_id, {
+    automated: true,
+    variant,
+    /* S-8: the quote chaser's queued row, through the one pre-send gate. */
+    sender: 'chaser:chase_quotes',
+    origin: { queue: 'lead_responses', rowId: row.id },
+  });
+
+  if (!outcome.ok && outcome.deferred) return { sent: false, deferred: true };
+
+  if (!outcome.ok && outcome.skipped) {
+    /* The gate stopped it: another sender owns the quote, or a nudge already
+       went this week. Ordinary, like the reasons below, never a send failure. */
+    return { sent: false, reason: outcome.reason };
+  }
 
   if (!outcome.ok) {
     /* Two different things. The guards above are reasons NOT to send and are
@@ -698,7 +730,15 @@ async function chaseInvoice(
     return { sent: false, reason: 'already_settled' };
   }
 
-  const { error } = await sendInvoice({ invoiceId: row.entity_id, userId: row.user_id });
+  const { error } = await sendInvoice({
+    invoiceId: row.entity_id,
+    userId: row.user_id,
+    /* The legacy `invoice_chase` kind re-sends the invoice itself; no row of it
+       is queued any more (the sweep skips `carriedOutBy`). Recorded as what it
+       is: a system send of the invoice-delivery job (`owner_only`). */
+    sender: 'system:legacy_invoice_chase',
+    origin: { queue: 'lead_responses', rowId: row.id },
+  });
   if (error) {
     /*
      * `error`, not `info`. A chase the owner approved and the platform then
@@ -770,7 +810,7 @@ async function chaseIntake(
  * and the owner can always write themselves. Same doctrine as
  * `IntakeReminderService`.
  */
-const CHASE_AFTER_MS = 5 * 24 * 60 * 60 * 1000;
+export const CHASE_AFTER_MS = 5 * 24 * 60 * 60 * 1000;
 
 /**
  * Find what the approved automations would act on, and queue it.
@@ -852,6 +892,19 @@ async function enqueueApprovedChases(): Promise<number> {
         const items = gaps.flatMap(gap => gap.items);
 
         for (const item of items) {
+          /*
+           * A ROW THAT DOES ANOTHER JOB IS NOT THIS CHASER'S (Learning Loop
+           * Phase A 5a-X, owner decision OQ-14).
+           *
+           * `enquiry_unanswered` also holds strangers who emailed in, and the
+           * owner decided the platform never writes first to them. Their rows
+           * carry `jobId: 'email_enquiry'`, which no chaser declares, so the
+           * sweep never queues them. Generic on purpose: any row whose own job
+           * differs from the chaser's job is skipped. The pre-send gate refuses
+           * the same send again (`never_automatic`) if anything else reaches it.
+           */
+          if (item.jobId && item.jobId !== automation.jobId) continue;
+
           const dueAt = whenDue(automation, item, row);
 
           /*

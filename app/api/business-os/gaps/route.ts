@@ -521,7 +521,26 @@ export async function GET(request: NextRequest) {
      */
     /* Computed in `unmannedGapIds` (moved there so it can be tested; it skips
        the switch-only entries with no gap, SA ruling W-Q2 / SR-8). */
-    const unmanned = unmannedGapIds(OPERATIONAL_AUTOMATIONS, automations);
+    /*
+     * ONE ANSWER TO "IS THE CHASER ON" (SA carry C4-3, Learning Loop Phase A 5a).
+     *
+     * `unmanned` and `autoReplyOn` now read the same facts the resolver and the
+     * send gate read (`getChaserSwitches`, the column). Applicability is decided
+     * once, by the list `operationalAutomations` already built: an automation
+     * this business is not offered is absent from it, so it counts as off here,
+     * exactly as before. A switch whose column is on for an automation not
+     * offered sends nothing anyway: every sender re-asks `automationApplies` at
+     * dispatch. `operationalAutomations` keeps its own read only for the team
+     * card's payload (its declined state and per-column retry).
+     */
+    const automationAnswers =
+      handlerFacts.readState === 'ok'
+        ? automations.map(automation => ({
+            id: automation.id,
+            enabled: (handlerFacts.chasersOn as readonly string[]).includes(automation.id),
+          }))
+        : automations;
+    const unmanned = unmannedGapIds(OPERATIONAL_AUTOMATIONS, automationAnswers);
     /* When the resolver could not read who handles what, no chaser is assumed
        to be on, so every chaser-owned gap comes back to the owner (J-R5:
        display fails open). Otherwise the owner's own answers, as before. */
@@ -672,6 +691,13 @@ export async function GET(request: NextRequest) {
       const items = gap.items.filter(item => {
         if (pendingByContact.has(item.contactId)) return false;
         if (!autoReplyOn) return true;
+        /* A row with its own job asks the resolver about THAT job. An email
+           enquiry (`email_enquiry`, OQ-14) has no automatic sender, so it is
+           never hidden behind the lead chaser's grace window: nobody but the
+           owner will answer it (Learning Loop Phase A 5a-X). */
+        if (item.jobId && item.jobId !== 'lead_enquiry' && whoHandles(item.jobId, {}, handlerFacts).handler === 'owner') {
+          return true;
+        }
 
         const age = now - new Date(item.since).getTime();
         return !(Number.isFinite(age) && age >= 0 && age < GRACE_MS);

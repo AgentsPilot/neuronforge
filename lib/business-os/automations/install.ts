@@ -60,6 +60,8 @@ import {
   type AutomationCadence,
 } from './types';
 import { refreshOneInstall } from './planRefresh';
+import { loadHandlerFacts } from '@/lib/business-os/jobs/loadHandlerFacts';
+import { agentCanAct, type HandlerFacts } from '@/lib/business-os/jobs/whoHandles';
 
 const logger = createLogger({ module: 'BusinessOS', service: 'AutomationAgents' });
 
@@ -184,6 +186,20 @@ export interface InstalledAutomation {
    */
   blocked: boolean;
   requires: string | null;
+
+  /**
+   * Installed and live, and still sending nothing, because the chaser it works
+   * beside is switched off (slice 4 carry C4-1, Learning Loop Phase A 5a).
+   *
+   * `blocked` means a requirement or a connection is missing. This is the
+   * other reason an agent does nothing: the collection agent while
+   * `chase_invoices` is off (S2-D9, `sendInvoiceChase` refuses), or the
+   * abandoned-checkout agent while `abandoned_recovery` is off (S2-D10, its
+   * find never selects anything). The resolver already calls both the owner's
+   * work; carrying it here is what lets the team card say the same thing
+   * instead of showing the agent as working. The chaser's id, or null.
+   */
+  idleBecauseChaserOff?: string | null;
 
   /**
    * Required plugins this owner has no working connection to. Empty normally.
@@ -728,6 +744,10 @@ export async function installedAutomations(
   const { automationById } = await import('./catalog');
   const { automationApplies } = await import('@/lib/business-os/gaps/automationApplies');
   const cache = new Map<string, Promise<boolean>>();
+  /* The "who handles this" facts, loaded at most once per list read and only
+     if an agent asks (C4-1, Learning Loop Phase A 5a). */
+  let handlerFacts: Promise<HandlerFacts> | null = null;
+  const handlerFactsOnce = (): Promise<HandlerFacts> => (handlerFacts ??= loadHandlerFacts(userId));
 
   /*
    * The dead-lettered runs, in ONE read for the whole list.
@@ -977,6 +997,21 @@ export async function installedAutomations(
           missing.length > 0 ||
           (requires ? !(await automationApplies(userId, automation as never, cache)) : false);
 
+        /*
+         * LIVE, AND STILL DOING NOTHING (C4-1). Asked of the one "who handles
+         * this" load, read once for the whole list, so the team card, the
+         * advisor card and the resolver say the same thing. Only for a live
+         * agent that is not already blocked: a blocked one has its own reason,
+         * and a paused one is shown as paused. Unknown facts name nobody.
+         */
+        let idleBecauseChaserOff: string | null = null;
+        if (automation && !blocked && automation.worksAlongside) {
+          const facts = await handlerFactsOnce();
+          if (facts.readState === 'ok' && facts.liveAgents.has(id) && !agentCanAct(automation, facts)) {
+            idleBecauseChaserOff = automation.worksAlongside;
+          }
+        }
+
         return {
           ...base,
           plugins: grants,
@@ -998,6 +1033,7 @@ export async function installedAutomations(
           cadence,
           stopAfterDays,
           blocked,
+          idleBecauseChaserOff,
           requires,
           missingPlugins: missing,
           stopped: ownerFacingFailure(stoppedByAgent.get(agent.id), say),

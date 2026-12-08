@@ -25,6 +25,16 @@ import { insightActionRepository } from '@/lib/repositories/InsightActionReposit
 process.env.BOOKING_TOKEN_SECRET =
   process.env.BOOKING_TOKEN_SECRET || 'test-signing-key';
 
+/*
+ * The one pre-send gate (Learning Loop Phase A 5a) lets every send through
+ * here: this file is about what the send function does once it may send. The
+ * gate's own decisions (including W-Q11, the queued advisor chase refused) are
+ * proven in `lib/business-os/jobs/__tests__/preSendGate.test.ts`.
+ */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
+
 jest.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
@@ -219,8 +229,14 @@ describe('drainInsightActions', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
+  /*
+   * The drain mechanics run on `booking_reminder` rows, a kind slice 5a does not
+   * gate (SA CR5a-1). A queued `chase_invoice` row now reaches the gate as the
+   * advisor and is refused (W-Q11), so it can no longer prove a send.
+   */
   it('sends once per row and closes each one', async () => {
-    install([invoiceRow('a'), invoiceRow('b')]);
+    contactState.data = { email: 'client@example.com', first_name: 'Dana' };
+    install([bookingReminderRow('a'), bookingReminderRow('b')]);
 
     const result = await drainInsightActions();
 
@@ -235,7 +251,8 @@ describe('drainInsightActions', () => {
      * of them. Without the claim — a plain `select pending` — both runs would
      * pick up both rows and every client would be emailed twice.
      */
-    install([invoiceRow('a'), invoiceRow('b')]);
+    contactState.data = { email: 'client@example.com', first_name: 'Dana' };
+    install([bookingReminderRow('a'), bookingReminderRow('b')]);
 
     const [first, second] = await Promise.all([drainInsightActions(), drainInsightActions()]);
 
@@ -244,7 +261,8 @@ describe('drainInsightActions', () => {
   });
 
   it('does not re-claim a row that is already terminal', async () => {
-    install([invoiceRow('a')]);
+    contactState.data = { email: 'client@example.com', first_name: 'Dana' };
+    install([bookingReminderRow('a')]);
 
     await drainInsightActions();
     sendEmail.mockClear();
@@ -256,7 +274,7 @@ describe('drainInsightActions', () => {
   });
 
   it('reaps before it claims', async () => {
-    install([invoiceRow('a')]);
+    install([bookingReminderRow('a')]);
     await drainInsightActions();
 
     expect(queue.reapStale).toHaveBeenCalledWith(LEASE_SECONDS, MAX_ATTEMPTS);
@@ -461,7 +479,8 @@ describe('drainInsightActions', () => {
   });
 
   it('leaves a failed send retryable rather than losing it', async () => {
-    install([invoiceRow('a')]);
+    contactState.data = { email: 'client@example.com', first_name: 'Dana' };
+    install([bookingReminderRow('a')]);
     sendEmail.mockImplementation(async () => ({ sent: false, provider: 'none', error: 'provider down' }));
 
     const result = await drainInsightActions();
@@ -469,5 +488,19 @@ describe('drainInsightActions', () => {
     expect(result.failed).toBe(1);
     // Back to pending: a provider blip must not permanently lose a message.
     expect(queue.state.get('a')!.status).toBe('pending');
+  });
+
+  it('W-Q11: a queued advisor chase_invoice row drains to skipped, owned by another sender, and nothing is sent', async () => {
+    /* The test gate refuses advisor senders exactly as the real one does
+       (CR5a-1); the real gate's own decision is proven in preSendGate.test.ts. */
+    install([invoiceRow('a')]);
+
+    const result = await drainInsightActions();
+
+    expect(result.sent).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(queue.state.get('a')!.status).toBe('skipped');
+    expect(queue.markSkipped).toHaveBeenCalledWith('a', expect.stringMatching(/^owned_by:/));
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 });

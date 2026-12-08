@@ -1576,3 +1576,76 @@ export interface LogInsightActionInput {
   severity: string;
   timeToActionSeconds?: number;
 }
+
+// ============================================================================
+// CLIENT SEND DECISIONS (Learning Loop Phase A slice 5a, migration 20261145)
+// ============================================================================
+
+/** The four decisions the pre-send gate records (`client_send_decisions.decision`). */
+export type ClientSendDecisionKind = 'pass' | 'hold' | 'refuse' | 'owner';
+
+/** The hold lifecycle on the same row (slice 7 moves it; nothing writes a hold before slice 8). */
+export type ClientSendHoldStatus =
+  | 'held'
+  | 'released'
+  | 'released_edited'
+  | 'rejected'
+  | 'expired'
+  | 'superseded';
+
+/** One `client_send_decisions` row, snake case, as PostgREST returns it. */
+export interface ClientSendDecisionRow {
+  id: string;
+  user_id: string;
+  job_id: string;
+  entity_type: string;
+  entity_id: string;
+  contact_id: string | null;
+  sender: string;
+  decision: ClientSendDecisionKind;
+  reasons: string[];
+  inputs: Record<string, unknown>;
+  origin: Record<string, unknown>;
+  message: Record<string, unknown> | null;
+  hold_status: ClientSendHoldStatus | null;
+  held_at: string | null;
+  expires_at: string | null;
+  resolved_at: string | null;
+  briefed_at: string | null;
+  send_failed_at: string | null;
+  created_at: string;
+}
+
+/**
+ * What `ClientSendDecisionRepository.claim` hands the claim RPC. Camel case in,
+ * an explicit allow-list out: the RPC call names every parameter, so nothing a
+ * caller adds reaches the row (tenant-isolation-guard step 3).
+ */
+export interface ClaimClientSendInput {
+  /** From the row being processed or `getUser()`, never from a payload. */
+  userId: string;
+  jobId: string;
+  entityType: string;
+  entityId: string;
+  contactId: string | null;
+  sender: string;
+  decision: ClientSendDecisionKind;
+  reasons: string[];
+  inputs: Record<string, unknown>;
+  origin: Record<string, unknown>;
+  message: Record<string, unknown> | null;
+  /** Postgres interval text (`'40 hours'`), `'0 seconds'` for no interval, or null for once per entity. */
+  minInterval: string | null;
+  /** Only for a hold. */
+  holdDays: number | null;
+}
+
+/** What the claim RPC answers. */
+export interface ClaimClientSendResult {
+  decisionId: string;
+  decision: ClientSendDecisionKind;
+  /** False when a pass or hold met a live claim and was recorded as a refusal instead. */
+  claimed: boolean;
+  conflictId: string | null;
+  conflictSender: string | null;
+}

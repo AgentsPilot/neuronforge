@@ -316,7 +316,7 @@ export async function sendAbandonedRecoveries(
  * disagree about it — the whole reason this function exists.
  * ─────────────────────────────────────────────────────────────────────────────
  */
-const ONE_PER_ADDRESS_DAYS = 7;
+export const ONE_PER_ADDRESS_DAYS = 7;
 
 async function mailedRecently(attempt: RecoverableAttempt, log: typeof logger): Promise<boolean> {
   const since = new Date(Date.now() - ONE_PER_ADDRESS_DAYS * 86_400_000).toISOString();

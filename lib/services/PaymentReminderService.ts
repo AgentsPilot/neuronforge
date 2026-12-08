@@ -32,12 +32,31 @@ import { isPlanStopped } from '@/lib/payments/planStatus';
 // rather than `status`, which is a projection and lags behind a refund.
 import { isSettledInvoice, hasBeenRefunded } from '@/lib/payments/invoiceSettlement';
 import { stripeConnectRepository } from '@/lib/repositories/PaymentRepository';
+import {
+  preSendGate,
+  mayProceed,
+  refusalReason,
+  recordSendFailed,
+  isDefiniteRejection,
+  type GateDecision,
+} from '@/lib/business-os/jobs/preSendGate';
+import { createHandlerFactsCache } from '@/lib/business-os/jobs/loadHandlerFacts';
+import type { HandlerFacts } from '@/lib/business-os/jobs/whoHandles';
+import type { GateSender } from '@/lib/business-os/jobs/jobs';
 
 const logger = createLogger({ service: 'PaymentReminderService' });
 
 // Durable-queue drain constants (Q1). Lease > the reminders cron's maxDuration (60s).
 const LEASE_SECONDS = 90;
 const MAX_ATTEMPTS = 5;
+
+/**
+ * How long a reminder waits when the pre-send gate could not tell who handles
+ * the invoice (Learning Loop Phase A, J-R5 send half). Not an attempt: the
+ * deferral gives the claim's attempt back (SA SR-11), so this only spaces the
+ * retries. The cron runs hourly, so the next run picks it up.
+ */
+const GATE_DEFER_MS = 15 * 60_000;
 
 /**
  * The hours, in the BUSINESS's timezone, when a chasing email may be sent.
@@ -54,7 +73,10 @@ const REMINDER_WINDOW_CLOSES_AT = 20;
 export type ReminderType = 'upcoming_due' | 'due_today' | 'overdue' | 'retry_failed' | 'payment_received';
 export type ReminderChannel = 'email' | 'sms' | 'in_app';
 // 'processing' = claimed/in-flight (durable-queue claim pattern). 'sent'/'failed'/'cancelled' terminal.
-export type ReminderStatus = 'pending' | 'processing' | 'sent' | 'failed' | 'cancelled';
+// 'skipped' (Learning Loop Phase A slice 5a): terminal, the pre-send gate stopped it because another
+// sender owns the invoice or the same chase already went out inside the interval. No CHECK on the
+// column, so no DDL (the 20261145 pre-check proves it). The admin queue page already labels it.
+export type ReminderStatus = 'pending' | 'processing' | 'sent' | 'failed' | 'cancelled' | 'skipped';
 
 export interface PaymentReminder {
   id: string;
@@ -71,6 +93,8 @@ export interface PaymentReminder {
   metadata: Record<string, unknown>;
   error_message: string | null;
   created_at: string;
+  /** Bumped by the claim RPC (2026-08-14). Read when a deferral gives one back (SR-11). */
+  attempts?: number;
   // NOTE: `payment_reminders` has no `updated_at` column (M5) — do not add one.
 }
 
@@ -154,6 +178,8 @@ export interface SendReminderParams {
   templateId?: string;
   includePaymentLink?: boolean;
   metadata?: Record<string, unknown>;
+  /** Who is sending, for the pre-send gate. Required, no default (SA OQ-12). */
+  sender: GateSender;
 }
 
 export interface PaymentReminderServiceResult<T> {
@@ -692,7 +718,19 @@ export class PaymentReminderService {
       if (createError || !reminder) throw (createError ?? new Error('Failed to create reminder'));
 
       // Dispatch on the created row (shared with the cron drain).
-      const { sent, errorMessage, skipped } = await this.dispatchReminderRow(reminder);
+      const { sent, errorMessage, skipped, gate } = await this.dispatchReminderRow(reminder, params.sender);
+
+      /*
+       * The pre-send gate stopped it (Learning Loop Phase A 5a). A deferral is
+       * left `pending` as created, so the drain tries it again; a refusal is
+       * terminal `skipped` with the decision's reason.
+       */
+      if (gate && !mayProceed(gate)) {
+        if (!gate.defer) {
+          await this.reminderRepo.markSkipped(reminder.id, userId, refusalReason(gate), gate.decisionId);
+        }
+        return { data: { sent: false, reminderId: reminder.id }, error: null };
+      }
 
       // Update reminder status (B1: user-scoped in the repo; B2: no phantom updated_at).
       // M3: non-fatal — the reminder was already dispatched, so a failed status write
@@ -744,8 +782,15 @@ export class PaymentReminderService {
    * (`processDueReminders`), which operates on a claimed row.
    */
   private async dispatchReminderRow(
-    reminder: PaymentReminder
-  ): Promise<{ sent: boolean; errorMessage: string | null; skipped?: boolean }> {
+    reminder: PaymentReminder,
+    /*
+     * Who is sending, for the one pre-send gate (Learning Loop Phase A 5a, SA
+     * OQ-12). Required, no default: the cron drain is `chaser:chase_invoices`.
+     */
+    sender: GateSender,
+    /** One facts load per user per run (`createHandlerFactsCache`); loaded per row when absent. */
+    factsFor?: (userId: string) => Promise<HandlerFacts>
+  ): Promise<{ sent: boolean; errorMessage: string | null; skipped?: boolean; gate?: GateDecision }> {
     const userId = reminder.user_id;
 
     // Get contact info (user-scoped via the repository)
@@ -879,9 +924,63 @@ export class PaymentReminderService {
 
     const includePaymentLink = (reminder.metadata as Record<string, unknown>)?.includePaymentLink !== false;
 
+    /*
+     * ───────────────────────────────────────────────────────────────────────────
+     * THE ONE PRE-SEND GATE (Learning Loop Phase A slice 5a, J-R2, J-R3, S-1/S-2).
+     *
+     * At DISPATCH, on the claimed row, after every "is it still owed" check
+     * above and immediately before the channel send (durable-queue-drain step
+     * 6). Both halves of this service pass through here: the before-due and
+     * due-today reminders and the overdue milestones.
+     *
+     * The invoice is placed on its own timeline (`senderOrder`): an overdue row
+     * is placed on the milestone it was scheduled for (`metadata.overdueDays`),
+     * never on the hour it happened to drain, so a reminder pushed past midnight
+     * by the send-hour window is still the chaser's. A before-due or due-today
+     * row is day 0 or earlier. An instalment has no invoice row, so its key is
+     * namespaced (`installment:<id>`). The row itself is this user's claimed
+     * row, so the entity is never a bare id from a payload (SR-12).
+     * ───────────────────────────────────────────────────────────────────────────
+     */
+    const dueRaw = typeof entityDetails.dueDate === 'string' ? entityDetails.dueDate : null;
+    const dueMs = dueRaw ? Date.parse(dueRaw) : NaN;
+    const daysPastDue = Number.isFinite(dueMs) ? Math.floor((Date.now() - dueMs) / 86_400_000) : undefined;
+    const milestoneDay = Number((reminder.metadata as Record<string, unknown> | null)?.overdueDays);
+    const ageDays =
+      reminder.reminder_type === 'overdue'
+        ? Number.isFinite(milestoneDay)
+          ? milestoneDay
+          : daysPastDue
+        : daysPastDue === undefined
+          ? undefined
+          : Math.min(0, daysPastDue);
+
+    const gate = await preSendGate({
+      userId,
+      jobId: 'invoice_chase',
+      entity: {
+        type: 'invoice',
+        id: reminder.invoice_id ?? `installment:${reminder.installment_id ?? reminder.id}`,
+        ...(ageDays !== undefined ? { ageDays } : {}),
+        ...(dueRaw ? { since: dueRaw } : {}),
+      },
+      contactId: reminder.contact_id ?? null,
+      sender,
+      origin: { queue: 'payment_reminders', rowId: reminder.id },
+      amount: Number.isFinite(Number(entityDetails.amount)) ? Number(entityDetails.amount) : null,
+      currency: typeof entityDetails.currency === 'string' ? entityDetails.currency : null,
+      ...(factsFor ? { facts: await factsFor(userId) } : {}),
+    });
+
+    if (!mayProceed(gate)) {
+      return { sent: false, errorMessage: null, skipped: true, gate };
+    }
+
     // Send based on channel
     let sent = false;
     let errorMessage: string | null = null;
+    /* Set when the message definitely did not leave, so the claim is released (W-Q5). */
+    const outcome: { definitelyNotSent?: boolean } = {};
 
     try {
       switch (reminder.channel) {
@@ -895,14 +994,18 @@ export class PaymentReminderService {
             },
             entityDetails,
             includePaymentLink,
-            reminder.contact_id ?? null
+            reminder.contact_id ?? null,
+            outcome
           );
           break;
         case 'sms':
           sent = await this.sendSmsReminder({ phone: contact.phone ?? '' }, entityDetails);
+          /* No SMS provider exists: nothing can have left. */
+          outcome.definitelyNotSent = !sent;
           break;
         case 'in_app':
           sent = await this.sendInAppReminder(userId, reminder.contact_id, entityDetails);
+          outcome.definitelyNotSent = !sent;
           break;
       }
     } catch (sendError) {
@@ -910,7 +1013,9 @@ export class PaymentReminderService {
       logger.error({ err: sendError, reminderId: reminder.id }, 'Failed to send reminder');
     }
 
-    return { sent, errorMessage };
+    if (!sent && outcome.definitelyNotSent) await recordSendFailed(gate, userId);
+
+    return { sent, errorMessage, gate };
   }
 
   /**
@@ -957,11 +1062,18 @@ export class PaymentReminderService {
      * a client ignoring it. That difference is the whole reason to chase again,
      * or to stop.
      */
-    contactId: string | null
+    contactId: string | null,
+    /*
+     * Filled in when the message DEFINITELY did not leave, so the dispatcher can
+     * release the gate's claim (Learning Loop Phase A, W-Q5). A throw or an
+     * unknown transport outcome leaves it unset: the claim then stands.
+     */
+    outcome?: { definitelyNotSent?: boolean }
   ): Promise<boolean> {
     const to = contact.email?.trim();
     if (!to) {
       logger.warn({ userId }, 'Payment reminder has no email address');
+      if (outcome) outcome.definitelyNotSent = true;
       return false;
     }
 
@@ -1056,6 +1168,7 @@ export class PaymentReminderService {
           { userId, to, error: result.error ?? result.blocked },
           'Payment reminder not sent'
         );
+        if (outcome && isDefiniteRejection(result)) outcome.definitelyNotSent = true;
         return false;
       }
 
@@ -1200,9 +1313,15 @@ export class PaymentReminderService {
     processed: number;
     sent: number;
     failed: number;
+    /** Stopped by the pre-send gate: another sender owns it, or it already went out (Phase A 5a). */
+    gated?: number;
+    /** The gate could not tell who handles it; waiting, no attempt spent (SR-11). */
+    deferred?: number;
   }> {
-    const stats = { processed: 0, sent: 0, failed: 0 };
+    const stats = { processed: 0, sent: 0, failed: 0, gated: 0, deferred: 0 };
     const runnerId = crypto.randomUUID();
+    /* One "who handles this" load per business per run, not per row (SA R-3). */
+    const factsFor = createHandlerFactsCache();
 
     logger.info('Processing due reminders');
 
@@ -1228,7 +1347,33 @@ export class PaymentReminderService {
       for (const reminder of claimed) {
         stats.processed++;
         try {
-          const { sent, errorMessage, skipped } = await this.dispatchReminderRow(reminder);
+          const { sent, errorMessage, skipped, gate } = await this.dispatchReminderRow(
+            reminder,
+            'chaser:chase_invoices',
+            factsFor
+          );
+
+          /*
+           * The pre-send gate stopped it (Learning Loop Phase A 5a). A deferral
+           * goes back to `pending` with the attempt given back (SR-11); a
+           * refusal is terminal `skipped`, pointing at its decision row. Neither
+           * is a failure and neither emits a reminder event.
+           */
+          if (gate && !mayProceed(gate)) {
+            if (gate.defer) {
+              await this.reminderRepo.defer(
+                reminder.id,
+                reminder.user_id,
+                reminder.attempts ?? 1,
+                new Date(Date.now() + GATE_DEFER_MS).toISOString()
+              );
+              stats.deferred++;
+            } else {
+              await this.reminderRepo.markSkipped(reminder.id, reminder.user_id, refusalReason(gate), gate.decisionId);
+              stats.gated++;
+            }
+            continue;
+          }
 
           // Persist terminal status on the claimed row (B1 user-scoped; B2 no updated_at).
           // Settled-and-skipped is `cancelled`, so the failure count stays a
@@ -1274,6 +1419,10 @@ export class PaymentReminderService {
         }
       }
 
+      /* Logged once per run, not once per row (SA SR-11). */
+      if (stats.deferred > 0) {
+        logger.warn({ deferred: stats.deferred }, 'Some reminders wait: who handles them could not be read this run');
+      }
       logger.info(stats, 'Completed processing due reminders');
       return stats;
     } catch (error) {

@@ -225,19 +225,32 @@ export const INITIAL_FUNCTION_MIGRATION = '20261041_operator_test_account_cleanu
  * comment. Not in FUNCTION_REQUIRED_TABLES (SA O-3 precedent): step B names it
  * only as a VALUES literal and skips it while absent.
  */
-export const FUNCTION_MIGRATION = '20261140_operator_test_account_cleanup_issue_report_outbox';
+/*
+ * 20261146 (Learning Loop Phase A slice 5a, M-1b): client_send_decisions, created
+ * by 20261145, joins step A through its purge descriptor (level reset, user
+ * scoped), so the hard delete and the anonymise both remove it. Its user_id link
+ * to the login becomes a tenancy key the plan knows, so G-10 accepts it, and its
+ * client_send_decisions_business_fk link to business_profiles is reviewed for
+ * G-18 with owner column user_id (the crm_client_standing pairing). No link
+ * points at it in 5a (slice 6 adds owner_insight_history.send_decision_id, which
+ * 20261148 reviews). Chained on 20261140. Step A names the table only as a
+ * VALUES literal and skips it while absent, so it is not in
+ * FUNCTION_REQUIRED_TABLES. Apply right after the 5a deploy is Ready, in the
+ * same sitting (SA ruling W-Q14).
+ */
+export const FUNCTION_MIGRATION = '20261146_operator_test_account_cleanup_client_send_decisions';
 /** The applied migration whose function the rollback restores, byte for byte. */
-export const PREVIOUS_FUNCTION_MIGRATION = '20261138_operator_test_account_cleanup_issue_reports';
+export const PREVIOUS_FUNCTION_MIGRATION = '20261140_operator_test_account_cleanup_issue_report_outbox';
 /**
  * What this migration changes, for its header (comment lines, no semicolons or
  * apostrophes: the file must stay paste-safe). Rewritten with each new
  * FUNCTION_MIGRATION; the applied files keep their own.
  */
 export const FUNCTION_MIGRATION_PURPOSE: ReadonlyArray<string> = [
-  'Adds issue_report_outbox, created by 20261139, to step B in both modes, right before issue_reports',
+  'Adds client_send_decisions, created by 20261145, to step A in both modes through its purge descriptor',
   'Its user_id link to the login becomes a tenancy key the plan knows, so G-10 accepts it',
-  'Its report_id link to issue_reports is reviewed for G-18 with owner column user_id',
-  'Step B skips the table while it is absent, so this file does not refuse before 20261139',
+  'Its client_send_decisions_business_fk link to business_profiles is reviewed for G-18 with owner column user_id',
+  'Step A skips the table while it is absent, so this file does not refuse before 20261145',
   'Nothing else in the plan changes. Same 8 argument signature as 20261104',
 ];
 /**
@@ -246,10 +259,10 @@ export const FUNCTION_MIGRATION_PURPOSE: ReadonlyArray<string> = [
  * each new FUNCTION_MIGRATION.
  */
 export const ROLLBACK_CONSEQUENCE: ReadonlyArray<string> = [
-  'The restored 20261138 function does not know issue_report_outbox',
+  'The restored 20261140 function does not know client_send_decisions',
   'While that table exists, G-10 and G-18 refuse every check, delete and anonymise on its two links (fails closed)',
-  'So run the 20261139 rollback right after this file, or keep this function',
-  'Redeploy a build that pins the 20261138 stamp after running this file'
+  'So run the 20261145 rollback right after this file, or keep this function',
+  'Redeploy a build that pins the 20261140 stamp after running this file'
 ];
 export const MIGRATION_FILE = `supabase/migrations/${FUNCTION_MIGRATION}.sql`;
 export const ROLLBACK_FILE = `supabase/SQL Scripts/${FUNCTION_MIGRATION}_rollback.sql`;
@@ -561,6 +574,9 @@ export const INBOUND_FOREIGN_KEYS: ReadonlyArray<readonly [string, string, strin
   ['calibration_sessions', 'calibration_sessions_user_id_fkey', 'user_id'],
   ['channel_connections', 'channel_connections_business_fk', 'user_id'],
   ['channel_metrics_daily', 'channel_metrics_daily_business_fk', 'user_id'],
+  /* The pre-send gate decisions (20261145, Learning Loop Phase A slice 5a). Owned
+     through the row's own user_id, the crm_client_standing pairing. */
+  ['client_send_decisions', 'client_send_decisions_business_fk', 'user_id'],
   ['contact_documents', 'contact_documents_business_fk', 'user_id'],
   ['contact_documents', 'contact_documents_contact_id_fkey', 'user_id'],
   ['credit_transactions', 'credit_transactions_token_usage_id_fkey', 'user_id'],

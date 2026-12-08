@@ -38,6 +38,10 @@ import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRep
 import { schedulingServiceRepository, type SchedulingService } from '@/lib/repositories/SchedulingRepository';
 import { journeyGaps, describeJourneyGaps } from '@/lib/business-os/journeyReadiness';
 import { isQuoted } from '@/lib/business-os/clientJourney';
+import { isStrangerEmailEnquiry } from '@/lib/business-os/leads/emailEnquiry';
+import { stillAStranger } from '@/lib/business-os/leads/stillAStranger';
+import { preSendGate, mayProceed } from '@/lib/business-os/jobs/preSendGate';
+import type { GateSender } from '@/lib/business-os/jobs/jobs';
 import { activitySentence } from '@/lib/business-os/activityText';
 import { defaultLocale, isValidLocale, type Locale } from '@/lib/i18n/config';
 /* The stage TYPES that mean the relationship has an ending. Keys are invented
@@ -53,7 +57,16 @@ export type SendBookingLinkOutcome =
   | { ok: true; alreadySent: boolean; bookingUrl: string; serviceName?: string }
   | {
       ok: false;
-      reason: 'not_found' | 'no_contact_email' | 'no_booking_url' | 'journey_not_ready' | 'send_failed';
+      reason:
+        | 'not_found'
+        | 'no_contact_email'
+        | 'no_booking_url'
+        | 'journey_not_ready'
+        /* The owner filed this contact in a finished stage; nothing is sent. */
+        | 'relationship_ended'
+        | 'send_failed'
+        /* A stranger who emailed in: only the owner answers (OQ-14, Phase A 5a-X). */
+        | 'owner_only';
       /** Something the owner can act on, where there is one. */
       detail?: string;
     };
@@ -80,6 +93,14 @@ export interface SendBookingLinkOptions {
    * one-line change at the caller if that is ever the decision.
    */
   trigger: 'owner' | 'automated';
+  /**
+   * Who is sending, as the pre-send gate records it. Optional in slice 5a,
+   * where the gate here covers only the email-enquiry rule (OQ-14); slice 5b
+   * makes it required when the whole lead job passes the gate. Absent on an
+   * automated send, the gate records an unidentified agent and refuses it all
+   * the same: no automatic sender may answer a stranger who emailed in.
+   */
+  sender?: GateSender;
 
   /**
    * This invitation is about the same kind of work the person came for.
@@ -134,13 +155,50 @@ export async function sendBookingLink(
    */
   const { data: contact } = await supabaseServer
     .from('crm_contacts')
-    .select('id, first_name, last_name, email, stage')
+    .select('id, first_name, last_name, email, stage, source, tags')
     .eq('id', contactId)
     .eq('user_id', userId)
     .maybeSingle();
 
   if (!contact) return { ok: false, reason: 'not_found' };
   if (!contact.email) return { ok: false, reason: 'no_contact_email' };
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * A STRANGER WHO EMAILED IN IS ANSWERED BY THE OWNER, OR NOT AT ALL.
+   *
+   * Owner decision OQ-14 (Learning Loop Phase A 5a-X). The receptionist files
+   * somebody who wrote to the mailbox, and they now show on Needs-you with the
+   * same Send booking link button as a website enquiry. The button is the owner
+   * acting: recorded through the gate as an `owner` row, never held. Every
+   * other caller of this function (the lead chaser's queue, the follow-up and
+   * quiet-client agents through `contacts.invite`) is automatic, and the gate's
+   * `email_enquiry` job refuses it whoever it is (`never_automatic`). The
+   * contact was read user-scoped just above, so the gate gets a real entity
+   * (SA SR-12).
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  /*
+   * ONLY WHILE THEY ARE STILL A STRANGER (SA CR5a-2). A tagged contact who has
+   * since booked, paid or been written to is a client, and the rebook and
+   * win-back agents keep writing to them as they do today. The owner's press is
+   * always recorded through the gate as `owner`, stranger or not.
+   */
+  const emailEnquiry = isStrangerEmailEnquiry({ source: contact.source as string | null, tags: contact.tags as string[] | null });
+  if (emailEnquiry && (options.trigger === 'owner' || (await stillAStranger(userId, contact.id)))) {
+    const decision = await preSendGate({
+      userId,
+      jobId: 'email_enquiry',
+      entity: { type: 'contact', id: contact.id },
+      contactId: contact.id,
+      sender: options.sender ?? (options.trigger === 'owner' ? 'owner' : 'agent:unidentified'),
+      origin: { action: options.reminder ? 'booking_link_chase' : 'booking_link_sent' },
+    });
+    if (!mayProceed(decision)) {
+      log.info({ reasons: decision.reasons }, 'Not inviting: a stranger who emailed in is answered by the owner only');
+      return { ok: false, reason: 'owner_only' };
+    }
+  }
 
   /*
    * ───────────────────────────────────────────────────────────────────────────

@@ -2,7 +2,7 @@
 
 import { UserPluginConnections } from './user-plugin-connections';
 import { PluginManagerV2 } from './plugin-manager-v2';
-import { BasePluginExecutor } from './base-plugin-executor';
+import { BasePluginExecutor, type PluginRunContext } from './base-plugin-executor';
 import { ExecutionResult } from '@/lib/types/plugin-types';
 import { createLogger } from '@/lib/logger';
 
@@ -120,7 +120,15 @@ export class PluginExecuterV2 {
   }
 
   // Unified execute method - routes to appropriate plugin executor
-  async execute(userId: string, pluginName: string, actionName: string, parameters: any): Promise<ExecutionResult> {
+  async execute(
+    userId: string,
+    pluginName: string,
+    actionName: string,
+    parameters: any,
+    /* The run this action belongs to, passed through to the executor unread.
+       Optional: every existing caller is unchanged. Learning Loop Phase A 5a. */
+    runContext?: PluginRunContext
+  ): Promise<ExecutionResult> {
     // Profile gate first: a registered plugin outside the active profile is a
     // configuration choice, not a bug, so it gets its own stable non-throwing result
     // and never reaches executor construction or the execution log below.
@@ -140,7 +148,7 @@ export class PluginExecuterV2 {
       const executor = this.getOrCreateExecutor(pluginName);
 
       // Execute the action using the executor
-      const result = await executor.executeAction(userId, actionName, parameters || {});
+      const result = await executor.executeAction(userId, actionName, parameters || {}, runContext);
 
       return result;
     } catch (error: any) {

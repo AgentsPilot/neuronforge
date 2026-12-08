@@ -98,12 +98,23 @@ describe('[smoke] plugin executer profile gate', () => {
     expect(result.error).not.toBe('plugin_not_enabled');
     expect(result).toEqual(crmResult);
     expect(CrmCtor).toHaveBeenCalledTimes(1);
-    expect(mockCrmExecuteAction).toHaveBeenCalledWith('user-1', 'list_contacts', { limit: 5 });
+    /* The fourth argument is the optional run context (Learning Loop Phase A 5a,
+       S5a-D4, approved by SA as a new pattern): absent when the caller gives none. */
+    expect(mockCrmExecuteAction).toHaveBeenCalledWith('user-1', 'list_contacts', { limit: 5 }, undefined);
     expect(mockLog.info).toHaveBeenCalledWith(
       { userId: 'user-1', pluginName: 'crm', actionName: 'list_contacts' },
       'Executing plugin action'
     );
     expect(mockLog.warn).not.toHaveBeenCalled();
+  });
+
+  it('hands the run context to the executor as its own argument, never merged into the parameters (S5a-D4)', async () => {
+    mockCrmExecuteAction.mockResolvedValueOnce({ success: true, data: {} });
+    const runContext = { agentId: 'agent-1', executionId: 'exec-1' };
+
+    await executer.execute('user-1', 'crm', 'list_contacts', { limit: 5 }, runContext);
+
+    expect(mockCrmExecuteAction).toHaveBeenCalledWith('user-1', 'list_contacts', { limit: 5 }, runContext);
   });
 });
 

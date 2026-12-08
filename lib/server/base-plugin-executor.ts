@@ -7,6 +7,20 @@ import { createLogger } from '@/lib/logger';
 import { applyParamConstraintGuard } from './param-constraint-guard';
 import { AccessStrategyResolver } from './access-strategy';
 
+
+/**
+ * The run an action belongs to, as the workflow engine knows it.
+ *
+ * Generic on purpose (Platform Design Principles): the engine hands every
+ * plugin the same two ids and no plugin-specific field, and an executor that
+ * does not need them ignores them. Never read from a plan's parameters, so a
+ * generated workflow cannot claim to be another agent.
+ */
+export interface PluginRunContext {
+  agentId?: string;
+  executionId?: string;
+}
+
 export abstract class BasePluginExecutor {
   protected userConnections: UserPluginConnections;
   protected pluginManager: PluginManagerV2;
@@ -24,7 +38,15 @@ export abstract class BasePluginExecutor {
   }
 
   // Template method - implements common execution flow
-  async executeAction(userId: string, actionName: string, parameters: any): Promise<ExecutionResult> {
+  async executeAction(
+    userId: string,
+    actionName: string,
+    parameters: any,
+    /* Who is running this action, handed down by the workflow engine. Optional
+       and passed through unread: only an executor that needs it reads it (the
+       business-os executor, for the send gate's `sender`). Learning Loop Phase A 5a. */
+    runContext?: PluginRunContext
+  ): Promise<ExecutionResult> {
     this.logger.info({ userId, actionName }, 'Executing plugin action');
 
     try {
@@ -155,7 +177,7 @@ export abstract class BasePluginExecutor {
        */
       let result: any;
       try {
-        result = await this.executeSpecificAction(connection, actionName, parameters);
+        result = await this.executeSpecificAction(connection, actionName, parameters, runContext);
       } catch (firstError: any) {
         const refusedToken = String(connection.access_token ?? '');
 
@@ -239,7 +261,7 @@ export abstract class BasePluginExecutor {
          * ───────────────────────────────────────────────────────────────────
          */
         try {
-          result = await this.executeSpecificAction(refreshed, actionName, parameters);
+          result = await this.executeSpecificAction(refreshed, actionName, parameters, runContext);
         } catch (secondError: any) {
           if (this.httpStatusOf(secondError) === 401) {
             this.logger.warn(
@@ -294,7 +316,8 @@ export abstract class BasePluginExecutor {
   protected abstract executeSpecificAction(
     connection: any,
     actionName: string,
-    parameters: any
+    parameters: any,
+    runContext?: PluginRunContext
   ): Promise<any>;
 
   // Common utility: Format success message with variable substitution

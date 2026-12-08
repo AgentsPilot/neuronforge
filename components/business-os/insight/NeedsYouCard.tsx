@@ -4069,6 +4069,14 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                                 })()}
                               </span>
                             )}
+                            {/* A stranger who wrote to the mailbox (Learning Loop Phase A
+                                5a-X). Named, because only the owner will answer it (OQ-14). */}
+                            {item.via === 'email_enquiry' && (
+                              <span className="text-[var(--v2-text-muted)]">
+                                {' · '}
+                                {t('gaps.card.via_email_enquiry')}
+                              </span>
+                            )}
                             {typeof item.sessionNumber === 'number' && (
                               <span className="text-[var(--v2-text-muted)]">
                                 {' · '}

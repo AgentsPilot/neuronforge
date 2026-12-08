@@ -40,6 +40,7 @@ import { z } from 'zod';
 import { getUser } from '@/lib/auth';
 import { createLogger } from '@/lib/logger';
 import { sendInvoiceChase } from '@/lib/services/InsightActionDispatchService';
+import { jobForNeedsYouAction } from '@/lib/business-os/gaps/actions';
 
 const logger = createLogger({ module: 'InvoiceChaseAPI' });
 
@@ -74,13 +75,23 @@ export async function POST(
      * if the client paid between the press and the send, not sending IS the
      * success.
      */
+    /*
+     * THE OWNER ACTING (J-R8, Learning Loop Phase A 5a). `sender: 'owner'`: the
+     * gate records an `owner` decision and never holds or refuses it. Only after
+     * the chase SUCCEEDS does the send function close the automatic reminders
+     * queued for this invoice as `sent_by_owner` (SR-6). The job this press does
+     * is read from the one Needs-you action map, never written here (S4-D1).
+     */
+    const pressJob = jobForNeedsYouAction('chase_payment');
     const outcome = await sendInvoiceChase(invoiceId, user.id, undefined, {
       askedByAPerson: true,
+      sender: 'owner',
+      origin: { route: 'payments/invoices/[id]/chase', action: 'chase_payment' },
     });
 
     if (!outcome.sent) {
       requestLogger.info(
-        { userId: user.id, invoiceId, skipped: outcome.skipped, reason: outcome.reason },
+        { userId: user.id, invoiceId, job: pressJob, skipped: outcome.skipped, reason: outcome.reason },
         'Invoice chase not sent'
       );
       /*
@@ -121,7 +132,7 @@ export async function POST(
       );
     }
 
-    requestLogger.info({ userId: user.id, invoiceId }, 'Invoice chase sent');
+    requestLogger.info({ userId: user.id, invoiceId, job: pressJob }, 'Invoice chase sent');
 
     return NextResponse.json({ success: true, data: { sent: true } });
   } catch (error) {

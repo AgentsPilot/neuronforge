@@ -1,0 +1,194 @@
+// lib/repositories/ClientSendDecisionRepository.ts
+//
+// The one reader and the one writer of `client_send_decisions` (migration 20261145).
+//
+// ─────────────────────────────────────────────────────────────────────────────
+// WHAT A ROW IS (Learning Loop Phase A, slice 5a, SA ruling R-1)
+//
+// One decision the pre-send gate took about one message to one client: pass,
+// hold, refuse or owner. The pass row is the CLAIM. It is written before the
+// send, so it is also the cross-queue dedupe record (J-R3): a second automatic
+// sender for the same job and entity inside the job's interval meets it and is
+// recorded as a refusal instead.
+//
+// Every write goes through the `claim_client_send` RPC, which locks (user, job,
+// entity) for its transaction. The only direct updates here are the two that
+// follow a send: `markSendFailed` (a definite provider rejection, so the claim
+// does not block a retry, W-Q5) and `supersedeLiveHolds` (the owner sent it
+// themselves, SR-6). The store guard (`oneWriterPerStore.guard.test.ts`) fails
+// on any other `.from('client_send_decisions')` in product code.
+//
+// TENANT ISOLATION (tenant-isolation-guard). This runs as the service role, so
+// RLS does not protect it. Every method takes the `userId` of the row being
+// processed or of `getUser()`, never one from a payload, and every query names
+// it. The claim RPC receives every parameter by name, so nothing a caller adds
+// can reach the row.
+//
+// SERVER ONLY. Never import this from a 'use client' module (CLAUDE.md rule 1).
+// ─────────────────────────────────────────────────────────────────────────────
+
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { supabaseServer as defaultSupabase } from '@/lib/supabaseServer';
+import { createLogger, type Logger } from '@/lib/logger';
+import type {
+  AgentRepositoryResult as RepositoryResult,
+  ClaimClientSendInput,
+  ClaimClientSendResult,
+  ClientSendDecisionKind,
+  ClientSendDecisionRow,
+} from './types';
+
+/** The shape the RPC returns, one row. Names chosen in 20261145 to avoid plpgsql OUT-variable clashes. */
+interface ClaimRpcRow {
+  result_id: string;
+  result_decision: ClientSendDecisionKind;
+  claimed: boolean;
+  conflict_id: string | null;
+  conflict_sender: string | null;
+}
+
+export class ClientSendDecisionRepository {
+  private supabase: SupabaseClient;
+  private logger: Logger;
+
+  constructor(supabaseClient?: SupabaseClient) {
+    // Service role on purpose: the owner may only SELECT this table (20261145), and
+    // every write is the gate's, from a cron, an agent run or an owner route.
+    this.supabase = supabaseClient || defaultSupabase;
+    this.logger = createLogger({ service: 'ClientSendDecisionRepository' });
+  }
+
+  /**
+   * Record one gate decision through the claim RPC.
+   *
+   * For `pass` and `hold` the RPC may answer `claimed: false` with a `refuse`
+   * row instead: a live claim for the same job and entity already exists inside
+   * the interval. `owner` and `refuse` are always recorded as asked.
+   */
+  async claim(input: ClaimClientSendInput): Promise<RepositoryResult<ClaimClientSendResult>> {
+    const startTime = Date.now();
+    try {
+      if (!input.userId) throw new Error('claim needs the userId of the row being processed');
+
+      const { data, error } = await this.supabase.rpc('claim_client_send', {
+        p_user_id: input.userId,
+        p_job_id: input.jobId,
+        p_entity_type: input.entityType,
+        p_entity_id: input.entityId,
+        p_contact_id: input.contactId,
+        p_sender: input.sender,
+        p_decision: input.decision,
+        p_reasons: input.reasons,
+        p_inputs: input.inputs,
+        p_origin: input.origin,
+        p_message: input.message,
+        p_min_interval: input.minInterval,
+        p_hold_days: input.holdDays,
+      });
+
+      if (error) throw error;
+
+      const row = (Array.isArray(data) ? data[0] : data) as ClaimRpcRow | null | undefined;
+      if (!row?.result_id) throw new Error('claim_client_send returned no row');
+
+      return {
+        data: {
+          decisionId: row.result_id,
+          decision: row.result_decision,
+          claimed: row.claimed === true,
+          conflictId: row.conflict_id ?? null,
+          conflictSender: row.conflict_sender ?? null,
+        },
+        error: null,
+      };
+    } catch (error) {
+      this.logger.error(
+        {
+          err: error,
+          userId: input.userId,
+          jobId: input.jobId,
+          entityId: input.entityId,
+          sender: input.sender,
+          decision: input.decision,
+          duration: Date.now() - startTime,
+        },
+        'Could not record a pre-send gate decision'
+      );
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The provider definitely rejected a send this row claimed: release the claim
+   * so a retry is not blocked (SA ruling W-Q5). Only pass and owner rows, only
+   * once, only this user's.
+   */
+  async markSendFailed(decisionId: string, userId: string): Promise<RepositoryResult<boolean>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('client_send_decisions')
+        .update({ send_failed_at: new Date().toISOString() })
+        .eq('id', decisionId)
+        .eq('user_id', userId)
+        .in('decision', ['pass', 'owner'])
+        .is('send_failed_at', null)
+        .select('id');
+
+      if (error) throw error;
+      return { data: (data ?? []).length > 0, error: null };
+    } catch (error) {
+      this.logger.error({ err: error, decisionId, userId }, 'Could not mark a claimed send as failed');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The owner sent it themselves: close every live hold for this job and entity
+   * as `superseded` (J-R8, SR-6). Called only AFTER the owner's send succeeded.
+   * No hold exists before slice 8 turns the checks on, so today this closes
+   * nothing; it is here so the owner path is complete from the first slice.
+   */
+  async supersedeLiveHolds(params: {
+    userId: string;
+    jobId: string;
+    entityId: string;
+  }): Promise<RepositoryResult<number>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('client_send_decisions')
+        .update({ hold_status: 'superseded', resolved_at: new Date().toISOString() })
+        .eq('user_id', params.userId)
+        .eq('job_id', params.jobId)
+        .eq('entity_id', params.entityId)
+        .eq('hold_status', 'held')
+        .select('id');
+
+      if (error) throw error;
+      return { data: (data ?? []).length, error: null };
+    } catch (error) {
+      this.logger.error({ err: error, ...params }, 'Could not supersede live holds after an owner send');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /** One decision, this user's only. Null data when it is not theirs or does not exist. */
+  async findById(id: string, userId: string): Promise<RepositoryResult<ClientSendDecisionRow>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('client_send_decisions')
+        .select('*')
+        .eq('id', id)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (error) throw error;
+      return { data: (data as ClientSendDecisionRow | null) ?? null, error: null };
+    } catch (error) {
+      this.logger.error({ err: error, id, userId }, 'Could not read a send decision');
+      return { data: null, error: error as Error };
+    }
+  }
+}
+
+// Singleton instance for convenience
+export const clientSendDecisionRepository = new ClientSendDecisionRepository();

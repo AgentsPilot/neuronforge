@@ -154,6 +154,117 @@ export class PaymentReminderRepository {
     }
   }
 
+  /**
+   * Close a claimed reminder the pre-send gate stopped, and say why.
+   *
+   * `skipped` is a documented terminal value of `payment_reminders.status`
+   * from Learning Loop Phase A slice 5a. The column carries no CHECK (the
+   * 20261145 pre-check proves it), so it needs no DDL. It is not `cancelled`
+   * (the owner or a settlement called it off) and not `failed` (something
+   * broke): another sender owns the job, or the same message already went out
+   * inside the job's interval. The decision row says which.
+   *
+   * B1: scoped by id AND user_id. B2: no `updated_at`.
+   */
+  async markSkipped(
+    id: string,
+    userId: string,
+    reason: string,
+    decisionId: string | null
+  ): Promise<PaymentRepositoryResult<null>> {
+    try {
+      const { error } = await this.supabase
+        .from('payment_reminders')
+        .update({
+          status: 'skipped',
+          error_message: decisionId ? `${reason} (decision ${decisionId})` : reason,
+          claimed_by: null,
+          claimed_at: null,
+        })
+        .eq('id', id)
+        .eq('user_id', userId);
+
+      if (error) throw error;
+      return { data: null, error: null };
+    } catch (error) {
+      logger.error({ err: error, id, userId }, 'Failed to mark reminder skipped');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Put a claimed reminder back to wait, WITHOUT spending a send attempt.
+   *
+   * The pre-send gate could not tell who handles the job (J-R5 send half).
+   * Nothing is known to be wrong, so the row goes back to `pending` with a
+   * later `next_attempt_at`, and the attempt the claim spent is given back:
+   * the reaper dead-letters at MAX_ATTEMPTS, and a passing read error must
+   * never make a reminder terminal (SA SR-11). Conditional on `processing`.
+   *
+   * B1: scoped by id AND user_id. B2: no `updated_at`.
+   */
+  async defer(
+    id: string,
+    userId: string,
+    attemptsSpent: number,
+    nextAttemptAt: string
+  ): Promise<PaymentRepositoryResult<null>> {
+    try {
+      const { error } = await this.supabase
+        .from('payment_reminders')
+        .update({
+          status: 'pending',
+          claimed_by: null,
+          claimed_at: null,
+          attempts: Math.max(0, attemptsSpent - 1),
+          next_attempt_at: nextAttemptAt,
+        })
+        .eq('id', id)
+        .eq('user_id', userId)
+        .eq('status', 'processing');
+
+      if (error) throw error;
+      return { data: null, error: null };
+    } catch (error) {
+      logger.error({ err: error, id, userId }, 'Failed to defer reminder; the reaper will return it');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The owner chased this invoice themselves: close every pending automatic
+   * reminder for it as `skipped` / `sent_by_owner` (J-R8, SA SR-6).
+   *
+   * Called ONLY after the owner's own send succeeded. `pending` only: a row
+   * already `processing` meets the owner's decision row at its own gate call.
+   *
+   * B1: scoped by user_id. B2: no `updated_at`.
+   */
+  async supersedePending(params: {
+    userId: string;
+    invoiceId: string;
+    decisionId: string | null;
+  }): Promise<{ count: number; error: Error | null }> {
+    try {
+      const { data, error } = await this.supabase
+        .from('payment_reminders')
+        .update({
+          status: 'skipped',
+          error_message: params.decisionId ? `sent_by_owner (decision ${params.decisionId})` : 'sent_by_owner',
+        })
+        .eq('user_id', params.userId)
+        .eq('invoice_id', params.invoiceId)
+        .eq('status', 'pending')
+        .select('id');
+
+      if (error) throw error;
+      return { count: (data ?? []).length, error: null };
+    } catch (error) {
+      logger.error({ err: error, ...params }, 'Failed to close pending reminders after an owner chase');
+      return { count: 0, error: error as Error };
+    }
+  }
+
   /** Cancel a single pending reminder. Returns the number of rows cancelled. B2: no `updated_at`. */
   async cancel(id: string, userId: string): Promise<PaymentRepositoryResult<number>> {
     try {
