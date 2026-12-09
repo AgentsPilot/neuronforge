@@ -4,11 +4,11 @@
 
 ## Overview
 
-How the Release Manager (RM) agent, or an approver by hand, runs its part of a release ([DEVELOPMENT_LIFECYCLE.md §5](/docs/DEVELOPMENT_LIFECYCLE.md#5-release-flow--main-to-production)): the one-time baseline tag, step 1 (cut `release/vYYYY.MM.DD` at the commit Staging runs and open the draft release PR), step 4 (label the unlabelled PRs, write the body, mark the PR ready), step 8 (tag the merge commit, publish the GitHub Release, delete the release branch, hand off the flags) and what RM records after a rollback. It holds every command, read-back and refusal. [release-manager.md](/.claude/agents/release-manager.md) holds the trigger keywords, the gates and the never-list; the requirement is [R11](/docs/requirements/R11_RELEASE_PROCEDURE_REQUIREMENT.md).
+How the Release Manager (RM) agent, or an approver by hand, runs its part of a release ([DEVELOPMENT_LIFECYCLE.md §5](/docs/DEVELOPMENT_LIFECYCLE.md#5-release-flow--main-to-production)): the one-time baseline tag, step 1 (cut `release/vYYYY.MM.DD` at the commit Staging runs and open the draft release PR), step 4 (label the unlabelled PRs, write the body, mark the PR ready), step 8 (tag the merge commit, publish the GitHub Release, delete the release branch, hand off the flags), what RM records after a rollback, and RM's part in a hotfix and its merge back into `main` (runbook §10). It holds every command, read-back and refusal. [release-manager.md](/.claude/agents/release-manager.md) holds the trigger keywords, the gates and the never-list; the requirement is [R11](/docs/requirements/R11_RELEASE_PROCEDURE_REQUIREMENT.md).
 
-Not here: the smoke test at steps 2, 3 and 7 ([RELEASE_SMOKE_RUNBOOK.md](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md), QA's), applying migrations (the approver, step 5; the ledger and checker are R17), merging (the approver, step 6), the hotfix path (R11.3) and moving released issues (R11.4).
+Not here: the smoke test at steps 2, 3 and 7 ([RELEASE_SMOKE_RUNBOOK.md](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md), QA's), applying migrations (the approver, step 5; the ledger and checker are R17), merging (the approver, step 6, and the hotfix PR's merge), the fix itself on a hotfix branch (a feature cycle) and moving released issues (R11.4).
 
-**Today this runbook refuses every release.** The `production` ruleset still allows squash and rebase and needs no approval, so R-4 stops at step 1 (runbook §3). R2 sets the ruleset; until then only the baseline (runbook §4) can run.
+**Today this runbook refuses every release and every hotfix.** The `production` ruleset still allows squash and rebase and needs no approval, so R-4 stops at step 1 and at the hotfix cut (runbook §3). R2 sets the ruleset; until then only the baseline (runbook §4) can run.
 
 ---
 
@@ -23,7 +23,7 @@ Not here: the smoke test at steps 2, 3 and 7 ([RELEASE_SMOKE_RUNBOOK.md](/docs/r
 7. [Steps 5 to 7: not RM's](#7-steps-5-to-7-not-rms)
 8. [Step 8: tag, publish, clean up](#8-step-8-tag-publish-clean-up)
 9. [After a rollback](#9-after-a-rollback)
-10. [Not yet](#10-not-yet)
+10. [Hotfix and merge-back](#10-hotfix-and-merge-back)
 11. [Refusals](#11-refusals)
 12. [First live run](#12-first-live-run)
 13. [Change History](#change-history)
@@ -45,6 +45,7 @@ Not here: the smoke test at steps 2, 3 and 7 ([RELEASE_SMOKE_RUNBOOK.md](/docs/r
 | 8 | Tag, Release, branch, flags | RM | `RM release-publish`. Brief: the PR number; the approver's confirmation that step 7 passed, all four conditions including the 30-minute watch; the migrations applied; the flags confirmed |
 | — | After a rollback | Approver rolls back; RM records | `RM release-rolled-back`. Brief: the PR number; the approver's statement that Production was rolled back |
 | — | Re-cut, when Staging moved during steps 2–3 | RM | `RM release-cut` again, naming the draft PR to replace |
+| — | Hotfix (lifecycle §6.1) and its merge back | RM, Dev, SA, QA, approver | The order and the briefs in runbook §10.1 |
 
 A keyword whose brief is missing an item: stop and ask the TL. A keyword with no environment or PR where one is needed: never guess.
 
@@ -56,10 +57,10 @@ A keyword whose brief is missing an item: stop and ask the TL. A keyword with no
 - **One block, one script.** Each block below is saved to a file in the scratch folder and run with `bash <file>`, on its own. Blocks call `exit`. Values pass between blocks as literals RM pastes at the top of the next block (the version, the full SHA, the PR number). Every block that decides prints one verdict line and exits non-zero on a refusal.
 - **Scratch folder.** `"${TMPDIR:-/tmp}/release-work"`, outside the repo. Bodies and notes are built there, checked (R-6), then written. They are never the only copy of anything: the PR and the Release are.
 - **Reads print named fields only** ([github-ops](/.claude/skills/github-ops/SKILL.md) §1): no actor, login, email or ID field, a list always with a limit, an error is "not read" and refuses.
-- **Writes go through the API, and only these:** create `refs/heads/release/<v>`; create the draft PR; add a label to a PR; edit the PR body; mark it ready; create the tag and Release with one call, on the line right after a read in the same block confirms the tag does not exist (the create call quietly reuses an existing tag); edit a Release's title, notes or latest mark; delete `refs/heads/release/<v>`. No local branch or tag is ever made, and no checkout is switched, stashed or reset. The one local git command is a fetch of `main` and `production`, always without tags (runbook §6), which is a read.
+- **Writes go through the API, and only these:** create `refs/heads/release/<v>`; create the draft PR; add a label to a PR; edit the PR body; mark it ready; create the tag and Release with one call, on the line right after a read in the same block confirms the tag does not exist (the create call quietly reuses an existing tag); edit a Release's title, notes or latest mark; delete `refs/heads/release/<v>`. For a hotfix (runbook §10), also: create `refs/heads/hotfix/<slug>` at `production`'s head; open the hotfix PR into `production` and add its two labels; create `refs/heads/merge-back/<slug>` at the hotfix's merge commit; merge `main` into it with the merges endpoint; open the merge-back PR into `main` and add its label; delete the two branches. No local branch or tag is ever made by this runbook, and no checkout is switched, stashed or reset. The one local git command is a fetch of `main` and `production`, always without tags (runbook §6), which is a read. The fix on a hotfix branch, and a merge-back conflict fix, are feature-cycle work in a dedicated worktree ([release-manager.md](/.claude/agents/release-manager.md) (1b)), not commands in this runbook.
 - **A read-back after every write.** It fails when the write did not land as planned. A failed write or read-back: stop, report which one, never retry by force, never repair by hand.
-- **Nothing ever writes to the release branch after the cut.** Never turn on Auto-fix or any PR monitor for a release PR, and never run or press *Update branch* on one. The expected red Jest gate (§5 of the lifecycle) would otherwise wake a fixer that commits to `release/<v>`.
-- **Never on auto-merge.** A release PR is merged by the approver, by hand, with a merge commit.
+- **Nothing automated ever writes to a release, hotfix or merge-back PR's branch.** Never turn on Auto-fix or any PR monitor for one, and never run or press *Update branch* on one. The expected red Jest gate (§5 of the lifecycle) would otherwise wake a fixer that commits to `release/<v>`, and an unreviewed commit on `hotfix/<slug>` would go straight to `production`.
+- **Never on auto-merge into `production`.** A release or hotfix PR is merged by the approver, by hand, with a merge commit.
 - **No agent ever posts a comment containing "checked on Staging"** on a release PR. Only the approver does.
 - **jq filters hold no backslash escape.** Git Bash collapses a double backslash on its way to `gh`, so a dot is `[.]`, a bracket is `[[]` or `[]]`, and a newline is `([10] | implode)`. The only backslash in any block is jq's `\(…)` interpolation.
 - **Before `release-cut` and `release-publish`,** run `npx jest tests/release-runbook.guard.test.ts` on the checkout whose runbook you follow. A docs-only PR that edits this file skips the Jest gate; this catches it.
@@ -300,7 +301,13 @@ set -uo pipefail
 open="$(gh pr list --base production --state open --limit 100 --json number --jq length)" || { echo "NOT READ"; exit 1; }
 echo "open PRs into production: $open"
 [ "$open" = 0 ] || { echo "REFUSED: another PR into production is open"; exit 1; }
+hf="$(gh api 'repos/{owner}/{repo}/git/matching-refs/heads/hotfix/' --jq length)" || { echo "NOT READ"; exit 1; }
+mb="$(gh api 'repos/{owner}/{repo}/git/matching-refs/heads/merge-back/' --jq length)" || { echo "NOT READ"; exit 1; }
+echo "hotfix branches: $hf; merge-back branches: $mb"
+[ "$hf" = 0 ] && [ "$mb" = 0 ] || { echo "REFUSED: a hotfix is in flight or not closed; the TL decides"; exit 1; }
 ```
+
+A hotfix branch or a merge-back branch means a hotfix is in flight or not yet closed (runbook §10.8): R11-FR5 stops the cut until it is.
 
 Then R-4 (it must say `OK`) and R-2 (it must print `PREVIOUS LIVE TAG`).
 
@@ -326,10 +333,15 @@ case "$short" in [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;; *)
 FULL="$(gh api "repos/{owner}/{repo}/commits/$short" --jq .sha)" || { echo "REFUSED: SHA NOT RESOLVED (ambiguous or unknown)"; exit 1; }
 st="$(gh api "repos/{owner}/{repo}/compare/$FULL...main" --jq .status)" || { echo "NOT READ"; exit 1; }
 case "$st" in identical|ahead) ;; *) echo "REFUSED: NOT ON main ($st)"; exit 1 ;; esac
-ahead="$(gh api "repos/{owner}/{repo}/compare/production...$FULL" --jq .ahead_by)" || { echo "NOT READ"; exit 1; }
+cmp="$(gh api "repos/{owner}/{repo}/compare/production...$FULL" --jq '"\(.ahead_by) \(.merge_base_commit.commit.tree.sha)"')" || { echo "NOT READ"; exit 1; }
+read -r ahead mbtree <<< "$cmp"
+ptree="$(gh api 'repos/{owner}/{repo}/commits/production' --jq .commit.tree.sha)" || { echo "NOT READ"; exit 1; }
 [ "$ahead" -ge 1 ] || { echo "REFUSED: NOTHING TO RELEASE"; exit 1; }
-echo "RELEASE SHA: $FULL (ahead of production by $ahead)"
+[ "$mbtree" = "$ptree" ] || { echo "REFUSED: production holds changes the release SHA lacks (a hotfix not merged back, or a release SHA from before the merge back)"; exit 1; }
+echo "RELEASE SHA: $FULL (ahead of production by $ahead; production's tree is the merge base's)"
 ```
+
+**Why the merge base's tree.** After the first release, `production`'s head is the previous release's merge commit, which is never on `main`, so a correct release SHA is always one commit behind `production`. Its merge base with `production` is the previous release SHA, whose tree step 8a proved equal to that merge commit's. A hotfix that is not merged back leaves `production`'s tree different from the merge base's, and the release would put on `production` a combination Staging never ran. Once the hotfix is merged back, the merge base is the hotfix's merge commit itself.
 
 **The version:** R-1 with `AT` empty, then R-3. It is fixed from now on for the branch, the PR, the tag and the Release, even if the merge is on a later day.
 
@@ -700,6 +712,13 @@ n="$(gh api "repos/{owner}/{repo}/git/matching-refs/heads/release/$V" --jq '[.[]
 
 `RM release-rolled-back`. Rolling back is the approver's action (Vercel Instant Rollback); RM never runs a rollback, a promote or a redeploy. RM records it so the SHA that ran briefly still maps to a version, and so the next release's notes start from the last **live** version. The tag is never moved or deleted. No issue moves.
 
+**For a hotfix PR** (runbook §10), two cases:
+
+- **No Release yet** (H6 never ran): H6a with `ROLLBACK='yes'` in place of step 8a; then R-1 with `AT` = the merge commit's date and R-3, for the version; then R-2 and R-5 as in §9; then **H6b in place of step 8b**; then the rollback line, R-6 and Rollback A unchanged. Rollback A's title stays "Rolled back — not live". Step 8b would refuse here, because a hotfix's one note line always names its own PR.
+- **Release already published** (H6 ran): H6a with `ROLLBACK='yes'` refuses and names the CalVer tag already on the merge commit. That tag is `<v>`: run B0 to B3 below unchanged, with `V` set to it and `MERGE` the hotfix's merge commit. Do not run R-1, R-3 or H6b; R-3 would give a new version, and Rollback A would put a second tag on the same commit.
+
+A rolled-back hotfix is **not merged back**: once the rollback is recorded, RM deletes `hotfix/<slug>` with H8b (its merge-back count is already 0), so the follow-up hotfix can be cut. Step 1c refuses every release until that follow-up is merged back.
+
 **No Release yet** (step 7 failed, step 8 never ran): run step 8a with `ROLLBACK='yes'`: **the approver's rollback statement in the brief replaces the GREEN step-7 report check**, which a failed step 7 can never pass. Every other step-8a check still runs. Then R-2 (it returns the last live tag, the one Production runs again), R-5 and step 8b. Then the block below puts the line "Rolled back on <date> (Israel time). Production runs <last live tag>." first in the Release file:
 
 ```bash
@@ -793,10 +812,368 @@ The rollback is recorded when the second Rollback B3 prints `LATEST OK`.
 
 ---
 
-## 10. Not yet
+## 10. Hotfix and merge-back
 
-- **Hotfix** (§6.1 of the lifecycle): R11.3 adds RM's steps. Until then, RM stops and tells the TL.
-- **Released issues** (lifecycle §8.4): R11.4, after R1 and R5. Step 8 skips it and says so.
+A hotfix is for when Production needs a fix and `main` holds unreleased work that must not ship yet (lifecycle §6). It is a release in its own right (lifecycle §6.1): `hotfix/<slug>` is cut from `production`, its PR goes into `production`, the approver merges it with a merge commit, RM tags that merge commit and publishes a Release titled as a hotfix whose notes list only the fix, and the same day RM merges it back into `main` through `merge-back/<slug>`, never with `production` as a PR head (C-1). The fix itself is an ordinary feature cycle (Dev, SA, QA, the user sees the diff). This section holds RM's part. It reuses R-1 to R-6, the tag-absent read and the comment filter; every refusal is in runbook §11.
+
+### 10.1 When it runs
+
+| # | Point | Who | TL's trigger and what the brief must carry |
+|---|---|---|---|
+| H1 | Cut `hotfix/<slug>` from `production` | RM | `RM hotfix-cut`. Brief: the slug (lowercase kebab-case); the approver; the reason (incident or issue number). If a release PR is open: the TL's decision |
+| H2 | The fix | Dev, SA, QA, the user | The feature cycle on `hotfix/<slug>`, in a worktree RM sets up from it ([release-manager.md](/.claude/agents/release-manager.md) (1b)). At its end RM commits and pushes the branch **and nothing else**: no PR, no auto-merge, no Auto-fix |
+| H3 | Open the PR into `production` | RM | `RM hotfix-open`. Brief: the workplan with SA ✅ and QA ✅; Barak's OK to open; the approver; that the approver can watch the 30 minutes after the merge; the group label (`bug` or `security`); the PR title (the Conventional Commit subject) |
+| H4 | Migrations and Production settings before the merge; merge with a merge commit | Approver (each setting planned by DO, set by the user) | — |
+| H5 | Post-deploy verify, 30-minute watch | QA, approver | `QA release-smoke production`, naming the hotfix PR |
+| H6 | Tag, Release | RM | `RM hotfix-publish`. Brief: the PR number; the slug; the approver's confirmation that step 7 passed, all four conditions including the 30-minute watch; the migrations applied; the flags confirmed |
+| H7 | Merge back, the same day | RM | `RM hotfix-merge-back`. Brief: the hotfix PR number; the slug; the version; Barak's OK to open and merge the merge-back PR |
+| H8 | Clean up | RM | `RM hotfix-close` once the merge-back PR has merged. Brief: both PR numbers; the slug |
+| — | Rolled back | Approver rolls back; RM records | `RM release-rolled-back` naming the hotfix PR: runbook §9, "For a hotfix PR". No merge back; the TL routes a follow-up hotfix |
+
+Rules for a hotfix, on top of runbook §2:
+
+- **One hotfix at a time, and none while a release is in flight.** H1a refuses while any PR into `production` is open or any `hotfix/` or `merge-back/` branch exists; step 1a refuses a release cut while either exists.
+- **A hotfix while a release PR is open:** H1a refuses and RM tells the TL. If the TL puts the hotfix first, the brief names the draft: RM closes it with the "Re-cut: delete the old branch" block (runbook §5), then runs H1a again. That release is later cut **afresh** at step 1, with R-3 not skipped and a new version, so version order follows `production` order. It is not a re-cut: a re-cut keeps its version, which would put a lower version on `production` after the hotfix's. The closed draft's version stays taken.
+- **No automated writes.** Never put the hotfix PR on auto-merge. Never turn on Auto-fix or a PR monitor for the hotfix PR or the merge-back PR, and never run *Update branch* on either. A commit on `hotfix/<slug>` after `hotfix-open` goes through the same cycle (Dev, SA, QA, the user sees the diff, RM pushes); then RM runs H3a again with `PR` set to the hotfix PR, then H3b and, if the body changed, H3d.
+- **A `security` hotfix while the repo is public:** its slug, PR title and body name the area, not the hole. Its commits stay in the local worktree through review, and RM pushes them in the same session as `hotfix-open`, so the public diff is up for as short a time as possible before the deploy.
+
+### 10.2 `hotfix-cut`
+
+Before H1a: R-4 must print `OK`, so no fix is written for a PR that cannot open, and R-2 must print `PREVIOUS LIVE TAG`. Without a live tag the baseline (runbook §4) runs first, on `production`'s current head: run after the hotfix, it would land on the hotfix's merge commit.
+
+```bash
+# H1a: nothing else in flight, then hotfix/<slug> at production's head, then the read-back
+set -uo pipefail
+SLUG='<slug>'
+[[ "$SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || { echo "REFUSED: the slug is not lowercase kebab-case"; exit 1; }
+open="$(gh pr list --base production --state open --limit 100 --json number --jq length)" || { echo "NOT READ"; exit 1; }
+hf="$(gh api 'repos/{owner}/{repo}/git/matching-refs/heads/hotfix/' --jq length)" || { echo "NOT READ"; exit 1; }
+mb="$(gh api 'repos/{owner}/{repo}/git/matching-refs/heads/merge-back/' --jq length)" || { echo "NOT READ"; exit 1; }
+echo "open PRs into production: $open; hotfix branches: $hf; merge-back branches: $mb"
+[ "$open" = 0 ] || { echo "REFUSED: a PR into production is open; the TL decides which goes first"; exit 1; }
+[ "$hf" = 0 ] && [ "$mb" = 0 ] || { echo "REFUSED: another hotfix is in flight or not closed"; exit 1; }
+PROD="$(gh api 'repos/{owner}/{repo}/commits/production' --jq .sha)" || { echo "NOT READ"; exit 1; }
+gh api --method POST 'repos/{owner}/{repo}/git/refs' -f ref="refs/heads/hotfix/$SLUG" -f sha="$PROD" --jq .object.sha || { echo "BRANCH NOT CREATED: stop"; exit 1; }
+got="$(gh api "repos/{owner}/{repo}/git/ref/heads/hotfix/$SLUG" --jq .object.sha)" || { echo "NOT READ"; exit 1; }
+[ "$got" = "$PROD" ] && echo "HOTFIX BRANCH OK: hotfix/$SLUG at production $PROD" || { echo "BRANCH MISMATCH: $got"; exit 1; }
+```
+
+**Report** to the TL: the branch and the SHA. The TL routes the fix; RM sets up the worktree from `origin/hotfix/<slug>` ([release-manager.md](/.claude/agents/release-manager.md) (1b)).
+
+### 10.3 `hotfix-open`
+
+R-4 must print `OK` again. Then:
+
+```bash
+# H3a: nothing else open, the branch holds production and something more; the migrations; the notes config
+# PR: empty at hotfix-open; the hotfix PR's number when H3a runs again after a later commit.
+set -uo pipefail
+SLUG='<slug>'; PR=''
+open="$(gh pr list --base production --state open --limit 100 --json number,headRefName --jq '[.[] | "\(.number) \(.headRefName)"] | join(",")')" || { echo "NOT READ"; exit 1; }
+if [ -z "$PR" ]; then
+  [ -z "$open" ] || { echo "REFUSED: another PR into production is open ($open)"; exit 1; }
+else
+  [ "$open" = "$PR hotfix/$SLUG" ] || { echo "REFUSED: the open PRs into production are not exactly #$PR from hotfix/$SLUG ($open)"; exit 1; }
+fi
+cmp="$(gh api "repos/{owner}/{repo}/compare/production...hotfix/$SLUG" --jq '"\(.ahead_by) \(.behind_by) \(.files | length)"')" || { echo "NOT READ"; exit 1; }
+read -r ahead behind files <<< "$cmp"
+[ "$behind" = 0 ] || { echo "REFUSED: production moved since the cut ($behind commits); stop and tell the TL"; exit 1; }
+[ "$ahead" -ge 1 ] || { echo "REFUSED: nothing on hotfix/$SLUG"; exit 1; }
+[ "$files" -lt 300 ] || { echo "REFUSED: 300 or more files; a hotfix this size is a release"; exit 1; }
+echo "== migrations added (filename order)"
+gh api "repos/{owner}/{repo}/compare/production...hotfix/$SLUG" --jq '[.files[] | select(.status == "added") | .filename | select(startswith("supabase/migrations/"))] | sort | .[]' || { echo "NOT READ"; exit 1; }
+HEAD="$(gh api "repos/{owner}/{repo}/git/ref/heads/hotfix/$SLUG" --jq .object.sha)" || { echo "NOT READ"; exit 1; }
+cfg="$(gh api "repos/{owner}/{repo}/contents/.github?ref=$HEAD" --jq '[.[] | select(.name == "release.yml")] | length')" || { echo "NOT READ"; exit 1; }
+[ "$cfg" = 1 ] && echo "notes config on the hotfix head: present" || echo "notes config on the hotfix head: ABSENT: the notes will not be grouped (runbook section 10.9); tell the TL"
+echo "HOTFIX HEAD: $HEAD (ahead of production by $ahead)"
+```
+
+H3b builds the body and stops. The body does not name the head SHA, which is on the PR itself and changes with any later commit. `MIG`, `SET` and `FLG` are what H3a printed and what the hotfix workplan lists (names only), or `None`.
+
+```bash
+# H3b: build the hotfix PR's body only. REASON: the incident or issue number from the brief, or empty.
+set -uo pipefail
+SLUG='<slug>'; REASON=''
+MIG='None'; SET='None'; FLG='None'
+W="${TMPDIR:-/tmp}/release-work"; mkdir -p "$W"
+cat > "$W/body-hotfix-$SLUG.md" <<EOF
+## Hotfix
+
+Branch: hotfix/$SLUG, cut from production (lifecycle section 6.1). Merged by the approver with a merge commit; never on auto-merge.
+${REASON:+Reason: #$REASON.}
+
+## Migrations to apply before the merge
+
+$MIG
+
+## Production settings needed
+
+$SET
+
+## Flags to flip
+
+$FLG
+EOF
+echo "built body-hotfix-$SLUG.md: run R-6 on it now, then continue"
+```
+
+Each migration line carries "checker: see R17"; settings and flags are names only, never values. Then R-6 on `body-hotfix-<slug>.md`.
+
+```bash
+# H3c: the hotfix PR, its two labels, the read-back. After R-6 printed R-6 OK on body-hotfix-<slug>.md.
+set -uo pipefail
+SLUG='<slug>'; HEAD='<hotfix head SHA>'; GROUP='<bug|security>'; TITLE='<Conventional Commit subject>'
+W="${TMPDIR:-/tmp}/release-work"
+case "$GROUP" in bug) LABELS='bug,hotfix' ;; security) LABELS='hotfix,security' ;; *) echo "REFUSED: the group label must be bug or security"; exit 1 ;; esac
+case "$TITLE" in ""|*@*|*vercel[.]app*|*github[.]com/*) echo "REFUSED: the title is empty or holds an at-sign, a vercel-app host or a GitHub URL"; exit 1 ;; esac
+PR="$(gh api --method POST 'repos/{owner}/{repo}/pulls' -f base=production -f head="hotfix/$SLUG" -f title="$TITLE" -F body=@- --jq .number < "$W/body-hotfix-$SLUG.md")" || { echo "PR NOT CREATED: stop"; exit 1; }
+gh pr edit "$PR" --add-label hotfix || { echo "LABEL NOT ADDED: stop"; exit 1; }
+gh pr edit "$PR" --add-label "$GROUP" || { echo "LABEL NOT ADDED: stop"; exit 1; }
+got="$(gh pr view "$PR" --json isDraft,baseRefName,headRefName,headRefOid,labels,autoMergeRequest --jq '"draft \(.isDraft); base \(.baseRefName); head \(.headRefName) \(.headRefOid); labels \([.labels[].name] | sort | join(",")); auto-merge \(if .autoMergeRequest == null then "absent" else "PRESENT" end)"')" || { echo "NOT READ"; exit 1; }
+want="draft false; base production; head hotfix/$SLUG $HEAD; labels $LABELS; auto-merge absent"
+[ "$got" = "$want" ] && echo "HOTFIX PR #$PR OK" || { echo "PR MISMATCH: $got"; exit 1; }
+```
+
+The PR opens **ready**, not as a draft: no Staging step records on it before the merge. **Report** to the TL: the PR number and the state of its required checks. It is never put on auto-merge; the approver merges it with a merge commit.
+
+**After a later commit on the branch** (runbook §10.1, "No automated writes"): H3a again with `PR` set to the hotfix PR, so the one open PR into `production` must be that PR from `hotfix/<slug>`; then H3b and R-6 again, then:
+
+```bash
+# H3d: only after a later commit on hotfix/<slug>, once H3a and H3b ran again and R-6 printed R-6 OK
+set -uo pipefail
+PR='<n>'; SLUG='<slug>'
+W="${TMPDIR:-/tmp}/release-work"
+gh pr edit "$PR" --body-file "$W/body-hotfix-$SLUG.md" || { echo "BODY NOT WRITTEN: stop"; exit 1; }
+chk="$(gh pr view "$PR" --json body,isDraft,autoMergeRequest,labels --jq '"vercel-app \(.body | test("vercel[.]app")); at-sign \(.body | test("@")); headings \([.body | scan("(?m)^## (Hotfix|Migrations to apply before the merge|Production settings needed|Flags to flip)$")] | length); draft \(.isDraft); auto-merge \(if .autoMergeRequest == null then "absent" else "PRESENT" end); labels \([.labels[].name] | sort | join(","))"')" || { echo "NOT READ"; exit 1; }
+ok='vercel-app false; at-sign false; headings 4; draft false; auto-merge absent; labels'
+case "$chk" in "$ok bug,hotfix"|"$ok hotfix,security") echo "BODY OK" ;; *) echo "BODY MISMATCH: $chk"; exit 1 ;; esac
+```
+
+### 10.4 Not RM's
+
+The approver applies the listed migrations and has each listed Production setting set before the merge (lifecycle §7, step 5's rule), then merges with a merge commit. QA runs `release-smoke production` with the merge SHA once the Production deployment is Ready ([RELEASE_SMOKE_RUNBOOK.md](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md)). For a hotfix its report header names `hotfix/<slug> at <full hotfix head SHA>` where a release names `release/<v> at <full release SHA>`. Asked to merge, apply a migration or verify: refuse and tell the TL.
+
+### 10.5 `hotfix-publish`
+
+```bash
+# H6a: the hotfix PR, its merge commit, the trees, the step-7 report, the date for R-1, the notes config.
+# ROLLBACK: empty here; "yes" only on the rollback path (runbook section 9), where the brief's rollback statement replaces the step-7 report.
+set -uo pipefail
+PR='<n>'; SLUG='<slug>'; ROLLBACK=''
+W="${TMPDIR:-/tmp}/release-work"; mkdir -p "$W"
+pr="$(gh pr view "$PR" --json state,baseRefName,headRefName,headRefOid,mergeCommit --jq '"\(.state) \(.baseRefName) \(.headRefName) \(.headRefOid) \(.mergeCommit.oid // "none")"')" || { echo "NOT READ"; exit 1; }
+read -r state base head SHA MERGE <<< "$pr"
+hl="$(gh pr view "$PR" --json labels --jq '[.labels[].name] | index("hotfix") != null')" || { echo "NOT READ"; exit 1; }
+[ "$state" = MERGED ] && [ "$base" = production ] || { echo "REFUSED: NOT MERGED INTO production ($state into $base)"; exit 1; }
+[ "$head" = "hotfix/$SLUG" ] && [ "$hl" = true ] || { echo "REFUSED: not the hotfix/$SLUG PR, or no hotfix label"; exit 1; }
+on="$(gh api "repos/{owner}/{repo}/compare/production...$MERGE" --jq .status)" || { echo "NOT READ"; exit 1; }
+case "$on" in identical|behind) ;; *) echo "REFUSED: merge commit not on production ($on)"; exit 1 ;; esac
+mc="$(gh api "repos/{owner}/{repo}/git/commits/$MERGE" --jq '"\(.parents | length) \(.parents[1].sha // "none") \(.tree.sha)"')" || { echo "NOT READ"; exit 1; }
+read -r np p2 mtree <<< "$mc"
+htree="$(gh api "repos/{owner}/{repo}/git/commits/$SHA" --jq .tree.sha)" || { echo "NOT READ"; exit 1; }
+[ "$np" = 2 ] && [ "$p2" = "$SHA" ] || { echo "REFUSED: not a merge commit of the hotfix branch (parents $np, second parent ${p2:0:7})"; exit 1; }
+[ "$mtree" = "$htree" ] || { echo "REFUSED: TREES DIFFER"; exit 1; }
+pub="$(gh api 'repos/{owner}/{repo}/git/matching-refs/tags/v' --paginate --jq '.[] | select(.object.sha == "'"$MERGE"'") | .ref | ltrimstr("refs/tags/") | select(test("^v[0-9]{4}[.][0-9]{2}[.][0-9]{2}([.][0-9]+)?$"))')" || { echo "NOT READ"; exit 1; }
+if [ -n "$pub" ]; then
+  if [ "$ROLLBACK" = yes ]; then echo "REFUSED: already published as $pub. Rollback with the Release already published: B0 to B3 with V set to it (runbook section 9)"; else echo "REFUSED: already published as $pub; a hotfix is published once"; fi
+  exit 1
+fi
+if [ "$ROLLBACK" = yes ]; then
+  echo "step-7 report: replaced by the approver's rollback statement in the brief"
+else
+  gh api "repos/{owner}/{repo}/issues/$PR/comments?per_page=100" --paginate --jq '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER")
+    | (.body | sub("^[[:space:]]+"; "")) as $b
+    | if ($b | startswith("Release smoke: step 7,")) and ($b | contains("'"$SHA"'")) and ($b | contains("'"$MERGE"'")) then "step7 \($b | contains(", GREEN, exit 0"))" else empty end' > "$W/c8-hotfix-$SLUG.txt" || { echo "COMMENTS NOT READ"; exit 1; }
+  last="$(tail -n 1 "$W/c8-hotfix-$SLUG.txt")"
+  [ "$last" = "step7 true" ] || { echo "REFUSED: no GREEN step-7 report"; exit 1; }
+fi
+date="$(gh api "repos/{owner}/{repo}/commits/$MERGE" --jq .commit.committer.date)" || { echo "NOT READ"; exit 1; }
+cfg="$(gh api "repos/{owner}/{repo}/contents/.github?ref=$MERGE" --jq '[.[] | select(.name == "release.yml")] | length')" || { echo "NOT READ"; exit 1; }
+[ "$cfg" = 1 ] && echo "notes config on the merge commit: present" || echo "notes config on the merge commit: ABSENT: the notes will not be grouped (runbook section 10.9); say so in the report"
+echo "HOTFIX CHECKS OK: hotfix $SHA, merge $MERGE, merged at $date. Next: R-1 with AT set to that instant, then R-3"
+```
+
+**The version:** R-1 with `AT` = the merge commit's date, which gives the Israel day the fix reached `production`; then R-3, which adds `.2`, `.3` … when that day's version is taken by a tag, a `release/` branch or a release PR in any state. A version is never reused, so version order follows `production` order. R-3 moves past a taken version; it never refuses one. So H6a refuses first if the merge commit already carries a CalVer tag: a hotfix is published once, and a second run of `hotfix-publish` would otherwise put a second tag and Release on the same commit. Then R-2 for the previous live tag and R-5 with `TARGET` = the merge SHA. `applied-<v>.md` holds two plain lines RM writes from the brief, not bullets: the migrations applied and the flags flipped, as the approver confirmed them, or "None". H6b counts bullet lines as note lines, so bullets make it refuse.
+
+```bash
+# H6b: the hotfix Release text; its notes must list only the fix
+set -uo pipefail
+PR='<n>'; V='vYYYY.MM.DD'; SHA='<hotfix head SHA>'; MERGE='<merge SHA>'
+W="${TMPDIR:-/tmp}/release-work"
+for f in applied notes; do [ -s "$W/$f-$V.md" ] || { echo "MISSING OR EMPTY: $f-$V.md, stop"; exit 1; }; done
+{
+cat <<EOF
+Hotfix SHA: $SHA
+Merge SHA on production: $MERGE
+Hotfix PR: #$PR (its step-7 smoke report is on it)
+
+EOF
+cat "$W/applied-$V.md"
+printf '%s' "
+
+"
+cat "$W/notes-$V.md"
+} > "$W/release-$V.md"
+all="$(grep -c '^[*] ' "$W/release-$V.md")"
+named="$(grep -cE "^[*] .*#$PR([^0-9]|$)" "$W/release-$V.md")"
+[ "$all" = 1 ] && [ "$named" = 1 ] || { echo "REFUSED: the notes hold $all note lines, $named naming #$PR; a hotfix lists only the fix"; exit 1; }
+echo "built release-$V.md: run R-6 on it now, then continue"
+```
+
+Then R-6 on `release-<v>.md`, with the hotfix and merge SHAs as `KEEP`.
+
+```bash
+# H6c: the tag is still absent; tag and publish in one call, then read back. After R-6 printed R-6 OK.
+set -uo pipefail
+PR='<n>'; V='vYYYY.MM.DD'; MERGE='<merge SHA>'
+W="${TMPDIR:-/tmp}/release-work"
+t="$(gh api "repos/{owner}/{repo}/git/matching-refs/tags/$V" --jq '[.[] | select(.ref == "refs/tags/'"$V"'")] | length')" || { echo "NOT READ"; exit 1; }
+[ "$t" = 0 ] || { echo "REFUSED: tag $V already exists"; exit 1; }
+gh release create "$V" --target "$MERGE" --title "$V — Hotfix" --notes-file "$W/release-$V.md" --latest || { echo "RELEASE CREATE FAILED: stop"; exit 1; }
+ref="$(gh api "repos/{owner}/{repo}/git/ref/tags/$V" --jq '"\(.object.type) \(.object.sha)"')" || { echo "NOT READ"; exit 1; }
+rel="$(gh release view "$V" --json tagName,name,isDraft,isPrerelease --jq '"\(.tagName)|\(.name)|\(.isDraft)|\(.isPrerelease)"')" || { echo "NOT READ"; exit 1; }
+latest="$(gh api 'repos/{owner}/{repo}/releases/latest' --jq .tag_name)" || { echo "NOT READ"; exit 1; }
+body="$(gh release view "$V" --json body --jq '"vercel-app \(.body | test("vercel[.]app")); at-sign \(.body | test("@")); note lines \([.body | split([10] | implode)[] | select(startswith("* "))] | length); naming the hotfix PR \([.body | split([10] | implode)[] | select(startswith("* ")) | select(test("#'"$PR"'([^0-9]|$)"))] | length)"')" || { echo "NOT READ"; exit 1; }
+url="$(gh api "repos/{owner}/{repo}/releases/tags/$V" --jq .html_url)" || { echo "URL NOT READ"; exit 1; }
+echo "tag: $ref; release: $rel; latest: $latest; $body"
+[ "$ref" = "commit $MERGE" ] && [ "$rel" = "$V|$V — Hotfix|false|false" ] && [ "$latest" = "$V" ] && [ "$body" = "vercel-app false; at-sign false; note lines 1; naming the hotfix PR 1" ] && [ -n "$url" ] && echo "HOTFIX RELEASE OK: $url" || { echo "RELEASE MISMATCH: stop"; exit 1; }
+```
+
+No branch is deleted here: both go at `hotfix-close`. **Flags:** the confirmed list goes to the TL for DO, as at step 8; RM never sets one. **Released issues:** skipped until R11.4. **Report** to the TL: the version, the tag, the Release URL, the merge SHA, the notes-config line, and "next: `hotfix-merge-back`, today".
+
+### 10.6 `hotfix-merge-back`
+
+```bash
+# H7a: the hotfix is merged, tagged on its merge commit and published; then merge-back/<MB> at that merge commit, then the read-back
+# MB: the merge-back name, the slug itself; <slug>-2 only for the repair of a squashed merge-back (runbook section 10.8).
+set -uo pipefail
+PR='<hotfix PR>'; SLUG='<slug>'; MB='<slug>'; V='vYYYY.MM.DD'
+[[ "$SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || { echo "REFUSED: the slug is not lowercase kebab-case"; exit 1; }
+[ "$MB" = "$SLUG" ] || [ "$MB" = "$SLUG-2" ] || { echo "REFUSED: MB is neither the slug nor the slug with -2"; exit 1; }
+[[ "$V" =~ ^v[0-9]{4}[.][0-9]{2}[.][0-9]{2}([.][0-9]+)?$ ]] || { echo "REFUSED: not a CalVer version"; exit 1; }
+pr="$(gh pr view "$PR" --json state,baseRefName,headRefName,mergeCommit --jq '"\(.state) \(.baseRefName) \(.headRefName) \(.mergeCommit.oid // "none")"')" || { echo "NOT READ"; exit 1; }
+read -r state base head MERGE <<< "$pr"
+[ "$state" = MERGED ] && [ "$base" = production ] && [ "$head" = "hotfix/$SLUG" ] || { echo "REFUSED: not the merged hotfix/$SLUG PR into production"; exit 1; }
+tag="$(gh api "repos/{owner}/{repo}/git/ref/tags/$V" --jq '"\(.object.type) \(.object.sha)"')" || { echo "REFUSED: no tag $V (run hotfix-publish first)"; exit 1; }
+[ "$tag" = "commit $MERGE" ] || { echo "REFUSED: tag $V is not on this hotfix's merge commit ($tag)"; exit 1; }
+name="$(gh release view "$V" --json name --jq .name)" || { echo "REFUSED: no Release $V (run hotfix-publish first)"; exit 1; }
+[ "$name" = "$V — Hotfix" ] || { echo "REFUSED: Release $V is [$name]; a rolled-back hotfix is not merged back"; exit 1; }
+m="$(gh api "repos/{owner}/{repo}/git/matching-refs/heads/merge-back/$MB" --jq '[.[] | select(.ref == "refs/heads/merge-back/'"$MB"'")] | length')" || { echo "NOT READ"; exit 1; }
+p="$(gh pr list --head "merge-back/$MB" --state all --limit 20 --json number --jq length)" || { echo "NOT READ"; exit 1; }
+[ "$m" = 0 ] && [ "$p" = 0 ] || { echo "REFUSED: merge-back/$MB or a PR from it already exists"; exit 1; }
+gh api --method POST 'repos/{owner}/{repo}/git/refs' -f ref="refs/heads/merge-back/$MB" -f sha="$MERGE" --jq .object.sha || { echo "BRANCH NOT CREATED: stop"; exit 1; }
+got="$(gh api "repos/{owner}/{repo}/git/ref/heads/merge-back/$MB" --jq .object.sha)" || { echo "NOT READ"; exit 1; }
+[ "$got" = "$MERGE" ] && echo "MERGE-BACK BRANCH OK: merge-back/$MB at the hotfix merge $MERGE" || { echo "BRANCH MISMATCH: $got"; exit 1; }
+```
+
+`V` goes into the public title and body of the merge-back PR, so it is tied to this hotfix before anything is written: its tag must point at this hotfix's merge commit.
+
+H7b merges `main` into the branch with GitHub's merges endpoint, so no local ref is made (C-5). It decides by two ancestry reads, not by the status code: a new merge commit and "already contained" both leave a branch that holds `main` and the hotfix merge, and the reads prove exactly that. `--silent` prints nothing of the response, which carries author and committer fields. On a failure it reads the branch again, so a write that may have landed is never reported as "nothing was written". Running H7b again is safe: each run is one more merge of `main` into the branch, never a force.
+
+```bash
+# H7b: merge main into merge-back/<MB> through the API, then read back. On a failure, read the branch again.
+set -uo pipefail
+MB='<slug>'; MERGE='<hotfix merge SHA>'
+before="$(gh api "repos/{owner}/{repo}/git/ref/heads/merge-back/$MB" --jq .object.sha)" || { echo "NOT READ"; exit 1; }
+MAIN="$(gh api 'repos/{owner}/{repo}/commits/main' --jq .sha)" || { echo "NOT READ"; exit 1; }
+if ! gh api --method POST 'repos/{owner}/{repo}/merges' -f base="merge-back/$MB" -f head="$MAIN" -f commit_message="Merge main into merge-back/$MB" --silent; then
+  after="$(gh api "repos/{owner}/{repo}/git/ref/heads/merge-back/$MB" --jq .object.sha)" || { echo "MERGE FAILED AND THE BRANCH NOT READ BACK: stop and tell the TL"; exit 1; }
+  if [ "$after" = "$before" ]; then echo "NOT MERGED, branch unchanged: $after. A conflict or another error: runbook section 10.7"; else echo "MERGE FAILED BUT THE BRANCH CHANGED: $before to $after. Stop and tell the TL"; fi
+  exit 1
+fi
+a="$(gh api "repos/{owner}/{repo}/compare/$MAIN...merge-back/$MB" --jq '"\(.status) \(.behind_by)"')" || { echo "NOT READ"; exit 1; }
+b="$(gh api "repos/{owner}/{repo}/compare/$MERGE...merge-back/$MB" --jq .status)" || { echo "NOT READ"; exit 1; }
+[ "$a" = "ahead 0" ] && { [ "$b" = ahead ] || [ "$b" = identical ]; } && echo "MERGE-BACK BRANCH HOLDS main $MAIN AND the hotfix merge $MERGE" || { echo "MERGE-BACK MISMATCH: main [$a] hotfix [$b]"; exit 1; }
+```
+
+```bash
+# H7c: build the merge-back PR's body only
+set -uo pipefail
+PR='<hotfix PR>'; V='vYYYY.MM.DD'; MERGE='<hotfix merge SHA>'; MB='<slug>'
+W="${TMPDIR:-/tmp}/release-work"; mkdir -p "$W"
+cat > "$W/body-merge-back-$MB.md" <<EOF
+## Merge back
+
+Hotfix $V (#$PR) merged into production as $MERGE. This PR brings it into main (lifecycle section 6.1), so the next release merges cleanly.
+
+Merged with a merge commit, never squash. Labelled release, so it is left out of release notes.
+EOF
+echo "built body-merge-back-$MB.md: run R-6 on it now, with the merge SHA as KEEP, then continue"
+```
+
+```bash
+# H7d: the merge-back PR, its label, the read-back. After R-6 printed R-6 OK on body-merge-back-<MB>.md.
+set -uo pipefail
+MB='<slug>'; V='vYYYY.MM.DD'
+W="${TMPDIR:-/tmp}/release-work"
+HEAD="$(gh api "repos/{owner}/{repo}/git/ref/heads/merge-back/$MB" --jq .object.sha)" || { echo "NOT READ"; exit 1; }
+PR="$(gh api --method POST 'repos/{owner}/{repo}/pulls' -f base=main -f head="merge-back/$MB" -f title="chore(release): merge back hotfix $V" -F body=@- --jq .number < "$W/body-merge-back-$MB.md")" || { echo "PR NOT CREATED: stop"; exit 1; }
+gh pr edit "$PR" --add-label release || { echo "LABEL NOT ADDED: stop"; exit 1; }
+got="$(gh pr view "$PR" --json isDraft,baseRefName,headRefName,headRefOid,labels,autoMergeRequest --jq '"draft \(.isDraft); base \(.baseRefName); head \(.headRefName) \(.headRefOid); labels \([.labels[].name] | join(",")); auto-merge \(if .autoMergeRequest == null then "absent" else "PRESENT" end)"')" || { echo "NOT READ"; exit 1; }
+want="draft false; base main; head merge-back/$MB $HEAD; labels release; auto-merge absent"
+[ "$got" = "$want" ] && echo "MERGE-BACK PR #$PR OK" || { echo "PR MISMATCH: $got"; exit 1; }
+opened="$(gh pr view "$PR" --json createdAt --jq .createdAt)" || { echo "NOT READ"; exit 1; }
+echo "opened at $opened: run R-1 on it and on the hotfix merge instant (AC-8, same day)"
+```
+
+**The merge.** With Barak's OK in the brief, RM puts the merge-back PR on auto-merge with a merge commit, exactly as for any PR into `main` ([release-manager.md](/.claude/agents/release-manager.md) § Merging the PR); the merge queue lands it with its merge method, which is a merge commit, never squash. **Never Auto-fix** on this PR: an unreviewed fix commit would change what is merged back. A red required check or a failed queue run goes the runbook §10.7 route. If `main` has no queue (R4) and the PR falls behind, run H7b again, never *Update branch*. **Report** to the TL: the PR number and both Israel days.
+
+### 10.7 A merge-back conflict
+
+H7b refused and printed `branch unchanged`: `merge-back/<slug>` still points at the hotfix's merge commit. The endpoint does not say which files conflict, so RM reports only the refusal. The TL routes it as a feature cycle: RM sets up a worktree from `origin/merge-back/<slug>` ([release-manager.md](/.claude/agents/release-manager.md) (1b)); Dev merges `main` into it and resolves **every** conflict, however small; SA reviews the resolution; QA as SA directs; Barak sees the diff; RM pushes the merge commit to `merge-back/<slug>`, a plain push that git refuses unless it is a fast-forward. Never a force-push, never a write to `production` or `main`, never a resolution on `production` (C-1). Then `hotfix-merge-back` resumes at H7b, which is safe to run again. A red check or a failed queue run on the merge-back PR goes the same way.
+
+### 10.8 `hotfix-close`
+
+```bash
+# H8a: the merge-back landed on main as a merge commit, and the hotfix merge commit is on main
+set -uo pipefail
+MBPR='<merge-back PR>'; MB='<slug>'; MERGE='<hotfix merge SHA>'
+pr="$(gh pr view "$MBPR" --json state,baseRefName,headRefName,mergeCommit --jq '"\(.state) \(.baseRefName) \(.headRefName) \(.mergeCommit.oid // "none")"')" || { echo "NOT READ"; exit 1; }
+read -r state base head LANDED <<< "$pr"
+[ "$state" = MERGED ] && [ "$base" = main ] && [ "$head" = "merge-back/$MB" ] || { echo "REFUSED: not the merge-back/$MB PR merged into main ($state, $head into $base)"; exit 1; }
+np="$(gh api "repos/{owner}/{repo}/commits/$LANDED" --jq '.parents | length')" || { echo "NOT READ"; exit 1; }
+[ "$np" = 2 ] || { echo "REFUSED: the merge-back landed with $np parent(s), not as a merge commit; the hotfix merge commit is not on main. Stop and tell the TL"; exit 1; }
+on="$(gh api "repos/{owner}/{repo}/compare/$MERGE...main" --jq .status)" || { echo "NOT READ"; exit 1; }
+case "$on" in ahead|identical) echo "MERGE-BACK OK: the hotfix merge commit is on main" ;; *) echo "REFUSED: the hotfix merge commit is not on main ($on)"; exit 1 ;; esac
+```
+
+```bash
+# H8b: delete hotfix/<slug> and merge-back/<MB> unless already gone, then read back
+set -uo pipefail
+SLUG='<slug>'; MB='<slug>'
+[ "$MB" = "$SLUG" ] || [ "$MB" = "$SLUG-2" ] || { echo "REFUSED: MB is neither the slug nor the slug with -2"; exit 1; }
+h="$(gh api "repos/{owner}/{repo}/git/matching-refs/heads/hotfix/$SLUG" --jq '[.[] | select(.ref == "refs/heads/hotfix/'"$SLUG"'")] | length')" || { echo "NOT READ"; exit 1; }
+if [ "$h" = 1 ]; then gh api --method DELETE "repos/{owner}/{repo}/git/refs/heads/hotfix/$SLUG" || { echo "DELETE FAILED"; exit 1; }; fi
+m="$(gh api "repos/{owner}/{repo}/git/matching-refs/heads/merge-back/$MB" --jq '[.[] | select(.ref == "refs/heads/merge-back/'"$MB"'")] | length')" || { echo "NOT READ"; exit 1; }
+if [ "$m" = 1 ]; then gh api --method DELETE "repos/{owner}/{repo}/git/refs/heads/merge-back/$MB" || { echo "DELETE FAILED"; exit 1; }; fi
+h="$(gh api "repos/{owner}/{repo}/git/matching-refs/heads/hotfix/$SLUG" --jq '[.[] | select(.ref == "refs/heads/hotfix/'"$SLUG"'")] | length')" || { echo "NOT READ"; exit 1; }
+m="$(gh api "repos/{owner}/{repo}/git/matching-refs/heads/merge-back/$MB" --jq '[.[] | select(.ref == "refs/heads/merge-back/'"$MB"'")] | length')" || { echo "NOT READ"; exit 1; }
+[ "$h$m" = 00 ] && echo "BOTH BRANCHES GONE: hotfix/$SLUG, merge-back/$MB" || { echo "STILL THERE: hotfix $h, merge-back $m"; exit 1; }
+```
+
+RM then removes the local worktrees of both branches ([release-manager.md](/.claude/agents/release-manager.md) (1b)). **Report** to the TL: the hotfix is closed, and a release can be cut again.
+
+**A squashed merge-back** (H8a refuses) is repaired without force. Run H7a to H7d with `MB='<slug>-2'` (`SLUG` stays the slug, so H7a still checks the hotfix PR's head `hotfix/<slug>`); this cuts `merge-back/<slug>-2` at the same hotfix merge commit, and it is merged with a merge commit. Then run H8a for `<slug>-2` only (it refuses the squashed one by design), and H8b for both names: once with `MB='<slug>-2'` and once with `MB='<slug>'`. The TL tells Barak.
+
+### 10.9 Before the first release
+
+GitHub reads `.github/release.yml` at the target commit, and `production` does not have it until the first release merges. A hotfix before that gets **ungrouped** notes: one list, no Security or Fixes heading. It still lists only the fix, which H6b and H6c check, and the strip (R-5) and R-6 still run. H3a and H6a print whether the config is there; RM's report then says "notes not grouped". It is a warning, never a refusal: a Sev 1 or Sev 2 fix does not wait on how its notes are grouped. Nothing about it goes into the public Release.
+
+### 10.10 First real hotfix
+
+AC-8 closes at the first real hotfix. Record each line in the requirement.
+
+| Check | Read |
+|---|---|
+| The tag points at the hotfix's `production` merge commit | H6c (`commit <merge SHA>`) |
+| The Release title says Hotfix, and its notes list only the fix | H6c (`note lines 1; naming the hotfix PR 1`) |
+| The merge-back PR comes from `merge-back/<slug>` and is labelled `release` | H7d |
+| It is opened the same Israel day as the hotfix's merge | H7d's report: R-1 on both instants |
+| It merged as a merge commit, and the hotfix merge commit is on `main` | H8a |
+| It is left out of the next release's notes | At that release's step 8b: no note line names the merge-back PR (the same count as for the release PR, run once more with its number) |
+| `production` saw no push or force-push | runbook §12's activity read, from the hotfix cut |
+
+A hotfix merged in the last hour before midnight, Israel time, can cross into the next day while the 30-minute watch runs, because H7a needs the published Release. That is not a refusal: RM's report prints both days, and the TL records the reason.
 
 ---
 
@@ -808,7 +1185,8 @@ Each is a stop with one line to the TL.
 |---|---|---|
 | Baseline | a CalVer tag or a Release already exists, or the version is taken | Baseline 1, R-3, and the tag again just before the create in Baseline 3 |
 | Baseline | Production answers with another SHA | Baseline 2 |
-| Step 1 | another PR into `production` is open | Step 1a |
+| Step 1 | another PR into `production` is open, or a hotfix or merge-back branch exists (a hotfix in flight or not closed) | Step 1a |
+| Step 1 | `production`'s tree differs from the merge base's (a hotfix not merged back, or a release SHA from before the merge back) | Step 1c |
 | Step 1 | the brief lacks the approver, the 30-minute watch or the Sev 1/2 statement | brief |
 | Step 1 | the stamp is not `staging`, its commit is missing, the short SHA is ambiguous or unknown, or the commit is not on `main` | Step 1c |
 | Step 1 | nothing to release | Step 1c |
@@ -825,11 +1203,28 @@ Each is a stop with one line to the TL.
 | Step 8 | step 7 is not confirmed by the approver in the brief, or no GREEN step-7 report | brief, Step 8a |
 | Step 8 | a note line names the release PR | Step 8b, Step 8c |
 | Step 8, rollback | the tag already exists | Step 8a, and again just before the create in Step 8c or Rollback A |
-| Steps 4 and 8, rollback | a scratch file the block reads is missing or empty | Step 4f, Step 8b, the Rollback line block |
+| Steps 4 and 8, rollback, hotfix publish | a scratch file the block reads is missing or empty (`MISSING OR EMPTY`) | Step 4f, Step 8b, the Rollback line block, H6b |
 | Rollback | `LAST` is the rolled-back version itself | the Rollback line block |
 | Step 4 | the checks came back empty while `production` has a required-checks rule (`NOT READ`) | Step 4e |
 | Rollback, Release already published | the saved body does not start with the rollback line | Rollback B2 |
 | Steps 5 to 7 | asked to apply a migration, set a setting, merge, or verify | runbook §7 |
+| Hotfix cut | the ruleset gate is not `OK`; no live CalVer tag (the baseline is not done) | R-4, R-2 |
+| Hotfix cut | the slug is not kebab-case; a PR into `production` is open; any hotfix or merge-back branch exists | H1a |
+| Hotfix open | another PR into `production` is open (with `PR` set, after a later commit: the open PRs are not exactly that PR from `hotfix/<slug>`); `production` moved since the cut; nothing on the branch; 300 or more files; the ruleset gate is not `OK` | H3a, R-4 |
+| Hotfix open | the group label is not `bug` or `security`; the title is empty or holds an at-sign, a vercel-app host or a GitHub URL; the read-back differs | H3c, R-6 |
+| Hotfix open, after a later commit | the refreshed body's read-back differs (`BODY MISMATCH`): a vercel-app host or an at-sign in it, not exactly the four headings, a draft, auto-merge on, or labels other than `bug,hotfix` or `hotfix,security` | H3d |
+| Hotfix publish | the PR is not merged into `production`, its head is not `hotfix/<slug>`, or it has no `hotfix` label | H6a |
+| Hotfix publish | the merge commit is not on `production`, has one parent, or its second parent is not the hotfix head; the trees differ | H6a |
+| Hotfix publish | no GREEN step-7 report (unless rolling back) | H6a |
+| Hotfix publish | the notes do not hold exactly one note line, naming the hotfix PR | H6b, H6c |
+| Hotfix publish | the merge commit already carries a CalVer tag: the hotfix is already published (on the rollback path: run B0 to B3 with that tag, runbook §9) | H6a |
+| Hotfix publish | the tag was created between R-3 and the create (R-3 itself never refuses a taken version; it moves to the next suffix) | H6c, the read just before the create |
+| Merge back | the slug is not lowercase kebab-case; `V` is not a CalVer version; `MB` is neither the slug nor the slug with `-2`; not the merged hotfix PR; the tag is not on its merge commit; its Release is missing or rolled back; the branch or a PR from it already exists | H7a |
+| Merge back | the merge of `main` fails (branch unchanged: runbook §10.7; branch changed: stop); either ancestry read fails | H7b |
+| Merge back | the merge-back PR's read-back differs (`PR MISMATCH`): a draft, another base, head or head SHA, labels other than `release`, or auto-merge on | H7d |
+| Hotfix close | the merge-back PR is not merged into `main`; its merge has one parent (squashed); the hotfix merge commit is not on `main` | H8a |
+| Hotfix close | `MB` is neither the slug nor the slug with `-2`; a delete fails (`DELETE FAILED`); a branch is still there after the deletes (`STILL THERE`) | H8b |
+| Any hotfix step | asked to merge the hotfix PR, put it on auto-merge, push to `production`, or force-push | RM never-list |
 | Any read | an error | "not read" refuses |
 
 ---
@@ -866,4 +1261,5 @@ It exits 1 unless it prints `pr_merge: 1; push: 0; force_push: 0`. The read cann
 
 | Date | Change | Details |
 |---|---|---|
+| 2026-12-08 | R11.3: hotfix and merge-back | Section 10 replaces "Not yet": `hotfix-cut` (H1a), `hotfix-open` (H3a to H3d), `hotfix-publish` (H6a to H6c), `hotfix-merge-back` (H7a to H7d, `main` merged into `merge-back/<slug>` with the merges endpoint, read back on failure too), the conflict path, `hotfix-close` (H8a, H8b), the notes-config warning and the first-hotfix checklist. Step 1a refuses while a hotfix or merge-back branch exists; step 1c refuses unless `production`'s tree is the merge base's. §9 names the hotfix rollback path (H6a and H6b in place of 8a and 8b). §2 extends the writes and the no-Auto-fix rule to hotfix and merge-back PRs. Refusals added to §11. After SA's code review: H3a takes `PR`, so the refresh after a later commit can run; the merge-back blocks name their branch with `MB`, so a squashed merge-back can be repaired as `<slug>-2`; H3d reads the labels back. After QA: H6a refuses a merge commit that already carries a CalVer tag, so a hotfix is published once; §9 splits the hotfix rollback into "no Release yet" and "already published" (B0 to B3 with that tag); 10.5 asks for plain lines in `applied-<v>.md`; §11 gains the missing hotfix rows. Pinned by `tests/release-runbook.guard.test.ts` |
 | 2026-12-08 | Created | R11.2: the baseline, steps 1, 4 and 8, the re-cut, after a rollback; shared reads R-1 (Israel date in node) to R-6 (public-text check); the ruleset gate also refuses the up-to-date rule; comments count only from the owner or a member; refusals; first-live-run checklist. After SA's code review: the tag-absent read sits on the two lines before every Release create call, in the same block; step 1 builds the body (1e) apart from the PR write (1f) so R-6 runs between them; step 8b refuses a note line naming the release PR before anything is public. After QA: steps 4f and 8b and the new rollback-line block refuse a missing or empty scratch file, and the prose names all six step-4 files; step 4e saves `checks-<v>.md`; step 4d lists every environment name on a line, in the dot and bracket forms, and shows destructuring lines to read by eye; step 8c prints the Release URL; the first-live-run activity read compares and exits 1 itself; every section sign says lifecycle or runbook. After QA's re-check: a published Release is rolled back as B0 (save the body), B1 (title only), R-2, B3 (latest, at once), the rollback line (it refuses `LAST` = the rolled-back version; a second run adds nothing and exits 0), R-6, B2 (notes, read back), B3 again; step 4e writes "no required checks" only when the ruleset has no required-checks rule; every `gh` read into a variable refuses on an error. Pinned by `tests/release-runbook.guard.test.ts` |
