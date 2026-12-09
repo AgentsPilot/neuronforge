@@ -648,6 +648,10 @@ export function useInsights(): UseInsightsResult {
       /* Reported by the list's error line; nothing changed. */
       return false;
     }
+    /* The question banner for this same type said "hidden for 30 days": once
+       it is shown again that line is no longer true, so it closes (owner
+       report 2026-12-09). A banner about another type stays. */
+    setQuietPrompt((open) => (open?.recommendationType === recommendationType ? null : open));
     await fetchInsights();
     return true;
   }, [fetchInsights]);

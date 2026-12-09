@@ -1,10 +1,10 @@
 # Requirement: Business OS Learning Loop, Phase B
 
-> **Last Updated**: 2026-12-08
+> **Last Updated**: 2026-12-09
 
 **Created by:** BA
 **Date:** 2026-12-08
-**Status:** SA requirement review done 2026-12-08: approved with changes (see [SA Requirement Review](#sa-requirement-review)). OQ-B3, OQ-B5 and OQ-B10 ruled. Copy (5.3) approved by the owner (OB-8).
+**Status:** **Implemented: Phase B complete** (B-0 to B-6 and the finalize round, 2026-12-09; see the [workplan](/docs/workplans/BUSINESS_OS_LEARNING_LOOP_PHASE_B_WORKPLAN.md) §15b). ENV-B4 (`ADVISOR_QUIETING_ENABLED`) set by the owner in Vercel production on 2026-12-09, verification pending the next production deploy. The 36 hidden-list labels are approved (OB-12); the failed-press toast reuses approved wording (OB-13). Migration 20261154 awaits SA's text re-check after CR-F-1 before it is applied (ENV-B6). Earlier: SA requirement review done 2026-12-08: approved with changes (see [SA Requirement Review](#sa-requirement-review)). OQ-B3, OQ-B5 and OQ-B10 ruled. Copy (5.3) approved by the owner (OB-8).
 
 ## Overview
 
@@ -73,6 +73,8 @@ Recorded 2026-12-08. These close the matching open questions in section 10.
 | OB-9 | **SB-3 confirmed: dismissals already inside the 90-day window count toward the first run after switch-on.** There is no fresh-start date. Some owners will therefore be asked on their first Dismiss or Not now after the flag goes on (recorded 2026-12-08, after the SA review) | SA review "Needs the owner" | SB-3, B1-R3, slice B-4 |
 | OB-10 | **A failed answer to the quiet question has its own line.** The spell the press already started stays (unanswered counts as Not now, 30 days), so "Nothing was hidden" would be untrue there. New key `insights.quiet.answerError` (5.3), used only when saving an answer fails; `insights.quiet.error` stays for Show again (B-6) (recorded 2026-12-09, SA code review B-5, CR-B5-2) | CR-B5-2 | 5.3, B1-R10, slice B-5 |
 | OB-11 | **A failed Show again says the advice is still hidden.** "Nothing was hidden" described the wrong thing on the undo path: a failed Show again leaves the type hidden. The existing key `insights.quiet.error` (used only by Show again) is reworded, no new key: en "That didn't save. This kind of advice is still hidden. Please try again.", he "השמירה לא הצליחה. המלצות מהסוג הזה עדיין מוסתרות. כדאי לנסות שוב.", es "No se pudo guardar. Este tipo de consejo sigue oculto. Inténtalo de nuevo." (recorded 2026-12-09, SA code review B-6, CR-B6-1) | CR-B6-1 | 5.3, B1-R10, slice B-6 |
+| OB-12 | **The 36 hidden-list labels are approved as written** (en, he, es): a static `insight.detector.<id>` label for the 26 detectors that had none and for all 10 `correlated_*` stories, as listed in the workplan's "Copy for owner approval (labels)" (recorded 2026-12-09, finalize round) | Workplan §15b, F.1 (WR-12) | B1-R9, slice B-6 |
+| OB-13 | **A Dismiss / Not now / Got it the server did not save says so.** Owner: "fix all issues". New key `insights.action.failed`, shown as an error toast, with the already-approved wording of `setup.clock.failed` copied word for word: en "That did not save. Please try again.", he "זה לא נשמר. נסו שוב.", es "No se guardó. Inténtalo de nuevo." No new wording (recorded 2026-12-09, SA Code Review: Finalize, ruling 2) | SA finalize ruling 2 | B1-R10, the press |
 
 ---
 
@@ -472,6 +474,8 @@ No other slice needs a migration: G-1 uses the existing `audit_trail` (no CHECK 
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-09 | OB-12 and OB-13 recorded | OB-12: the owner approved the 36 hidden-list labels as written. OB-13: a failed Dismiss / Not now / Got it shows a toast, new key `insights.action.failed` with the approved wording of `setup.clock.failed` in en / he / es (SA Code Review: Finalize, ruling 2; owner: fix all issues) |
+| 2026-12-09 | Status: implemented, Phase B complete | All slices built and through SA and QA; finalize round added the static hidden-list labels for every detector and story (new copy, awaiting owner approval, so B1-R9's label no longer falls back to a card title for any catalogued type), the 500 on a failed Dismiss / Not now / Got it write (SA B-5 ruling 1), and index migration 20261154 for the Double contact tile (B2-R3), not applied. ENV-B4 set by the owner 2026-12-09 |
 | 2026-12-09 | OB-11 recorded; 5.3 amended | Owner decision on SA CR-B6-1: `insights.quiet.error`, shown only when Show again fails, now says the advice is still hidden (en, he, es as in 5.3); no new key |
 | 2026-12-09 | OB-10 recorded; 5.3 amended | Owner decision on SA CR-B5-2: a failed answer to the quiet question shows a new line, `insights.quiet.answerError` (en, he, es as in 5.3), because the spell the press started stays hidden for 30 days; `insights.quiet.error` is kept for Show again (B-6) |
 | 2026-12-08 | SA workplan review: factual corrections | S-7: the daily briefing, its email and the digest carry no advisor lines (B1-R5, 5.4 line 1); the push surfaces are the dashboard GET and My Day. S-8: the dashboard feed does not go through `buildBusinessState` (section 7 performance); section 8 code row corrected (filter in `quietFilter.ts` and the insights GET, not the prioritizer; no G-2 code). SA review conditions 2 and 4 annotated. No decision changed |

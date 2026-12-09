@@ -285,6 +285,27 @@ describe('failures', () => {
     expect(mockLogger.error).toHaveBeenCalled();
   });
 
+  it('in development the 500 carries details, for both the write error and a throw (QA B-6 edge case 1)', async () => {
+    /* `NODE_ENV` is typed read-only; the cast is only to set it for this case. */
+    const env = process.env as Record<string, string | undefined>;
+    const original = env.NODE_ENV;
+    env.NODE_ENV = 'development';
+    try {
+      mockTable.failNext = new Error('connection reset by peer');
+      const written = await showAgain();
+      expect(written.status).toBe(500);
+      expect((await written.json()).details).toBe('connection reset by peer');
+
+      mockGetUser.mockRejectedValueOnce(new Error('auth exploded'));
+      const thrown = await showAgain();
+      expect(thrown.status).toBe(500);
+      expect((await thrown.json()).details).toBe('auth exploded');
+    } finally {
+      env.NODE_ENV = original;
+    }
+    expect(mockTable.rows[0].state).toBe('quiet_not_relevant');
+  });
+
   it('a failing audit changes nothing: still 200 and shown, one error line', async () => {
     mockAuditLog.mockRejectedValue(new Error('audit down'));
     const res = await showAgain();

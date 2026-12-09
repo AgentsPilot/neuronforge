@@ -21,6 +21,9 @@
  * No network: `onShowAgain` is a mock.
  */
 
+import '@testing-library/jest-dom';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { en } from '@/lib/business-os/translations/en';
 import { he } from '@/lib/business-os/translations/he';
@@ -59,15 +62,20 @@ const notRelevant: QuietTypeInfo = {
   insightId: 'i1',
   fallbackTitle: 'Leads gone cold',
 };
+/*
+ * The two below use type ids no dictionary knows: every catalogued detector and
+ * story has a static label since WR-12 was closed, so the title and type-id
+ * steps are reached only by a type added later.
+ */
 const notNow: QuietTypeInfo = {
-  recommendationType: 'correlated_pipeline_stall',
+  recommendationType: 'correlated_some_future_story',
   state: 'quiet_not_now',
   hiddenUntil: UNTIL,
   insightId: 'i2',
   fallbackTitle: 'Deals are stuck',
 };
 const unanswered: QuietTypeInfo = {
-  recommendationType: 'web_link_dead_destination',
+  recommendationType: 'some_future_detector',
   state: 'quiet_unanswered',
   hiddenUntil: UNTIL,
   insightId: null,
@@ -136,6 +144,60 @@ describe('the list', () => {
     expect(rows[2].textContent).toContain(`Hidden until ${date}`);
   });
 
+  it('the reason is keyed on the state: a dated state with no date shows no reason, never "not relevant"', () => {
+    const datedWithoutDate: QuietTypeInfo = { ...notNow, recommendationType: 'conv_no_next_step', hiddenUntil: null };
+    const notRelevantWithDate: QuietTypeInfo = { ...notRelevant, hiddenUntil: UNTIL };
+    render(<QuietHiddenList types={[datedWithoutDate, notRelevantWithDate]} onShowAgain={jest.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Show list' }));
+
+    const rows = screen.getAllByTestId('quiet-hidden-row');
+    expect(rows[0].textContent).not.toContain('Hidden: not relevant');
+    expect(rows[0].textContent).not.toContain('Hidden until');
+    expect(rows[0].textContent).toContain(en['insight.detector.conv_no_next_step']);
+    expect(rows[1].textContent).toContain('Hidden: not relevant');
+    expect(rows[1].textContent).not.toContain('Hidden until');
+  });
+
+  it('a catalogued story shows its own static label, not her card title (WR-12)', () => {
+    const story: QuietTypeInfo = { ...notNow, recommendationType: 'correlated_pipeline_stall' };
+    render(<QuietHiddenList types={[story]} onShowAgain={jest.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Show list' }));
+    const row = screen.getByTestId('quiet-hidden-row');
+    expect(row.textContent).toContain(en['insight.detector.correlated_pipeline_stall']);
+    expect(row.textContent).not.toContain('Deals are stuck');
+  });
+
+  it('the heading shows over rows and hides once the last row is shown again (owner round 2026-12-09)', async () => {
+    const onShowAgain = jest.fn().mockResolvedValue(true);
+    const { rerender } = render(<QuietHiddenList types={[notRelevant]} onShowAgain={onShowAgain} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Show list' }));
+    expect(screen.getByText('Hidden advice')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show again' }));
+    await waitFor(() => expect(screen.getByRole('status')).toBeTruthy());
+    rerender(<QuietHiddenList types={[]} onShowAgain={onShowAgain} />);
+
+    expect(screen.getByText('Hidden advice')).not.toBeVisible();
+    /* Still the region's label, unseen. */
+    expect(screen.getByRole('region', { name: 'Hidden advice' })).toBeTruthy();
+  });
+
+  it('Show again is the outlined secondary: transparent, a border, never a filled primary (owner round 2026-12-09)', () => {
+    render(<QuietHiddenList types={[notRelevant]} onShowAgain={jest.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Show list' }));
+    const button = screen.getByRole('button', { name: 'Show again' });
+    expect(button.style.background).toBe('transparent');
+    expect(button.style.color).not.toBe('rgb(255, 255, 255)');
+
+    /* jsdom drops `var(...)` values, so the tokens are pinned on the source. */
+    const source = readFileSync(join(__dirname, '..', 'QuietHiddenList.tsx'), 'utf8');
+    const showAgainButton = source.slice(source.indexOf('onClick={() => void showAgain('), source.indexOf("{t('insights.quiet.row.showAgain')}"));
+    expect(showAgainButton).toMatch(/background: 'transparent'/);
+    expect(showAgainButton).toMatch(/border border-\[var\(--v2-border\)\] hover:border-\[var\(--v2-text-muted\)\]/);
+    expect(showAgainButton).not.toMatch(/border: '1px solid/);
+    expect(showAgainButton).not.toMatch(/var\(--v2-primary\)/);
+  });
+
   it('labels: static first, then her card title, then the readable type id', () => {
     render(<QuietHiddenList types={[notRelevant, notNow, unanswered]} onShowAgain={jest.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: 'Show list' }));
@@ -144,7 +206,7 @@ describe('the list', () => {
     expect(rows[0].textContent).toContain(en['insight.detector.crm_cold_leads']);
     expect(rows[0].textContent).not.toContain('Leads gone cold');
     expect(rows[1].textContent).toContain('Deals are stuck');
-    expect(rows[2].textContent).toContain('web link dead destination');
+    expect(rows[2].textContent).toContain('some future detector');
   });
 
   it('each Show again is a button that names its type', () => {
@@ -168,7 +230,7 @@ describe('Show again', () => {
 
     await waitFor(() => expect(screen.getByRole('status').textContent).toBe('This kind of advice will show again.'));
     expect(onShowAgain).toHaveBeenCalledTimes(1);
-    expect(onShowAgain).toHaveBeenCalledWith('correlated_pipeline_stall');
+    expect(onShowAgain).toHaveBeenCalledWith('correlated_some_future_story');
     expect(screen.queryByRole('alert')).toBeNull();
   });
 

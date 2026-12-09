@@ -1,6 +1,6 @@
 # Business OS — Insights Module (as-merged into `main`)
 
-> **Last Updated**: 2026-12-08
+> **Last Updated**: 2026-12-09
 > **Verified against**: `main` @ `d3312431` (local == `origin/main`, 0 ahead / 0 behind)
 
 ## Overview
@@ -158,6 +158,41 @@ Not part of the insight subsystem, but the advisor reads it, so it is mapped her
 **Ranking is not ownership (S4-D6).** The advisor's ranking damp joins on the agent's covered gap, not on `jobId`. Do not "fix" it onto the job: that would move which cards are demoted.
 
 **The known exceptions to "one dedupe per job" (W-Q9, S5b-D3).** Two older floors stay beside the gate's interval claim, because removing either would send messages that are not sent today. (1) `sendBookingLink` keeps its per-contact `booking_link_chase` ever-claim. (2) The advisor's `followupNudge` keeps its 30-day `lead_responses` quiet period, which is wider than any job interval and spans every kind the lead queue sends. Both are the owner's call after the pilot.
+
+### Advisor quieting (Learning Loop Phase B)
+
+An advisor type the owner turns down three times in a row goes quiet: the app asks once whether it is not relevant or just not now, and the owner can see every quiet type and bring it back. Requirement B1-R1 to B1-R12; [workplan](/docs/workplans/BUSINESS_OS_LEARNING_LOOP_PHASE_B_WORKPLAN.md) slices B-4 to B-6.
+
+**Display-only.** Quiet changes what the owner is SHOWN, never what the module knows. A quiet type keeps being detected, stored, correlated and measured. The detect run, chat and the daily briefing **never read quiet state**: `buildLearned.ts` calls `learnAttention` without the quiet reader, and the state builder, `DetectorEngine`, the detect cron and the briefing files import none of `AdvisorQuietStateRepository`, `learnQuiet` or `quietFilter` (pinned by `learn/__tests__/quietIsDisplayOnly.guard.test.ts`). If the detect run read it, `resolveStaleInsights` could close a quiet type's findings and the outcome sweep would stop measuring them. Needs-you items and held sends never quiet (`quietNeverTouchesNeedsYou.guard`).
+
+| Piece | What it is |
+|---|---|
+| `advisor_quiet_state` (20261152) | One row per user and advisor type (`recommendation_type`, UNIQUE with `user_id`): `state` (`shown`, `quiet_unanswered`, `quiet_not_now`, `quiet_not_relevant`), `hidden_until` (NULL for not relevant: until the owner brings it back), `run_from` (presses at or before it do not count again), `insight_id` (the card that started the spell). RLS: the owner may SELECT her rows; no write grant to `authenticated`. Written only by `AdvisorQuietStateRepository` under the service role, every statement `.eq('user_id', userId)`. No delete method; rows go with the account (cleanup 20261153) |
+| `learn/attention.ts` `learnQuiet` | The one interpreter: the active quiet types, and per type the run of consecutive advisor turn-downs (`dismissed` and `snoozed`) after `run_from`, over the owner's 90-day history. `approved` breaks the run; exposures neither count nor break it |
+| The press (`POST /api/business-os/insights`, `dismiss` / `snooze`) | After the status write succeeded, and only with the flag on: when this press brings the run to 3 (`QUIET_RUN_THRESHOLD`), start a spell stored as `quiet_unanswered` for 30 days (`QUIET_SPELL_DAYS`) and answer `askQuiet`. A failed status write answers 500 and starts nothing. `quiet_answer` saves Not relevant or Not now |
+| `visible/quietFilter.ts` `withoutQuiet` | Pure. The dashboard GET leaves quiet types off the carousel and the correlated stories; My Day leaves them out in memory. A quiet line inside a visible parent card stays |
+| `visible/quietType.ts` | The type shape the undo route accepts (`QUIET_TYPE_PATTERN`, 1 to 200) and the hidden list's label: the static `insight.detector.<id>` key, then her card's title, then the type id. Every catalogued detector and story has a static key (WR-12) |
+| `POST /api/business-os/insights/quiet` | Show again: back to `shown`, `run_from` = now, so three NEW turn-downs are needed. Never reads the flag (it can only un-hide) |
+| UI | `QuietQuestion.tsx` (in the advisor card, or above the idle card when the press emptied the carousel), `QuietHiddenList.tsx` (in the card's footer, or under the idle card), `hooks/useInsights.ts` (`quietPrompt`, `answerQuiet`, `showAgain`) |
+
+**The flag.** `ADVISOR_QUIETING_ENABLED` (server-only, platform-wide, code default off; reader `isAdvisorQuietingEnabled()`). Off: no press reads or writes quiet state, the GET filters nothing and answers `quiet: { enabled: false, types: [] }`, nothing renders. No per-account switch (`quietIsPlatformWide.guard`). Current production state: [feature_flags.md](/docs/feature_flags.md).
+
+### Held sends (Learning Loop Phase A, slices 7 and 8)
+
+Not part of the insight subsystem; it shares the Needs-you card and the reaction store, so it is mapped here. Owed since Phase A slice 7.
+
+A held send is an automatic client message the pre-send gate stopped for the owner's OK. It is the `hold` row of `client_send_decisions` (20261145), with the message it would have sent (stored only on a hold) and a `hold_status`.
+
+| Piece | What it is |
+|---|---|
+| Where a hold comes from | `jobs/preSendGate.ts` runs the A3 checks (`jobs/holdChecks.ts`, from slice 8: the money jobs `invoice_chase` and `quote_follow_up`). A check that trips, or cannot read its facts, turns the claim into a `hold` for `HOLD_DAYS` |
+| Lifecycle (`hold_status`) | `held` → `released` / `released_edited` (the owner pressed Send / Edit and send), `rejected` (Don't send), `expired` (nobody answered in three days: **silence never means yes**), `superseded` (the invoice was paid or the quote answered before the release) |
+| Needs-you | `held/heldItem.ts` builds the `held_for_approval` row. `canRelease` (only `invoice_chase` and `quote_follow_up`) and `canEdit` (an owner note above the fixed copy, email only) are shared by the card and the route, so a button shown is a button accepted |
+| Release | `POST /api/business-os/held-sends/[id]` (`send`, `edit_and_send`, `dont_send`) → `held/releaseHeldSend.ts`: conditional `held → released`, the still-open check, then the job's **own** send function with `sender: 'owner'`, the message rebuilt from live records. A definite failure puts it back on hold if its three days are not over. One reaction per decision in `owner_insight_history` |
+| Expiry | `held/expireHeldSends.ts`, a step of the existing `*/5` lead-response cron (no `vercel.json` entry). The `expire_held_sends` RPC (20261149) claims due holds with `FOR UPDATE SKIP LOCKED` and records exactly one `ignored` reaction each (`durable-queue-drain`) |
+| No re-asking (20261150) | A hold rejected or expired inside the job's interval also claims the entity, so the next automatic run is refused `duplicate_within:<job>` instead of asking the owner again |
+| Briefing and audit | Expired items are named once in the email briefing (`heldExpired`). Audit events `BOS_HELD_SEND_*`, entity = the decision's own entity |
+| Admin reads | The Double contact tile (B-3) reads `pass`, `owner` and `refuse` rows across accounts; migration 20261154 adds two indexes for those reads: `(created_at, id)` with no predicate, and `(job_id, entity_id, created_at) WHERE send_failed_at IS NULL`. Neither predicate names `decision`, which is filtered on the heap, because PostgREST's prepared statements can run on a cached generic plan that cannot prove a parameter-valued `decision` filter implies a partial predicate (SA Code Review: Finalize, ruling 1) |
 
 ## 3. Data model
 
@@ -465,6 +500,7 @@ They remain accurate about the **agent** insight system and are still the right 
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-09 | Advisor quieting and held sends mapped (Learning Loop Phase B finalize) | Two sections under §2: **Advisor quieting** (display-only, never read by detect, chat or the briefing; `advisor_quiet_state`; `learnQuiet`; the press, the filter, the label order, Show again; the `ADVISOR_QUIETING_ENABLED` flag) and **Held sends**, owed since Phase A slice 7 (where a hold comes from, the `hold_status` lifecycle, Needs-you, release, expiry, 20261150, and the 20261154 admin read indexes, neither partial on `decision`) |
 | 2026-12-08 | Learning Loop Phase A slice 6: reactions | `owner_insight_history` widened as the one reaction store (20261147); who writes, when a press records (SR-9), the recommendation types, the one reader, what ranks (advisor only, 3-reaction floor on new reactions), "Not now", and the exposure denominators (W-Q10) |
 | 2026-12-08 | Learning Loop Phase A slice 5b: who handles a client job | New §2 subsection on `lib/business-os/jobs/`: the two meanings of unknown, J-R2 as read in Phase A (S5a-D1), ranking is not ownership (S4-D6), and the two known exceptions to one dedupe per job: the `booking_link_chase` ever-claim (W-Q9) and the nudge's 30-day quiet period (S5b-D3, SA) |
 | 2026-12-07 | Learning Loop Phase A slice 2: the doc says what the code does, and the card says only what will happen | A0-R17. Detector count taken from code: **50** (`new *Detector(` in `DetectorEngine.ts`), was 40. Schedules taken from `vercel.json`: detect is **daily at 03:30 UTC**, not every 15 minutes; `insight-actions`, `insight-measure` and `insight-hypotheses` added. Translation keys live in `lib/business-os/translations/{en,he,es}.ts`, not `LanguageContext.tsx`. Module map gains `learn/`, `state/`, `teach/`, `dedupe/`, `coverage/`, `visible/`, `lifecycle/`, `verify/`, `act/`. A pointer to the J job matrix. The modal, `selectInsight` and GET `[id]` recorded as **unreachable, retained** (OQ-3). Behaviour recorded: POST `automate` answers 409 and writes nothing while the rung refuses standing rules; `snoozeUntil` bounded to the future and 30 days; the advisor no longer queues `chase_overdue_invoices` (W-Q11); "Not now" on the card snoozes for a week. See [the workplan](/docs/workplans/BUSINESS_OS_LEARNING_LOOP_PHASE_A_WORKPLAN.md) §7 |

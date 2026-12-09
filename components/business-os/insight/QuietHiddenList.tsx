@@ -89,8 +89,15 @@ export function QuietHiddenList({ types, onShowAgain }: QuietHiddenListProps) {
   const count = types.length;
   const footer = count === 1 ? t('insights.quiet.footer_one') : t('insights.quiet.footer_other', { count });
 
-  const reason = (q: QuietTypeInfo): string => {
-    if (q.state === 'quiet_not_relevant' || !q.hiddenUntil) return t('insights.quiet.row.notRelevant');
+  /*
+   * Keyed on the state alone (SA B-6 suggestion): "not relevant" only for a
+   * not-relevant row. A dated state that somehow arrives with no date says
+   * nothing rather than claim a reason it does not have; `learnQuiet` never
+   * reports that combination as active.
+   */
+  const reason = (q: QuietTypeInfo): string | null => {
+    if (q.state === 'quiet_not_relevant') return t('insights.quiet.row.notRelevant');
+    if (!q.hiddenUntil) return null;
     const date = new Date(q.hiddenUntil).toLocaleDateString(
       language || undefined,
       timeZoneOptions({ day: 'numeric', month: 'short', year: 'numeric' })
@@ -136,7 +143,14 @@ export function QuietHiddenList({ types, onShowAgain }: QuietHiddenListProps) {
         hidden={!open && !undone}
         style={{ marginTop: '8px', outline: 'none' }}
       >
-        <p id={titleId} style={{ fontWeight: 600, margin: 0, color: 'var(--v2-text-primary)' }}>
+        {/* The heading only over rows: once the last one is shown again, the
+            "will show again" line stands alone (owner report 2026-12-09).
+            When hidden it stays in the DOM, unseen, as the region's label. */}
+        <p
+          id={titleId}
+          hidden={count === 0}
+          style={{ fontWeight: 600, margin: 0, color: 'var(--v2-text-primary)' }}
+        >
           {t('insights.quiet.list.title')}
         </p>
 
@@ -152,6 +166,7 @@ export function QuietHiddenList({ types, onShowAgain }: QuietHiddenListProps) {
               const label = quietTypeLabel(q.recommendationType, q.fallbackTitle, t).text;
               const labelId = `${listId}-${q.recommendationType}`;
               const busy = pending === q.recommendationType;
+              const reasonText = reason(q);
               return (
                 <li
                   key={q.recommendationType}
@@ -162,7 +177,7 @@ export function QuietHiddenList({ types, onShowAgain }: QuietHiddenListProps) {
                     <span id={labelId} style={{ display: 'block', color: 'var(--v2-text-primary)', fontWeight: 500 }}>
                       {label}
                     </span>
-                    <span style={{ display: 'block' }}>{reason(q)}</span>
+                    {reasonText !== null && <span style={{ display: 'block' }}>{reasonText}</span>}
                     {failed === q.recommendationType && (
                       <span role="alert" style={{ display: 'block' }}>
                         {t('insights.quiet.error')}
@@ -174,11 +189,14 @@ export function QuietHiddenList({ types, onShowAgain }: QuietHiddenListProps) {
                     disabled={pending !== null}
                     aria-describedby={labelId}
                     onClick={() => void showAgain(q.recommendationType)}
-                    className="px-2.5 py-1 text-xs font-semibold rounded-lg transition-all hover:brightness-110"
+                    /* Owner request 2026-12-09: the Needs-you outlined
+                       secondary, like "לא עכשיו". A filled primary per row
+                       shouted louder than the card it sits under. The border
+                       colour is a class so the hover class can win. */
+                    className="inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors border border-[var(--v2-border)] hover:border-[var(--v2-text-muted)]"
                     style={{
-                      background: 'var(--v2-primary)',
-                      color: '#fff',
-                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--v2-text-secondary)',
                       cursor: pending !== null ? 'default' : 'pointer',
                       opacity: busy ? 0.7 : 1,
                     }}

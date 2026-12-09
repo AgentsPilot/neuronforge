@@ -12,6 +12,8 @@
  *     open, one error line).
  *   - The answer: both answers, 409 with no open question, 404 and no write for
  *     another owner's insight id (the type always comes from HER row).
+ *   - A press whose status write failed answers 500, flag on or off (SA B-5
+ *     ruling 1), with `details` only in development.
  *
  * The real `learnQuiet` runs; only the repositories are mocked. No network.
  */
@@ -279,10 +281,10 @@ describe('no spell', () => {
     expect(mockStartSpell).not.toHaveBeenCalled();
   });
 
-  it('the press itself did not save: no quiet read at all, the press answers as before', async () => {
+  it('the press itself did not save: no quiet read at all, and the press answers 500 (see "a press that did not save")', async () => {
     mockDismiss.mockResolvedValue({ data: null, error: new Error('update failed') });
-    const body = await (await dismiss()).json();
-    expect(body).toEqual({ success: true, data: { status: 'dismissed' } });
+    const res = await dismiss();
+    expect(res.status).toBe(500);
     expect(mockListSince).not.toHaveBeenCalled();
     expect(mockStartSpell).not.toHaveBeenCalled();
   });
@@ -307,6 +309,84 @@ describe('no spell', () => {
     const body = await (await dismiss()).json();
     expect(body.data.askQuiet).toBeUndefined();
     expect(mockStartSpell).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * SA B-5 ruling 1, Phase B finalize: a Dismiss / Not now / Got it whose status
+ * write failed answered 200, so the card left and the next load brought it
+ * back. Now 500, flag on or off, one error line, `details` only in development.
+ * ("Got it" posts `dismiss`, so the dismiss cases cover it.)
+ */
+describe('a press that did not save', () => {
+  const failWrites = () => {
+    mockDismiss.mockResolvedValue({ data: null, error: new Error('connection reset by peer at 10.0.0.1') });
+    mockSnooze.mockResolvedValue({ data: null, error: new Error('connection reset by peer at 10.0.0.1') });
+  };
+
+  for (const flag of ['true', undefined] as const) {
+    const label = flag ? 'flag on' : 'flag off';
+
+    it(`${label}: Dismiss (and Got it) answers 500 with no details, logs once, reads and writes no quiet state`, async () => {
+      if (flag) process.env.ADVISOR_QUIETING_ENABLED = flag;
+      else delete process.env.ADVISOR_QUIETING_ENABLED;
+      failWrites();
+
+      const res = await dismiss();
+      const body = await res.json();
+
+      expect(res.status).toBe(500);
+      expect(body.success).toBe(false);
+      expect(typeof body.error).toBe('string');
+      expect(body.details).toBeUndefined();
+      expect(JSON.stringify(body)).not.toContain('10.0.0.1');
+      expect(body.data).toBeUndefined();
+      expect(mockLogger.error).toHaveBeenCalledTimes(1);
+      expect(mockLogger.info).not.toHaveBeenCalledWith(expect.anything(), 'Insight dismissed');
+      expect(mockListForUser).not.toHaveBeenCalled();
+      expect(mockListSince).not.toHaveBeenCalled();
+      expect(mockStartSpell).not.toHaveBeenCalled();
+      await flush();
+      expect(mockAuditLog).not.toHaveBeenCalled();
+    });
+
+    it(`${label}: Not now answers 500 with no details, logs once, no quiet read`, async () => {
+      if (flag) process.env.ADVISOR_QUIETING_ENABLED = flag;
+      else delete process.env.ADVISOR_QUIETING_ENABLED;
+      failWrites();
+
+      const res = await snooze();
+      const body = await res.json();
+
+      expect(res.status).toBe(500);
+      expect(body.success).toBe(false);
+      expect(body.details).toBeUndefined();
+      expect(mockLogger.error).toHaveBeenCalledTimes(1);
+      expect(mockListSince).not.toHaveBeenCalled();
+      expect(mockStartSpell).not.toHaveBeenCalled();
+    });
+  }
+
+  it('in development the 500 carries the write error as details', async () => {
+    /* `NODE_ENV` is typed read-only; the cast is only to set it for this case. */
+    const env = process.env as Record<string, string | undefined>;
+    const original = env.NODE_ENV;
+    env.NODE_ENV = 'development';
+    try {
+      failWrites();
+      const dismissed = await (await dismiss()).json();
+      const snoozed = await (await snooze()).json();
+      expect(dismissed.details).toContain('connection reset by peer');
+      expect(snoozed.details).toContain('connection reset by peer');
+    } finally {
+      env.NODE_ENV = original;
+    }
+  });
+
+  it('a press that saved still answers 200 as before', async () => {
+    delete process.env.ADVISOR_QUIETING_ENABLED;
+    expect((await dismiss()).status).toBe(200);
+    expect((await snooze()).status).toBe(200);
   });
 });
 

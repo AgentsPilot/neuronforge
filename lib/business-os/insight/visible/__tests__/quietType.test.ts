@@ -8,6 +8,8 @@
  *   - The label order: static `insight.detector.<id>`, then her card's title,
  *     then the type id made readable. Every detector and story gets a
  *     non-empty label in en, he and es.
+ *   - WR-12: every detector and story has a static label (full coverage since
+ *     the Phase B finalize round).
  *
  * No network: the engine is constructed with a dummy client and never run.
  */
@@ -74,13 +76,18 @@ describe('the label (SA condition 1, WR-12, W-Q7)', () => {
     expect(quietTypeLabel('crm_cold_leads', null, lookup(es)).text).toBe(es['insight.detector.crm_cold_leads']);
   });
 
+  /*
+   * Every catalogued type has a static label now (WR-12 below), so the title
+   * and type-id steps are reached only by a type the dictionaries do not know
+   * yet, such as a detector added after the copy round.
+   */
   it('then the title of her card that started the spell', () => {
-    expect(quietTypeLabel('correlated_pipeline_stall', '  Deals are stuck  ', lookup(en))).toEqual({ text: 'Deals are stuck', source: 'title' });
+    expect(quietTypeLabel('some_future_detector', '  Deals are stuck  ', lookup(en))).toEqual({ text: 'Deals are stuck', source: 'title' });
   });
 
   it('then the type id made readable, never an empty row (W-Q7)', () => {
-    expect(quietTypeLabel('correlated_pipeline_stall', null, lookup(en))).toEqual({ text: 'correlated pipeline stall', source: 'type_id' });
-    expect(quietTypeLabel('web_link_dead_destination', '   ', lookup(he)).source).toBe('type_id');
+    expect(quietTypeLabel('some_future_detector', null, lookup(en))).toEqual({ text: 'some future detector', source: 'type_id' });
+    expect(quietTypeLabel('correlated_some_future_story', '   ', lookup(he)).source).toBe('type_id');
     expect(readableTypeId('ns:some_type')).toBe('ns some type');
   });
 
@@ -102,12 +109,38 @@ describe('the label (SA condition 1, WR-12, W-Q7)', () => {
     }
   });
 
-  it('WR-12: the types with no static label are listed (the title covers them; no new copy)', () => {
-    const unlabelled = detectorIds().filter((id) => !hasStaticDetectorLabel(id));
-    const labelled = detectorIds().filter((id) => hasStaticDetectorLabel(id));
-    /* Every story has no static key today; each falls back to her card's title. */
-    expect(storyIds().filter((id) => hasStaticDetectorLabel(id))).toEqual([]);
-    expect(labelled.length + unlabelled.length).toBe(detectorIds().length);
-    expect(unlabelled.length).toBeGreaterThan(0);
+  /*
+   * WR-12, closed in the Phase B finalize round: the 26 detectors and the 10
+   * stories that had no static key now have one in en, he and es. A new
+   * detector or story fails here until it is given a label in all three.
+   */
+  it('WR-12: every detector and every story has a static label (full coverage)', () => {
+    expect(detectorIds().filter((id) => !hasStaticDetectorLabel(id))).toEqual([]);
+    expect(storyIds().filter((id) => !hasStaticDetectorLabel(id))).toEqual([]);
+  });
+
+  it('WR-12: each label is non-empty in every language, and quietTypeLabel answers it as static', () => {
+    for (const dict of [en, he, es] as Array<Record<string, string>>) {
+      for (const id of [...detectorIds(), ...storyIds()]) {
+        const text = dict[staticDetectorLabelKey(id)];
+        expect([id, typeof text === 'string' && text.trim().length > 0]).toEqual([id, true]);
+        expect([id, quietTypeLabel(id, 'A title', lookup(dict)).source]).toEqual([id, 'static']);
+      }
+    }
+  });
+
+  it('WR-12: the labels carry no em dash, and the Spanish is not written as usted', () => {
+    for (const dict of [en, he, es] as Array<Record<string, string>>) {
+      for (const id of [...detectorIds(), ...storyIds()]) {
+        expect([id, dict[staticDetectorLabelKey(id)].includes('\u2014')]).toEqual([id, false]);
+      }
+    }
+    for (const id of [...detectorIds(), ...storyIds()]) {
+      expect([id, /\b(usted|su|sus)\b/i.test((es as Record<string, string>)[staticDetectorLabelKey(id)])]).toEqual([id, false]);
+    }
+  });
+
+  it('WR-12: the check can fail (a type with no key is reported)', () => {
+    expect(hasStaticDetectorLabel('some_future_detector')).toBe(false);
   });
 });

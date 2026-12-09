@@ -74,10 +74,14 @@ const USER = 'user-1';
 const DAY = 86_400_000;
 /** Has a static label (`insight.detector.crm_cold_leads`). */
 const STATIC = 'crm_cold_leads';
-/** Has none: a story type. */
+/** A story type (it has a static label since the WR-12 copy round; the title read still runs for it). */
 const STORY = 'correlated_pipeline_stall';
-/** Has none: a detector among the WR-12 gaps. */
-const BARE = 'web_link_dead_destination';
+/**
+ * Has none: every detector and story has a static label now (WR-12), so the
+ * W-Q7 path is reached only by a type the dictionaries do not know yet, such
+ * as a detector added after this copy round.
+ */
+const BARE = 'some_future_detector';
 
 const quietRow = (type: string, insight_id: string | null, state = 'quiet_not_relevant') => ({
   recommendation_type: type,

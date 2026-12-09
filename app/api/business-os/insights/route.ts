@@ -512,8 +512,9 @@ async function withFallbackTitles(
  * (SA §2.2, SB-2). Returns true only when THIS press started the spell.
  *
  * - Flag off: returns false at once. Nothing is read and nothing is written.
- * - The press's own write failed: no spell (the run would be counted without
- *   this press), logged once.
+ * - Runs only after the press's own write succeeded: a failed write answers
+ *   500 before this is reached (`pressNotSaved`, SA B-5 ruling 1), so the run
+ *   is never counted without this press.
  * - The run is counted by the one interpreter (`learnQuiet`, with the
  *   history: one paged 90-day read per press while the flag is on, W-Q9),
  *   over advisor rows only (OB-1: Needs-you and held never quiet).
@@ -531,21 +532,12 @@ async function withFallbackTitles(
  * never taken from the request body.
  */
 async function quietSpellAfterPress(
-  writeError: Error | null,
   insight: { id: string; detector_id: string },
   userId: string,
   request: NextRequest,
   requestLogger: RequestLogger
 ): Promise<boolean> {
   if (!isAdvisorQuietingEnabled()) return false;
-
-  if (writeError) {
-    requestLogger.error(
-      { err: writeError, userId, insightId: insight.id },
-      'The press was not saved; no quiet spell considered'
-    );
-    return false;
-  }
 
   const type = insight.detector_id;
   /*
@@ -620,6 +612,34 @@ function auditQuiet(
       })
     )
     .catch(err => requestLogger.error({ err, userId, action }, 'Audit failed (non-blocking)'));
+}
+
+/**
+ * The answer when a Dismiss / Not now / Got it status write did not save (SA
+ * B-5 ruling 1, the Phase B finalize round).
+ *
+ * It used to answer 200: the card left the carousel, and the next load
+ * brought it back with no word to the owner. Now it is a 500, so the card's
+ * own failure path runs and the card stays. The same with the quiet flag on
+ * or off: no quiet spell is considered (the press is not in the history), and
+ * this is the one log line for the failure. `details` only in development.
+ */
+function pressNotSaved(
+  action: 'dismiss' | 'snooze',
+  writeError: Error,
+  userId: string,
+  insightId: string,
+  requestLogger: RequestLogger
+): NextResponse {
+  requestLogger.error({ err: writeError, userId, insightId, action }, 'The press was not saved');
+  return NextResponse.json(
+    {
+      success: false,
+      error: 'Could not save that. Please try again.',
+      details: process.env.NODE_ENV === 'development' ? String(writeError) : undefined,
+    },
+    { status: 500 }
+  );
 }
 
 // ===========================
@@ -827,13 +847,16 @@ export async function POST(request: NextRequest) {
         }
 
         const snoozed = await repository.snooze(insight.id, user.id, new Date(params.snoozeUntil));
+        if (snoozed.error) {
+          return pressNotSaved('snooze', snoozed.error, user.id, insight.id, requestLogger);
+        }
 
         requestLogger.info(
           { userId: user.id, insightId: insight.id, until: params.snoozeUntil },
           'Insight snoozed'
         );
 
-        const askQuiet = await quietSpellAfterPress(snoozed.error, insight, user.id, request, requestLogger);
+        const askQuiet = await quietSpellAfterPress(insight, user.id, request, requestLogger);
 
         return NextResponse.json({
           success: true,
@@ -846,14 +869,18 @@ export async function POST(request: NextRequest) {
       }
 
       case 'dismiss': {
+        /* "Got it" on a resolved card is this same action. */
         const dismissed = await repository.dismiss(insight.id, user.id, params.dismissReason);
+        if (dismissed.error) {
+          return pressNotSaved('dismiss', dismissed.error, user.id, insight.id, requestLogger);
+        }
 
         requestLogger.info(
           { userId: user.id, insightId: insight.id, reason: params.dismissReason },
           'Insight dismissed'
         );
 
-        const askQuiet = await quietSpellAfterPress(dismissed.error, insight, user.id, request, requestLogger);
+        const askQuiet = await quietSpellAfterPress(insight, user.id, request, requestLogger);
 
         return NextResponse.json({
           success: true,
