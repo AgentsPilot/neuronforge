@@ -213,8 +213,13 @@ export function BusinessDetail({
                             : 'border border-slate-600 bg-slate-700/50 text-slate-400'
                         }`}
                       >
-                        {/* The chip's own colour: decoration only (T-6). The word says the state (A-7). */}
-                        <span className="h-2 w-2 rounded-full bg-current" aria-hidden="true" />
+                        {/* A status tone, not decoration: green when connected and active,
+                            grey when not (owner request 2026-12-09). The word still says
+                            the state (A-7), so colour is never the only signal. */}
+                        <span
+                          className={`h-2 w-2 rounded-full ${plugin.is_active ? 'bg-green-400' : 'bg-slate-500'}`}
+                          aria-hidden="true"
+                        />
                         {pluginName(plugin.plugin)}
                         {!plugin.is_active && (
                           <>

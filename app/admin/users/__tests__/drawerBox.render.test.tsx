@@ -41,6 +41,8 @@ const KEYS: DrawerPurposeKey[] = [
   'account-plugins',
   'activity',
   'export',
+  // Learning loop B-2 (requirement 6.1): the Learning loop measures section.
+  'learning',
 ];
 
 describe('DB-1: DrawerBox', () => {
@@ -80,8 +82,8 @@ describe('DB-2: PartPurpose', () => {
 });
 
 describe('DB-3: the sentences', () => {
-  // Data export DE-10a: 15 with the Data export section (SA-9).
-  it('one per box, exactly the 15 keys of the copy table', () => {
+  // Data export DE-10a: 15 with the Data export section (SA-9); 16 with learning loop B-2.
+  it('one per box, exactly the 16 keys of the copy table', () => {
     expect(Object.keys(DRAWER_PURPOSE).sort()).toEqual([...KEYS].sort());
     expect(new Set(Object.values(DRAWER_PURPOSE)).size).toBe(KEYS.length);
   });
@@ -121,6 +123,8 @@ describe('DB-5: the sentences are the approved copy, word for word (SA C1; TL co
       activity: "This account's audit events, such as sign-ins and settings changes.",
       // Data export DE-10a (workplan §7.1; SA-9).
       export: "Exports of this account's data, sent to the owner by email.",
+      // Learning loop Phase B, B-2 (requirement 6.1).
+      learning: 'Weekly learning loop measures for this business, from stored records.',
     });
   });
 });

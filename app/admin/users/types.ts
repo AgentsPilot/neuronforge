@@ -420,3 +420,96 @@ export interface AdminDataExportStatus {
   isOwnAccount: boolean;
   dailyLimit: number;
 }
+
+// ── Learning loop Phase B, B-2: the learning loop measures of one business ──
+// `GET /api/admin/business-os/accounts/[accountId]/learning-loop` → `data`. A
+// passive copy of `lib/business-os/learning-loop/weeklyMeasures.ts`'s week
+// figures and the route's `data` (this screen's source guard forbids
+// `@/lib/business-os` imports); the week figures are pinned to the server's by
+// `lib/business-os/learning-loop/__tests__/adminLearningLoop.wireTypes.test.ts`.
+// Counts and static ids only: no amount, no client or owner text.
+
+export type LearningLoopNotGiven = { status: 'error' } | { status: 'not_measured' };
+
+export interface LearningLoopRateLine {
+  numerator: number;
+  denominator: number;
+  rate: number | null;
+}
+
+export type LearningLoopRateMeasure = ({ status: 'ok'; perType: Array<LearningLoopRateLine & { type: string }> } & LearningLoopRateLine) | LearningLoopNotGiven;
+
+export type LearningLoopDismissalsMeasure =
+  | { status: 'ok'; byKind: { advisor: number | null; needsYou: number | null; held: number | null } }
+  | LearningLoopNotGiven;
+
+export type LearningLoopHoldPrecisionMeasure =
+  | ({ status: 'ok'; superseded: number; byReason: Array<LearningLoopRateLine & { reason: string }> } & LearningLoopRateLine)
+  | LearningLoopNotGiven;
+
+export type LearningLoopDoubleContactMeasure =
+  | {
+      status: 'ok';
+      doubles: number;
+      ownerRepeats: number;
+      prevented: number;
+      byJob: Array<{ jobId: string; doubles: number; ownerRepeats: number; prevented: number }>;
+    }
+  | LearningLoopNotGiven;
+
+export type LearningLoopLeadAlertMeasure =
+  | ({
+      status: 'ok';
+      filed: number;
+      legitimateSkips: number;
+      notAnEnquiry: number;
+      /** The misses by what explains them (the route's five keys). */
+      misses: { threw: number; send_failed: number; claim_failed: number; unreadable: number; no_record: number };
+      unclassifiedRecords: number;
+    } & LearningLoopRateLine)
+  | LearningLoopNotGiven;
+
+export type LearningLoopItemsShown = { status: 'ok'; needsYou: number; held: number } | LearningLoopNotGiven;
+
+export interface LearningLoopWeekMeasures {
+  cleanApproval: LearningLoopRateMeasure;
+  editRate: LearningLoopRateMeasure;
+  dismissals: LearningLoopDismissalsMeasure;
+  holdPrecision: LearningLoopHoldPrecisionMeasure;
+  doubleContact: LearningLoopDoubleContactMeasure;
+  leadAlertReach: LearningLoopLeadAlertMeasure;
+  itemsShown: LearningLoopItemsShown;
+}
+
+export interface LearningLoopWeek {
+  index: number;
+  start: string;
+  end: string;
+  /** Composed by the route: its number when read From a date, and its UTC dates (W-Q6). */
+  label: string;
+  partial: boolean;
+  measures: LearningLoopWeekMeasures;
+}
+
+export type LearningLoopSourceStatus = 'ok' | 'error';
+/** `YYYY-MM-DD`, or null for a source with no start. */
+export type LearningLoopCountedSince = string | null;
+
+export interface LearningLoopPayload {
+  accountId: string;
+  range: { mode: 'weeks' | 'from'; weeks?: number; from?: string; since: string; until: string };
+  weeks: LearningLoopWeek[];
+  thisWeekSoFar: LearningLoopWeek | null;
+  measures: {
+    cleanApproval: { status: LearningLoopSourceStatus; countedSince: LearningLoopCountedSince };
+    editRate: { status: LearningLoopSourceStatus; countedSince: LearningLoopCountedSince };
+    dismissals: {
+      status: LearningLoopSourceStatus;
+      countedSince: { advisor: LearningLoopCountedSince; needsYou: LearningLoopCountedSince; held: LearningLoopCountedSince };
+    };
+    holdPrecision: { status: LearningLoopSourceStatus; countedSince: LearningLoopCountedSince };
+    doubleContact: { status: LearningLoopSourceStatus; countedSince: LearningLoopCountedSince };
+    leadAlertReach: { status: LearningLoopSourceStatus; countedSince: LearningLoopCountedSince; archiveCutoff: string | null };
+    itemsShown: { status: LearningLoopSourceStatus; countedSince: LearningLoopCountedSince };
+  };
+}
