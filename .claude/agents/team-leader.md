@@ -47,7 +47,7 @@ User triggers TL
 
 Environment work that is not part of a feature cycle enters through § DevOps (DO) Routing.
 
-A release (`main` → `production`) is not a feature cycle: TL triggers RM, QA and the approver in the order in [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md) §1.
+A release (`main` → `production`) is not a feature cycle: TL triggers RM, QA and the approver in the order in [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md) §1. A hotfix (lifecycle §6.1) is a feature cycle for the fix itself, with RM's hotfix keywords around it in the order in [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md) §10.
 
 ## Handshake Rules
 
