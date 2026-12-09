@@ -580,9 +580,9 @@ All runs went through `execute_sql` inside `begin read only; …; commit;`. Neit
 | Where (by role) | The staging Supabase project |
 | Tier | Reversible write with a known undo. Barak executes it, per the `supabase-ops` §4 paste flow |
 | Before-state | Pre-check 13 rows, gates `ok`. Checker 2b: 8 rows, C1–C3 `FAIL` (table above, 2026-12-08) |
-| Evidence | Advisors: not run (SA ENV-1). *(DO fills in after the apply: both rows' `updated_at` before the paste (ENV-5), the checker rows, row count, and time)* |
-| Executed by | Barak (paste). DO or the main session (pre-check and checker) |
-| Date | *(apply date)* |
+| Evidence | Advisors: not run (SA ENV-1). `updated_at` before the paste (ENV-5): routing row `medium` 2025-11-07 07:32:43Z, `orchestrator_fallback_model` 2025-11-04 19:21:04Z. Checker after the apply: **8 rows**, C1–C5 `ok`. The `medium` row reads `anthropic / claude-haiku-4-5-20251001` and the fallback reads `"claude-sonnet-4-6"`. Rows 7–8 equal pre-check rows 12–13, so the history is untouched. Both rows' `updated_at` is 2026-12-09 08:00:23Z, one transaction. The first reported paste had not applied (the rows were unchanged on re-read). The second paste applied |
+| Executed by | Barak (paste). The main session (pre-check and checker) |
+| Date | 2026-12-09 |
 
 ### Step 2: apply 20261151 on the production Supabase project
 
@@ -592,10 +592,10 @@ Runs only after step 1's checker reads all `ok`. DO re-runs the pre-check (all g
 |---|---|
 | Where (by role) | The production Supabase project |
 | Tier | Production. SA reviews this plan first, and Barak executes it |
-| Before-state | Pre-check 13 rows, gates `ok`. Checker 2b: 8 rows, C1–C3 `FAIL` (table above, 2026-12-08). Re-run on the day of the apply |
-| Evidence | Advisors: not run (SA ENV-1). *(DO fills in after the apply: both rows' `updated_at` before the paste (ENV-5), the checker rows, row count, and time)* |
-| Executed by | Barak (paste). DO or the main session (pre-check and checker) |
-| Date | *(apply date)* |
+| Before-state | Re-run on the day of the apply (2026-12-09). Pre-check: 13 rows, gates 1–8 `ok`. Checker 2b: 8 rows, C1–C3 `FAIL`, C4–C5 `ok` |
+| Evidence | Advisors: not run (SA ENV-1). `updated_at` before the paste (ENV-5): routing row `medium` 2025-11-07 07:32:43Z, `orchestrator_fallback_model` 2025-11-04 19:21:04Z. Checker after the apply: **8 rows**, C1–C5 `ok`. The `medium` row reads `anthropic / claude-haiku-4-5-20251001` and the fallback reads `"claude-sonnet-4-6"`. Rows 7–8 equal pre-check rows 12–13 (no sessions, 18 retired price rows), so the history is untouched. Both rows' `updated_at` is 2026-12-09 19:14:44Z, one transaction. Production then had configuration tables from the baseline and no user data |
+| Executed by | Barak (paste). The main session (pre-check and checker) |
+| Date | 2026-12-09 |
 
 ---
 

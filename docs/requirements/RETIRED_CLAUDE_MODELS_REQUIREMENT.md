@@ -1,10 +1,10 @@
 # Requirement: Retired Claude Models — Replace Live Defaults Before Launch
 
-> **Last Updated**: 2026-12-08
+> **Last Updated**: 2026-12-09
 
 **Created by:** BA
 **Date:** 2026-12-08
-**Status:** Slices 1, 2, 4 merged (PR #769); slice 3 in its own PR, awaiting the paste
+**Status:** Slices 1, 2, 4 merged (PR #769); slice 3 applied on staging and production, its PR (#773) awaiting merge
 
 ## Overview
 
@@ -33,7 +33,7 @@ Source inventory: verified on 2026-12-08 against `origin/main` 9fcc15f8, against
 |---|---|---|
 | 1 | Runtime call paths, fallback defaults, `ANTHROPIC_MODELS` catalogue (launch blocker) | ✅ Merged (PR #769, 2026-12-08) |
 | 2 | Admin/test picker options and static UI labels | ✅ Merged (PR #769), including S2-7: QA Bug 1, the agent-generation-config picker offering retired ids in production |
-| 3 | DB rows migration package (staging, then production) | ⬜ Renumbered to **20261151** (main took 20261145–20261150). Environment changes written by DO and approved by SA (R-7, ENV-1..ENV-8); pre-check and 2b checker re-run on both environments on 2026-12-08: as expected. PR open; Barak pastes the migration on staging, then production, **before** the PR merges (timing case 1) |
+| 3 | DB rows migration package (staging, then production) | ✅ Applied on staging and production on 2026-12-09; checker 8 rows, C1–C5 `ok` on both. PR #773 awaiting merge. Renumbered to **20261151** (main took 20261145–20261150). Environment changes written by DO and approved by SA (R-7, ENV-1..ENV-8); pre-check and 2b checker re-run on both environments on 2026-12-08: as expected. PR open; Barak pastes the migration on staging, then production, **before** the PR merges (timing case 1) |
 | 4 | Pino logging conversion of every file this fix touches | ✅ Merged (PR #769) |
 | — | Claude Opus 4.5 in scope (scope widening) | ✅ Barak 2026-12-08: replace it now (slice 1) |
 
@@ -265,3 +265,4 @@ Slice 2 also covers the help text that names retired models: `app/admin/orchestr
 | 2026-12-08 | SA reviewed | Approved with conditions. Q1: named constants now, config as a follow-up. Q2: remove the retired constants and rename four test mocks. Q3, Q4: leave. Q6: mapping confirmed. Slices 1 and 2 merged into one PR; slice 3 kept, applied after that PR. Inventory corrections A-1 to A-4 (six call sites using missing constants, one invalid id). Conditions C-1 to C-4 (logging decision, reworded live-call criterion, wider grep, no client import). Q5 still with Barak; SA recommends yes |
 | 2026-12-08 | Status updated (TL) | Barak: Opus 4.5 in scope (Q5 yes) and console→Pino in this fix as slice 4. Slices 1, 2, 4 implemented, SA code-reviewed and QA passed; QA Bug 1 (agent-generation-config model selects offered retired ids, live in production) fixed as S2-7. Slice 3 package pre-checked and checker proven to fail on both environments; not applied |
 | 2026-12-08 | Slices 1, 2, 4 merged; slice 3 renumbered (TL) | PR #769 merged slices 1, 2 and 4. Slice 3 moved to migration 20261151; DO wrote and SA approved its Environment changes (R-7); the read-only pre-check and checker were re-run on both environments. Slice-3 PR opened |
+| 2026-12-09 | Slice 3 applied (TL) | Barak pasted migration 20261151 on staging, then on production. On both, the checker read 8 rows with C1–C5 `ok` and the history rows unchanged. Evidence is in the workplan, Environment changes steps 1 and 2. PR #773 awaits merge |
