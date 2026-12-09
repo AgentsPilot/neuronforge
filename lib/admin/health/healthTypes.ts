@@ -29,7 +29,8 @@ export type HealthTileId =
   | 'critical_audit'
   | 'entitlements_mode'
   | 'scheduled_jobs'
-  | 'queues';
+  | 'queues'
+  | 'learning_loop_double_contact';
 
 /** One number on a tile, and the page that shows the same number. */
 export interface HealthFigure {

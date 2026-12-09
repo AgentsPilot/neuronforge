@@ -127,6 +127,8 @@ const GROUP_RULES: readonly GroupRule[] = [
   { prefix: 'BOS_HELD_SEND_', label: 'Business OS Held Messages' },
   // Learning Loop Phase B slice B-0 (G-1): an email enquiry alert that was not sent.
   { prefix: 'BOS_LEAD_ALERT_', label: 'Business OS Lead Alerts' },
+  // Learning Loop Phase B slice B-5: an advisor type going quiet, and the owner's answer.
+  { prefix: 'BOS_ADVISOR_', label: 'Business OS Advisor' },
   { prefix: 'AGENTKIT_', label: 'AgentKit' },
   { prefix: 'AIS_', label: 'Agent Intelligence Score' },
   { prefix: 'AI_PRICING_', label: 'AI Pricing' },

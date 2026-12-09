@@ -288,6 +288,34 @@ export function isInsightHypothesesEnabled(): boolean {
 }
 
 /**
+ * Business OS advisor quieting (Learning Loop Phase B, B1-R12, owner decision
+ * OB-4): may the advisor offer to keep quiet about a recommendation type the
+ * owner keeps turning down, and hide the types she said to keep quiet?
+ *
+ * **SERVER-ONLY. Default off.** Unset, blank or anything unrecognised is off;
+ * `true` / `1` (trimmed, any case) turn it on. No `NEXT_PUBLIC_` prefix: the
+ * advisor GET and POST read it on the server, and the client learns the state
+ * from the GET's `quiet.enabled`.
+ *
+ * Platform-wide only (OB-4): no account list, no per-account switch, no pilot
+ * key. Off means no quiet-state read at the press, no spell written, no filter
+ * on the advisor GET; `negativeRun` is still computed. Undo (Show again) works
+ * either way, because it can only un-hide (W-Q10).
+ *
+ * It goes on only after the slice B-6 deploy is Ready, so nothing can be hidden
+ * before it can be undone (SB-9). Switching it is an environment change under
+ * `env-change-protocol` (ENV-B4).
+ *
+ * Named `is…Enabled`, never `use…`: a plain function that reads `process.env`,
+ * not a React hook (`npm run lint:hooks`).
+ *
+ * @returns {boolean} True only when `ADVISOR_QUIETING_ENABLED` is `true` / `1`
+ */
+export function isAdvisorQuietingEnabled(): boolean {
+  return parseBooleanFlag(process.env.ADVISOR_QUIETING_ENABLED, false);
+}
+
+/**
  * Get all feature flags status.
  *
  * ⚠️ **Debug helper only — it has NO production consumer**, by design. Nothing

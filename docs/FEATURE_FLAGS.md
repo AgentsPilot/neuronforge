@@ -1,7 +1,7 @@
 # Feature Flags
 
-> **Last Updated**: 2026-12-07
-> **Version**: 1.27.0
+> **Last Updated**: 2026-12-08
+> **Version**: 1.28.0
 
 This document describes the feature flag system used in NeuronForge for gradual rollouts, A/B testing, and feature toggling.
 
@@ -11,6 +11,7 @@ This document describes the feature flag system used in NeuronForge for gradual 
 
 | Date | Version | Author | Changes |
 |------|---------|--------|---------|
+| 2026-12-08 | 1.28.0 | Dev | Added `ADVISOR_QUIETING_ENABLED` (Learning Loop Phase B slice B-4, B1-R12, owner decision OB-4). Server-only, platform-wide, **default off**: nothing is asked at a press, nothing is hidden on the advisor surfaces, and the quiet-state table is not read. Reader `isAdvisorQuietingEnabled()`. In B-4 nothing reads it yet (B-5 wires the press and the advisor GET). Added to code, `.env.example` and the admin environment catalogue; it is set on no Vercel environment, and goes on only after the B-6 deploy is Ready (ENV-B4). See [Business OS: advisor quieting](#business-os-advisor-quieting--advisor_quieting_enabled) |
 | 2026-12-07 | 1.27.0 | Dev | Added `INSIGHT_HYPOTHESES_ENABLED` (Learning Loop Phase A slice 3, owner decision OQ-7). Server-only, **default off, and off means the weekly hypotheses run is paused**: it reads nothing, calls no model and writes no `insight_hypotheses` row, and its run record shows `paused: 1`. Reader `isInsightHypothesesEnabled()`. Added to code, `.env.example` and the admin environment catalogue; it is set on no Vercel environment. See [Business OS: insight hypotheses](#business-os-insight-hypotheses--insight_hypotheses_enabled) |
 | 2026-12-07 | 1.26.0 | Dev | The six flags retired in 1.24.0 and 1.25.0 are **removed from the admin environment catalogue** (workplan follow-up F-2). Both Vercel projects are clean, so the Environment page no longer lists them; a leftover value would show as Uncategorised. The two rows below that say the catalogue keeps them are history |
 | 2026-12-07 | 1.25.0 | Dev | **Retired `NEXT_PUBLIC_USE_V6_REVIEW_MODE`** ([workplan](/docs/workplans/retire-always-on-feature-flags-workplan.md) § Part 2). Unlike the five below it was not an always-on switch on a live path: **no production code read it** — its only consumers were `getFeatureFlags()` and tests — and the Review UI and Pipeline B endpoints it chose between were archived / deprecated on 2026-05-20. It appears on no Vercel environment in the names-only inventory of 2026-11-25 (values are not visible). The reader `isV6ReviewModeEnabled()` and its `getFeatureFlags()` key are removed; no code path changes. The admin environment catalogue keeps it as a `Retired:` entry. See [Retired Flags](#retired-flags) |
@@ -80,6 +81,7 @@ Feature flag functions are defined in:
 | **Business OS: upgrade modal demo page (TEST ONLY)** | `BUSINESS_OS_UPGRADE_MODAL_DEMO_ENABLED` | **Server only** | `false` (unset = off) | `/business-os/upgrade-modal-demo` (linked from the "Upgrade modal" tab on `/test-business-os`) |
 | **Business OS: Report an issue** | `BUSINESS_OS_ISSUE_REPORTING_ENABLED` | **Server only** | `false` (unset = off) | `POST /api/business-os/issue-reports` (slice 1.5 also reads it to show the header button) |
 | **Business OS: insight hypotheses** (paused) | `INSIGHT_HYPOTHESES_ENABLED` | **Server only** | `false` (unset = **paused**) | `/api/cron/insight-hypotheses` (weekly, Sunday 04:30 UTC) |
+| **Business OS: advisor quieting** | `ADVISOR_QUIETING_ENABLED` | **Server only** | `false` (unset = off) | `GET` / `POST /api/business-os/insights` (from slice B-5; nothing reads it in B-4) |
 
 > Five former flags — `NEXT_PUBLIC_USE_V6_AGENT_GENERATION`, `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION`, `NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION`, `NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI` and `NEXT_PUBLIC_USE_AI_DATA_LAYER` — were **retired on 2026-12-06**, and `NEXT_PUBLIC_USE_V6_REVIEW_MODE` on 2026-12-07. None is read any more. See [Retired Flags](#retired-flags).
 
@@ -430,6 +432,27 @@ Learning Loop Phase A, slice 3 ([workplan](/docs/workplans/BUSINESS_OS_LEARNING_
 ```bash
 # .env.local — leave unset (paused) unless working on hypotheses
 INSIGHT_HYPOTHESES_ENABLED=false
+```
+
+---
+
+### Business OS: advisor quieting — `ADVISOR_QUIETING_ENABLED`
+
+Learning Loop Phase B ([workplan](/docs/workplans/BUSINESS_OS_LEARNING_LOOP_PHASE_B_WORKPLAN.md) §2.9; [requirement](/docs/requirements/BUSINESS_OS_LEARNING_LOOP_PHASE_B_REQUIREMENT.md) B1-R12, owner decision OB-4). **Default: off. Server-only. Platform-wide.** Reader:
+`isAdvisorQuietingEnabled()` in `lib/utils/featureFlags.ts` (`parseBooleanFlag`: `true` / `1`, trimmed, any case, are on; anything else is off). Never named `use…` (it is not a hook).
+
+| State | What it does |
+|---|---|
+| Off (default, and the production state until ENV-B4) | An advisor Dismiss or Not now reads no quiet state and writes no spell; the advisor GET filters nothing and answers `quiet.enabled: false`. `negativeRun` is still computed. Show again (undo) still works, because it can only un-hide |
+| On | On the press that makes 3 dismissals of one advisor type in a row, the server starts a 30-day quiet spell and asks the owner once; quiet types are left off the dashboard carousel and My Day. Chat and reports still answer about them |
+
+**Platform-wide only (OB-4):** no account list, no per-account switch, no pilot key; the same moment for every account.
+
+**Before merge of B-4 (read tier, ENV-B3):** confirm the variable is absent in Vercel Production and Preview. **Switch-on (ENV-B4):** only after the slice B-6 deploy is Ready, so nothing can be hidden before it can be undone (SB-9), under `env-change-protocol`. **Rollback:** remove the variable and redeploy; quiet rows stay but nothing reads them, so every card shows again.
+
+```bash
+# .env.local — leave unset unless working on advisor quieting (localhost reaches the production database)
+ADVISOR_QUIETING_ENABLED=false
 ```
 
 ---

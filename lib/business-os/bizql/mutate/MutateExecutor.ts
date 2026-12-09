@@ -629,7 +629,15 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
       }
 
       if (!outcome.ok) {
-        return { data: null, error: new Error(`Could not send the invite: ${outcome.reason}`) };
+        /* `detail` where there is one: `send_failed` alone names a category,
+           not a cause, and an agent run that dies on it leaves whoever reads
+           the failure with nothing to act on. See `sendPortalDoor`. */
+        return {
+          data: null,
+          error: new Error(
+            `Could not send the invite: ${outcome.detail ?? outcome.reason}`
+          ),
+        };
       }
 
       /* F-3 HONESTY (5b): the per-contact claim found an invitation already

@@ -1721,6 +1721,22 @@ export interface AdminEarlierMessageRow {
   send_failed_at: string | null;
 }
 
+/**
+ * A message or refusal of ANY account, as `listAdminMessagesAllAccountsInWindow`
+ * reads it (Phase B slice B-3, the Health tile). Keyed by `user_id` too (SA WR-5).
+ */
+export interface AdminWindowMessageRow {
+  id: string;
+  user_id: string;
+  created_at: string;
+  job_id: string;
+  entity_id: string;
+  sender: string;
+  decision: ClientSendDecisionKind;
+  reasons: string[] | null;
+  send_failed_at: string | null;
+}
+
 /** An enquiry or lead-alert activity, as `listAdminEnquiryActivitiesForAccount` reads it. */
 export interface AdminEnquiryActivityRow {
   id: string;
@@ -1847,4 +1863,29 @@ export interface ClaimClientSendResult {
   claimed: boolean;
   conflictId: string | null;
   conflictSender: string | null;
+}
+
+// ============ Advisor quiet state (Learning Loop Phase B, B-4, 20261152) ============
+
+/**
+ * The four states of one owner's advisor recommendation type (SA SB-1).
+ * `quiet_unanswered` and `quiet_not_now` carry a `hidden_until` date;
+ * `quiet_not_relevant` (until the owner brings it back) and `shown` never do.
+ * The two CHECKs of 20261152 make that a database fact.
+ */
+export type AdvisorQuietState = 'quiet_not_now' | 'quiet_not_relevant' | 'quiet_unanswered' | 'shown';
+
+/** The owner's answer to "keep quiet about this?" (SB-2). */
+export type AdvisorQuietAnswer = 'not_relevant' | 'not_now';
+
+/** One `advisor_quiet_state` row as `listForUser` reads it. */
+export interface AdvisorQuietStateRow {
+  recommendation_type: string;
+  state: AdvisorQuietState;
+  /** ISO. Null with `quiet_not_relevant` means until undone; always null with `shown`. */
+  hidden_until: string | null;
+  /** ISO. Reactions at or before it never count toward the next run (B1-R3). */
+  run_from: string;
+  insight_id: string | null;
+  updated_at: string;
 }

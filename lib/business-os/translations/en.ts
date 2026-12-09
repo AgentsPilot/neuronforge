@@ -254,6 +254,25 @@ export const en = {
     'automation.chase_invoices_schedule': 'Late reminders go out on days {milestones} after the due date.',
     'insights.automate.refusedPaused': 'Automatic handling is paused for now, so nothing was set up.',
     'insights.snoozed': 'Hidden for a week.',
+    /* Learning Loop Phase B, B-5: the one-time question when a kind of advice goes quiet (requirement 5.3, approved OB-8). */
+    'insights.quiet.prompt.title': 'You\'ve passed on this kind of advice 3 times in a row.',
+    'insights.quiet.prompt.question': 'Is it not relevant to your business, or just not now?',
+    'insights.quiet.answer.notRelevant': 'Not relevant',
+    'insights.quiet.answer.notNow': 'Not now',
+    'insights.quiet.done.notNow': 'Got it. This kind of advice is hidden for 30 days.',
+    'insights.quiet.done.notRelevant': 'Got it. This kind of advice won\'t be shown again. You can bring it back any time.',
+    'insights.quiet.error': 'That didn\'t save. This kind of advice is still hidden. Please try again.',
+    /* OB-10: an answer that did not save. The spell the press started stays (unanswered = Not now, 30 days). */
+    'insights.quiet.answerError': 'That didn\'t save. For now this kind of advice is hidden for 30 days. Please try again.',
+    /* Learning Loop Phase B, B-6: the hidden list and Show again (requirement 5.3, approved OB-8). The failed Show again line is `insights.quiet.error` above. */
+    'insights.quiet.footer_one': '1 kind of advice hidden',
+    'insights.quiet.footer_other': '{count} kinds of advice hidden',
+    'insights.quiet.showList': 'Show list',
+    'insights.quiet.list.title': 'Hidden advice',
+    'insights.quiet.row.until': 'Hidden until {date}',
+    'insights.quiet.row.notRelevant': 'Hidden: not relevant',
+    'insights.quiet.row.showAgain': 'Show again',
+    'insights.quiet.undone': 'This kind of advice will show again.',
     'insights.completed.queued': 'Queued to go out once. If it comes up again, I will ask you again.',
     /* Learning Loop Phase A slice 4 (J-R6): who handles a job, named on the
        advisor card where it withdrew its send. {name} is the chaser's card

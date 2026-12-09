@@ -249,6 +249,25 @@ export const es = {
     'automation.chase_invoices_schedule': 'Los recordatorios por retraso salen los días {milestones} después del vencimiento.',
     'insights.automate.refusedPaused': 'La gestión automática está en pausa por ahora, así que no se configuró nada.',
     'insights.snoozed': 'Oculto durante una semana.',
+    /* Learning Loop Phase B, B-5: the one-time question when a kind of advice goes quiet (requirement 5.3, approved OB-8). */
+    'insights.quiet.prompt.title': 'Has descartado este tipo de consejo 3 veces seguidas.',
+    'insights.quiet.prompt.question': '¿No es relevante para tu negocio o simplemente ahora no?',
+    'insights.quiet.answer.notRelevant': 'No es relevante',
+    'insights.quiet.answer.notNow': 'Ahora no',
+    'insights.quiet.done.notNow': 'Entendido. Este tipo de consejo queda oculto durante 30 días.',
+    'insights.quiet.done.notRelevant': 'Entendido. No volveremos a mostrar este tipo de consejo. Puedes recuperarlo cuando quieras.',
+    'insights.quiet.error': 'No se pudo guardar. Este tipo de consejo sigue oculto. Inténtalo de nuevo.',
+    /* OB-10: an answer that did not save. The spell the press started stays (unanswered = Not now, 30 days). */
+    'insights.quiet.answerError': 'No se pudo guardar. Por ahora este tipo de consejo queda oculto durante 30 días. Inténtalo de nuevo.',
+    /* Learning Loop Phase B, B-6: the hidden list and Show again (requirement 5.3, approved OB-8). The failed Show again line is `insights.quiet.error` above. */
+    'insights.quiet.footer_one': '1 tipo de consejo oculto',
+    'insights.quiet.footer_other': '{count} tipos de consejo ocultos',
+    'insights.quiet.showList': 'Ver la lista',
+    'insights.quiet.list.title': 'Consejos ocultos',
+    'insights.quiet.row.until': 'Oculto hasta el {date}',
+    'insights.quiet.row.notRelevant': 'Oculto: no es relevante',
+    'insights.quiet.row.showAgain': 'Volver a mostrar',
+    'insights.quiet.undone': 'Este tipo de consejo volverá a mostrarse.',
     'insights.completed.queued': 'En cola para enviarse una vez. Si vuelve a pasar, te lo preguntaré de nuevo.',
     /* Learning Loop Phase A slice 4 (J-R6). */
     'jobs.handledBy.chaser': 'Ya se gestiona automáticamente: {name}.',

@@ -269,3 +269,32 @@ describe('isInsightHypothesesEnabled (Learning Loop Phase A slice 3, OQ-7: absen
     expect(source).not.toMatch(/function useInsightHypotheses/);
   });
 });
+
+describe('isAdvisorQuietingEnabled (Learning Loop Phase B, B1-R12, OB-4: absent = off, platform-wide)', () => {
+  const NAME = 'ADVISOR_QUIETING_ENABLED';
+  const prev = process.env[NAME];
+  afterEach(() => {
+    if (prev === undefined) delete process.env[NAME];
+    else process.env[NAME] = prev;
+  });
+
+  it.each([undefined, '', '   ', 'false', '0', 'yes', 'on', 'enabled'])('is off for %p', (value) => {
+    if (value === undefined) delete process.env[NAME];
+    else process.env[NAME] = value;
+    expect(featureFlagsModule.isAdvisorQuietingEnabled()).toBe(false);
+  });
+
+  it.each(['true', '1', 'TRUE ', ' 1 '])('is on for %p', (value) => {
+    process.env[NAME] = value;
+    expect(featureFlagsModule.isAdvisorQuietingEnabled()).toBe(true);
+  });
+
+  it('is server-only, takes no account, and is not named use… (npm run lint:hooks)', () => {
+    const source = readFileSync(join(__dirname, '..', 'featureFlags.ts'), 'utf-8');
+    expect(source).toContain(`process.env.${NAME}`);
+    expect(source).not.toContain(`NEXT_PUBLIC_${NAME}`);
+    expect(source).not.toMatch(/function useAdvisorQuieting/);
+    expect(source).toMatch(/export function isAdvisorQuietingEnabled\(\): boolean/);
+    expect(featureFlagsModule.isAdvisorQuietingEnabled.length).toBe(0);
+  });
+});

@@ -42,6 +42,8 @@ import { isOpenStatus } from '@/lib/business-os/insight/openStatuses';
 import { cardThisBelongsInside } from '@/lib/business-os/insight/visible/rollUp';
 import { briefingLines } from '@/lib/business-os/briefing/briefingLines';
 import { InsightAdvisorCard } from './InsightAdvisorCard';
+import { QuietQuestion } from './QuietQuestion';
+import { QuietHiddenList } from './QuietHiddenList';
 import { createLogger } from '@/lib/logger';
 
 const logger = createLogger({ module: 'LiveDashboard' });
@@ -656,7 +658,7 @@ export function LiveDashboard({
     afternoon: 'Good afternoon',
     evening: 'Good evening'
   }[greeting];
-  const { insights, vectorMaturity, autonomousWork, healthSummary, runAction, markSeen, refresh: refreshInsights, loading: insightsLoading } = useInsights();
+  const { insights, vectorMaturity, autonomousWork, healthSummary, runAction, markSeen, refresh: refreshInsights, loading: insightsLoading, quietPrompt, answerQuiet, closeQuietPrompt, quiet, showAgain } = useInsights();
   /* Whether the insights have answered at least once: later re-reads (after a
      change on the team card) must not look like the first load. */
   const [insightsLoadedOnce, setInsightsLoadedOnce] = useState(false);
@@ -4278,14 +4280,39 @@ export function LiveDashboard({
           installedAutomationIds={installedAutomationIds}
           installedAgents={installedAgents}
           handlers={handlers}
+          quietPrompt={quietPrompt}
+          onQuietAnswer={answerQuiet}
+          onQuietClose={closeQuietPrompt}
+          quietTypes={quiet.types}
+          onShowAgain={showAgain}
         />
       ) : (
+        <>
+        {/*
+          The quiet question (B-5) when the press emptied the carousel: there
+          is no advisor card left to carry it, so it sits above the idle card.
+        */}
+        {quietPrompt && (
+          <QuietQuestion
+            key={quietPrompt.insightId}
+            insightId={quietPrompt.insightId}
+            onAnswer={answerQuiet}
+            onClose={closeQuietPrompt}
+          />
+        )}
         <AdvisorIdleCard
           isSetup={!hasPublished}
           isRTL={isRTL}
           t={t}
           onPublish={() => onConfigureClick?.('website')}
         />
+        {/*
+          The hidden list (B-6) when no advisor card is on screen: an owner who
+          has quieted every kind of advice must still see the list and bring
+          one back. Renders nothing when nothing is quiet.
+        */}
+        <QuietHiddenList types={quiet.types} onShowAgain={showAgain} />
+        </>
       ))}
 
       {/*

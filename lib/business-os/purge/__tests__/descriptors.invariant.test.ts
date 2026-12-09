@@ -896,7 +896,10 @@ describe('AD-1a SC-8 — the tables the SchemaReconciler found on prod are class
     // +1 Learning Loop Phase A slice 5a (2026-12-08): client_send_decisions (reset, user_id), the
     //   pre-send gate record of each send to a client, business activity reset with the queues it
     //   decides for. Migration 20261145. Counted from 169.
-    expect(baseline.count).toBe(170);
+    // +1 Learning Loop Phase B slice B-4 (2026-12-08): advisor_quiet_state (reset, user_id), whether
+    //   the advisor keeps quiet about one recommendation type, reset with the insights. Migration
+    //   20261152. Counted from 170.
+    expect(baseline.count).toBe(171);
   });
 
   it('insight_actions is a user_id-scoped LEAF with full-row snapshot (SA-1(a))', () => {

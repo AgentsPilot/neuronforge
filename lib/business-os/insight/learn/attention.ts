@@ -47,22 +47,50 @@
  * for "what she did and how it turned out". They are a SECOND read with their
  * own silence: unreadable verdicts cost the outcome term, not the history.
  *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHICH ADVISOR TYPES ARE QUIET (learning loop Phase B, B-4: SB-3, WR-2, WR-3)
+ *
+ * Quiet state is decided here too, so there is one place where "is this type
+ * quiet now" and "how long is its run since the last spell" are answered.
+ * The rows live in `advisor_quiet_state` (SB-1), read through
+ * `AdvisorQuietStateRepository.listForUser`, which only this file calls
+ * (one-reader guard rule 7).
+ *
+ * The quiet reader has NO DEFAULT (WR-3). `learnAttention` builds the `quiet`
+ * part only when a caller passes it, and `buildLearned` does not, so the
+ * detect cron, chat and every other `buildBusinessState` caller never read
+ * the table. The two request paths that need quiet state (the advisor GET and
+ * the press, B-5) call `learnQuiet` and pass the reader explicitly.
+ *
+ * The run after `run_from` is counted with the shared rule (`countRun`,
+ * `isNegative`) over ADVISOR rows only (OB-1: Needs-you and held items are
+ * never quieted). `negativeRun` in `byType` keeps its meaning (Phase C and B2
+ * read it). Quiet-state rows are not reactions and never enter `byType`.
+ *
  * @module lib/business-os/insight/learn/attention
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
 import { OwnerReactionRepository } from '@/lib/repositories/OwnerReactionRepository';
+import type { AdvisorQuietStateRepository } from '@/lib/repositories/AdvisorQuietStateRepository';
 import { MeasurementRepository } from '../outcome/MeasurementRepository';
 import type {
   AttentionPart,
   DetectorAttention,
   DetectorOutcomes,
+  QuietPart,
+  QuietStateValue,
+  QuietType,
   ReactionCounts,
   ReactionEvent,
   RecommendationTypeStats,
 } from './types';
-import type { OwnerReactionRow } from '@/lib/repositories/types';
+import type {
+  AdvisorQuietStateRow,
+  AgentRepositoryResult as RepositoryResult,
+  OwnerReactionRow,
+} from '@/lib/repositories/types';
 /*
  * What a row MEANS lives in the shared pure module (Phase B, SA ruling SB-4):
  * the admin measures read the same rows through the same rules, so the A1-R1
@@ -109,6 +137,12 @@ export const RECENT_REACTIONS = 10;
 export interface AttentionReaders {
   reactions?: Pick<OwnerReactionRepository, 'listSince'>;
   measurements?: Pick<MeasurementRepository, 'verdictCountsSince'>;
+  /**
+   * The quiet-state reader (Phase B). NO DEFAULT, on purpose (SA WR-3): when it
+   * is absent the `quiet` part is not built and the table is not read. Only
+   * the advisor GET and the press pass it, through `learnQuiet`.
+   */
+  quietState?: Pick<AdvisorQuietStateRepository, 'listForUser'>;
 }
 
 export async function learnAttention(
@@ -121,7 +155,7 @@ export async function learnAttention(
   const measurements = readers.measurements ?? new MeasurementRepository(supabase);
   const since = new Date(now.getTime() - ATTENTION_WINDOW_DAYS * DAY_MS);
 
-  const [history, verdicts] = await Promise.all([
+  const [history, verdicts, quietState] = await Promise.all([
     reactions.listSince(userId, since),
     /*
      * Its own failure is its own: `verdictCountsSince` logs and returns null,
@@ -131,12 +165,20 @@ export async function learnAttention(
       logger.error({ err, userId }, 'Outcome verdicts threw; ranking without them');
       return null;
     }),
+    /* Read only when the caller passed the reader (WR-3); its failure is its own too. */
+    readers.quietState ? readQuietState(readers.quietState, userId) : Promise.resolve(undefined),
   ]);
+
+  const historyRows = history.error || !history.data ? null : history.data;
+  /* Present only when the reader was passed (WR-3); absent, never null, otherwise. */
+  const quietPart =
+    quietState === undefined ? {} : { quiet: quietPartFrom(quietState, historyRows, now, userId, null) };
 
   if (history.error || !history.data) {
     /* `error`, not `warn`: a ranking that silently lost its history is a defect, not noise. */
     logger.error({ err: history.error, userId }, 'Could not read what she has engaged with');
     return {
+      ...quietPart,
       /*
        * Fails to REFUSE. An unreadable history must not read as "she has
        * ignored everything", which is what an empty result would mean to a
@@ -245,7 +287,196 @@ export async function learnAttention(
     everShown: rows.filter(row => !row.gap_id).length,
     outcomes,
     byType: statsByType(rows),
+    ...quietPart,
   };
+}
+
+// ── the quiet part (Phase B, B-4) ───────────────────────────────────────────
+
+/** What `learnQuiet` reads: only the quiet state, or the history too for one press. */
+export type QuietOptions =
+  /* The advisor GET: the quiet state only, never the history (one small read per load). */
+  | { runs: false }
+  /* The press: the history too, so the run of the pressed type can be counted. */
+  | { runsFor: string };
+
+/**
+ * The readers `learnQuiet` uses. `quietState` is REQUIRED (WR-3: passed
+ * explicitly, never built by default). `reactions` defaults to the repository
+ * on the caller's client, exactly as in `learnAttention`.
+ */
+export interface QuietReaders {
+  quietState: Pick<AdvisorQuietStateRepository, 'listForUser'>;
+  reactions?: Pick<OwnerReactionRepository, 'listSince'>;
+}
+
+/**
+ * Only the `quiet` part, for the two request paths that need nothing else
+ * (W-Q4). It runs the same internal code `learnAttention` runs, so there is one
+ * place where quiet is decided. Never rejects: a failed read is reported in
+ * the part (`active: null` / `runByType: null`), and the caller fails open.
+ */
+export async function learnQuiet(
+  supabase: SupabaseClient,
+  userId: string,
+  now: Date,
+  options: QuietOptions,
+  readers: QuietReaders
+): Promise<QuietPart> {
+  if ('runs' in options) {
+    const quietState = await readQuietState(readers.quietState, userId);
+    return quietPartFrom(quietState, 'not_asked', now, userId, null);
+  }
+
+  const reactions = readers.reactions ?? new OwnerReactionRepository(supabase);
+  const since = new Date(now.getTime() - ATTENTION_WINDOW_DAYS * DAY_MS);
+  const [history, quietState] = await Promise.all([
+    reactions.listSince(userId, since).catch(err => ({ data: null, error: err as Error })),
+    readQuietState(readers.quietState, userId),
+  ]);
+
+  if (history.error || !history.data) {
+    logger.error({ err: history.error, userId }, 'Could not read her history; no quiet run counted');
+  }
+  const historyRows = history.error || !history.data ? null : history.data;
+  return quietPartFrom(quietState, historyRows, now, userId, options.runsFor);
+}
+
+const QUIET_STATES: readonly QuietStateValue[] = ['quiet_not_now', 'quiet_not_relevant', 'quiet_unanswered'];
+
+function asQuietState(value: unknown): QuietStateValue | undefined {
+  return QUIET_STATES.find(candidate => candidate === value);
+}
+
+/** The quiet state, with a throw turned into a returned error (never a rejection). */
+async function readQuietState(
+  reader: Pick<AdvisorQuietStateRepository, 'listForUser'>,
+  userId: string
+): Promise<RepositoryResult<AdvisorQuietStateRow[]>> {
+  try {
+    return await reader.listForUser(userId);
+  } catch (err) {
+    return { data: null, error: err as Error };
+  }
+}
+
+/**
+ * An advisor row (OB-1): no gap id (so never Needs-you or held), and either
+ * marked advisor or a legacy row with a detector, the same reading
+ * `statsByType` gives `surface`.
+ */
+function isAdvisorRow(row: OwnerReactionRow): boolean {
+  if (row.gap_id) return false;
+  return row.surface === 'advisor' || (!row.surface && Boolean(row.detector_id));
+}
+
+/** Milliseconds, or null for a value that does not parse. */
+function timeOf(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/**
+ * The one decision of what is quiet (SB-3). `history` is the rows newest
+ * first, `null` when unreadable, or `'not_asked'` when the caller wanted no
+ * runs. `onlyType` limits the runs to the pressed type.
+ */
+function quietPartFrom(
+  quietState: RepositoryResult<AdvisorQuietStateRow[]>,
+  history: OwnerReactionRow[] | null | 'not_asked',
+  now: Date,
+  userId: string,
+  onlyType: string | null
+): QuietPart {
+  if (quietState.error || !quietState.data) {
+    /*
+     * One line at `error`, and only this part is lost (SA condition 3). Fails
+     * OPEN: nothing is hidden and no spell is started on a state we could not
+     * read, which is the direction that never hides what she did not agree to.
+     */
+    logger.error({ err: quietState.error, userId }, 'Could not read the advisor quiet state; nothing is quiet');
+    return {
+      read: { state: 'unreadable', onUnknown: 'assume_absent', reason: 'advisor_quiet_state unreadable' },
+      active: null,
+      runByType: null,
+      runEndsAt: null,
+    };
+  }
+
+  const nowMs = now.getTime();
+  const runFromByType = new Map<string, number | null>();
+  const active: QuietType[] = [];
+
+  for (const row of quietState.data) {
+    runFromByType.set(row.recommendation_type, timeOf(row.run_from));
+    const state = asQuietState(row.state);
+    if (!state) continue;
+    /*
+     * Effective quiet: a quiet state with no end date (Not relevant, until
+     * undone) or an end date still ahead. A Not now whose date passed stays as
+     * it is in the table; it simply stops being quiet, and its `run_from`
+     * still bounds the next run.
+     */
+    const until = timeOf(row.hidden_until);
+    if (row.hidden_until !== null && (until === null || until <= nowMs)) continue;
+    active.push({
+      recommendationType: row.recommendation_type,
+      state,
+      hiddenUntil: row.hidden_until,
+      insightId: row.insight_id,
+    });
+  }
+
+  if (history === 'not_asked') {
+    return { read: { state: 'ok', onUnknown: 'assume_absent' }, active, runByType: null, runEndsAt: null };
+  }
+  if (history === null) {
+    return {
+      read: { state: 'partial', onUnknown: 'assume_absent', reason: 'owner_insight_history unreadable; no run counted' },
+      active,
+      runByType: null,
+      runEndsAt: null,
+    };
+  }
+
+  /* Per advisor type, its reactions after `run_from`, newest first (the rows' order). */
+  const eventsByType = new Map<string, ReactionEvent[]>();
+  for (const row of history) {
+    if (!isAdvisorRow(row)) continue;
+    const type = recommendationTypeOf(row);
+    if (!type || (onlyType !== null && type !== onlyType)) continue;
+
+    const read = readRow(row);
+    if (!read || 'exposure' in read) continue;
+
+    /*
+     * B1-R3: a reaction at or before `run_from` never counts toward the next
+     * run. With no row the whole 90-day window counts (OB-9). Strictly after:
+     * `run_from` IS the triggering press's own `created_at` (WR-2), so that
+     * press is excluded from the next run whatever the app clock said.
+     */
+    if (runFromByType.has(type)) {
+      const runFrom = runFromByType.get(type) ?? null;
+      const at = timeOf(row.created_at);
+      if (runFrom === null || at === null || at <= runFrom) continue;
+    }
+
+    const events = eventsByType.get(type) ?? [];
+    events.push(read.event);
+    eventsByType.set(type, events);
+  }
+
+  const runByType: Record<string, number> = {};
+  const runEndsAt: Record<string, string> = {};
+  for (const [type, events] of eventsByType) {
+    const run = countRun(events, event => isNegative(event.reaction));
+    runByType[type] = run;
+    /* WR-2: the database time of the newest counted reaction, passed on as read. */
+    if (run > 0) runEndsAt[type] = events[0].at;
+  }
+
+  return { read: { state: 'ok', onUnknown: 'assume_absent' }, active, runByType, runEndsAt };
 }
 
 function emptyCounts(): ReactionCounts {

@@ -490,6 +490,22 @@ export const AUDIT_EVENTS = {
   // { reason } and nothing else: never a name, an address or the subject.
   // Non-blocking.
   BOS_LEAD_ALERT_NOT_SENT: 'BOS_LEAD_ALERT_NOT_SENT',
+  // Learning Loop Phase B, slice B-5 (SA ruling SB-2): an advisor recommendation
+  // type went quiet after a third Dismiss / Not now in a row (STARTED), and the
+  // owner answered the one-time question (ANSWERED). Entity: 'settings' (quiet
+  // is the owner's own display choice; there is no 'insight' entity type), id =
+  // the owner's insight whose press started the spell (found first with
+  // findById(insightId, userId)). Details: { recommendationType } and, for
+  // ANSWERED, { answer }: never a title, a client name or an amount.
+  // Non-blocking.
+  BOS_ADVISOR_QUIET_STARTED: 'BOS_ADVISOR_QUIET_STARTED',
+  BOS_ADVISOR_QUIET_ANSWERED: 'BOS_ADVISOR_QUIET_ANSWERED',
+  // Learning Loop Phase B, slice B-6 (SB-2 undo, B1-R9): the owner pressed Show
+  // again on a hidden kind of advice. Entity: 'settings', id null (the undo is
+  // keyed on the type, not on an insight). Details: { recommendationType } only.
+  // Written only when a quiet row actually changed: a second press on a type
+  // already shown writes nothing. Non-blocking.
+  BOS_ADVISOR_QUIET_UNDONE: 'BOS_ADVISOR_QUIET_UNDONE',
 
   // ==========================================
   // BUSINESS OS AUTOMATION AGENTS (owner-initiated)
@@ -1547,6 +1563,19 @@ export const EVENT_METADATA: Record<string, EventMetadata> = {
   [AUDIT_EVENTS.BOS_LEAD_ALERT_NOT_SENT]: {
     severity: 'info',
     description: 'An email enquiry alert to the owner was not sent; the reason only, no name, email or subject',
+  },
+  // Learning Loop Phase B, B-5: 'info', the owner's own choice about what she sees.
+  [AUDIT_EVENTS.BOS_ADVISOR_QUIET_STARTED]: {
+    severity: 'info',
+    description: 'A kind of advisor advice went quiet after three passes in a row; the type only',
+  },
+  [AUDIT_EVENTS.BOS_ADVISOR_QUIET_ANSWERED]: {
+    severity: 'info',
+    description: 'The owner answered whether a quiet kind of advice is not relevant or just not now; the type and answer only',
+  },
+  [AUDIT_EVENTS.BOS_ADVISOR_QUIET_UNDONE]: {
+    severity: 'info',
+    description: 'The owner brought a hidden kind of advice back with Show again; the type only',
   },
   [AUDIT_EVENTS.BUSINESS_DATA_PURGE_BLOCKED]: {
     severity: 'warning',

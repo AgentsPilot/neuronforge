@@ -85,8 +85,31 @@ export const JOBS_QUEUES_PAGE_LINK: HealthPageLink = {
   href: '/admin/jobs-queues',
   text: 'Open Scheduled jobs & queues',
 };
-/** Tiles whose metrics can arrive as a lower bound (only spend is read with a ceiling). */
-const LOWER_BOUND_TILES: ReadonlySet<MeasuredTileId> = new Set<MeasuredTileId>(['bos_ai_spend']);
+/**
+ * Tile 8's lower-bound headline (Phase B slice B-3, C-18): its read hit the row
+ * ceiling, so not every message was paired and "none found" proves nothing.
+ * The spend words ("not all calls counted") would name the wrong thing.
+ */
+export const DOUBLE_CONTACT_LOWER_BOUND_HEADLINE = 'Too many messages to check them all; not proven clear';
+/** Tile 8's closing line: green needs every message in the window to have been read. */
+export const OTHERWISE_DOUBLE_CONTACT =
+  `Otherwise: green, "${GREEN_HEADLINE}", when every message in the window was read; ` +
+  `amber: "${DOUBLE_CONTACT_LOWER_BOUND_HEADLINE}" when there were too many to read.`;
+/** The figure value when the read hit its ceiling: there is no number to show, not even a minimum. */
+export const DOUBLE_CONTACT_NOT_COUNTED = 'Not counted: too many messages';
+/**
+ * Tiles whose metrics can arrive as a lower bound: spend (read with a
+ * ceiling) and double contact (its all-accounts read errors at 20 pages,
+ * B-3, C-18). Such a tile is amber, never green, when inexact.
+ */
+const LOWER_BOUND_TILES: ReadonlySet<MeasuredTileId> = new Set<MeasuredTileId>([
+  'bos_ai_spend',
+  'learning_loop_double_contact',
+]);
+/** A lower-bound tile whose amber headline is not the spend wording. */
+const LOWER_BOUND_HEADLINES: Partial<Record<MeasuredTileId, string>> = {
+  learning_loop_double_contact: DOUBLE_CONTACT_LOWER_BOUND_HEADLINE,
+};
 
 /**
  * The ONLY tiles that may ever be green (SA C-10R.3). Code, not data: moving a
@@ -104,6 +127,9 @@ export const GREEN_ELIGIBLE: ReadonlySet<HealthTileId> = new Set<HealthTileId>([
   'critical_audit',
   'scheduled_jobs',
   'queues',
+  // Phase B slice B-3: green only when the all-accounts read and every
+  // lookback completed under the ceiling (`complete: true`), so the count is exact.
+  'learning_loop_double_contact',
 ]);
 
 /** Above this many calls in a window, AI cost & usage's figure is truncated (OI-P1). */
@@ -146,6 +172,28 @@ export interface EntitlementFacts {
   refused: boolean;
 }
 
+/**
+ * Tile 8 (Phase B slice B-3, B2-R3): double contact across all businesses,
+ * computed by `lib/business-os/learning-loop/doubleContact.ts` from the gate's
+ * decisions. Counts only: no account, entity or message leaves the route.
+ */
+export interface DoubleContactFacts {
+  /**
+   * False when a read reached its row ceiling (`AdminReadCeilingError`): no
+   * count exists, the tile is amber (C-18), never green.
+   */
+  complete: boolean;
+  /** Automatic second contacts whose later message is in the last 7 days / 24 hours. */
+  doubles7d: number;
+  doubles24h: number;
+  /** Owner presses after an automatic message, last 7 days (allowed, J-R8; shown apart). */
+  ownerRepeats7d: number;
+  /** Second sends the gate refused (`duplicate_within:*`), last 7 days. */
+  prevented7d: number;
+  /** The day counting starts (counted since, B2-R8); null = no start. */
+  countedSince: string | null;
+}
+
 export interface HealthInputs {
   windows: HealthWindows;
   settings: HealthRead<SettingsFacts>;
@@ -160,6 +208,8 @@ export interface HealthInputs {
    */
   jobs?: HealthRead<JobsTileFacts>;
   queues?: HealthRead<QueuesTileFacts>;
+  /** Tile 8 (B-3). Absent = not measured on this call ("Not measured yet"). */
+  doubleContact?: HealthRead<DoubleContactFacts>;
 }
 
 export interface RuleErrorReport {
@@ -431,6 +481,7 @@ const TITLES: Record<HealthTileId, string> = {
   entitlements_mode: 'Entitlements mode',
   scheduled_jobs: 'Scheduled jobs',
   queues: 'Queues',
+  learning_loop_double_contact: 'Double contact',
 };
 
 /**
@@ -499,13 +550,15 @@ export function colourTile(
     const views = ruleViews(valid);
     const otherwise = !GREEN_ELIGIBLE.has(id)
       ? OTHERWISE_INFORMATION
-      : LOWER_BOUND_TILES.has(id)
-        ? OTHERWISE_GREEN_UNLESS_LOWER_BOUND
-        : id === 'scheduled_jobs'
-          ? OTHERWISE_JOBS
-          : id === 'queues'
-            ? OTHERWISE_QUEUES
-            : OTHERWISE_GREEN;
+      : id === 'learning_loop_double_contact'
+        ? OTHERWISE_DOUBLE_CONTACT // a lower-bound tile with its own words (B-3)
+        : LOWER_BOUND_TILES.has(id)
+          ? OTHERWISE_GREEN_UNLESS_LOWER_BOUND
+          : id === 'scheduled_jobs'
+            ? OTHERWISE_JOBS
+            : id === 'queues'
+              ? OTHERWISE_QUEUES
+              : OTHERWISE_GREEN;
 
     if (!measurement) {
       return {
@@ -533,7 +586,7 @@ export function colourTile(
       if (inexact && LOWER_BOUND_TILES.has(id)) {
         // SA C-18: a lower bound is never clear, whatever the rule list says.
         status = 'amber';
-        headline = LOWER_BOUND_HEADLINE;
+        headline = LOWER_BOUND_HEADLINES[id] ?? LOWER_BOUND_HEADLINE;
       } else if (measurement.completeness === 'not_measured') {
         status = 'not_measured';
         headline = NOT_MEASURED_HEADLINE;
@@ -911,6 +964,78 @@ function queuesMeasurement(facts: QueuesTileFacts): TileMeasurement {
   };
 }
 
+/** Where the double-contact figures lead: the per-business measures live in the Businesses drawer. */
+export const DOUBLE_CONTACT_FOOTNOTE =
+  'All businesses. A double contact is a second automatic message to the same client for the same job ' +
+  "inside that job's minimum interval; messages that failed to send are not counted. An owner sending again " +
+  'is allowed and shown apart, and so are second sends the gate stopped. Per business: Businesses, ' +
+  'the learning loop measures.';
+
+function doubleContactMeasurement(facts: DoubleContactFacts, w: HealthWindows): TileMeasurement {
+  // Counted since (B2-R8): rows before the gate recorded every job are not
+  // counted. Say so while the date is inside the 7 days; before it starts the
+  // tile has measured nothing, so it is "not measured", never clear.
+  const sinceMs = facts.countedSince ? Date.parse(`${facts.countedSince}T00:00:00.000Z`) : Number.NEGATIVE_INFINITY;
+  const since = sinceMs > w.last7dStart.getTime() ? ` Counted from ${facts.countedSince} (UTC).` : '';
+  const nothingCountedYet = sinceMs >= w.end.getTime();
+  if (!facts.complete) {
+    // C-18: no count exists (the read refused a partial list). The metrics are
+    // marked inexact, so no "none found" can turn green; a value of 0 can never
+    // fire the red rule on its own.
+    const notCounted = (label: string): HealthFigure => ({
+      label,
+      value: DOUBLE_CONTACT_NOT_COUNTED,
+      exact: false,
+      href: null,
+      linkLabel: null,
+      note: 'The read stops at 20,000 messages rather than show a partial count.',
+    });
+    return {
+      metrics: { doubleContact7d: { value: 0, exact: false }, doubleContact24h: { value: 0, exact: false } },
+      flags: {},
+      figures: [notCounted('Double contacts, last 7 days'), notCounted('Double contacts, last 24 h')],
+      footnote: DOUBLE_CONTACT_FOOTNOTE + since,
+      completeness: 'complete',
+    };
+  }
+  const figure = (label: string, n: number): HealthFigure => ({
+    label,
+    value: formatCount(n),
+    exact: true,
+    href: null,
+    linkLabel: null,
+    note: null,
+  });
+  return {
+    metrics: { doubleContact7d: exact(facts.doubles7d), doubleContact24h: exact(facts.doubles24h) },
+    flags: {},
+    figures: [
+      figure('Double contacts, last 7 days', facts.doubles7d),
+      figure('Double contacts, last 24 h', facts.doubles24h),
+      figure('Owner sent again after an automatic message, last 7 days (allowed)', facts.ownerRepeats7d),
+      figure('Second sends the gate stopped, last 7 days', facts.prevented7d),
+    ],
+    footnote: DOUBLE_CONTACT_FOOTNOTE + since,
+    completeness: nothingCountedYet ? 'not_measured' : 'complete',
+  };
+}
+
+/** Tile 8 when the caller did not measure it on this call (input absent). */
+function notMeasuredDoubleContact(): HealthTile {
+  return {
+    id: 'learning_loop_double_contact',
+    title: TITLES.learning_loop_double_contact,
+    status: 'not_measured',
+    headline: NOT_MEASURED_HEADLINE,
+    matchedRuleId: null,
+    figures: [],
+    rules: [],
+    otherwise: null,
+    pageLink: null,
+    footnote: 'Not measured on this load.',
+  };
+}
+
 function measureOrNull<T>(read: HealthRead<T>, build: (value: T) => TileMeasurement): TileMeasurement | null {
   return read.ok ? build(read.value) : null;
 }
@@ -939,6 +1064,14 @@ export function evaluateHealth(inputs: HealthInputs, options: EvaluateOptions = 
     inputs.queues
       ? colourTile('queues', rules.queues, safe(inputs.queues, queuesMeasurement), options.onRuleError)
       : notMeasuredTile('queues'),
+    inputs.doubleContact
+      ? colourTile(
+          'learning_loop_double_contact',
+          rules.learning_loop_double_contact,
+          safe(inputs.doubleContact, (d) => doubleContactMeasurement(d, w)),
+          options.onRuleError
+        )
+      : notMeasuredDoubleContact(),
   ];
 }
 

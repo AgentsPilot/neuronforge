@@ -229,6 +229,10 @@ export const AUDIT_EVENT_AUDIENCE = {
   [AUDIT_EVENTS.BOS_HELD_SEND_EXPIRED]: 'bos',
   /* Learning Loop Phase B, G-1: an email enquiry alert that was not sent, with its reason. */
   [AUDIT_EVENTS.BOS_LEAD_ALERT_NOT_SENT]: 'bos',
+  /* Learning Loop Phase B, B-5: an advisor type went quiet, and the owner's answer. */
+  [AUDIT_EVENTS.BOS_ADVISOR_QUIET_STARTED]: 'bos',
+  [AUDIT_EVENTS.BOS_ADVISOR_QUIET_ANSWERED]: 'bos',
+  [AUDIT_EVENTS.BOS_ADVISOR_QUIET_UNDONE]: 'bos',
   [AUDIT_EVENTS.BOS_QUEUE_DRAIN_STARTED]: 'bos',
   [AUDIT_EVENTS.BOS_QUEUE_ITEM_CANCELLED]: 'bos',
   [AUDIT_EVENTS.BOS_QUEUE_ITEM_RETRIED]: 'bos',

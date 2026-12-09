@@ -1719,6 +1719,40 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
     }
   }
 
+  /**
+   * The titles of some of this owner's insights, by id, in one read
+   * (learning loop Phase B, B-6: the hidden list's fallback label).
+   *
+   * User-scoped on purpose (tenant-isolation-guard): the ids come from the
+   * owner's quiet-state rows, whose `insight_id` foreign key proves only that
+   * an insight exists, not whose it is. An id that is not hers simply returns
+   * nothing, so another business's title can never reach this owner.
+   *
+   * `id, title` only. An empty id list reads nothing.
+   */
+  async findTitlesByIds(
+    userId: string,
+    ids: string[]
+  ): Promise<RepositoryResult<Array<{ id: string; title: string | null }>>> {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (unique.length === 0) return { data: [], error: null };
+
+    try {
+      const { data, error } = await this.supabase
+        .from('insights')
+        .select('id, title')
+        .eq('user_id', userId) // mandatory: CLAUDE.md rule 4
+        .in('id', unique)
+        .limit(unique.length);
+
+      if (error) throw error;
+      return { data: (data ?? []) as Array<{ id: string; title: string | null }>, error: null };
+    } catch (error) {
+      logger.error({ err: error, userId, idCount: unique.length }, 'Failed to read insight titles');
+      return { data: null, error: error as Error };
+    }
+  }
+
 /**
  * Get active insights for a user, plus the ones that have just resolved.
  *
