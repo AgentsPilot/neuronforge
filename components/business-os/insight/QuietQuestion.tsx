@@ -66,6 +66,9 @@ export function QuietQuestion({ insightId, onAnswer, onClose }: QuietQuestionPro
         return;
       }
       setPhase(choice === 'not_relevant' ? 'done_not_relevant' : 'done_not_now');
+      /* The buttons unmount with the answer; keep a keyboard user in the
+         question rather than dropping focus to the page body (SA suggestion). */
+      regionRef.current?.focus();
     },
     [insightId, onAnswer]
   );
@@ -116,30 +119,48 @@ export function QuietQuestion({ insightId, onAnswer, onClose }: QuietQuestionPro
         ×
       </button>
 
-      <p id={titleId} style={{ fontWeight: 600, margin: 0 }}>
-        {t('insights.quiet.prompt.title')}
-      </p>
-
-      {done ? (
-        <p role="status" style={{ margin: '6px 0 0', color: 'var(--v2-text-secondary)' }}>
-          {phase === 'done_not_relevant' ? t('insights.quiet.done.notRelevant') : t('insights.quiet.done.notNow')}
-        </p>
-      ) : (
-        <>
-          <p style={{ margin: '4px 0 0', color: 'var(--v2-text-secondary)' }}>
-            {t('insights.quiet.prompt.question')}
+      {/* One row across the card: the words at the start, the two answers at
+          the end (owner request 2026-12-09). Wraps under the words on a
+          narrow screen. Buttons are the Needs-you card's pair: a solid
+          primary and an outlined secondary. */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '12px 20px',
+          flexWrap: 'wrap',
+        }}
+      >
+        <div style={{ flex: '1 1 260px', minWidth: 0 }}>
+          <p id={titleId} style={{ fontWeight: 600, margin: 0 }}>
+            {t('insights.quiet.prompt.title')}
           </p>
-          {phase === 'error' && (
-            <p role="alert" style={{ margin: '6px 0 0', color: 'var(--v2-text-secondary)' }}>
-              {t('insights.quiet.answerError')}
+          {done ? (
+            <p role="status" style={{ margin: '4px 0 0', color: 'var(--v2-text-secondary)' }}>
+              {phase === 'done_not_relevant' ? t('insights.quiet.done.notRelevant') : t('insights.quiet.done.notNow')}
             </p>
+          ) : (
+            <>
+              <p style={{ margin: '4px 0 0', color: 'var(--v2-text-secondary)' }}>
+                {t('insights.quiet.prompt.question')}
+              </p>
+              {phase === 'error' && (
+                <p role="alert" style={{ margin: '6px 0 0', color: 'var(--v2-text-secondary)' }}>
+                  {t('insights.quiet.answerError')}
+                </p>
+              )}
+            </>
           )}
-          <div style={{ display: 'flex', gap: '10px', marginTop: '10px', flexWrap: 'wrap' }}>
+        </div>
+
+        {!done && (
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', flexShrink: 0 }}>
             <button
               type="button"
               disabled={saving}
               onClick={() => void answer('not_relevant')}
-              className="px-3 py-1.5 text-xs font-semibold rounded-lg transition-all hover:brightness-110"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg ap-primary-lift transition-all hover:brightness-110 active:scale-[0.97] disabled:opacity-50"
               style={{ background: 'var(--v2-primary)', color: '#fff', border: 'none', cursor: saving ? 'default' : 'pointer' }}
             >
               {t('insights.quiet.answer.notRelevant')}
@@ -148,14 +169,19 @@ export function QuietQuestion({ insightId, onAnswer, onClose }: QuietQuestionPro
               type="button"
               disabled={saving}
               onClick={() => void answer('not_now')}
-              className="px-2.5 py-1.5 text-xs font-semibold rounded-lg text-[var(--v2-text-muted)] hover:text-[var(--v2-text-primary)] transition-colors"
-              style={{ border: 'none', background: 'transparent', cursor: saving ? 'default' : 'pointer' }}
+              /* Border colour as a class so the hover class can win over it. */
+              className="inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors border border-[var(--v2-border)] hover:border-[var(--v2-text-muted)] disabled:opacity-50"
+              style={{
+                background: 'transparent',
+                color: 'var(--v2-text-secondary)',
+                cursor: saving ? 'default' : 'pointer',
+              }}
             >
               {t('insights.quiet.answer.notNow')}
             </button>
           </div>
-        </>
-      )}
+        )}
+      </div>
     </div>
   );
 }

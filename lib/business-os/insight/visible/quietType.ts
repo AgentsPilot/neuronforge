@@ -19,6 +19,10 @@
  *   3. The type id made readable (underscores to spaces). No new copy key;
  *      the GET logs one `warn` when it has to come to this.
  *
+ * Since the Phase B finalize round every detector and every story has a
+ * static label (WR-12, pinned by `quietType.test`), so steps 2 and 3 are
+ * reached only by a type added after it that has no key yet.
+ *
  * Pure: no repository, Supabase, logger or environment read. Safe in the
  * browser and on the server.
  *

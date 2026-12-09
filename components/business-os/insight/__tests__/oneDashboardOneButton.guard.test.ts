@@ -72,7 +72,7 @@ describe('the advisor card presses like the rest of the dashboard', () => {
   });
 });
 
-describe('the secondary is text, like the Needs-you card', () => {
+describe('the secondary is the Needs-you outlined button, never a filled box', () => {
   it('has no border and no fill', () => {
     /*
      * It was a bordered box filled with `--v2-surface`, which in DARK MODE is
@@ -88,12 +88,46 @@ describe('the secondary is text, like the Needs-you card', () => {
   it('darkens on hover, with the list\'s own class', () => {
     /* `hover:text-[...]` rather than mouse handlers approximating it: the
        handlers were an inline stand-in and could not match a pseudo-class on
-       focus or touch. */
+       focus or touch. The offer's "keep asking me" still uses it. */
     const hovers = card.match(
       /text-\[var\(--v2-text-muted\)\] hover:text-\[var\(--v2-text-primary\)\] transition-colors/g
     ) ?? [];
 
-    expect(hovers.length).toBeGreaterThanOrEqual(2);
+    expect(hovers.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('"Not now" / "Got it" is the Needs-you outlined secondary, transparent, never a filled box', () => {
+    /* Owner request 2026-12-09: as muted text it read as no button at all.
+       It now carries the Needs-you lead row's outline: a border in
+       --v2-border on a transparent fill, so dark mode still has no box in the
+       card's own colour. */
+    expect(card).toMatch(
+      /border border-\[var\(--v2-border\)\] hover:border-\[var\(--v2-text-muted\)\]"\s*\n\s*style=\{\{\s*\n\s*background: 'transparent',\s*\n\s*color: 'var\(--v2-text-secondary\)',/
+    );
+  });
+
+  it('the four outlined secondaries carry the border colour as a class, so the hover cue works (SA finalize suggestion)', () => {
+    /* An inline `border` always beat `hover:border-[...]`, so the hover never
+       showed. All four move together: the advisor card's secondary, the
+       question's "Not now", Show again, and both Needs-you "open contact"s. */
+    const OUTLINE = /border border-\[var\(--v2-border\)\] hover:border-\[var\(--v2-text-muted\)\]/g;
+    const needsYou = read('NeedsYouCard.tsx');
+    const question = read('QuietQuestion.tsx');
+    const hidden = read('QuietHiddenList.tsx');
+    expect((card.match(OUTLINE) ?? []).length).toBeGreaterThanOrEqual(1);
+    expect((needsYou.match(OUTLINE) ?? []).length).toBe(2);
+    expect((question.match(OUTLINE) ?? []).length).toBe(1);
+    expect((hidden.match(OUTLINE) ?? []).length).toBe(1);
+    /* No hover-border class is left beside an inline border it cannot beat. */
+    for (const [name, source] of [['card', card], ['needsYou', needsYou], ['question', question], ['hidden', hidden]] as const) {
+      const stale = source.match(/hover:border-\[var\(--v2-text-muted\)\][^"]*"\s*\n\s*style=\{\{[^}]*border: '1px solid/g) ?? [];
+      expect([name, stale.length]).toEqual([name, 0]);
+    }
+  });
+
+  it('the check can fail: an inline border beside the hover class is caught', () => {
+    const fixture = `className="x hover:border-[var(--v2-text-muted)]"\n  style={{\n    background: 'transparent',\n    border: '1px solid var(--v2-border)',\n  }}`;
+    expect(fixture.match(/hover:border-\[var\(--v2-text-muted\)\][^"]*"\s*\n\s*style=\{\{[^}]*border: '1px solid/g)).toHaveLength(1);
   });
 });
 

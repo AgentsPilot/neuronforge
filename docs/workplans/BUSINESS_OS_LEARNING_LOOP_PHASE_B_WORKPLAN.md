@@ -1,11 +1,11 @@
 # Workplan: Business OS Learning Loop, Phase B
 
-> **Last Updated**: 2026-12-09
+> **Last Updated**: 2026-12-09 (finalize round)
 
 **Developer:** Dev
 **Requirement:** [BUSINESS_OS_LEARNING_LOOP_PHASE_B_REQUIREMENT.md](/docs/requirements/BUSINESS_OS_LEARNING_LOOP_PHASE_B_REQUIREMENT.md) (SA review: Approved with changes, 2026-12-08; owner decisions OB-1 to OB-9)
 **Date:** 2026-12-08
-**Status:** SA workplan review done 2026-12-08: **approved with changes** (see [SA Workplan Review](#sa-workplan-review)). WR-1 to WR-13 are folded into the slice text below (each marked with its WR id). **B-0: SA code review done, Fix Required (CR-1); CR-1 fixed by Dev, awaiting SA re-review** ([SA Code Review: B-0](#sa-code-review-b-0), [§15a](#15a-implementation-notes)). **B-1: code complete on `fix/learning-loop-phase-b-1` (2026-12-08); SA code review CR-B1-1 to CR-B1-3 fixed; QA passed 2026-12-08** ([QA: B-1](#qa-b-1)); ENV-B0 closed by the owner's decision (§3.4). **B-2: code complete on `fix/learning-loop-phase-b-2` (2026-12-08), SA code review done, Fix Required (CR-B2-1 to CR-B2-3, small); fixed by Dev, awaiting SA re-review** ([SA Code Review: B-2](#sa-code-review-b-2), [§15a](#15a-implementation-notes)). **B-3: code complete on `fix/learning-loop-phase-b-3` (2026-12-08), SA code review done, approved for QA with one Low item (CR-B3-1) to fold in first** ([SA Code Review: B-3](#sa-code-review-b-3)). **B-4: code complete on the same branch, uncommitted (2026-12-08); SA code review done, approved for QA with conditions CR-B4-1 to CR-B4-3, all folded in by Dev (2026-12-09, see §15a); migrations 20261152 and 20261153 written, not applied** ([SA Code Review: B-4](#sa-code-review-b-4), [§15a](#15a-implementation-notes)). **B-5: code complete on the same branch, uncommitted (2026-12-09); SA code review done 2026-12-09, approved for QA with one Low text fix (CR-B5-1) to fold in first; CR-B5-2 (failed-answer copy) goes to the owner before ship** ([SA Code Review: B-5](#sa-code-review-b-5)). **B-6: code complete on the same branch, uncommitted (2026-12-09); SA code review done 2026-12-09, approved for QA; CR-B6-2 (Low, press-side type-shape check) to fold in before ship; CR-B6-1 (failed Show again copy) goes to the owner before ship** ([SA Code Review: B-6](#sa-code-review-b-6)). ENV-B4 after the B-6 deploy is Ready.
+**Status:** **Phase B complete** (Dev, 2026-12-09, finalize round on `fix/learning-loop-phase-b-finalize`, uncommitted; see [§15b](#15b-finalize-round-2026-12-09)). **ENV-B4:** the owner set `ADVISOR_QUIETING_ENABLED` in Vercel production on 2026-12-09; verification pending the next production deploy (the §13 probe). The 36 new detector labels were approved by the owner on 2026-12-09 ([Copy for owner approval (labels)](#copy-for-owner-approval-labels)). SA Code Review: Finalize fixes applied 2026-12-09 (CR-F-1, CR-F-2, the Lows, ruling 2 as OB-13, both suggestions; see §15b). SA re-check of 20261154 approved and QA: Finalize passed (2026-12-09). Open: ENV-B6 (apply 20261154) at ship. History of the slices: SA workplan review done 2026-12-08: **approved with changes** (see [SA Workplan Review](#sa-workplan-review)). WR-1 to WR-13 are folded into the slice text below (each marked with its WR id). **B-0: SA code review done, Fix Required (CR-1); CR-1 fixed by Dev, awaiting SA re-review** ([SA Code Review: B-0](#sa-code-review-b-0), [§15a](#15a-implementation-notes)). **B-1: code complete on `fix/learning-loop-phase-b-1` (2026-12-08); SA code review CR-B1-1 to CR-B1-3 fixed; QA passed 2026-12-08** ([QA: B-1](#qa-b-1)); ENV-B0 closed by the owner's decision (§3.4). **B-2: code complete on `fix/learning-loop-phase-b-2` (2026-12-08), SA code review done, Fix Required (CR-B2-1 to CR-B2-3, small); fixed by Dev, awaiting SA re-review** ([SA Code Review: B-2](#sa-code-review-b-2), [§15a](#15a-implementation-notes)). **B-3: code complete on `fix/learning-loop-phase-b-3` (2026-12-08), SA code review done, approved for QA with one Low item (CR-B3-1) to fold in first** ([SA Code Review: B-3](#sa-code-review-b-3)). **B-4: code complete on the same branch, uncommitted (2026-12-08); SA code review done, approved for QA with conditions CR-B4-1 to CR-B4-3, all folded in by Dev (2026-12-09, see §15a); migrations 20261152 and 20261153 written, not applied** ([SA Code Review: B-4](#sa-code-review-b-4), [§15a](#15a-implementation-notes)). **B-5: code complete on the same branch, uncommitted (2026-12-09); SA code review done 2026-12-09, approved for QA with one Low text fix (CR-B5-1) to fold in first; CR-B5-2 (failed-answer copy) goes to the owner before ship** ([SA Code Review: B-5](#sa-code-review-b-5)). **B-6: code complete on the same branch, uncommitted (2026-12-09); SA code review done 2026-12-09, approved for QA; CR-B6-2 (Low, press-side type-shape check) to fold in before ship; CR-B6-1 (failed Show again copy) goes to the owner before ship** ([SA Code Review: B-6](#sa-code-review-b-6)). ENV-B4 after the B-6 deploy is Ready.
 **Branch:** one branch per slice, created by RM at each slice's kickoff (proposed names in [§4](#4-slice-overview)). B-0 is on `fix/learning-loop-phase-b-0` (RM's name; the proposed `feature/learning-loop-b0-data-gaps` was not used). This file is not code; RM decides which slice's PR carries it (proposal: B-0).
 
 ## Overview
@@ -32,6 +32,7 @@ Phase B adds two things on top of Phase A. **B2** (admin only, built first): the
 14. [Questions for SA before code](#14-questions-for-sa-before-code)
 15. [Task checklist](#15-task-checklist)
     - [Implementation notes](#15a-implementation-notes)
+    - [Finalize round (2026-12-09)](#15b-finalize-round-2026-12-09)
 16. [Risks](#16-risks)
 17. [SA Workplan Review](#sa-workplan-review)
 18. [SA Review Notes](#sa-review-notes)
@@ -383,7 +384,11 @@ Next free number checked on 2026-12-08: highest in `supabase/migrations/` and on
 | 20261152 | `20261152_advisor_quiet_state.sql` | `supabase/SQL Scripts/20261152_advisor_quiet_state_rollback.sql`: drop policy, drop table. Header wording (WR-8): "Before ENV-B4 the table is empty. After ENV-B4: **no known undo for data**. Dropping the table discards owners' Not relevant answers (their cards return, which is the fail-open direction). Switch the flag off (ENV-B4 rollback) before any table rollback." | `scripts/precheck-advisor-quiet-state.sql`: table absent; `public.insights`, `public.business_profiles` and `auth.users` present; `business_profiles.user_id` unique (the FK target); no function or policy of that name | `scripts/check-advisor-quiet-state-migration.sql`: table and columns with types and nullability; the four CHECKs; UNIQUE `(user_id, recommendation_type)`; both FKs with their `ON DELETE`; RLS enabled; exactly one policy, `SELECT`, `authenticated`; no write grant to `anon` / `authenticated`; `service_role` has all; no `SECURITY DEFINER` function created. Rows fail before the apply (proved first) | Additive; the deployed code never names the table → **before merge**, after SA code review and the user's diff approval, and **only when the merge is next** (SA CR-B4-1): 20261152, merge, wait for Ready, 20261153 and its checker, **one sitting**. Between the two pastes every cleanup-function path refuses on G-10 / G-18 (admin Danger Zone check and delete, admin delete and anonymise, **self-service account deletion**). Step 0 first: the 20261153 pre-check, read-only, row 1 `ok` |
 | 20261153 | `20261153_operator_test_account_cleanup_advisor_quiet_state.sql` (generated by `scripts/generate-test-account-cleanup-sql.ts`, chained on 20261148) | generated: `supabase/SQL Scripts/20261153_operator_test_account_cleanup_advisor_quiet_state_rollback.sql` restores 20261148's function | `scripts/precheck-test-account-cleanup-advisor-quiet-state.sql`: 20261148's version stamp live; 20261152's table present (the generator's apply-order refusal also enforces it) | `scripts/check-test-account-cleanup-advisor-quiet-state-migration.sql`: version stamp, the table in step A, both FKs in the review | After 20261152, **right after the B-4 deploy is Ready, in the same sitting** (SA ruling W-Q14, as 20261146 / 20261148; CR-B4-1: the sitting that pasted 20261152 and merged) |
 
-**Migration text test:** `supabase/migrations/__tests__/advisor-quiet-state.migration.test.ts` (the 20261145 test's shape): single transaction, `IF NOT EXISTS` guards, the CHECK texts, the RLS block, the revokes, no `SECURITY DEFINER` text anywhere, LF line endings, paste-safe (no `into` in prose).
+| 20261154 | `20261154_client_send_decisions_admin_read_indexes.sql` (finalize round; the §16 index follow-up): `(created_at, id)` not partial, and `(job_id, entity_id, created_at) WHERE send_failed_at IS NULL`; no predicate names `decision` (SA finalize CR-F-1) | `supabase/SQL Scripts/20261154_client_send_decisions_admin_read_indexes_rollback.sql`: drops the two indexes, nothing else; no data, so any time | `scripts/precheck-client-send-decisions-admin-read-indexes.sql`: 6 gates + 2 info (table, the six columns, both names free, the Phase A claim index present, **fewer than 100,000 rows**, the size gate the plain non-concurrent build rests on; info: the decision CHECK, the bounded count) | `scripts/check-client-send-decisions-admin-read-indexes-migration.sql`: 7 gates + 2 info; rows 1 to 4 (exact `pg_get_indexdef` of each index, valid and ready) FAIL before the apply; rows 5 to 7 (table, Phase A indexes) ok throughout | Changes no behaviour; the readers are already on `main` → **before or after merge**, independent of any deploy, after SA review and the user's diff approval (`supabase-ops` §4 case 1). ENV-B6 in §13 |
+
+**Migration text test (20261152):** `supabase/migrations/__tests__/advisor-quiet-state.migration.test.ts` (the 20261145 test's shape): single transaction, `IF NOT EXISTS` guards, the CHECK texts, the RLS block, the revokes, no `SECURITY DEFINER` text anywhere, LF line endings, paste-safe (no `into` in prose).
+
+**Migration text test (20261154):** `supabase/migrations/__tests__/client-send-decisions-admin-read-indexes.migration.test.ts`: single transaction, a 1s lock wait before the first CREATE, exactly two `CREATE INDEX IF NOT EXISTS` and nothing else, the window index with no `WHERE`, the lookback predicate exactly `send_failed_at IS NULL`, no predicate naming `decision` (with a failing fixture), the readers' filters read back from the repository, the rollback, the pre-check and checker row counts and exact `pg_get_indexdef` strings, LF, paste-safe.
 
 ---
 
@@ -617,6 +622,7 @@ Every step follows `env-change-protocol` (tier, placement against merge and depl
 | ENV-B3 | B-4 | Confirm `ADVISOR_QUIETING_ENABLED` absent in Vercel production and preview | read | before merge | Vercel env list |
 | ENV-B4 | B-6 | Set `ADVISOR_QUIETING_ENABLED=true` in Vercel **production** (one value, every account), redeploy so the server reads it, record the date | production setting | **after the B-6 deploy is Ready**, never before | Before: the GET on the designated test account answers `quiet.enabled: false`. After: `true`. Then three Dismiss presses on one fixture detector's cards on that account answer `askQuiet` on the third and create one state row; Show again returns it to `shown` (the row stays, with no date; B-6 has no delete) and the type leaves `quiet.types`. The probe fails if `enabled` stays false |
 | ENV-B5 | B-5, B-6 (optional, WR-7) | Set `ADVISOR_QUIETING_ENABLED=true` on **one preview deployment only**, for QA | preview setting | after the slice's preview is built, before QA; removed when QA ends | Before: the preview's GET answers `quiet.enabled: false`. After: `true` on the preview and still `false` on production. Only the designated test account is used (a preview reaches the production database); never the chat eval account. Rollback: remove the preview variable |
+| ENV-B6 | Finalize (20261154) | Apply `supabase/migrations/20261154_client_send_decisions_admin_read_indexes.sql` (two indexes for the Double contact tile's reads). **Before-state:** the pre-check `scripts/precheck-client-send-decisions-admin-read-indexes.sql`, every gate `ok`, and the checker `scripts/check-client-send-decisions-admin-read-indexes-migration.sql`, rows 1 to 4 `FAIL`. **Rollback:** `supabase/SQL Scripts/20261154_client_send_decisions_admin_read_indexes_rollback.sql`, then the checker reads rows 1 to 4 `FAIL` again. **Optional info, never a gate (SA finalize ruling 1):** a read-only generic-plan `EXPLAIN` of the window read (`begin read only; set local plan_cache_mode = force_generic_plan;` then `PREPARE` and `EXPLAIN EXECUTE`; `rollback;`) | production, user-executes | any time after SA approval of CR-F-1 and the user's approval of the diff, before or after the merge (`supabase-ops` §4 case 1: no code depends on it) | the checker: every gate `ok` |
 
 **Evidence for ENV-B1 step 0 (recorded 2026-12-09):** the coordinator ran a read-only catalog check on production (`begin read only`): the live 8-argument `operator_test_account_cleanup` holds the 20261148 stamp `b539a94df6677165`, not the 20261153 stamp, and `public.advisor_quiet_state` does not exist. So step 0 row 1 reads `ok` today. 20261146 and 20261148 were applied and verified in Phase A (ENV-5, ENV-7), and their pins moved to `APPLIED` in `testAccountCleanupSql.test.ts`. Step 0 still runs at the real apply sitting: this note is not the proof for that day.
 
@@ -684,7 +690,7 @@ Rollback for ENV-B4: remove the variable and redeploy. Quiet rows stay but nothi
 - [x] ✅ 4.5 Registrations: descriptors, `businessOwnedTables`, 20260916 array (+ the inbound-FK guard's copy and sha re-pin), export classification
 - [x] ✅ 4.6 Generator bump, regenerated 20261153 set + pre-check (5 rows) + checker (11 rows); `no-deletion-paths`, credit-lots L8 and `testAccountCleanupSql` follow the bump
 - [x] ✅ 4.7 `oneWriterPerStore` and `oneReaderOfHistory` rule 7
-- [ ] 4.8 `npm run test:bos-entitlements` (not run in B-4: no entitlements import or literal is touched; its descriptor, owned-tables and migration suites were run directly, see §15a) ; ENV-B1, ENV-B2, ENV-B3 (deploy-time steps, not run: no SQL against any database)
+- [x] 4.8 ✅ closed as not applicable to Dev: `npm run test:bos-entitlements` was not needed (no entitlements import or literal is touched in any slice or in the finalize round; its descriptor, owned-tables and migration suites ran directly, see §15a and §15b). ENV-B1, ENV-B2, ENV-B3 are deploy-time steps owned by the owner / DO under `supabase-ops`; Dev ran no SQL against any database
 
 ### Slice B-5
 - [x] 5.1 Press-time spell in the POST; `quiet_answer` ✅ (2026-12-09, uncommitted on `fix/learning-loop-phase-b-3`)
@@ -701,7 +707,16 @@ Rollback for ENV-B4: remove the variable and redeploy. Quiet rows stay but nothi
 - [x] 6.3 `fallbackTitle` in the GET; `findTitlesByIds` added ✅
 - [x] 6.4 Copy keys (footer, list, row, undone); parity test ✅
 - [x] 6.5 List of detectors and story types with no static label ✅ (26 of 50 detectors plus all 10 `correlated_*`, listed in §15a B-6)
-- [ ] 6.6 ENV-B4 after the deploy is Ready (owner / DO, an env change; not a Dev step)
+- [x] 6.6 ✅ ENV-B4: the owner set `ADVISOR_QUIETING_ENABLED` in Vercel production on 2026-12-09. Verification (the §13 probe: `quiet.enabled: true` on the designated test account) is pending the next production deploy
+
+### Finalize round (2026-12-09)
+- [x] F.1 ✅ Static `insight.detector.<id>` labels for the 26 unlabelled detectors and all 10 `correlated_*` stories, en / he / es (WR-12 closed); `quietType.test` asserts full coverage. **Copy approved by the owner 2026-12-09 (OB-12)** ([table](#copy-for-owner-approval-labels))
+- [x] F.2 ✅ Migration 20261154 (two indexes for the Double contact tile's reads; reshaped per SA CR-F-1, no predicate on `decision`), pre-check, checker, rollback, text test, `.gitattributes` lines. Not applied
+- [x] F.3 ✅ A failed Dismiss / Not now / Got it status write answers 500 (SA B-5 ruling 1), flag on or off, logged once
+- [x] F.4 ✅ Test gaps: `useInsights` hook tests; QuietQuestion RTL and layout; LiveDashboard empty-carousel guard; undo route development `details`; QuietHiddenList reason keyed on `state`
+- [x] F.5 ✅ Docs: this workplan, the requirement status, `BUSINESS_OS_INSIGHTS_MODULE.md` (advisor quieting, held sends), `feature_flags.md`
+- [x] F.6 ✅ Owner UI round 2026-12-09 recorded (§15b)
+- [x] F.7 ✅ SA Code Review: Finalize fixes: CR-F-1 (index shapes), CR-F-2 (ENV-B6 in §13), the three Lows, ruling 2 (failed-press toast, OB-13), both suggestions (question refocus, hover cue on the four outlined secondaries)
 
 ---
 
@@ -840,6 +855,70 @@ Rollback for ENV-B4: remove the variable and redeploy. Quiet rows stay but nothi
 | SA code review fixes (CR-B6-1, CR-B6-2) and suggestions, 2026-12-09 | **CR-B6-1 (owner decision OB-11, recorded in the requirement's decisions and Change History, 5.3 row amended):** `insights.quiet.error` reworded in place, no new key: en "That didn't save. This kind of advice is still hidden. Please try again.", he "השמירה לא הצליחה. המלצות מהסוג הזה עדיין מוסתרות. כדאי לנסות שוב.", es "No se pudo guardar. Este tipo de consejo sigue oculto. Inténtalo de nuevo." The header comments in `QuietHiddenList.tsx` and `QuietQuestion.tsx` updated; the exact-text assertions in `QuietHiddenList.render.test.tsx` (now also pins the key in all three languages) and `QuietQuestion.render.test.tsx` (en, he, es lists) updated. **CR-B6-2:** `quietSpellAfterPress` starts no spell when `!QUIET_TYPE_PATTERN.test(type) \|\| type.length > QUIET_TYPE_MAX_LENGTH` (checked before any read; one `warn`; the press answers as before), so no type can be hidden that Show again could not reach; two cases in `quietPress.test.ts` (bad shape, 201 characters: 200, no quiet read, no spell, no audit, one warn). **Tidy:** `quietGet.test.ts` mock gains `findTitlesByIds` resolving `{ data: [], error: null }`, so its flag-on cases no longer take the fail-open path. **Suggestion taken:** `useInsights.showAgain` reloads after a 404 (the row is gone), so it leaves the list; it still returns false, so the row shows the error line until the reload drops it. Ran: `app/api/business-os/insights` (all 9 suites), both quiet render tests, `dictionariesStayInStep`, `quietIsPlatformWide`, `quietIsDisplayOnly`, `oneReaderOfHistory`, `lib/business-os/insight/visible` (17 suites, 233 tests, green); `npm run lint:hooks` clean; `npx jest --clearCache` after |
 | Owed | ENV-B4 (task 6.6), by the owner or DO, after the deploy carrying B-6 is Ready (§13 flag plan). QA: the §12 acceptance lines, on fixtures or one preview via ENV-B5 with the designated test account only |
 
+### 15b. Finalize round (2026-12-09)
+
+Dev, on `fix/learning-loop-phase-b-finalize` in the main workspace, uncommitted. No worktree, no stash, no DB access, no commit.
+
+| Item | Note |
+|---|---|
+| **Owner UI round 2026-12-09** (owner-requested, already in the tree before this round, kept as is) | `QuietQuestion.tsx`: the words and the two answers in one row (wrapping under the words on a narrow screen); "לא רלוונטי" the Needs-you filled primary, "לא עכשיו" the Needs-you outlined secondary (transparent, `1px solid var(--v2-border)`). `InsightAdvisorCard.tsx`: "לא עכשיו" / "הבנתי" outlined, no longer muted text. `QuietHiddenList.tsx`: "להציג שוב" outlined, no longer a filled primary per row; the list heading hidden when no row is left (it stays in the DOM, unseen, as the region's label). `hooks/useInsights.ts`: a successful Show again closes an open question banner about the **same** type ("hidden for 30 days" is no longer true), never another type's. `oneDashboardOneButton.guard.test.ts` follows the card's new secondary. The long comment above the card's secondary was rewritten by the coordinator (it now reads "OUTLINED, NEVER FILLED"), so it agrees with the code (SA finalize Low 4) |
+| WR-12 closed (F.1) | 36 new keys in each of `lib/business-os/translations/{en,he,es}.ts`, right after `insight.detector.pricing_intro_offer_stuck`: the 26 detectors listed in §15a B-6 and the 10 `correlated_<patternId>` stories. Each is a short noun phrase naming the kind of advice, from the detector's own `name` and `description` (the stories mostly reuse the existing `insight.pattern.*` wording; `website_crisis` reads "Website Not Converting" and `ops_inefficiency` "Operations Inefficiency", because "Website Crisis" overstates and the pattern key says "Efficiency" for an inefficiency). No em dash; Hebrew is noun phrases and passive forms, no gendered verb; Spanish uses "tú" ("tu clientela"). `quietType.test`: WR-12 now asserts every detector and story has a static label, non-empty in all three languages and answered as `static`; no em dash; no "usted / su / sus" in Spanish; a fixture proves the check can fail. Tests that used `correlated_pipeline_stall` or `web_link_dead_destination` as "unlabelled" now use ids no dictionary knows (`some_future_detector`, `correlated_some_future_story`); the W-Q7 path and the title fallback are unchanged and still reached by a type added later. `quietType.ts` header notes the coverage. `dictionariesStayInStep` green |
+| Index for the Double contact reads (F.2) | `supabase/migrations/20261154_client_send_decisions_admin_read_indexes.sql`: `idx_client_send_decisions_admin_window (created_at, id)`, not partial, and `idx_client_send_decisions_admin_lookback (job_id, entity_id, created_at) WHERE send_failed_at IS NULL` (reshaped per SA CR-F-1: no predicate names `decision`, which is filtered on the heap; a cached generic plan could not prove a parameter-valued `decision = ANY($1)` implies a partial predicate, while `send_failed_at IS NULL` is a literal and is proven under any plan). `CREATE INDEX IF NOT EXISTS`, one `BEGIN; ... COMMIT;`, `SET LOCAL lock_timeout = '1s'` first, order guard and post-condition `DO` blocks. Plain, not CONCURRENTLY: the table is Phase A's (20261145), recorded by SA at B-3 as "a day old and small", so the build takes milliseconds; the pre-check's row 6 refuses at 100,000 rows or more (bounded count), which sends the plan back to the SA. Number 20261154 checked free in `supabase/migrations/`, `supabase/held/` and every local `origin/*` ref (no fetch). `migrationNumberUnique` scans the folder, so no registration is needed. `.gitattributes`: four LF lines appended under a comment; line 2 byte-identical. Text test `client-send-decisions-admin-read-indexes.migration.test.ts` (28): files, number, paste safety, the two exact statements, the window index with no `WHERE`, the lookback predicate exactly `send_failed_at IS NULL`, **no predicate naming `decision`, with a failing fixture**, nothing else (no function, grant, policy, trigger, ALTER, DROP, write, CONCURRENTLY, UNIQUE), lock wait before the first CREATE, header timing, the readers' filters read back from `ClientSendDecisionRepository.ts`, rollback drops exactly two, pre-check (6 gates, 2 info; the decision CHECK is info only) and checker (7 gates, 2 info) read-only, exact `pg_get_indexdef` strings in the checker |
+| Failed press write (F.3, SA B-5 ruling 1) | `app/api/business-os/insights/route.ts`: `dismiss` (which "Got it" also posts) and `snooze` check the repository's `error` right after the write and return `pressNotSaved(...)`: 500, `{ success: false, error: 'Could not save that. Please try again.', details }` with `details` only in development, one `error` log with `{ err, userId, insightId, action }`. Same with the flag on or off. The success log and the quiet spell are after the check, so a failed press logs once and reads no quiet state. `quietSpellAfterPress` lost its `writeError` parameter and branch (now unreachable). The hook already treats `success: false` as a failure: `runAction` returns false, the card stays and the "Hidden for a week" toast does not show. Tests in `quietPress.test.ts` (new describe "a press that did not save": flag on and off for Dismiss and Not now, no details, one error line, no quiet read, no audit; development `details`; a saved press still 200), and the old "the press answers as before" case now expects 500 |
+| Test gaps (F.4) | New `hooks/useInsights.test.tsx` (16): the question opens only on a Dismiss / Not now answered with `askQuiet` and a type, never on `run`, a missing type or a refused press; `answerQuiet` true when saved, false on refusal and on a network error, no reload; `showAgain` reloads on success and on 404, returns false with no reload on 500 and on a network error, closes the same-type question on success and leaves another type's (and leaves it on failure). `QuietQuestion.render.test.tsx`: Hebrew renders `rtl` with the Hebrew labels (QA B-5 edge case 2), English `ltr`, the one-row layout (title and button group share one wrapping flex row), primary filled and secondary outlined (rendered where jsdom can see it, the `var(...)` tokens pinned on the source, because jsdom drops any declaration with `var()`), and the done line replacing the buttons. New `quietAroundTheIdleCard.guard.test.ts` (5, source-level as `funnelSaysWhyItIsQuiet`): in the empty-carousel branch of `LiveDashboard`, question, then idle card, then hidden list, with their wiring, and failing fixtures. `quiet/__tests__/route.test.ts`: the undo route's 500 carries `details` in development for the write error and a throw (QA B-6 edge case 1). `QuietHiddenList`: the reason is keyed on `state` (SA B-6 suggestion): "not relevant" only for `quiet_not_relevant`; a dated state with no date shows no reason line. Render test cases for that, for a catalogued story showing its static label over the title, for the heading hiding once the last row is shown again, and for Show again's outlined style |
+| Tests run (2026-12-09) | `app/api/business-os/insights/`, `components/business-os/insight/__tests__/`, `hooks/useInsights.test.tsx`, `lib/business-os/insight/` (incl. `learn`, `visible`, the quiet guards), `supabase/migrations/__tests__/`, `dictionariesStayInStep`, `AdvisorQuietStateRepository`, `oneWriterPerStore`: **246 suites, 5,298 tests, all green**. `npm run lint:hooks`: clean. `npx jest --clearCache` after. No full suite, no tsc, no build |
+| `console.*` | 0 in every touched file |
+| Generic plans (was "For SA (open)") | **Resolved by SA Code Review: Finalize, ruling 1:** neither index may name `decision` in its predicate, and an index led by `decision` is rejected for the window read (an IN over three values would sort every page again). Applied as CR-F-1 (row above). A post-apply generic-plan `EXPLAIN` is optional info in ENV-B6, never a gate |
+
+| SA Code Review: Finalize fixes (2026-12-09) | **CR-F-1:** 20261154 reshaped (row above): header (the generic-plan reason, pointing at the ruling), `$post$` (window `indpred IS NULL`; lookback predicate exactly `send_failed_at IS NULL`), the checker's two exact `pg_get_indexdef` strings and row 1 / 3 wording, the pre-check's decision CHECK moved to info (6 gates, 2 info), the text test, §5, §16, the insights module doc's "Admin reads" line. **CR-F-2:** ENV-B6 in §13. **Lows:** the `oneDashboardOneButton` describe renamed ("the secondary is the Needs-you outlined button, never a filled box"); the stale-comment note above corrected; the §5 test line split per migration. **Ruling 2 (owner: fix all; OB-13):** `InsightAdvisorCard` `handleDismiss` and `handleSnooze` show `toast.error(t('insights.action.failed'))` when `onAction` returns false, and a failed Not now no longer says "Hidden for a week."; new key `insights.action.failed` in en / he / es, word for word the approved `setup.clock.failed`. New `aFailedPressSaysSo.render.test.tsx` (5: failed Got it and Not now toast once, never the success line; saved presses show no error, Not now keeps its success; the key equals `setup.clock.failed` in all three languages). **Suggestions:** `QuietQuestion` moves focus back to its region after a saved answer (render test); the hover cue now works on all four outlined secondaries (the advisor card's secondary, the question's Not now, Show again, both Needs-you "open contact" buttons in `NeedsYouCard.tsx`): the border colour moved from inline `border` to `border border-[var(--v2-border)] hover:border-[var(--v2-text-muted)]`, because an inline `border` always beat the hover class. `oneDashboardOneButton.guard` pins the class on all four files, that no hover-border class sits beside an inline border, with a failing fixture; the two Quiet render tests follow. `console.*`: 0 in `NeedsYouCard.tsx` and every other touched file. **Labels:** approved by the owner (OB-12) |
+
+---
+
+## Copy for owner approval (labels)
+
+**APPROVED by the owner 2026-12-09 as written (en, he, es).**
+
+Recorded in the requirement as OB-12. One short noun phrase per kind of advice, shown in the hidden list ("Hidden advice") as the row's name. Before this round these rows showed the owner's own card title or the type id. Spanish is in `es.ts` beside them, written with "tú". No em dash anywhere.
+
+| id | he | en |
+|---|---|---|
+| `toil_manual_booking_entry` | הזמנות שהוזנו ידנית | Bookings Entered By Hand |
+| `sys_automation_unadopted` | עבודה שאפשר להעביר לאוטומציה | Work An Automation Could Do |
+| `conv_abandoned_bookings` | הזמנות שלא הושלמו | Abandoned Bookings |
+| `ret_client_base_drift` | שינוי בהתנהגות הלקוחות | Change Across Your Clients |
+| `agents_stopped` | סוכנים שהפסיקו לפעול | Stopped Agents |
+| `cash_booking_unpaid` | הזמנות שלא שולמו | Unpaid Bookings |
+| `cash_work_unbilled` | עבודה שלא חויבה | Unbilled Work |
+| `biz_stopped_together` | תחומים בעסק שנעצרו יחד | Parts Of The Business Stopped Together |
+| `cash_cancelled_unrefunded` | ביטולים ללא החזר | Unrefunded Cancellations |
+| `conv_decline_reason` | סיבות לדחיית הצעות מחיר | Why Quotes Are Declined |
+| `ret_cancel_pattern` | סיבות לביטולים | Why Bookings Are Cancelled |
+| `cash_income_drop` | ירידה בהכנסות | Income Drop |
+| `cash_client_concentration` | תלות בלקוח אחד | Reliance On One Client |
+| `conv_quote_acceptance_drop` | ירידה באישור הצעות מחיר | Fewer Quotes Accepted |
+| `web_mobile_conversion_gap` | פער המרה בנייד | Mobile Conversion Gap |
+| `web_page_no_conversions` | עמודים בלי פניות | Pages With No Enquiries |
+| `ret_package_ending` | חבילות שמסתיימות | Packages Ending |
+| `ret_reschedule_churn` | תורים שנדחים שוב ושוב | Repeated Rescheduling |
+| `cash_cards_expiring` | כרטיסי אשראי לפני תפוגה | Expiring Cards |
+| `pricing_discount_abuse` | הנחות מופרזות | Excessive Discounts |
+| `web_link_not_converting` | קישורים בלי המרות | Links Not Converting |
+| `web_link_dead_destination` | קישורים שבורים | Broken Links |
+| `conv_no_next_step` | אין צעד הבא | No Next Step |
+| `cash_revenue_at_risk` | כסף שטרם התקבל | Money Not Yet Received |
+| `conv_stage_dropoff` | נשירה בשלב במשפך | Stage Drop-off |
+| `conv_service_rate_drop` | ירידה בהמרת שירות | Service Conversion Drop |
+| `correlated_funnel_breakdown` | תקלה במשפך | Funnel Breakdown |
+| `correlated_revenue_at_risk` | הכנסה בסיכון | Revenue at Risk |
+| `correlated_retention_crisis` | משבר שימור | Retention Crisis |
+| `correlated_pipeline_stall` | עיכוב במשפך מכירות | Pipeline Stall |
+| `correlated_capacity_mismatch` | אי-התאמה בקיבולת | Capacity Mismatch |
+| `correlated_service_health` | בריאות השירות | Service Health |
+| `correlated_website_crisis` | אתר שלא ממיר | Website Not Converting |
+| `correlated_cash_flow_warning` | אזהרת תזרים | Cash Flow Warning |
+| `correlated_pricing_issue` | בעיית תמחור | Pricing Issue |
+| `correlated_ops_inefficiency` | חוסר יעילות תפעולית | Operations Inefficiency |
+
 ---
 
 ## 16. Risks
@@ -855,8 +934,8 @@ Rollback for ENV-B4: remove the variable and redeploy. Quiet rows stay but nothi
 | Cross-account exposure through admin readers | Admin gate first, one account per request, counts and keys only, callers pinned to `app/api/admin/**` |
 | Counted-since dates off by a day | ENV-B0 confirms against deploy Ready times before B-1 merges |
 | The cleanup function version drifts from the app pin | 20261153 applied right after the deploy in the same sitting; the Danger Zone refuses on mismatch (fail-safe) |
-| Hidden-list label missing for a type | Static key, then title, then W-Q7; Dev lists the gaps |
-| The Health tile's two all-accounts reads of `client_send_decisions` scan the table (B-3, SA follow-up): `idx_client_send_decisions_claim` leads with `user_id`, so a read by `created_at` alone and a lookback without `user_id` are not served by it, and each 1,000-row page re-sorts | Fine at today's volume. When the tile's read timings (`doubleContactMessages`, `doubleContactLookback:*` in the "Health summary served" log) pass about 1 s, or the 7-day row count reaches a few thousand: partial index on `(created_at, id)` for the main read and on `(job_id, entity_id, created_at)` for the lookback, both `WHERE decision IN (...)`. A separate migration and env change with its own plan, not part of B-3 |
+| Hidden-list label missing for a type | Static key, then title, then W-Q7. Finalize round: every detector and story has a static key, and `quietType.test` fails for a new one until it gets a label in all three languages |
+| The Health tile's two all-accounts reads of `client_send_decisions` scan the table (B-3, SA follow-up): `idx_client_send_decisions_claim` leads with `user_id`, so a read by `created_at` alone and a lookback without `user_id` are not served by it, and each 1,000-row page re-sorts | Fine at today's volume. When the tile's read timings (`doubleContactMessages`, `doubleContactLookback:*` in the "Health summary served" log) pass about 1 s, or the 7-day row count reaches a few thousand: partial index on `(created_at, id)` for the main read and on `(job_id, entity_id, created_at)` for the lookback, both `WHERE decision IN (...)`. A separate migration and env change with its own plan, not part of B-3. **Finalize round: written as 20261154 (§5, §15b): `(created_at, id)` not partial and `(job_id, entity_id, created_at) WHERE send_failed_at IS NULL`, no predicate on `decision` (SA finalize ruling 1, so a generic plan can still use them); not applied, ENV-B6** |
 
 ---
 
@@ -1244,9 +1323,167 @@ What was checked and holds:
 #### Code Approved for QA: Yes
 QA covers the §12 acceptance lines on fixtures and unit tests, or on one preview through ENV-B5 only (designated test account only, never the chat eval account). The lines: "not relevant" still hidden at day 100 until Show again; after Show again the next card shows on the next load; the list names each type, its reason and until when; the keyboard path through the list. Also the manual critical path: footer singular and plural; Show list opens and focus moves into the list; Show again removes the row with the done line; a failed Show again keeps the row with the error line (force it with an offline network); the list under the idle card when every type is quiet; Hebrew right to left. CR-B6-2 is folded in before ship. CR-B6-1 goes to the owner through TL before ship.
 
+### SA Code Review: Finalize
+
+**Code Review by SA, 2026-12-09**
+**Status:** 🔄 Fix Required (one migration change, CR-F-1, plus one missing env step, CR-F-2). Everything else is approved as written.
+
+#### How it was checked
+The uncommitted diff on `fix/learning-loop-phase-b-finalize` (21 tracked files, 7 new), read against §15b, the B-3 / B-5 / B-6 rulings, SA-B1-1 (`BUSINESS_OS_ADMIN_AI_ACTIVITY_SLICE_B1_WORKPLAN.md`), `supabase-ops` and CLAUDE.md. The two readers the indexes serve were read in `ClientSendDecisionRepository.ts` (`listAdminMessagesAllAccountsInWindow`, `listAdminEarlierMessagesForEntities`). Tests run with explicit paths: `app/api/business-os/insights/`, `components/business-os/insight/__tests__/`, `hooks/useInsights.test.tsx`, `lib/business-os/insight/`, `supabase/migrations/__tests__/`, `lib/business-os/__tests__/dictionariesStayInStep.guard.test.ts`: **244 suites, 5,270 tests, all green**. `npm run lint:hooks` clean. `npx jest --clearCache` after. No full suite, tsc or build. `console.*`: 0 in every touched source file.
+
+#### Ruling 1: partial indexes on `decision` vs generic plans (the §15b open question)
+**Decided: neither index may have `decision` in its predicate. Change required (CR-F-1).**
+
+- The window read (`decision IN (...)`, `created_at` range, `ORDER BY created_at, id`) is sent by PostgREST as a prepared statement, so after five executions Postgres may switch to a cached generic plan. A generic plan cannot prove `decision = ANY($1)` implies `decision IN ('pass','owner','refuse')`, so it cannot use the partial index and falls back to the scan this migration exists to remove. Once a generic plan wins, the custom-plan cost average stops updating, so it can stick until the next invalidation. "Likely fine" is not the bar SA-B1-1 set.
+- The dev's alternative, `(decision, created_at, id)`, is **rejected for this read**. SA-B1-1 put `kind` first because that read is an equality on one value, so the index stays ordered by `created_at`. Here `decision` is an IN over three values: an index led by `decision` gives three separate `created_at` runs, so every 1,000-row page needs a sort again, which is half of what B-3 asked to fix.
+- **Required shape:**
+  1. `idx_client_send_decisions_admin_window` **non-partial** `(created_at, id)`. It serves the range and the order under any plan; `decision` is filtered on the heap. `hold` rows add negligible size at this volume.
+  2. `idx_client_send_decisions_admin_lookback` `(job_id, entity_id, created_at) WHERE send_failed_at IS NULL`. Drop the `decision` part of the predicate. `.is('send_failed_at', null)` is rendered as a literal `IS NULL`, so the predicate can be proven under a generic plan; `decision` is filtered on the heap.
+- What follows from it, in the same change: the migration header (drop "each predicate is the reader's own decision filter, word for word", and state the generic-plan reason with a pointer to this ruling); the `$post$` shape checks; the checker's two exact `pg_get_indexdef` strings and its row 1 / row 3 wording; §5, §15b, §16 and the insights module doc's "Admin reads" line ("two partial indexes" becomes "two indexes"). Pre-check row 3 (the decision CHECK) no longer guards anything the migration names: drop it or keep it as info, and update the row counts in the header and the test to match.
+- **The text test** keeps the reader read-back. It changes to pin the ruling: the window index has **no** `WHERE`; the reader orders by `created_at` then `id` (already asserted); the lookback predicate is exactly `send_failed_at IS NULL` and the reader has `.is('send_failed_at', null)`; and **no 20261154 index predicate names `decision`**, with a failing fixture to show that check can fail.
+- **Post-apply `EXPLAIN`:** not required. With this shape the plan choice no longer decides whether the index can be used. DO may run one read-only check as evidence (`begin read only; set local plan_cache_mode = force_generic_plan;` then `PREPARE` and `EXPLAIN EXECUTE` of the window read; `rollback;`). It is info only, never a gate.
+- Plain `CREATE INDEX` (not CONCURRENTLY), `lock_timeout 1s`, one transaction, the 100,000-row pre-check gate, the order guard and the rollback are **approved as written**. The checker can fail before the apply (rows 1 to 4 FAIL while the names are free); after CR-F-1 it must still compare the exact definitions.
+
+#### Ruling 2: the 500 on a failed press
+**Acceptable as built; ship it.** It matches SA B-5 ruling 1: the press no longer answers 200 for a write that did not happen, the card stays (which is the true state), there is no "Hidden for a week" toast, no quiet spell, no audit row, and one `error` log. `details` only in development. The only caller is `useInsights.runAction` (checked), and `LiveDashboard` does not render the hook's `error`, so the English server message never reaches the screen and the dashboard does not turn into an error view.
+
+The owner does see nothing on a failure: the button press does nothing. That is a UX gap, not a defect, and it is **not blocking**. No existing key fits word for word: `insights.quiet.error` talks about hidden advice, and `setup.clock.failed` / `scheduling.timeoff.failed` ("That did not save. Please try again.") belong to other screens. **Needs the owner (through TL):** either leave it silent, or add a toast with a new `insights.action.failed` key using the already-approved wording "That did not save. Please try again." (en / he / es from `setup.clock.failed`). Do not borrow another namespace's key, and add no new copy until the owner says yes.
+
+#### Ruling 3: regression risk in the UI edits
+No blocking regression found.
+- **Focus:** `QuietQuestion` still focuses its region on mount. When the answer saves, the buttons unmount and focus falls to `body`, which was already the case before this round (the buttons were in the same `!done` branch). Suggestion below, not required. `QuietHiddenList`: the heading uses `hidden` when no row is left and still names the region through `aria-labelledby` (a hidden node referenced by id still gives the name). Correct.
+- **RTL:** the one-row layout is flex with `space-between` and `direction` set from `isRTL`, so the answers go to the left in Hebrew. `paddingInlineEnd: 36px` keeps them clear of the absolutely placed `×` (`insetInlineEnd: 8px`). The Hebrew render test pins `rtl`.
+- **Dark mode:** every new secondary is `transparent` with a `--v2-border` outline and `--v2-text-secondary` text: never the card's own `--v2-surface`, which was the dark-mode fault the old comment recorded. `ap-primary-lift` exists in `app/globals.css` with a dark variant.
+- **Show again closing the banner:** only on success and only for the same type (functional `setQuietPrompt` update, so no stale closure). On a 404 or a failure it stays open. Tested.
+
+#### Code Review Comments
+1. **CR-F-1** `supabase/migrations/20261154_client_send_decisions_admin_read_indexes.sql` and its checker, pre-check, test and docs: index shapes as in ruling 1. Priority: **High** (blocks the apply, not QA of the UI).
+2. **CR-F-2** Workplan §13: there is no env step for applying 20261154. Add **ENV-B6**: tier production, user-executes; when: any time after SA approval of CR-F-1 and the user's approval of the diff, before or after the merge (supabase-ops §4 case 1, no code depends on it); before-state: the pre-check (all gates `ok`) and the checker (rows 1 to 4 FAIL); probe: the checker, all gates `ok`; rollback: the rollback file, then the checker reads rows 1 to 4 FAIL again; optional info: the generic-plan `EXPLAIN` from ruling 1. Priority: **High** (docs only).
+3. `components/business-os/insight/__tests__/oneDashboardOneButton.guard.test.ts`: the `describe` is still titled "the secondary is text, like the Needs-you card", and it now pins an outlined button. Rename it. Priority: Low.
+4. §15b, "Owner UI round" row: it says the block above the card's secondary "still says 'text, not a box'". The tree no longer has that text (the comment now reads "OUTLINED, NEVER FILLED"). Correct the note. Priority: Low.
+5. §5, the "Migration text test" line: the 20261154 test is listed next to 20261152's checks ("the CHECK texts, the RLS block, the revokes"), which do not apply to an index-only migration. Split the sentence. Priority: Low.
+
+#### Optimisation Suggestions
+- `QuietQuestion`: when the answer saves, move focus back to the region (`regionRef.current?.focus()`), so a keyboard user is not dropped to `body` when the buttons unmount. This was already the case before this round, so it is optional.
+- The outlined secondary's `hover:border-[var(--v2-text-muted)]` cannot win over the inline `border` style, so the hover border never changes. This is copied as-is from the Needs-you lead row (`NeedsYouCard.tsx`), so the cards still match. If the owner wants a hover cue, fix all four buttons together by moving the border colour into a class. Do not fix just one.
+- F.1 labels: shape is correct (36 keys in each language, parity green, no em dash, no `usted / su / sus`, full coverage pinned with a fixture that can fail). The wording is the owner's call, already listed under "Copy for owner approval".
+
+#### Needs the owner
+- The 36 labels (unchanged, already listed).
+- Ruling 2: leave the failed press silent, or approve `insights.action.failed` with the existing wording.
+
+#### Code Approved for QA: Yes, with conditions
+The UI, route, hook, labels and docs go to QA now. Migration 20261154 is **not approved for apply** until CR-F-1 is done and SA re-reads the four SQL files and the test (a text re-check, no new review round). CR-F-2 and the Low items are folded in before ship.
+
+### SA Re-check: Finalize CR-F-1
+
+**Text re-check by SA, 2026-12-09**
+**Status:** ✅ Code Approved. CR-F-1 and CR-F-2 are closed. Migration 20261154 is **approved for apply** as ENV-B6, once the user has approved the diff.
+
+#### What was re-read
+- **Migration** `20261154_client_send_decisions_admin_read_indexes.sql`: exactly the ruling 1 shapes. `idx_client_send_decisions_admin_window (created_at, id)` with no `WHERE`; `idx_client_send_decisions_admin_lookback (job_id, entity_id, created_at) WHERE send_failed_at IS NULL`. No predicate names `decision`. One transaction, `SET LOCAL lock_timeout = '1s'` before the order guard, `IF NOT EXISTS` on both, not CONCURRENTLY. The header gives the generic-plan reason and points at ruling 1. `$post$` checks the window index for `indpred IS NULL` and 2 columns, and the lookback for 3 columns with its predicate, parentheses stripped, equal to `send_failed_at IS NULL`. That matches what `pg_get_expr` writes (`(send_failed_at IS NULL)`).
+- **Checker**: rows 1 and 3 compare the exact `pg_get_indexdef` strings. Both match what Postgres writes for these statements: the table schema-qualified, `USING btree`, and the partial predicate in parentheses. Rows 1 to 4 FAIL while the names are free, so the checker can fail. Rows 5 to 7 are unchanged. It is read-only, and the lookup does not raise.
+- **Pre-check**: 6 gates and 2 info rows. The decision CHECK is now info row 7, which is what ruling 1 allowed. The 100,000-row gate (row 6) is unchanged. The header counts match the rows.
+- **Rollback**: drops exactly the two indexes, `IF EXISTS`, with the 1s lock wait first, in one transaction. Nothing else.
+- **Text test** (28 tests): pins the window index with no `WHERE`, the lookback predicate exactly `send_failed_at IS NULL`, and no predicate naming `decision`, with a fixture that shows the check can fail. It reads the readers' filters back from `ClientSendDecisionRepository.ts`, so `.is('send_failed_at', null)` and the window's `created_at` then `id` order cannot drift from the indexes.
+- **`.gitattributes`**: four LF lines, appended only.
+- **ENV-B6 (§13)**: matches CR-F-2 point for point: tier, timing, before-state, probe, rollback with re-probe, and the generic-plan `EXPLAIN` as optional info. No IDs or secret locations. §5, §15b, §16 and the insights module doc's "Admin reads" line agree with the new shapes.
+
+#### Other fix items, checked for regressions
+- **Ruling 2 / OB-13**: `handleDismiss` and `handleSnooze` show `toast.error` only when `onAction` returns `false`. A failed Not now returns before the success toast. `insights.action.failed` matches `setup.clock.failed` word for word in en / he / es.
+- **QuietQuestion focus**: after a saved answer, focus goes to `regionRef`, which has `tabIndex={-1}`. On error the buttons stay, so focus is not moved.
+- **Hover cue**: all four outlined secondaries carry `border border-[var(--v2-border)] hover:border-[var(--v2-text-muted)]` with no inline `border` (the advisor card's secondary, QuietQuestion's Not now, Show again in `QuietHiddenList`, and both "open contact" buttons in `NeedsYouCard`). The underlined link-style button in `QuietHiddenList` keeps `border: 'none'` correctly, because it is not one of the four.
+- `console.*`: 0 in all four component files.
+
+#### Tests
+Run with explicit paths: the 20261154 text test, `components/business-os/insight/__tests__/` and `components/business-os/__tests__/everyPressableWearsOneColour.guard.test.ts`. **40 suites, 450 tests, all green.** `npx jest --clearCache` after. No tsc, build, full suite or DB access.
+
+#### Remaining (non-blocking)
+1. `supabase/migrations/__tests__/client-send-decisions-admin-read-indexes.migration.test.ts`, the window-read test: the inline comment "No other row filter: the index predicate holds every row the read can return." is stale, because the window index no longer has a predicate. The assertion under it is still useful, since it pins the reader's filter set. Reword the comment, for example "No other row filter: decision is the only column filtered on the heap." Priority: Low. It does not block the apply or ship.
+2. The 2026-12-09 "Finalize round (Dev)" Change History row still says "two partial indexes". That row is a dated history entry and the later rows record the reshape, so leave it as written.
+
+#### Code Approved for QA: Yes. Migration 20261154 approved for ENV-B6.
+
 ---
 
 ## QA Testing Report
+
+### QA: Finalize
+
+**QA — 2026-12-09**
+**Test mode:** full
+**Strategy used:** A (Jest unit, render and source-level guards) + B (route tests with mocked Supabase) + reading of the diff, the SQL files and the docs. D (manual browser check) is owed, see below: Playwright is not installed, and this pass had no browser.
+**Focus:** ui, api, schema (migration text), docs
+**Skipped:** the live browser check (owed, below); any DB access (the checker's "rows 1 to 4 FAIL before apply" was verified by reading, as briefed); full suite, tsc, build (not asked)
+**Input source:** prompt (TL brief: §15b, F.1 to F.7, SA Code Review: Finalize and its fixes, OB-12, OB-13)
+
+Read: the uncommitted diff on `fix/learning-loop-phase-b-finalize` (route, hook, the four UI files, the three dictionaries, `quietType.ts`, the four 20261154 SQL files, `.gitattributes`, the docs), against §15b, the approved label table and OB-12 / OB-13. No code was edited.
+
+#### Test Coverage
+| Acceptance criterion | Tested? | Result | Notes |
+|---|---|---|---|
+| QuietQuestion: one row, words at the start, buttons at the end, wraps | ✅ | Pass | One flex row `justify-content: space-between`, `flex-wrap: wrap`, words `flex: 1 1 260px`; render test pins the shared wrapping row |
+| QuietQuestion: primary filled `--v2-primary`, secondary outlined | ✅ | Pass | Primary `background: var(--v2-primary)`, white text; Not now transparent with `border border-[var(--v2-border)] hover:border-[var(--v2-text-muted)]`; render test plus source pin (jsdom drops `var()`) |
+| Focus returns to the region after an answer saves | ✅ | Pass | `regionRef.current?.focus()` after the done phase is set; the region has `tabIndex={-1}`, `role="region"`, `aria-labelledby`; render test "after an answer saves, focus goes back to the question" |
+| Outlined "לא עכשיו" / "הבנתי" on the advisor card; "להציג שוב" in the hidden list; both Needs-you "open contact" buttons; hover class works (no inline border) | ✅ | Pass | All five buttons in the four files carry the border as a class, inline `border` removed from each; `oneDashboardOneButton.guard` pins the class and that no hover-border class sits beside an inline border (failing fixture); `everyPressableWearsOneColour.guard` green |
+| Show again closes only the same-type question banner, on success only | ✅ | Pass | `setQuietPrompt(open => open?.recommendationType === type ? null : open)` after the success branch; 404 and 500 return before it. Hook tests: same type closes, another type stays, failure leaves it |
+| Hidden-list heading hidden when no row is left | ✅ | Pass | `<p id={titleId} hidden={count === 0}>`, still in the DOM as the region's label; render test "the heading shows over rows and hides once the last row is shown again" |
+| Failed Dismiss / Not now / Got it: route 500, `details` dev-only | ✅ | Pass | `pressNotSaved` right after each write, before the success log and the quiet spell; `details` only when `NODE_ENV === 'development'`; one error log. `quietPress.test.ts` "a press that did not save" (flag on and off, no details, one error line, no quiet read, no audit; dev details) |
+| Failed press: card stays, `insights.action.failed` error toast, no "Hidden for a week" | ✅ | Pass | `runAction` returns false on `success: false` (no reload, no removal), `handleInsightAction` passes it back; `handleDismiss` / `handleSnooze` toast the error and Not now returns before the success toast. `aFailedPressSaysSo.render.test.tsx` (5) |
+| 36 labels in en / he / es exactly as the approved table | ✅ | Pass | QA script compared every en and he value in the 3 dictionaries to the approved table: 36 of 36 rows found, **0 mismatches**, each key defined once per file. Spanish read by hand: all 36 present, "tú" form ("tu clientela"), no "usted" |
+| Full label coverage pinned; no em dash | ✅ | Pass | `quietType.test` WR-12 coverage and the failing fixture green; 0 em / en dashes in the 36 values and 0 `—` in added dictionary lines |
+| `insights.action.failed` equals the approved `setup.clock.failed` (OB-13) | ✅ | Pass | Identical in en, he and es (checked by script and by the render test) |
+| Hook tests | ✅ | Pass | `hooks/useInsights.test.tsx` (16): question opens only on a Dismiss / Not now with `askQuiet` and a type; `answerQuiet` true / false / network error; `showAgain` success, 404, 500, network error, same-type close, other type stays |
+| Migration 20261154 text test | ✅ | Pass | 28 tests (verbose run): window `(created_at, id)` with no `WHERE`; lookback `(job_id, entity_id, created_at) WHERE send_failed_at IS NULL`; no predicate names `decision` (with a failing fixture); readers' filters read back from `ClientSendDecisionRepository.ts` (`.is('send_failed_at', null)` on the lookback, `created_at` then `id` order on the window). By reading: the migration matches, one transaction, `lock_timeout` first, order guard and `$post$` |
+| Checker rows 1 to 4 FAIL before apply | ✅ (by reading) | Pass | Rows 1 and 3 are `EXISTS` over `pg_get_indexdef` for the two new names, rows 2 and 4 `EXISTS` over `indisvalid AND indisready`: with neither index present all four are false and read FAIL. Rows 5 to 7 read ok on a database with 20261145. Read-only, no function that can raise. Rollback drops exactly the two indexes |
+| Docs updated | ✅ | Pass | `BUSINESS_OS_INSIGHTS_MODULE.md`: new "Advisor quieting" and "Held sends" sections, "Admin reads" line with the ruling 1 shapes, Change History row. `FEATURE_FLAGS.md` 1.28.1 (ENV-B4 set, verification pending). Requirement status and OB-12 / OB-13 rows |
+| `console.*` in touched source files | ✅ | Pass | 0 in route, hook, the four UI files and `quietType.ts` |
+
+#### Issues Found
+
+##### Bugs (must fix before commit)
+None.
+
+##### Performance Issues (should fix)
+None.
+
+##### Edge Cases (nice to fix)
+1. **Stale "awaits owner approval" on the F.1 task line**: §15 F.1 still reads "**Copy approved by the owner 2026-12-09 (OB-12)**" although OB-12 recorded the approval and the copy section heading says APPROVED. File: this workplan, F.1 line. Severity: Low (doc only).
+2. **Requirement Change History row for the finalize round** still says the labels are "new copy, awaiting owner approval" and the workplan's "Finalize round (Dev)" history row says "two partial indexes". Both are history rows dated the same day and later rows record OB-12 and CR-F-1, so this is acceptable as history; a one-word "(since approved, OB-12)" / "(reshaped, CR-F-1)" would stop a reader taking them as current. Severity: Low (doc only).
+
+#### Owed manual check (localhost, after ship; flag on, the owner's designated test account only, never the chat eval account b509258d)
+1. Desktop, Hebrew and English: the question banner is one row (words start, two buttons end) and wraps on a narrow window; "לא רלוונטי" filled, "לא עכשיו" outlined; hovering each outlined secondary (card, question, Show again, both Needs-you "open contact") darkens the border, light and dark mode.
+2. Answer the question with the keyboard: focus lands on the banner, not the page body.
+3. Show again on the type the open banner is about: the banner closes; on another type it stays. Show the last row again: the list heading disappears, the "will show again" line stays.
+4. A failed press cannot be forced safely on localhost (it runs against production, per standing memory); the 500 path stays covered by the route and render tests only.
+
+#### Test Outputs / Logs
+```text
+npx jest --ci app/api/business-os/insights/ components/business-os/insight/__tests__/ \
+  components/business-os/__tests__/everyPressableWearsOneColour.guard.test.ts hooks/useInsights.test.tsx \
+  lib/business-os/insight/ supabase/migrations/__tests__/ \
+  lib/business-os/__tests__/dictionariesStayInStep.guard.test.ts lib/repositories/__tests__/
+Test Suites: 413 passed, 413 total
+Tests:       8950 passed, 8950 total
+
+npx jest --ci --verbose supabase/migrations/__tests__/client-send-decisions-admin-read-indexes.migration.test.ts
+Tests:       28 passed, 28 total
+
+npm run lint:hooks        -> exit 0, no output (max-warnings 0)
+
+NO_NETWORK_RECORD_DIR=<scratch> npx jest --config jest.gate.config.js --ci <same paths>
+Test Suites: 413 passed, 413 total
+Tests:       8950 passed, 8950 total
+record files: 11, refusal lines (non-{"worker"}): 0
+
+Label check (QA script, approved table vs en.ts / he.ts): table rows 36, mismatches 0;
+insights.action.failed == setup.clock.failed in en, he, es
+```
+Afterwards the Jest cache was cleared (`npx jest --clearCache`) and the scratch record dir and logs were deleted.
+
+#### Final Status
+- [x] All acceptance criteria pass — ready for commit (the two Low doc edge cases can be folded in by Dev; the manual browser check above is owed after ship; migration 20261154 apply stays ENV-B6, after the user approves the diff)
+- [ ] Issues found — Dev must address before commit
 
 ### QA: B-6
 
@@ -1790,6 +2027,10 @@ Afterwards the Jest cache was cleared (`npx jest --clearCache`) and the scratch 
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-09 | QA: Finalize (passed) | Owner UI round, failed-press 500 and toast (OB-13), the 36 labels (0 mismatches against the approved table, en / he / es; no em dash), hook tests, 20261154 text test (28) and checker read, docs. 413 suites, 8,950 tests green; lint:hooks clean; no-network gate 0 refusals. No bugs; two Low doc edge cases (stale "awaits owner approval" on F.1; two same-day history rows). Manual browser check owed after ship |
+| 2026-12-09 | SA Code Review: Finalize fixes (Dev) | CR-F-1: 20261154 indexes reshaped, no predicate on `decision` (window `(created_at, id)` not partial; lookback `WHERE send_failed_at IS NULL`), with header, post-condition, pre-check (6 gates, 2 info), checker, text test (28) and docs. CR-F-2: ENV-B6 added to §13. Lows: guard describe renamed, stale-comment note corrected, §5 test line split. Ruling 2 / OB-13: failed-press error toast with `insights.action.failed` (the approved `setup.clock.failed` wording); render test. Suggestions: question refocus after a saved answer; hover cue on the four outlined secondaries via border classes. Labels approved by the owner (OB-12) |
+| 2026-12-09 | SA code review: Finalize (Fix Required, CR-F-1 and CR-F-2) | Ruling 1: no 20261154 index predicate may name `decision` (generic plans, SA-B1-1). The window index becomes non-partial `(created_at, id)`; `(decision, created_at, id)` was rejected because an IN over three values loses the order. The lookback becomes `(job_id, entity_id, created_at) WHERE send_failed_at IS NULL`. Ruling 2: the 500 on a failed press is accepted; whether to show a message is the owner's call (`insights.action.failed` with the existing wording, or leave it silent). Ruling 3: no UI regression (focus, RTL, dark mode). CR-F-2: add ENV-B6 for the apply. 244 suites, 5,270 tests green. UI, route and labels approved for QA; the migration is held until CR-F-1 is done |
+| 2026-12-09 | Finalize round (Dev): Phase B complete | Owner UI round 2026-12-09 recorded. WR-12 closed: 36 static labels (26 detectors, 10 stories) in en / he / es, awaiting owner approval; `quietType.test` asserts full coverage. Migration 20261154 (two partial indexes for the Double contact tile's all-accounts reads) with pre-check, checker, rollback, text test, `.gitattributes` lines; not applied. SA B-5 ruling 1: a failed Dismiss / Not now / Got it write answers 500 (details only in development), flag on or off, logged once. Test gaps closed: `useInsights` hook tests, QuietQuestion RTL and layout, LiveDashboard empty-carousel guard, undo route development details, QuietHiddenList reason keyed on `state`. ENV-B4 set by the owner in Vercel production on 2026-12-09, verification pending the next production deploy. Docs: requirement status, `BUSINESS_OS_INSIGHTS_MODULE.md`, `feature_flags.md`. 246 suites, 5,298 tests green; lint:hooks clean |
 | 2026-12-09 | QA: B-6 (passed) | Fixtures and unit tests only (WR-7), with no preview and no database. Undo route order holds: 401, then 400 (8 shapes plus a body that is not JSON), then 500 with `details` only in development (checked by a scratch test for both paths), then 404 with no write (including another owner's type), then already shown 200 `{ changed: false }` with no audit, then happy 200 `{ changed: true }` with one non-blocking audit. The undo never reads the flag. Flag off: GET unchanged and nothing renders. Fallback titles come from one user-scoped `id, title` read and fail open. Label order verified; WR-9 checked (50 detectors, 10 stories, bad id fails); CR-B6-2 verified (unreachable types never start a spell). Real `learnQuiet` needs three new passes after Show again. Footer one / other, both row kinds, business-clock date, OB-11 failure line exact. Copy 27 / 27 exact with no dash. The hook reloads after a 404 (scratch test). `quietGet` uses the real title path. 192 suites / 2,312 tests, `lint:hooks` clean, G8 gate 0 non-worker lines. No bugs; five low edge cases. Manual localhost check owed after ship |
 | 2026-12-09 | SA code review: B-6 (approved for QA; CR-B6-2 Low before ship; CR-B6-1 to the owner) | Undo route order, Zod, error format and Pino hold; every statement is user-scoped, another owner's type gives 404 with no write; already shown is a 200 no-op with no second audit; the undo never reads the flag (W-Q10); flag off renders nothing and the GET is unchanged; label order, WR-9 walk and the 5.3 copy verified. The seven Dev differences are approved. CR-B6-1: "Nothing was hidden" on a failed Show again is literally true but reads as the opposite of the state (the type stays hidden), so the owner decides whether to keep or reword `insights.quiet.error` (it is used only by Show again since OB-10). CR-B6-2: refuse a spell at the press for a stored type outside `QUIET_TYPE_PATTERN`, so a hideable type is always undoable |
 | 2026-12-09 | QA: B-5 (passed) | Fixtures and unit tests only (WR-7), with no preview and no database. Flag absent: GET unchanged apart from `quiet: { enabled: false, types: [] }`, press reads and writes nothing, answer 409 `quieting_off`. Flag on: the third press starts the spell with `run_from` = `runEndsAt` (WR-2); the question is asked once with two answers; both done lines; close sends nothing; a failed answer shows `answerError` (OB-10). Carousel, stories and My Day are filtered (in memory, query unchanged); Needs-you and held are untouched. Tenant 404 with no write; answer status order; audit non-blocking, ids, type and answer only; copy 24 / 24 exact in en / he / es with no dash; RTL by `direction`; detect, briefing and chat never read quiet state. 185 suites / 2,204 tests, B-5 suites 97, `lint:hooks` clean, G8 gate 0 non-worker lines. No bugs; four low edge cases. Manual localhost check owed. B-6 edited `route.ts` during the pass (not covered) |
