@@ -232,7 +232,21 @@ describe('a group refund offers a way to return part of it', () => {
      * it in the client's list for exactly this reason.
      */
     expect(route).toMatch(/invoice_number:/);
-    expect(modal).toMatch(/payment\.invoice_number,/);
+    expect(modal).toMatch(/payment\.invoice_number/);
+    /*
+     * AND IT REACHES THE ROW ISOLATED.
+     *
+     * The row now opens with "תשלום 1 מתוך 2" before the invoice number, so
+     * the segment before this one ends in a digit. Under RTL the bidi
+     * algorithm pulls that trailing digit into the Latin run and the row reads
+     * "מתוך INV-000612" — an invoice number with a digit it does not have, and
+     * no count. Seen live on the money page on 2026-12-08, the day the
+     * instalment label was added.
+     *
+     * Pinned here because the isolate looks like noise to anyone tidying this
+     * expression, and deleting it brings the bug straight back.
+     */
+    expect(modal).toMatch(/\\u2068\$\{payment\.invoice_number\}\\u2069/);
   });
 
   it('shows the clock only when the day cannot separate two payments', () => {

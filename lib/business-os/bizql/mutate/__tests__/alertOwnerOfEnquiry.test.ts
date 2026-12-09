@@ -53,9 +53,19 @@ jest.mock('@/lib/services/LeadAlertService', () => ({
   notifyOwnerOfEmailEnquiry: (...a: unknown[]) => mockNotify(...a),
 }));
 
+/* Phase B G-1 writes an audit row on every non-alert; its own test is
+   lib/business-os/leads/__tests__/alertNotSentIsAudited.test.ts. Mocked here so
+   no test reaches the network (G8). */
+jest.mock('@/lib/services/AuditTrailService', () => ({
+  AuditTrailService: {
+    getInstance: () => ({ log: jest.fn(async () => undefined), flush: jest.fn(async () => undefined) }),
+  },
+}));
+
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { alertOwnerOfEmailEnquiry } from '@/lib/business-os/leads/alertOwnerOfEmailEnquiry';
+import { __resetAuditFlushChainForTests } from '@/lib/audit/boundedAuditFlush';
 
 const OWNER = '11111111-1111-4111-8111-111111111111';
 const CONTACT = '22222222-2222-4222-8222-222222222222';
@@ -77,6 +87,7 @@ const filedActivities = [
 
 beforeEach(() => {
   jest.clearAllMocks();
+  __resetAuditFlushChainForTests();
   mockFindById.mockResolvedValue({ data: filedContact, error: null });
   mockList.mockResolvedValue({ data: filedActivities, error: null });
   mockFindIdsByEmail.mockResolvedValue({ data: [SAME_PERSON, CONTACT], error: null });

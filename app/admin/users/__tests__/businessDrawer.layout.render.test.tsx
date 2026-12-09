@@ -635,6 +635,8 @@ const BOXED_SECTIONS: Array<[string, DrawerSectionKey, string]> = [
   ['Credits & billing', 'credits', 'drawer-section-credits'],
   ['Plan & entitlements', 'plan', 'drawer-section-plan'],
   ['AI usage', 'ai', 'drawer-section-ai'],
+  // Learning loop B-2 (requirement 6.1): below AI usage, closed by default.
+  ['Learning loop measures', 'learning', 'drawer-section-learning'],
   ['Account & security', 'account', 'drawer-section-account'],
   ['Activity', 'activity', 'detail-audit'],
   // Data export DE-10a (SA-9).
@@ -729,8 +731,9 @@ describe('L-12: a box and a purpose line per section (LF-4d, BD-16)', () => {
 
   it('L-12e: parts are not groups and purpose lines are not headings', async () => {
     const drawer = await openDrawer('Dana Cohen', 'boost-cap');
-    // Six since data export DE-10a added the Data export section (SA-9).
-    expect(drawer.querySelectorAll('[role="group"]')).toHaveLength(6);
+    // Six since data export DE-10a added the Data export section (SA-9);
+    // seven since learning loop B-2 added Learning loop measures.
+    expect(drawer.querySelectorAll('[role="group"]')).toHaveLength(7);
     for (const id of PART_IDS) {
       const part = within(drawer).getByTestId(id);
       expect({ id, role: part.getAttribute('role'), labelledBy: part.getAttribute('aria-labelledby') }).toEqual({

@@ -18,6 +18,18 @@
  *   Admin Exchange Rates slice 1e (SA §13.8 SQ-51), the "Rates last checked" tile:
  *     AuditTrailRepository.findLatestAdminExchangeRateSync (its read shape is
  *     pinned in AuditTrailRepository.latestExchangeRateSync.test.ts)
+ *   Learning loop Phase B slice B-1 (B2-R10, SA SB-4), the per-business measures:
+ *     OwnerReactionRepository.listAdminReactionsForAccount
+ *     ClientSendDecisionRepository.listAdminDecisionsForAccount / listAdminEarlierMessagesForEntities
+ *     CRMActivityRepository.listAdminEnquiryActivitiesForAccount
+ *     CRMContactRepository.listAdminContactIdsWithTag
+ *     AuditTrailRepository.listAdminLeadAlertNotSentForAccount
+ *   Learning loop Phase B slice B-3 (B2-R3, OB-7), the Health tile "Double contact":
+ *     ClientSendDecisionRepository.listAdminMessagesAllAccountsInWindow (the one
+ *     all-accounts read of the store; its only caller is the health-summary route),
+ *     and the `null` (all accounts) form of listAdminEarlierMessagesForEntities
+ *   (their columns are pinned below; account filter, paging at 1,000 and the
+ *   error at the ceiling in learningLoopAdminReaders.test.ts)
  *
  * Two things are pinned: what each reads (columns, scoping, no filter-string
  * search), and WHO may call it — only `app/api/admin/**`, behind requireAdmin.
@@ -483,6 +495,42 @@ describe('UserProfileRepository.findAdminNamesByIds (ADMIN_BOS_CLEANUP slice 4)'
   });
 });
 
+describe('learning loop admin readers: exact columns, counts and keys only (Phase B B-1, SA SB-4)', () => {
+  /* Required lazily so this file's module mocks apply. */
+  const { ADMIN_REACTION_COLUMNS } = jest.requireActual('../OwnerReactionRepository') as typeof import('../OwnerReactionRepository');
+  const { ADMIN_DECISION_COLUMNS, ADMIN_EARLIER_MESSAGE_COLUMNS, ADMIN_WINDOW_MESSAGE_COLUMNS } = jest.requireActual(
+    '../ClientSendDecisionRepository'
+  ) as typeof import('../ClientSendDecisionRepository');
+  const { ADMIN_ENQUIRY_ACTIVITY_COLUMNS } = jest.requireActual('../CRMActivityRepository') as typeof import('../CRMActivityRepository');
+  const { ADMIN_LEAD_ALERT_NOT_SENT_COLUMNS } = jest.requireActual('../AuditTrailRepository') as typeof import('../AuditTrailRepository');
+
+  it.each([
+    ['listAdminReactionsForAccount', () => ADMIN_REACTION_COLUMNS,
+      'id, created_at, reaction, action, sub_reason, recommendation_type, detector_id, insight_id, gap_id, job_id, draft_outcome, exposure_day, surface'],
+    ['listAdminDecisionsForAccount', () => ADMIN_DECISION_COLUMNS,
+      'id, user_id, created_at, job_id, entity_id, sender, decision, reasons, hold_status, resolved_at, send_failed_at'],
+    ['listAdminEarlierMessagesForEntities', () => ADMIN_EARLIER_MESSAGE_COLUMNS,
+      'id, user_id, created_at, job_id, entity_id, sender, decision, send_failed_at'],
+    ['listAdminMessagesAllAccountsInWindow', () => ADMIN_WINDOW_MESSAGE_COLUMNS,
+      'id, user_id, created_at, job_id, entity_id, sender, decision, reasons, send_failed_at'],
+    ['listAdminEnquiryActivitiesForAccount', () => ADMIN_ENQUIRY_ACTIVITY_COLUMNS, 'id, contact_id, activity_type, created_at'],
+    ['listAdminLeadAlertNotSentForAccount', () => ADMIN_LEAD_ALERT_NOT_SENT_COLUMNS, 'id, created_at, entity_id, reason:details->>reason'],
+  ])('%s selects exactly its pinned columns', (_, columns, expected) => {
+    expect(columns()).toBe(expected);
+    const list = columns().split(',').map((c) => c.trim());
+    for (const forbidden of ['*', 'title', 'description', 'message', 'inputs', 'origin', 'details', 'email', 'name', 'phone']) {
+      expect(list).not.toContain(forbidden);
+    }
+  });
+
+  it('listAdminContactIdsWithTag selects the id only', () => {
+    const source = fs.readFileSync(path.join(process.cwd(), 'lib/repositories/CRMContactRepository.ts'), 'utf8');
+    const body = source.slice(source.indexOf('async listAdminContactIdsWithTag('), source.indexOf('List contacts with filtering'));
+    expect(body).toMatch(/\.select\('id'\)/);
+    expect(body.match(/\.select\(/g)).toHaveLength(1);
+  });
+});
+
 // ─── Who may call them (SA C-7) ───────────────────────────────────────────────
 
 const ROOT = process.cwd();
@@ -507,6 +555,15 @@ const ADMIN_METHODS = [
   'findBatchesByIds',
   // Admin Exchange Rates slice 1e (SA §13.8 SQ-51): the plain exchange-rates GET only.
   'findLatestAdminExchangeRateSync',
+  // Learning loop Phase B slice B-1 (B2-R10, SA SB-4): the per-business measures route only.
+  'listAdminReactionsForAccount',
+  'listAdminDecisionsForAccount',
+  'listAdminEarlierMessagesForEntities',
+  'listAdminEnquiryActivitiesForAccount',
+  'listAdminContactIdsWithTag',
+  'listAdminLeadAlertNotSentForAccount',
+  // Learning loop Phase B slice B-3 (B2-R3): the Health tile's all-accounts read.
+  'listAdminMessagesAllAccountsInWindow',
 ];
 
 function walk(dir: string, out: string[] = []): string[] {
@@ -546,5 +603,21 @@ describe('only app/api/admin/** calls the admin read methods', () => {
     const callers = sources.filter(({ code }) => callPattern.test(code)).map(({ file }) => file);
     expect(callers.length).toBeGreaterThan(0);
     expect(callers.filter((file) => !file.startsWith('app/api/admin/'))).toEqual([]);
+  });
+
+  // Phase B B-3 (workplan §9 "Guards affected"): the one all-accounts read of
+  // client_send_decisions has exactly one caller, the Health route.
+  it('listAdminMessagesAllAccountsInWindow is called only from app/api/admin/health-summary/route.ts', () => {
+    const callers = sources.filter(({ code }) => /\.listAdminMessagesAllAccountsInWindow\(/.test(code)).map(({ file }) => file);
+    expect(callers).toEqual(['app/api/admin/health-summary/route.ts']);
+  });
+
+  // The all-accounts (null) form of the lookback is the Health route's alone;
+  // the per-business route passes its admin-selected account.
+  it('only the Health route passes null (all accounts) to listAdminEarlierMessagesForEntities', () => {
+    const callers = sources
+      .filter(({ code }) => /\.listAdminEarlierMessagesForEntities\(\s*null\b/.test(code))
+      .map(({ file }) => file);
+    expect(callers).toEqual(['app/api/admin/health-summary/route.ts']);
   });
 });

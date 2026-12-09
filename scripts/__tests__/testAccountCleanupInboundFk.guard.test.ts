@@ -145,6 +145,10 @@ const BUSINESS_OWNED_20260916: readonly string[] = [
   'insight_outcomes',
   'insights',
   'owner_insight_history',
+  /* Whether the advisor keeps quiet about one recommendation type (20261152, Learning Loop
+     Phase B slice B-4). Existing databases get the constraint from 20261152's own DO block;
+     this entry is what the FRESH install path expands to, the client_send_decisions pairing. */
+  'advisor_quiet_state',
   'daily_briefings',
   'daily_briefing_sends',
   'business_intake_forms',
@@ -176,9 +180,10 @@ const BUSINESS_OWNED_20260916: readonly string[] = [
 const DYNAMIC_FK_MIGRATIONS: readonly DynamicFkMigration[] = [
   {
     file: '20260916_business_data_ownership.sql',
-    /* Re-pinned 2026-11-18 when crm_client_standing joined the array above, and
-       2026-12-07 when client_send_decisions joined it (Learning Loop Phase A 5a). */
-    sha256: '267ec1ad34cc228692029b2360ef993bf8402645441c27e64f542e21522a9372',
+    /* Re-pinned 2026-11-18 when crm_client_standing joined the array above,
+       2026-12-07 when client_send_decisions joined it (Learning Loop Phase A 5a), and
+       2026-12-08 when advisor_quiet_state joined it (Learning Loop Phase B, B-4). */
+    sha256: '470ff59bf48ee2988d136b82a444593c826f18f67bfdf2860a313171caa747ef',
     expands: BUSINESS_OWNED_20260916.map((table) => ({
       child: table,
       columns: ['user_id'],

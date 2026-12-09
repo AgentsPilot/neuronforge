@@ -299,6 +299,53 @@ export interface AttentionPart extends PartRead {
    * history was unreadable.
    */
   byType?: RecommendationTypeStats[] | null;
+  /**
+   * Which advisor types are quiet, and the runs counted after each type's
+   * `run_from` (Phase B, SB-3). PRESENT ONLY when the caller passed the quiet
+   * reader (SA WR-3): `buildLearned` never does, so the detect cron, chat and
+   * every other `buildBusinessState` caller carry no `quiet` and never read
+   * the table. Only the advisor GET and the press read it, through `learnQuiet`.
+   */
+  quiet?: QuietPart;
+}
+
+// ── which advisor types are quiet (learning loop Phase B, B-4) ──────────────
+
+/** The three quiet states (the fourth stored state, `shown`, is not quiet). */
+export type QuietStateValue = 'quiet_not_now' | 'quiet_not_relevant' | 'quiet_unanswered';
+
+/** One advisor type that is quiet at `now`. */
+export interface QuietType {
+  recommendationType: string;
+  state: QuietStateValue;
+  /** ISO; null with `quiet_not_relevant` means until the owner brings it back. */
+  hiddenUntil: string | null;
+  /** The card that triggered the spell, for the owner-view fallback title. */
+  insightId: string | null;
+}
+
+/**
+ * The `quiet` part (SB-3). Its read is its own (SA condition 3): an
+ * unreadable quiet state never touches `byDetector`, `byType` or the ranking,
+ * and an unreadable history never hides `active`.
+ */
+export interface QuietPart extends PartRead {
+  /** Effective quiet types at `now`. Null when the quiet state was unreadable. */
+  active: QuietType[] | null;
+  /**
+   * Per ADVISOR type, the negative run counted only over reactions after that
+   * type's `run_from` (the whole 90-day window when it has no row, OB-9).
+   * Null when the history or the quiet state was unreadable, or when the caller
+   * asked for no runs.
+   */
+  runByType: Record<string, number> | null;
+  /**
+   * WR-2: per ADVISOR type with a run of at least one, the `created_at`
+   * (database time, as read) of the newest reaction counted in `runByType`.
+   * The press passes it to `startSpell` as `run_from`. Null exactly when
+   * `runByType` is null.
+   */
+  runEndsAt: Record<string, string> | null;
 }
 
 // ── what onboarding recorded about what she wants ───────────────────────────

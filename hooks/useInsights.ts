@@ -297,6 +297,44 @@ const DEMO_STATS: InsightStats = {
 // Set to true to show demo data when no real insights exist
 const USE_DEMO_MODE = false;
 
+// ===========================
+// Quiet advisor types (learning loop Phase B, B-5)
+// ===========================
+
+/** One kind of advice that is quiet now, as the GET reports it (`quiet.types`). */
+export interface QuietTypeInfo {
+  recommendationType: string;
+  state: 'quiet_not_now' | 'quiet_not_relevant' | 'quiet_unanswered';
+  /** ISO; null with `quiet_not_relevant` means until the owner brings it back. */
+  hiddenUntil: string | null;
+  insightId: string | null;
+  /**
+   * B-6: the title of her card that started the spell, for the hidden list's
+   * label when the type has no static label. Null when it could not be read.
+   */
+  fallbackTitle?: string | null;
+}
+
+/** `enabled: false` and no types whenever the platform flag is off. */
+export interface QuietInfo {
+  enabled: boolean;
+  types: QuietTypeInfo[];
+}
+
+/**
+ * The one-time question, open because the press on this insight started a
+ * quiet spell (the server answered `askQuiet`). Closing it without an answer
+ * sends nothing: the spell is already stored as unanswered (30 days, OB-6).
+ */
+export interface QuietPrompt {
+  insightId: string;
+  recommendationType: string;
+}
+
+export type QuietAnswer = 'not_relevant' | 'not_now';
+
+const QUIET_OFF: QuietInfo = { enabled: false, types: [] };
+
 interface UseInsightsResult {
   insights: InsightWithProjection[];
   correlatedInsights: CorrelatedInsightData[];
@@ -322,6 +360,19 @@ interface UseInsightsResult {
    */
   markSeen: (insightId: string) => void;
   refresh: () => Promise<void>;
+  /** The quiet advisor types (B-5); `enabled: false` while the flag is off. */
+  quiet: QuietInfo;
+  /** The open one-time question, or null. Only ever set by a press the server answered with `askQuiet`. */
+  quietPrompt: QuietPrompt | null;
+  /** Save the owner's answer. False when it did not save (the card shows the error line). */
+  answerQuiet: (insightId: string, answer: QuietAnswer) => Promise<boolean>;
+  /** Close the question. Nothing is sent: the spell is already stored as unanswered. */
+  closeQuietPrompt: () => void;
+  /**
+   * Show a hidden kind of advice again (B-6). True when the server took it
+   * (the list is then reloaded); false when it did not, and nothing changed.
+   */
+  showAgain: (recommendationType: string) => Promise<boolean>;
 }
 
 // ===========================
@@ -346,6 +397,8 @@ export function useInsights(): UseInsightsResult {
   const [selectedInsight, setSelectedInsight] = useState<InsightData | null>(null);
   const [selectedProjection, setSelectedProjection] = useState<InsightProjection | null>(null);
   const [selectedProcess, setSelectedProcess] = useState<InsightProcess | null>(null);
+  const [quiet, setQuiet] = useState<QuietInfo>(QUIET_OFF);
+  const [quietPrompt, setQuietPrompt] = useState<QuietPrompt | null>(null);
 
   // Fetch insights
   const fetchInsights = useCallback(async () => {
@@ -365,6 +418,12 @@ export function useInsights(): UseInsightsResult {
       const fetchedHealthSummary = data.data.healthSummary || null;
       const fetchedVectorMaturity = data.data.vectorMaturity || null;
       const fetchedWork = data.data.autonomousWork || [];
+      const fetchedQuiet = data.data.quiet as QuietInfo | undefined;
+      setQuiet(
+        fetchedQuiet && typeof fetchedQuiet.enabled === 'boolean' && Array.isArray(fetchedQuiet.types)
+          ? fetchedQuiet
+          : QUIET_OFF
+      );
 
       // Use demo data if no real insights exist and demo mode is enabled
       if (USE_DEMO_MODE && fetchedInsights.length === 0 && fetchedWork.length === 0) {
@@ -516,6 +575,18 @@ export function useInsights(): UseInsightsResult {
         throw new Error(data.error || 'Action failed');
       }
 
+      /*
+       * This press started a quiet spell (B-5): open the one-time question.
+       * Only the server decides this; the browser never counts presses.
+       */
+      if (
+        (action === 'dismiss' || action === 'snooze') &&
+        data.data?.askQuiet === true &&
+        typeof data.data.recommendationType === 'string'
+      ) {
+        setQuietPrompt({ insightId, recommendationType: data.data.recommendationType });
+      }
+
       // Refresh insights after action
       await fetchInsights();
 
@@ -525,6 +596,64 @@ export function useInsights(): UseInsightsResult {
       setError(err instanceof Error ? err.message : 'Action failed');
       return false;
     }
+  }, [fetchInsights]);
+
+  /*
+   * The owner's answer to the one-time question (B-5). Server-side write only
+   * (B1-R11). No refetch here: the card the press closed is already gone, and
+   * the date reaches the hidden list on the next load (B-6).
+   */
+  const answerQuiet = useCallback(async (insightId: string, answer: QuietAnswer): Promise<boolean> => {
+    try {
+      const response = await fetch('/api/business-os/insights', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ insightId, action: 'quiet_answer', quietAnswer: answer }),
+      });
+      const data = await response.json();
+      return data?.success === true;
+    } catch {
+      /* Reported by the card's error line (B1-R10); nothing is hidden on a failure. */
+      return false;
+    }
+  }, []);
+
+  const closeQuietPrompt = useCallback(() => setQuietPrompt(null), []);
+
+  /*
+   * Show again (B-6, B1-R9): server-side write only (B1-R11), through the
+   * sibling undo route. On success the insights are reloaded, so the type's
+   * next card can show and the hidden list drops the row. On a failure
+   * nothing is reloaded and the list keeps the row (B1-R10).
+   */
+  const showAgain = useCallback(async (recommendationType: string): Promise<boolean> => {
+    try {
+      const response = await fetch('/api/business-os/insights/quiet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recommendationType }),
+      });
+      const data = await response.json();
+      if (data?.success !== true) {
+        /*
+         * 404: there is no quiet-state row for this type at all (a type
+         * already shown again answers 200 with changed: false instead). Reload
+         * so a row the list no longer matches leaves it rather than failing on
+         * every press (SA B-6 suggestion).
+         */
+        if (response.status === 404) await fetchInsights();
+        return false;
+      }
+    } catch {
+      /* Reported by the list's error line; nothing changed. */
+      return false;
+    }
+    /* The question banner for this same type said "hidden for 30 days": once
+       it is shown again that line is no longer true, so it closes (owner
+       report 2026-12-09). A banner about another type stays. */
+    setQuietPrompt((open) => (open?.recommendationType === recommendationType ? null : open));
+    await fetchInsights();
+    return true;
   }, [fetchInsights]);
 
   // Initial fetch
@@ -549,5 +678,10 @@ export function useInsights(): UseInsightsResult {
     runAction,
     markSeen,
     refresh: fetchInsights,
+    quiet,
+    quietPrompt,
+    answerQuiet,
+    closeQuietPrompt,
+    showAgain,
   };
 }

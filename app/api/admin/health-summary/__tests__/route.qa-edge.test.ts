@@ -66,6 +66,20 @@ jest.mock('@/lib/repositories/AdminJobsQueuesRepository', () => ({
   },
 }));
 
+// Phase B B-3: tile 8 reads the gate's decisions across all accounts. Mocked
+// here so this suite stays off the network; its behaviour is tested in route.test.ts.
+const mockAllMessages = jest.fn();
+const mockEarlierMessages = jest.fn();
+jest.mock('@/lib/repositories/ClientSendDecisionRepository', () => ({
+  clientSendDecisionRepository: {
+    listAdminMessagesAllAccountsInWindow: (...a: unknown[]) => mockAllMessages(...a),
+    listAdminEarlierMessagesForEntities: (...a: unknown[]) => mockEarlierMessages(...a),
+  },
+}));
+jest.mock('@/lib/business-os/jobs/minInterval', () => ({
+  measuredIntervalFor: async () => ({ kind: 'excluded' }),
+}));
+
 import { GET } from '../route';
 import { quietQueueFigures, quietSummaryRows } from '@/tests/helpers/jobs-queues-fixtures';
 
@@ -109,6 +123,8 @@ function quiet() {
   mockModeSetting.mockReturnValue({ effective: 'off', requested: 'off', refused: false });
   mockCronSummary.mockImplementation(async (_c: unknown, _jobs: unknown, now: Date) => ({ data: quietSummaryRows(now), error: null }));
   mockQueueFigures.mockResolvedValue({ data: quietQueueFigures(), error: null });
+  mockAllMessages.mockResolvedValue({ data: [], error: null });
+  mockEarlierMessages.mockResolvedValue({ data: [], error: null });
 }
 
 let seq = 0;

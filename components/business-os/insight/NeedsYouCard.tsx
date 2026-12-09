@@ -3610,11 +3610,10 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                    row's original `text-[13px] px-4 py-2`, so once the primary
                    next to it became the list's button this one was visibly
                    taller than the thing it is paired with. */
-                className="inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors hover:border-[var(--v2-text-muted)]"
+                className="inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors border border-[var(--v2-border)] hover:border-[var(--v2-text-muted)]"
                 style={{
                   background: 'transparent',
                   color: 'var(--v2-text-secondary)',
-                  border: '1px solid var(--v2-border)',
                 }}
               >
                 {t('gaps.lead.open_contact')}
@@ -4864,11 +4863,10 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                           /* The promoted row's button, metrics and all, so the
                              two positions cannot drift the way the order of
                              this row already has. */
-                          className="shrink-0 self-start inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors hover:border-[var(--v2-text-muted)]"
+                          className="shrink-0 self-start inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors border border-[var(--v2-border)] hover:border-[var(--v2-text-muted)]"
                           style={{
                             background: 'transparent',
                             color: 'var(--v2-text-secondary)',
-                            border: '1px solid var(--v2-border)',
                           }}
                         >
                           {t('gaps.lead.open_contact')}

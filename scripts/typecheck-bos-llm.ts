@@ -119,6 +119,9 @@ const SCOPED_DIRS = [
   // Money MK-3 (SA-Q-MK3-12): ONE file. The AI cost report's `recorded` type is
   // declared in the credits module and pinned equal to Finance's here.
   'lib/business-os/finance/__tests__/recordedInWindow.wireTypes.test.ts',
+  // Learning loop Phase B, B-2 (SA CR-B2-3): ONE file. The Businesses drawer
+  // re-declares the learning loop route's week figures; this test pins the two.
+  'lib/business-os/learning-loop/__tests__/adminLearningLoop.wireTypes.test.ts',
 ];
 
 const ATTRIBUTION_TEST = /attribution[^/]*\.test\.tsx?$/;

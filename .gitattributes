@@ -122,3 +122,20 @@ supabase/migrations/20261151_retired_claude_model_rows.sql text eol=lf
 supabase/SQL[[:space:]]Scripts/20261151_retired_claude_model_rows_rollback.sql text eol=lf
 scripts/precheck-retired-claude-model-rows.sql text eol=lf
 scripts/check-retired-claude-model-rows-migration.sql text eol=lf
+
+# Learning Loop Phase B slice B-4: migration 20261152, its rollback, the pre-check and the checker
+# are pasted in the SQL editor or run read-only and must stay LF on every checkout; the text test pins LF.
+# (20261153 and its rollback are covered by the operator_test_account_cleanup lines above.)
+supabase/migrations/20261152_advisor_quiet_state.sql text eol=lf
+supabase/SQL[[:space:]]Scripts/20261152_advisor_quiet_state_rollback.sql text eol=lf
+scripts/precheck-advisor-quiet-state.sql text eol=lf
+scripts/check-advisor-quiet-state-migration.sql text eol=lf
+scripts/precheck-test-account-cleanup-advisor-quiet-state.sql text eol=lf
+scripts/check-test-account-cleanup-advisor-quiet-state-migration.sql text eol=lf
+
+# Learning Loop Phase B finalize: migration 20261154 (admin read indexes), its rollback, the pre-check and
+# the checker are pasted in the SQL editor or run read-only and must stay LF; the text test pins LF.
+supabase/migrations/20261154_client_send_decisions_admin_read_indexes.sql text eol=lf
+supabase/SQL[[:space:]]Scripts/20261154_client_send_decisions_admin_read_indexes_rollback.sql text eol=lf
+scripts/precheck-client-send-decisions-admin-read-indexes.sql text eol=lf
+scripts/check-client-send-decisions-admin-read-indexes-migration.sql text eol=lf

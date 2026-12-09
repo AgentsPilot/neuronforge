@@ -928,10 +928,31 @@ async function sendByEmail(
     });
 
     if (!emailResult.sent) {
-      log.error({ invoiceId: invoice.id, error: emailResult.error }, 'Invoice email not sent');
-      return new Error(
-        `Failed to send email: ${emailResult.error || 'No email transport configured'}`
+      /*
+       * ───────────────────────────────────────────────────────────────────
+       * A REFUSAL IS NOT A MISSING TRANSPORT.
+       *
+       * `sendEmail` reports a guard refusal on `blocked`, not `error` — a
+       * recipient off `EMAIL_RECIPIENT_ALLOWLIST` comes back as
+       * `{ sent: false, provider: 'none', blocked: 'recipient_not_allowlisted' }`
+       * with `error` unset. Reading only `error` meant every such refusal
+       * fell through to "No email transport configured", which sent whoever
+       * was debugging to look at SMTP and Gmail credentials that were
+       * configured correctly the whole time.
+       *
+       * Measured on 2026-12-08: a send from the money drawer, SMTP and Gmail
+       * both set, reported a missing transport. The real cause was the
+       * recipient guard, which is on by default off production.
+       * ───────────────────────────────────────────────────────────────────
+       */
+      log.error(
+        { invoiceId: invoice.id, error: emailResult.error, blocked: emailResult.blocked },
+        'Invoice email not sent'
       );
+      const why =
+        emailResult.error ||
+        (emailResult.blocked ? `blocked: ${emailResult.blocked}` : 'No email transport configured');
+      return new Error(`Failed to send email: ${why}`);
     }
 
     /*

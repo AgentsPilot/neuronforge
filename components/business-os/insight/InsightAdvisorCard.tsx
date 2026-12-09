@@ -23,6 +23,9 @@ import { IntervalPicker } from '@/components/business-os/schedule/IntervalPicker
 import { BeforeAfterPanel, type ProjectionColumn } from './BeforeAfterPanel';
 import { openAgentOnTeam, openChaserOnTeam } from './staffEvents';
 import type { InsightData, InsightProjection } from './InsightDetailModal';
+import { QuietQuestion } from './QuietQuestion';
+import { QuietHiddenList } from './QuietHiddenList';
+import type { QuietAnswer, QuietPrompt, QuietTypeInfo } from '@/hooks/useInsights';
 
 // ===========================
 // Types
@@ -279,6 +282,23 @@ interface InsightAdvisorCardProps {
    * ───────────────────────────────────────────────────────────────────────────
    */
   handlers?: JobHandlers;
+
+  /**
+   * The one-time question after the press that started a quiet spell
+   * (learning loop Phase B, B-5). Set only when the server answered that press
+   * with `askQuiet`; absent, the card is exactly as before.
+   */
+  quietPrompt?: QuietPrompt | null;
+  onQuietAnswer?: (insightId: string, answer: QuietAnswer) => Promise<boolean>;
+  onQuietClose?: () => void;
+
+  /**
+   * The hidden advice footer and list (learning loop Phase B, B-6). The quiet
+   * types the GET reported (empty while the flag is off, so nothing renders)
+   * and Show again. Absent, the card is exactly as before.
+   */
+  quietTypes?: QuietTypeInfo[];
+  onShowAgain?: (recommendationType: string) => Promise<boolean>;
 }
 
 /**
@@ -346,6 +366,11 @@ export function InsightAdvisorCard({
   installedAutomationIds,
   installedAgents,
   handlers,
+  quietPrompt,
+  onQuietAnswer,
+  onQuietClose,
+  quietTypes,
+  onShowAgain,
 }: InsightAdvisorCardProps) {
   const { t, isRTL, formatCurrency } = useLanguage();
   const [cardState, setCardState] = useState<InsightCardState>('default');
@@ -1327,10 +1352,16 @@ export function InsightAdvisorCard({
   }, [onDeclineAutomate]);
 
   // Handle dismiss
+  /*
+   * A press the server did not save (500) leaves the card where it is, which
+   * is the true state. Without a word the button just seemed to do nothing,
+   * so a failure says so (OB-13; wording reused from approved copy).
+   */
   const handleDismiss = useCallback(async () => {
     if (!insight) return;
-    await onAction('dismiss', insight.id);
-  }, [insight, onAction]);
+    const ok = await onAction('dismiss', insight.id);
+    if (ok === false) toast.error(t('insights.action.failed') || 'That did not save. Please try again.');
+  }, [insight, onAction, t]);
 
   /*
    * ───────────────────────────────────────────────────────────────────────────
@@ -1352,7 +1383,11 @@ export function InsightAdvisorCard({
     if (!insight) return;
     const snoozeUntil = new Date(Date.now() + NOT_NOW_DAYS * 86_400_000).toISOString();
     const ok = await onAction('snooze', insight.id, { snoozeUntil });
-    if (ok !== false) toast.success(t('insights.snoozed') || 'Hidden for a week.');
+    if (ok === false) {
+      toast.error(t('insights.action.failed') || 'That did not save. Please try again.');
+      return;
+    }
+    toast.success(t('insights.snoozed') || 'Hidden for a week.');
   }, [insight, onAction, t]);
 
   // Step automation threshold
@@ -2372,6 +2407,18 @@ export function InsightAdvisorCard({
     >
       {/* Main content area: .adv-in */}
       <div className="adv-in" style={{ padding: '20px 22px' }}>
+        {/*
+          The one-time quiet question (B-5), above the next card: the card the
+          press was about has already left the carousel.
+        */}
+        {quietPrompt && onQuietAnswer && onQuietClose && (
+          <QuietQuestion
+            key={quietPrompt.insightId}
+            insightId={quietPrompt.insightId}
+            onAnswer={onQuietAnswer}
+            onClose={onQuietClose}
+          />
+        )}
         {/* Top row: .adv-top */}
         <div
           className="adv-top"
@@ -3345,25 +3392,30 @@ export function InsightAdvisorCard({
               onClick={isResolved || !canRun ? handleDismiss : handleSnooze}
               /*
                * ─────────────────────────────────────────────────────────────
-               * THE SAME SECONDARY AS THE NEEDS-YOU CARD: TEXT, NOT A BOX.
+               * THE SAME SECONDARY AS THE NEEDS-YOU CARD: OUTLINED, NEVER FILLED.
                *
-               * This was a bordered box filled with `--v2-surface`. In dark
-               * mode that is the CARD'S OWN colour, so the button rendered as a
-               * faint outline around nothing and read as disabled — beside a
-               * solid indigo primary, which made the pair look like one live
-               * control and one dead one.
+               * It was once a bordered box filled with `--v2-surface`. In dark
+               * mode that is the CARD'S OWN colour, so it read as a faint dead
+               * outline beside the solid indigo primary. It then became muted
+               * text, which the owner found read as no button at all.
                *
-               * The Needs-you card's secondary has no border and no fill: it is
-               * muted text that darkens on hover. Matching it fixes dark mode
-               * and makes the two cards agree, which is the same reason the
-               * primary moved to `--v2-primary`.
+               * Now it is the Needs-you lead row's secondary: a `--v2-border`
+               * outline on a TRANSPARENT fill. Visible in both modes, still
+               * clearly second to the primary, and never the card's own colour.
                * ─────────────────────────────────────────────────────────────
                */
-              /* The Needs-you cancel, by class: muted text that darkens on
-                 hover, no border and no fill. The handlers it replaced were an
-                 inline approximation of `hover:text-[...]`. */
-              className="px-2.5 py-1.5 text-xs font-semibold rounded-lg text-[var(--v2-text-muted)] hover:text-[var(--v2-text-primary)] transition-colors"
-              style={{ border: 'none', background: 'transparent', cursor: 'pointer' }}
+              /* Owner request 2026-12-09: muted text read as no button at all.
+                 It now has the outline of the Needs-you card's secondary
+                 (the lead row's "open contact"): visible, still clearly second
+                 to the solid primary. */
+              /* The border colour is a class, not inline style, so the hover
+                 class can win (an inline `border` always beat it). */
+              className="inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors border border-[var(--v2-border)] hover:border-[var(--v2-text-muted)]"
+              style={{
+                background: 'transparent',
+                color: 'var(--v2-text-secondary)',
+                cursor: 'pointer',
+              }}
             >
               {isResolved
                 ? t('insight.action.acknowledge') || 'Got it'
@@ -3889,6 +3941,9 @@ export function InsightAdvisorCard({
             </div>
           </div>
         )}
+
+        {/* The hidden advice footer and list (B-6): renders nothing when nothing is quiet. */}
+        {quietTypes && onShowAgain && <QuietHiddenList types={quietTypes} onShowAgain={onShowAgain} />}
       </div>
 
       {/* The vectors strip and "what I've handled" used to render here as well

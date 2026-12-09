@@ -9,6 +9,7 @@ import { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
 import { activitySentence } from '@/lib/business-os/activityText';
 import { emailLikePattern } from '@/lib/utils/emailMatch';
+import { ADMIN_READ_ID_CHUNK, ADMIN_READ_MAX_PAGES, AdminReadCeilingError, chunkIds } from './adminPagedRead';
 
 const logger = createLogger({ service: 'CRMContactRepository' });
 
@@ -467,6 +468,51 @@ export class CRMContactRepository {
       };
     } catch (error) {
       logger.error({ err: error, userId }, 'Failed to list CRM contact ids by email');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * ⟨unscoped by design, admin only⟩ Which of these contacts of ONE
+   * admin-selected account carry `tag` (learning loop Phase B, measure 6, SA
+   * correction S-3: the `email-enquiry` tag lives on `crm_contacts.tags`).
+   *
+   * Reads the `id` only: never a name, an address or a phone. Ids go in
+   * `.in()` chunks of 100, so a chunk can never return more than 100 rows; at
+   * most 20 chunks (2,000 contacts), beyond which it returns an ERROR rather
+   * than an answer about some of them. Its only caller is the admin
+   * learning-loop measures route, behind `requireAdmin` (pinned by
+   * `adminReadMethods.guard.test.ts`). Logs carry the account id and counts.
+   */
+  async listAdminContactIdsWithTag(
+    accountId: string,
+    tag: string,
+    contactIds: readonly string[]
+  ): Promise<CRMContactRepositoryResult<string[]>> {
+    const chunks = chunkIds(contactIds);
+    if (chunks.length > ADMIN_READ_MAX_PAGES) {
+      const error = new AdminReadCeilingError('listAdminContactIdsWithTag', contactIds.length);
+      logger.error({ err: error, accountId, contacts: contactIds.length }, 'Admin tagged-contact read refused');
+      return { data: null, error };
+    }
+    try {
+      const ids: string[] = [];
+      for (const chunk of chunks) {
+        const { data, error } = await this.supabase
+          .from('crm_contacts')
+          .select('id')
+          .eq('user_id', accountId) // one admin-selected account (B2-R10)
+          .contains('tags', [tag])
+          .in('id', chunk)
+          .limit(ADMIN_READ_ID_CHUNK);
+
+        if (error) throw error;
+        for (const row of data ?? []) ids.push(String((row as { id: string }).id));
+      }
+      logger.info({ method: 'listAdminContactIdsWithTag', accountId, asked: contactIds.length, tagged: ids.length }, 'Admin read which contacts carry a tag');
+      return { data: ids, error: null };
+    } catch (error) {
+      logger.error({ err: error, method: 'listAdminContactIdsWithTag', accountId }, 'Admin tagged-contact read failed');
       return { data: null, error: error as Error };
     }
   }

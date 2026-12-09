@@ -106,9 +106,15 @@ describe('AUDIT_EVENT_AUDIENCE is exhaustive over the catalogue', () => {
   // +1 shared (ADMIN_MAINTENANCE_BYPASS_ISSUED): maintenance mode MM-1, SA R-2 (2026-12-04).
   // +4 Business OS (BOS_HELD_SEND_RELEASED, _RELEASED_EDITED, _REJECTED, _EXPIRED): Learning Loop
   //    Phase A slice 7, a client message held for the owner's OK (2026-12-08).
-  it('pins the split: 89 Business OS, 83 shared, 84 AgentsPilot', () => {
-    expect(registered).toHaveLength(256);
-    expect(eventsTagged('bos')).toHaveLength(89);
+  // +1 Business OS (BOS_LEAD_ALERT_NOT_SENT): Learning Loop Phase B slice B-0, G-1 (SA SB-6),
+  //    an email enquiry alert that was not sent, with its reason (2026-12-08).
+  // +2 Business OS (BOS_ADVISOR_QUIET_STARTED, _ANSWERED): Learning Loop Phase B slice B-5
+  //    (SA SB-2), an advisor type going quiet and the owner's answer (2026-12-09).
+  // +1 Business OS (BOS_ADVISOR_QUIET_UNDONE): Learning Loop Phase B slice B-6 (SB-2 undo),
+  //    the owner's Show again on a hidden kind of advice (2026-12-09).
+  it('pins the split: 93 Business OS, 83 shared, 84 AgentsPilot', () => {
+    expect(registered).toHaveLength(260);
+    expect(eventsTagged('bos')).toHaveLength(93);
     expect(eventsTagged('shared')).toHaveLength(83);
     expect(eventsTagged('agentspilot')).toHaveLength(84);
   });

@@ -1909,6 +1909,65 @@ export const he = {
     'payments.copy_payment_link': 'העתק קישור לתשלום',
     'payments.resend': 'שלח שוב',
     'payments.void_invoice': 'בטל חשבונית',
+    /* פעולות כסף הנקראות על שם מה שקרה, לשורת הפעולות במגירה. */
+    'payments.outcome.send_reminder': 'שליחת תזכורת',
+    'payments.outcome.paid_elsewhere': 'הלקוח שילם בדרך אחרת',
+    'payments.outcome.not_collecting': 'לא נגבה את הכסף הזה',
+    'payments.outcome.return_money': 'להחזיר את הכסף ללקוח',
+    'payments.outcome.record_return': 'לרשום שהחזרנו את הכסף',
+    /*
+     * «פעולות סופיות», after two failed attempts, both killed by Hebrew roots.
+     *
+     *   «אי אפשר לבטל»  — לבטל is BOTH undo and cancel, so it read "cannot
+     *                     cancel" above an option that cancels the invoice.
+     *   «אין דרך חזרה»  — חזרה shares its root with להחזיר and חוזר, so the
+     *                     paid case read "no return / return the money /
+     *                     the money returns": one root, three lines.
+     *
+     * «סופי» shares a root with neither, and says the thing plainly. English
+     * and Spanish never had the collision — undo/void, deshacer/anular — but
+     * they take the same wording so the three stay one idea.
+     */
+    'payments.cannot_be_undone': 'פעולות סופיות',
+    /* המצב, לפני הכפתורים. רק מתוך מה שהשורה עצמה יודעת. */
+    'payments.next.draft': 'החשבונית עדיין לא נשלחה ללקוח.',
+    'payments.next.late_one': 'הכסף לא הגיע. התאריך לתשלום היה אתמול.',
+    /* צורת הזוגי בעברית: «לפני יומיים», לא «לפני 2 ימים». */
+    'payments.next.late_two': 'הכסף לא הגיע. התאריך לתשלום היה לפני יומיים.',
+    'payments.next.late_many': 'הכסף לא הגיע. התאריך לתשלום עבר לפני {days} ימים.',
+    /* שאלה במקום, עם התוצאה מעל הכפתור שגורם לה. */
+    'payments.confirm.void_named': '{invoice} תבוטל. {amount} יירדו ממה שהלקוח חייב.',
+    'payments.confirm.void': 'החשבונית תבוטל. {amount} יירדו ממה שהלקוח חייב.',
+    'payments.something_else': 'קרה משהו אחר',
+    'payments.next_step': 'הצעד הבא',
+    /* מה שבעלת העסק קוראת כשפעולה נכשלת. הנוסח של השרת נשאר ביומן. */
+    'payments.failed.send': 'לא הצלחנו לשלוח את החשבונית. אפשר לנסות שוב.',
+    'payments.failed.mark_paid': 'לא הצלחנו לסמן את החשבונית כשולמה. אפשר לנסות שוב.',
+    'payments.failed.void': 'לא הצלחנו לבטל את החשבונית. אפשר לנסות שוב.',
+    'payments.failed.link': 'לא הצלחנו להעתיק את קישור התשלום. אפשר לנסות שוב.',
+    'payments.failed.pdf': 'לא הצלחנו להוריד את הקובץ. אפשר לנסות שוב.',
+    'payments.failed.generic': 'הפעולה לא הצליחה. אפשר לנסות שוב.',
+    /* ומה שהיא קוראת כשזה הצליח. שליחת מייל ללקוח אינה פעולה שקטה. */
+    'payments.done.send': 'החשבונית נשלחה ללקוח.',
+    'payments.done.reminder': 'התזכורת נשלחה ללקוח.',
+    'payments.done.mark_paid': 'נרשם שהחשבונית שולמה.',
+    'payments.done.void': 'החשבונית בוטלה.',
+    'payments.done.link': 'קישור התשלום הועתק.',
+    'payments.done.pdf': 'הקובץ הורד.',
+    'payments.done.generic': 'בוצע.',
+    'payments.no_invoice_yet': 'עדיין לא הופקה חשבונית לתשלום הזה, ולכן אין מה לשלוח או לסמן כשולם.',
+    /* שורה אחת מתחת לכל אפשרות, שאומרת מה הבחירה הזאת תעשה. */
+    'payments.hint.paid_elsewhere': 'במזומן, בהעברה או בכל דרך אחרת. נסמן את החשבונית כשולמה.',
+    'payments.hint.link': 'כדי לשלוח ללקוח בדרך אחרת.',
+    'payments.hint.pdf': 'קובץ לשמירה או להעברה.',
+    'payments.hint.stripe': 'נפתח בלשונית חדשה. שום דבר לא משתנה.',
+    'payments.hint.not_collecting': 'החשבונית מבוטלת ומפסיקה להיחשב כחוב.',
+    /* NOT a restatement of its own title. The press is safe: it opens the
+       refund window, where the amount and the reason are confirmed. */
+    'payments.hint.return_money': 'ייפתח חלון לאישור הסכום והסיבה.',
+    'payments.confirm.mark_paid_yes': 'לסמן כשולם',
+    'payments.confirm.keep': 'לא, להשאיר',
+    'payments.confirm.void_yes': 'כן, לבטל',
 
     'payments.void_title': 'לבטל את החשבונית?',
     'payments.void_body_draft': 'החשבונית הזו מעולם לא נשלחה, כך שביטולה משפיע רק על הרישומים שלך. היא תישאר ברשימה מסומנת כמבוטלת.',
@@ -3497,6 +3556,27 @@ export const he = {
     'automation.chase_invoices_schedule': 'תזכורות על איחור נשלחות בימים {milestones} אחרי מועד התשלום.',
     'insights.automate.refusedPaused': 'הטיפול האוטומטי מושהה כרגע, ולכן לא הוגדר דבר.',
     'insights.snoozed': 'הוסתר לשבוע.',
+    // A press the server did not save (OB-13): the approved wording of setup.clock.failed.
+    'insights.action.failed': 'זה לא נשמר. נסו שוב.',
+    /* Learning Loop Phase B, B-5: the one-time question when a kind of advice goes quiet (requirement 5.3, approved OB-8). */
+    'insights.quiet.prompt.title': 'המלצה מהסוג הזה נדחתה 3 פעמים ברצף.',
+    'insights.quiet.prompt.question': 'זה לא רלוונטי לעסק, או רק לא עכשיו?',
+    'insights.quiet.answer.notRelevant': 'לא רלוונטי',
+    'insights.quiet.answer.notNow': 'לא עכשיו',
+    'insights.quiet.done.notNow': 'המלצות מהסוג הזה יוסתרו ל-30 יום.',
+    'insights.quiet.done.notRelevant': 'המלצות מהסוג הזה לא יוצגו יותר. אפשר להחזיר אותן בכל עת.',
+    'insights.quiet.error': 'השמירה לא הצליחה. המלצות מהסוג הזה עדיין מוסתרות. כדאי לנסות שוב.',
+    /* OB-10: an answer that did not save. The spell the press started stays (unanswered = Not now, 30 days). */
+    'insights.quiet.answerError': 'השמירה לא הצליחה. בינתיים המלצות מהסוג הזה מוסתרות ל-30 יום. כדאי לנסות שוב.',
+    /* Learning Loop Phase B, B-6: the hidden list and Show again (requirement 5.3, approved OB-8). The failed Show again line is `insights.quiet.error` above. */
+    'insights.quiet.footer_one': 'סוג המלצה אחד מוסתר',
+    'insights.quiet.footer_other': '{count} סוגי המלצות מוסתרים',
+    'insights.quiet.showList': 'הצגת הרשימה',
+    'insights.quiet.list.title': 'המלצות מוסתרות',
+    'insights.quiet.row.until': 'מוסתר עד {date}',
+    'insights.quiet.row.notRelevant': 'מוסתר: לא רלוונטי',
+    'insights.quiet.row.showAgain': 'להציג שוב',
+    'insights.quiet.undone': 'המלצות מהסוג הזה יוצגו שוב.',
     'insights.completed.queued': 'נוסף לתור לשליחה פעם אחת. אם זה יחזור, אשאל שוב.',
     /* Learning Loop Phase A slice 4 (J-R6). Gender-neutral: passive, and the
        agent (not the reader) as the subject. */
@@ -5088,6 +5168,45 @@ export const he = {
     'insight.detector.web_missing_cta': 'חסר קריאה לפעולה',
     'insight.detector.web_incomplete_content': 'תוכן חלקי',
     'insight.detector.pricing_intro_offer_stuck': 'הצעות היכרות תקועות',
+    // Learning loop Phase B (WR-12): every quiet type has a static label for the
+    // hidden list. The 26 detectors that had none, then the 10 stories
+    // (correlated_<patternId>). Copy round of 2026-12-09.
+    'insight.detector.toil_manual_booking_entry': 'הזמנות שהוזנו ידנית',
+    'insight.detector.sys_automation_unadopted': 'עבודה שאפשר להעביר לאוטומציה',
+    'insight.detector.conv_abandoned_bookings': 'הזמנות שלא הושלמו',
+    'insight.detector.ret_client_base_drift': 'שינוי בהתנהגות הלקוחות',
+    'insight.detector.agents_stopped': 'סוכנים שהפסיקו לפעול',
+    'insight.detector.cash_booking_unpaid': 'הזמנות שלא שולמו',
+    'insight.detector.cash_work_unbilled': 'עבודה שלא חויבה',
+    'insight.detector.biz_stopped_together': 'תחומים בעסק שנעצרו יחד',
+    'insight.detector.cash_cancelled_unrefunded': 'ביטולים ללא החזר',
+    'insight.detector.conv_decline_reason': 'סיבות לדחיית הצעות מחיר',
+    'insight.detector.ret_cancel_pattern': 'סיבות לביטולים',
+    'insight.detector.cash_income_drop': 'ירידה בהכנסות',
+    'insight.detector.cash_client_concentration': 'תלות בלקוח אחד',
+    'insight.detector.conv_quote_acceptance_drop': 'ירידה באישור הצעות מחיר',
+    'insight.detector.web_mobile_conversion_gap': 'פער המרה בנייד',
+    'insight.detector.web_page_no_conversions': 'עמודים בלי פניות',
+    'insight.detector.ret_package_ending': 'חבילות שמסתיימות',
+    'insight.detector.ret_reschedule_churn': 'תורים שנדחים שוב ושוב',
+    'insight.detector.cash_cards_expiring': 'כרטיסי אשראי לפני תפוגה',
+    'insight.detector.pricing_discount_abuse': 'הנחות מופרזות',
+    'insight.detector.web_link_not_converting': 'קישורים בלי המרות',
+    'insight.detector.web_link_dead_destination': 'קישורים שבורים',
+    'insight.detector.conv_no_next_step': 'אין צעד הבא',
+    'insight.detector.cash_revenue_at_risk': 'כסף שטרם התקבל',
+    'insight.detector.conv_stage_dropoff': 'נשירה בשלב במשפך',
+    'insight.detector.conv_service_rate_drop': 'ירידה בהמרת שירות',
+    'insight.detector.correlated_funnel_breakdown': 'תקלה במשפך',
+    'insight.detector.correlated_revenue_at_risk': 'הכנסה בסיכון',
+    'insight.detector.correlated_retention_crisis': 'משבר שימור',
+    'insight.detector.correlated_pipeline_stall': 'עיכוב במשפך מכירות',
+    'insight.detector.correlated_capacity_mismatch': 'אי-התאמה בקיבולת',
+    'insight.detector.correlated_service_health': 'בריאות השירות',
+    'insight.detector.correlated_website_crisis': 'אתר שלא ממיר',
+    'insight.detector.correlated_cash_flow_warning': 'אזהרת תזרים',
+    'insight.detector.correlated_pricing_issue': 'בעיית תמחור',
+    'insight.detector.correlated_ops_inefficiency': 'חוסר יעילות תפעולית',
 
     // Correlation Pattern Names
     'insight.pattern.funnel_breakdown': 'תקלה במשפך',

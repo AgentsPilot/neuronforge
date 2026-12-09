@@ -1669,6 +1669,91 @@ export interface ActiveHideRow {
 }
 
 // ============================================================================
+// LEARNING LOOP ADMIN READERS (Phase B, slice B-1, B2-R10, SA ruling SB-4)
+//
+// Row shapes of the admin-only, unscoped-by-design readers behind
+// `GET /api/admin/business-os/accounts/[accountId]/learning-loop`. Counts and
+// keys only: no title, description, message, inputs, email or name (SB-4), so
+// nothing an owner or a client wrote can reach the admin view (B2-R13).
+// ============================================================================
+
+/** One `owner_insight_history` row, as `listAdminReactionsForAccount` reads it. */
+export interface AdminReactionRow {
+  id: string;
+  created_at: string;
+  reaction: OwnerReaction | null;
+  action: string | null;
+  sub_reason: string | null;
+  recommendation_type: string | null;
+  detector_id: string | null;
+  insight_id: string | null;
+  gap_id: string | null;
+  job_id: string | null;
+  draft_outcome: string | null;
+  exposure_day: string | null;
+  surface: string | null;
+}
+
+/** One `client_send_decisions` row, as `listAdminDecisionsForAccount` reads it. */
+export interface AdminSendDecisionRow {
+  id: string;
+  user_id: string;
+  created_at: string;
+  job_id: string;
+  entity_id: string;
+  sender: string;
+  decision: ClientSendDecisionKind;
+  reasons: string[] | null;
+  hold_status: ClientSendHoldStatus | null;
+  resolved_at: string | null;
+  send_failed_at: string | null;
+}
+
+/** An earlier message for a once-per-entity job, as `listAdminEarlierMessagesForEntities` reads it. */
+export interface AdminEarlierMessageRow {
+  id: string;
+  user_id: string;
+  created_at: string;
+  job_id: string;
+  entity_id: string;
+  sender: string;
+  decision: ClientSendDecisionKind;
+  send_failed_at: string | null;
+}
+
+/**
+ * A message or refusal of ANY account, as `listAdminMessagesAllAccountsInWindow`
+ * reads it (Phase B slice B-3, the Health tile). Keyed by `user_id` too (SA WR-5).
+ */
+export interface AdminWindowMessageRow {
+  id: string;
+  user_id: string;
+  created_at: string;
+  job_id: string;
+  entity_id: string;
+  sender: string;
+  decision: ClientSendDecisionKind;
+  reasons: string[] | null;
+  send_failed_at: string | null;
+}
+
+/** An enquiry or lead-alert activity, as `listAdminEnquiryActivitiesForAccount` reads it. */
+export interface AdminEnquiryActivityRow {
+  id: string;
+  contact_id: string;
+  activity_type: string;
+  created_at: string;
+}
+
+/** A G-1 record (`BOS_LEAD_ALERT_NOT_SENT`), as `listAdminLeadAlertNotSentForAccount` reads it: the reason only. */
+export interface AdminLeadAlertNotSentRow {
+  id: string;
+  created_at: string;
+  entity_id: string | null;
+  reason: string | null;
+}
+
+// ============================================================================
 // CLIENT SEND DECISIONS (Learning Loop Phase A slice 5a, migration 20261145)
 // ============================================================================
 
@@ -1778,4 +1863,29 @@ export interface ClaimClientSendResult {
   claimed: boolean;
   conflictId: string | null;
   conflictSender: string | null;
+}
+
+// ============ Advisor quiet state (Learning Loop Phase B, B-4, 20261152) ============
+
+/**
+ * The four states of one owner's advisor recommendation type (SA SB-1).
+ * `quiet_unanswered` and `quiet_not_now` carry a `hidden_until` date;
+ * `quiet_not_relevant` (until the owner brings it back) and `shown` never do.
+ * The two CHECKs of 20261152 make that a database fact.
+ */
+export type AdvisorQuietState = 'quiet_not_now' | 'quiet_not_relevant' | 'quiet_unanswered' | 'shown';
+
+/** The owner's answer to "keep quiet about this?" (SB-2). */
+export type AdvisorQuietAnswer = 'not_relevant' | 'not_now';
+
+/** One `advisor_quiet_state` row as `listForUser` reads it. */
+export interface AdvisorQuietStateRow {
+  recommendation_type: string;
+  state: AdvisorQuietState;
+  /** ISO. Null with `quiet_not_relevant` means until undone; always null with `shown`. */
+  hidden_until: string | null;
+  /** ISO. Reactions at or before it never count toward the next run (B1-R3). */
+  run_from: string;
+  insight_id: string | null;
+  updated_at: string;
 }

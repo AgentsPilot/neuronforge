@@ -254,6 +254,27 @@ export const en = {
     'automation.chase_invoices_schedule': 'Late reminders go out on days {milestones} after the due date.',
     'insights.automate.refusedPaused': 'Automatic handling is paused for now, so nothing was set up.',
     'insights.snoozed': 'Hidden for a week.',
+    // A press the server did not save (OB-13): the approved wording of setup.clock.failed.
+    'insights.action.failed': 'That did not save. Please try again.',
+    /* Learning Loop Phase B, B-5: the one-time question when a kind of advice goes quiet (requirement 5.3, approved OB-8). */
+    'insights.quiet.prompt.title': 'You\'ve passed on this kind of advice 3 times in a row.',
+    'insights.quiet.prompt.question': 'Is it not relevant to your business, or just not now?',
+    'insights.quiet.answer.notRelevant': 'Not relevant',
+    'insights.quiet.answer.notNow': 'Not now',
+    'insights.quiet.done.notNow': 'Got it. This kind of advice is hidden for 30 days.',
+    'insights.quiet.done.notRelevant': 'Got it. This kind of advice won\'t be shown again. You can bring it back any time.',
+    'insights.quiet.error': 'That didn\'t save. This kind of advice is still hidden. Please try again.',
+    /* OB-10: an answer that did not save. The spell the press started stays (unanswered = Not now, 30 days). */
+    'insights.quiet.answerError': 'That didn\'t save. For now this kind of advice is hidden for 30 days. Please try again.',
+    /* Learning Loop Phase B, B-6: the hidden list and Show again (requirement 5.3, approved OB-8). The failed Show again line is `insights.quiet.error` above. */
+    'insights.quiet.footer_one': '1 kind of advice hidden',
+    'insights.quiet.footer_other': '{count} kinds of advice hidden',
+    'insights.quiet.showList': 'Show list',
+    'insights.quiet.list.title': 'Hidden advice',
+    'insights.quiet.row.until': 'Hidden until {date}',
+    'insights.quiet.row.notRelevant': 'Hidden: not relevant',
+    'insights.quiet.row.showAgain': 'Show again',
+    'insights.quiet.undone': 'This kind of advice will show again.',
     'insights.completed.queued': 'Queued to go out once. If it comes up again, I will ask you again.',
     /* Learning Loop Phase A slice 4 (J-R6): who handles a job, named on the
        advisor card where it withdrew its send. {name} is the chaser's card
@@ -1933,6 +1954,45 @@ export const en = {
     'insight.detector.web_missing_cta': 'Missing CTA',
     'insight.detector.web_incomplete_content': 'Incomplete Content',
     'insight.detector.pricing_intro_offer_stuck': 'Stuck Intro Offers',
+    // Learning loop Phase B (WR-12): every quiet type has a static label for the
+    // hidden list. The 26 detectors that had none, then the 10 stories
+    // (correlated_<patternId>). Copy round of 2026-12-09.
+    'insight.detector.toil_manual_booking_entry': 'Bookings Entered By Hand',
+    'insight.detector.sys_automation_unadopted': 'Work An Automation Could Do',
+    'insight.detector.conv_abandoned_bookings': 'Abandoned Bookings',
+    'insight.detector.ret_client_base_drift': 'Change Across Your Clients',
+    'insight.detector.agents_stopped': 'Stopped Agents',
+    'insight.detector.cash_booking_unpaid': 'Unpaid Bookings',
+    'insight.detector.cash_work_unbilled': 'Unbilled Work',
+    'insight.detector.biz_stopped_together': 'Parts Of The Business Stopped Together',
+    'insight.detector.cash_cancelled_unrefunded': 'Unrefunded Cancellations',
+    'insight.detector.conv_decline_reason': 'Why Quotes Are Declined',
+    'insight.detector.ret_cancel_pattern': 'Why Bookings Are Cancelled',
+    'insight.detector.cash_income_drop': 'Income Drop',
+    'insight.detector.cash_client_concentration': 'Reliance On One Client',
+    'insight.detector.conv_quote_acceptance_drop': 'Fewer Quotes Accepted',
+    'insight.detector.web_mobile_conversion_gap': 'Mobile Conversion Gap',
+    'insight.detector.web_page_no_conversions': 'Pages With No Enquiries',
+    'insight.detector.ret_package_ending': 'Packages Ending',
+    'insight.detector.ret_reschedule_churn': 'Repeated Rescheduling',
+    'insight.detector.cash_cards_expiring': 'Expiring Cards',
+    'insight.detector.pricing_discount_abuse': 'Excessive Discounts',
+    'insight.detector.web_link_not_converting': 'Links Not Converting',
+    'insight.detector.web_link_dead_destination': 'Broken Links',
+    'insight.detector.conv_no_next_step': 'No Next Step',
+    'insight.detector.cash_revenue_at_risk': 'Money Not Yet Received',
+    'insight.detector.conv_stage_dropoff': 'Stage Drop-off',
+    'insight.detector.conv_service_rate_drop': 'Service Conversion Drop',
+    'insight.detector.correlated_funnel_breakdown': 'Funnel Breakdown',
+    'insight.detector.correlated_revenue_at_risk': 'Revenue at Risk',
+    'insight.detector.correlated_retention_crisis': 'Retention Crisis',
+    'insight.detector.correlated_pipeline_stall': 'Pipeline Stall',
+    'insight.detector.correlated_capacity_mismatch': 'Capacity Mismatch',
+    'insight.detector.correlated_service_health': 'Service Health',
+    'insight.detector.correlated_website_crisis': 'Website Not Converting',
+    'insight.detector.correlated_cash_flow_warning': 'Cash Flow Warning',
+    'insight.detector.correlated_pricing_issue': 'Pricing Issue',
+    'insight.detector.correlated_ops_inefficiency': 'Operations Inefficiency',
 
     // Correlation Pattern Names
     'insight.pattern.funnel_breakdown': 'Funnel Breakdown',
@@ -5389,6 +5449,54 @@ export const en = {
     'payments.copy_payment_link': 'Copy Payment Link',
     'payments.resend': 'Resend Invoice',
     'payments.void_invoice': 'Void Invoice',
+    /*
+     * Money actions named by WHAT HAPPENED, for the drawer's action row.
+     * Separate from the operation names above, which three other screens
+     * still use. See `outcome()` in MoneyEntryActions.
+     */
+    'payments.outcome.send_reminder': 'Send a reminder',
+    'payments.outcome.paid_elsewhere': 'The client paid another way',
+    'payments.outcome.not_collecting': 'We are not collecting this',
+    'payments.outcome.return_money': 'Return the money to the client',
+    'payments.outcome.record_return': 'Record that we returned the money',
+    'payments.cannot_be_undone': 'Final actions',
+    /* The state, said before the controls. Only from facts the entry carries. */
+    'payments.next.draft': 'This invoice has not been sent to the client yet.',
+    'payments.next.late_one': 'The money has not arrived. It was due yesterday.',
+    'payments.next.late_two': 'The money has not arrived. It was due two days ago.',
+    'payments.next.late_many': 'The money has not arrived. It was due {days} days ago.',
+    /* Asked in place, with the consequence over the button that causes it. */
+    'payments.confirm.void_named': '{invoice} will be voided. {amount} comes off what this client owes.',
+    'payments.confirm.void': 'This invoice will be voided. {amount} comes off what this client owes.',
+    'payments.something_else': 'Something else happened',
+    'payments.next_step': 'Next step',
+    /* What the owner reads when an action fails. The server's own wording
+       stays on the tooltip and in the log. */
+    'payments.failed.send': 'The invoice could not be sent. Please try again.',
+    'payments.failed.mark_paid': 'This could not be recorded as paid. Please try again.',
+    'payments.failed.void': 'The invoice could not be cancelled. Please try again.',
+    'payments.failed.link': 'The payment link could not be copied. Please try again.',
+    'payments.failed.pdf': 'The file could not be downloaded. Please try again.',
+    'payments.failed.generic': 'That did not work. Please try again.',
+    /* And what she reads when it worked. Emailing a client is not silent. */
+    'payments.done.send': 'The invoice has been sent to the client.',
+    'payments.done.reminder': 'The reminder has been sent to the client.',
+    'payments.done.mark_paid': 'Recorded as paid.',
+    'payments.done.void': 'The invoice has been cancelled.',
+    'payments.done.link': 'The payment link has been copied.',
+    'payments.done.pdf': 'The file has been downloaded.',
+    'payments.done.generic': 'Done.',
+    'payments.no_invoice_yet': 'No invoice has been raised for this payment yet, so there is nothing to send or mark paid.',
+    /* One line under each option, saying what choosing it will mean. */
+    'payments.hint.paid_elsewhere': 'Cash, a transfer, anything else. We will mark it paid.',
+    'payments.hint.link': 'To send it to the client some other way.',
+    'payments.hint.pdf': 'A file to keep or to forward.',
+    'payments.hint.stripe': 'Opens in a new tab. Nothing changes.',
+    'payments.hint.not_collecting': 'The invoice is cancelled and stops counting as owed.',
+    'payments.hint.return_money': 'Opens the refund window to confirm the amount and the reason.',
+    'payments.confirm.mark_paid_yes': 'Mark it paid',
+    'payments.confirm.keep': 'No, keep it',
+    'payments.confirm.void_yes': 'Yes, void it',
 
     // Voiding an invoice, in the platform dialog rather than a browser confirm.
     'payments.void_title': 'Void this invoice?',

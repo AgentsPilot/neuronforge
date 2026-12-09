@@ -250,18 +250,34 @@ export const INITIAL_FUNCTION_MIGRATION = '20261041_operator_test_account_cleanu
  * decision to carry its gap id too (SR-2). Chained on 20261146. Apply right
  * after the slice 6 deploy is Ready, in the same sitting (as 20261146).
  */
-export const FUNCTION_MIGRATION = '20261148_operator_test_account_cleanup_owner_reactions';
+/*
+ * 20261153 (Learning Loop Phase B slice B-4, ENV-B2): advisor_quiet_state,
+ * created by 20261152, joins step A through its purge descriptor (level reset,
+ * user scoped), so the hard delete and the anonymise both remove it. Its
+ * user_id link to the login becomes a tenancy key the plan knows, so G-10
+ * accepts it, and its two outbound links are reviewed for G-18 with owner
+ * column user_id: advisor_quiet_state_business_fk to business_profiles (the
+ * client_send_decisions pairing) and advisor_quiet_state_insight_id_fkey to
+ * insights ON DELETE SET NULL (SA W-Q1: the FK is kept). Nothing points at the
+ * table. Chained on 20261148. Step A names the table only as a VALUES literal
+ * and skips it while absent, so it is not in FUNCTION_REQUIRED_TABLES. Apply
+ * right after the B-4 deploy is Ready, in the same sitting (as 20261146 and
+ * 20261148).
+ */
+export const FUNCTION_MIGRATION = '20261153_operator_test_account_cleanup_advisor_quiet_state';
 /** The applied migration whose function the rollback restores, byte for byte. */
-export const PREVIOUS_FUNCTION_MIGRATION = '20261146_operator_test_account_cleanup_client_send_decisions';
+export const PREVIOUS_FUNCTION_MIGRATION = '20261148_operator_test_account_cleanup_owner_reactions';
 /**
  * What this migration changes, for its header (comment lines, no semicolons or
  * apostrophes: the file must stay paste-safe). Rewritten with each new
  * FUNCTION_MIGRATION; the applied files keep their own.
  */
 export const FUNCTION_MIGRATION_PURPOSE: ReadonlyArray<string> = [
-  'Reviews owner_insight_history_send_decision_id_fkey, added by 20261147, for G-18 with owner column user_id',
-  'It links owner_insight_history to client_send_decisions ON DELETE SET NULL, and both are already in step A',
-  'No table joins or leaves a step, and the delete order is unchanged',
+  'Adds advisor_quiet_state, created by 20261152, to step A in both modes through its purge descriptor',
+  'Its user_id link to the login becomes a tenancy key the plan knows, so G-10 accepts it',
+  'Its advisor_quiet_state_business_fk link to business_profiles is reviewed for G-18 with owner column user_id',
+  'Its advisor_quiet_state_insight_id_fkey link to insights ON DELETE SET NULL is reviewed for G-18 with owner column user_id',
+  'Step A skips the table while it is absent, so this file does not refuse before 20261152',
   'Nothing else in the plan changes. Same 8 argument signature as 20261104',
 ];
 /**
@@ -270,10 +286,10 @@ export const FUNCTION_MIGRATION_PURPOSE: ReadonlyArray<string> = [
  * each new FUNCTION_MIGRATION.
  */
 export const ROLLBACK_CONSEQUENCE: ReadonlyArray<string> = [
-  'The restored 20261146 function does not review owner_insight_history_send_decision_id_fkey',
-  'While that link exists, G-18 refuses every check, delete and anonymise on it (fails closed)',
-  'So run the 20261147 rollback right after this file, or keep this function',
-  'Redeploy a build that pins the 20261146 stamp after running this file'
+  'The restored 20261148 function does not know advisor_quiet_state',
+  'While that table exists, G-10 and G-18 refuse every check, delete and anonymise on its three links (fails closed)',
+  'So run the 20261152 rollback right after this file, or keep this function',
+  'Redeploy a build that pins the 20261148 stamp after running this file'
 ];
 export const MIGRATION_FILE = `supabase/migrations/${FUNCTION_MIGRATION}.sql`;
 export const ROLLBACK_FILE = `supabase/SQL Scripts/${FUNCTION_MIGRATION}_rollback.sql`;
@@ -539,6 +555,10 @@ export const INBOUND_FOREIGN_KEYS: ReadonlyArray<readonly [string, string, strin
   ['abandoned_bookings', 'abandoned_bookings_booking_id_fkey', 'user_id'],
   ['abandoned_bookings', 'abandoned_bookings_business_fk', 'user_id'],
   ['abandoned_bookings', 'abandoned_bookings_service_id_fkey', 'user_id'],
+  /* Whether the advisor keeps quiet about one type (20261152, Learning Loop Phase B
+     slice B-4). Owned through the row's own user_id; the insight link is ON DELETE SET NULL. */
+  ['advisor_quiet_state', 'advisor_quiet_state_business_fk', 'user_id'],
+  ['advisor_quiet_state', 'advisor_quiet_state_insight_id_fkey', 'user_id'],
   ['advisor_reports', 'advisor_reports_org_id_fkey', 'user_id'],
   ['agent_configurations', 'agent_configurations_agent_id_fkey', 'user_id'],
   ['agent_executions', 'agent_executions_agent_id_fkey', 'user_id'],

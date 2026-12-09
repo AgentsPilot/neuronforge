@@ -34,8 +34,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabaseServer as defaultSupabase } from '@/lib/supabaseServer';
 import { createLogger, type Logger } from '@/lib/logger';
+import { readAllPages } from './adminPagedRead';
 import type {
   ActiveHideRow,
+  AdminReactionRow,
   AgedOutInput,
   AgentRepositoryResult as RepositoryResult,
   LogInsightActionInput,
@@ -71,6 +73,14 @@ const PAGE_SIZE = 1000;
  * `warn`, so the cut is visible rather than silent.
  */
 const MAX_PAGES = 10;
+
+/**
+ * What the learning loop's admin measures read (Phase B, B2-R10, SA SB-4).
+ * Keys, times and the reaction vocabulary only: no `title`, no free text.
+ * Pinned by `__tests__/adminReadMethods.guard.test.ts`.
+ */
+export const ADMIN_REACTION_COLUMNS =
+  'id, created_at, reaction, action, sub_reason, recommendation_type, detector_id, insight_id, gap_id, job_id, draft_outcome, exposure_day, surface';
 
 /** Postgres unique_violation: the aged-out record already exists. */
 const UNIQUE_VIOLATION = '23505';
@@ -136,6 +146,48 @@ export class OwnerReactionRepository {
     } catch (error) {
       return { data: null, error: error as Error };
     }
+  }
+
+  /**
+   * ⟨unscoped by design, admin only⟩ Every reaction and exposure row of ONE
+   * admin-selected account created in `[since, until)`, oldest first (learning
+   * loop Phase B, B2-R10, SA ruling SB-4).
+   *
+   * Its only caller is the admin learning-loop measures route, behind
+   * `requireAdmin` (pinned by `adminReadMethods.guard.test.ts` and the
+   * one-reader guard, rule 5). It SELECTS; it gives no row a meaning: the
+   * measures read every row through `insight/learn/reactionMeaning.ts`, the
+   * same rules `learnAttention` uses.
+   *
+   * Paged at 1,000 under a total order (time, then id). At the ceiling it
+   * returns an ERROR, never the rows so far: a rate from a cut list is a wrong
+   * number that looks right. Logs carry the account id and counts only.
+   */
+  async listAdminReactionsForAccount(
+    accountId: string,
+    window: { since: Date; until: Date }
+  ): Promise<RepositoryResult<AdminReactionRow[]>> {
+    const result = await readAllPages<AdminReactionRow>('listAdminReactionsForAccount', (from, to) =>
+      this.supabase
+        .from('owner_insight_history')
+        .select(ADMIN_REACTION_COLUMNS)
+        .eq('user_id', accountId) // one admin-selected account (B2-R10)
+        .gte('created_at', window.since.toISOString())
+        .lt('created_at', window.until.toISOString())
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to)
+        .then(answer => ({ data: answer.data as AdminReactionRow[] | null, error: answer.error }))
+    );
+    if (result.error || !result.data) {
+      this.logger.error({ err: result.error, method: 'listAdminReactionsForAccount', accountId }, 'Admin reaction read failed');
+      return { data: null, error: result.error };
+    }
+    this.logger.info(
+      { method: 'listAdminReactionsForAccount', accountId, rows: result.data.rows.length },
+      'Admin read an account\'s reactions'
+    );
+    return { data: result.data.rows, error: null };
   }
 
   // ============ Write Operations ============

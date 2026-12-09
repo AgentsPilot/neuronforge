@@ -25,6 +25,9 @@ const read = (file: string) => readFileSync(join(root, file), 'utf8');
 const route = read('app/api/payments/invoices/[id]/mark-paid/route.ts');
 const modal = read('components/crm/contact-drawer/PaymentManagementModal.tsx');
 const settlement = read('lib/payments/invoiceSettlement.ts');
+/* The option list moved out of the dialog into one shared module, which the
+   contact drawer and the money drawer both render (lib/payments/manualMethods). */
+const methods = read('lib/payments/manualMethods.ts');
 
 describe('the method is asked, not assumed', () => {
   it('the dialog sends the owner choice', () => {
@@ -51,7 +54,11 @@ describe('the method is asked, not assumed', () => {
     const accepted = [...schema![1].matchAll(/'([a-z_]+)'/g)].map(m => m[1]);
     expect(accepted.length).toBeGreaterThanOrEqual(5);
 
-    const offered = modal.slice(modal.indexOf('const MANUAL_METHODS'));
+    /* The dialog renders the shared list, not a copy of its own. */
+    expect(modal).toMatch(/import\s*\{[^}]*\bMANUAL_METHODS\b[^}]*\}\s*from\s*'@\/lib\/payments\/manualMethods'/);
+    expect(modal).toMatch(/MANUAL_METHODS\.map\(/);
+
+    const offered = methods.slice(methods.indexOf('export const MANUAL_METHODS'));
     for (const value of accepted) {
       expect(offered).toMatch(new RegExp(`value:\\s*'${value}'`));
     }
@@ -65,7 +72,8 @@ describe('the method is asked, not assumed', () => {
      * side has to be renamed, which would mean migrating stored values or
      * sweeping every locale.
      */
-    const list = modal.slice(modal.indexOf('const MANUAL_METHODS'), modal.indexOf('] as const;'));
+    const start = methods.indexOf('export const MANUAL_METHODS');
+    const list = methods.slice(start, methods.indexOf('] as const', start));
 
     const options = [...list.matchAll(/value:\s*'([a-z_]+)',\s*labelKey:\s*'([^']+)'/g)];
     expect(options.length).toBeGreaterThanOrEqual(5);

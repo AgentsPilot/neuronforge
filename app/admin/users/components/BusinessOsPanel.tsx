@@ -2,10 +2,11 @@
  * The Business OS part of the Businesses drawer (admin reorganisation slice
  * 2b; layout from Admin Layout follow-ups LF-4a.2).
  *
- * Order (BD-4): a header line, the summary strip, then three sections:
+ * Order (BD-4): a header line, the summary strip, then four sections:
  * Credits & billing (the Credits and Credit top-ups blocks, unedited, each
  * with its own read), Plan & entitlements (collapsed), AI usage (Business OS
- * spend and failures, then "All products" from the drawer, folded). The rest of
+ * spend and failures, then "All products" from the drawer, folded), and
+ * Learning loop measures (closed, read on opening; learning loop B-2). The rest of
  * the drawer (Account & security, Activity, Danger area) is `BusinessDetail`'s.
  *
  * The panel stays the one owner of its two reads and of the take-back wiring
@@ -51,8 +52,9 @@ import {
   type StripCreditsSlot,
   type StripSlot,
 } from './BusinessSummaryStrip';
-import { ShowMoreList } from './drawerFolds';
+import { Fold, ShowMoreList } from './drawerFolds';
 import { DrawerBox, PART_BOX, PartPurpose } from './DrawerBox';
+import { LEARNING_LOOP_COPY, LearningLoopMeasuresSection } from './LearningLoopMeasuresSection';
 
 /**
  * Every refusal the summary route can return, as a sentence. Kept complete by a
@@ -148,6 +150,8 @@ export function BusinessOsPanel({ user, allProducts, onCreditsChanged }: Props) 
   const [loadedLots, setLoadedLots] = useState<string[]>([]);
   // The top-up's button travels with the request, so focus can return to it (SA-C8, SA C5).
   const [takeBackRequest, setTakeBackRequest] = useState<TakeBackRequest | null>(null);
+  // Learning loop B-2: the section reads only once its fold is first opened.
+  const [isLearningOpen, setIsLearningOpen] = useState(false);
   const onTakeBackableLots = useCallback((lotIds: string[], loadedLotIds: string[]) => {
     setTakeBackableLots(lotIds);
     setLoadedLots(loadedLotIds);
@@ -448,6 +452,33 @@ export function BusinessOsPanel({ user, allProducts, onCreditsChanged }: Props) 
         )}
 
         {allProducts}
+      </DrawerBox>
+
+      {/* 4. Learning loop measures (learning loop Phase B, B-2; requirement
+          6.1): closed by default, and sends nothing until the admin opens it
+          (the drawer's pin suites know no other read). Same gate as the
+          sections above: only once the reads say it is a Business OS account. */}
+      <DrawerBox section="learning" title="Learning loop measures" testId="drawer-section-learning">
+        {loading && <p className="text-sm text-slate-400">Loading the learning loop section…</p>}
+
+        {!loading && notBos && (
+          <p data-testid="bos-learning-not-bos" className="text-sm text-slate-400">
+            {SUMMARY_ERROR_COPY.not_a_business_os_account}
+          </p>
+        )}
+
+        {!loading && !notBos && (
+          <div>
+            <Fold
+              showLabel={LEARNING_LOOP_COPY.show}
+              hideLabel={LEARNING_LOOP_COPY.hide}
+              testId="learning-loop"
+              onExpandedChange={setIsLearningOpen}
+            >
+              <LearningLoopMeasuresSection accountId={accountId} isOpen={isLearningOpen} />
+            </Fold>
+          </div>
+        )}
       </DrawerBox>
     </div>
   );

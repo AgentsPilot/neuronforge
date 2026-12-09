@@ -4,11 +4,12 @@
  *
  * ─────────────────────────────────────────────────────────────────────────────
  * Any `.from('client_send_decisions')` outside `ClientSendDecisionRepository`,
- * or any `.from('owner_insight_history')` outside `OwnerReactionRepository`,
- * fails. A second writer of the decision store is how a second gate starts:
+ * any `.from('owner_insight_history')` outside `OwnerReactionRepository`, or
+ * (Phase B, B-4) any `.from('advisor_quiet_state')` outside
+ * `AdvisorQuietStateRepository`, fails. A second writer of the decision store is how a second gate starts:
  * a path that records its own "already sent" and stops asking the claim.
  *
- * Product code only (lib, app, components). `scripts/` is allow-listed with
+ * Product code only (lib, app, components, hooks). `scripts/` is allow-listed with
  * its reason: dev tooling and the generated cleanup SQL name the tables as
  * text, never through a client. Comments are stripped before the scan, so a
  * file explaining the rule does not break it.
@@ -23,6 +24,8 @@ const ROOT = process.cwd();
 const STORES: Readonly<Record<string, string>> = {
   client_send_decisions: 'lib/repositories/ClientSendDecisionRepository.ts',
   owner_insight_history: 'lib/repositories/OwnerReactionRepository.ts',
+  /* Learning Loop Phase B, B-4 (20261152): whether the advisor keeps quiet about a type. */
+  advisor_quiet_state: 'lib/repositories/AdvisorQuietStateRepository.ts',
 };
 
 function productFiles(): string[] {
@@ -35,7 +38,8 @@ function productFiles(): string[] {
       else if (/\.(ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name)) out.push(relative(ROOT, join(ROOT, path)));
     }
   };
-  for (const root of ['lib', 'app', 'components']) walk(root);
+  /* `hooks` too (SA B-4 suggestion): a table with an owner SELECT policy is readable from the browser client. */
+  for (const root of ['lib', 'app', 'components', 'hooks']) walk(root);
   return out;
 }
 
@@ -74,6 +78,13 @@ describe('one writer per store', () => {
   it('fixture: a route writing a decision row directly fails', () => {
     const fixture = "await supabaseServer.from('client_send_decisions').insert({ decision: 'pass' });";
     expect(offenders(['app/api/some/route.ts'], () => fixture)).toEqual(['app/api/some/route.ts -> client_send_decisions']);
+  });
+
+  it('fixture: a route writing quiet state directly fails (Phase B, B-4)', () => {
+    const fixture = "await supabaseServer.from('advisor_quiet_state').update({ state: 'shown' });";
+    expect(offenders(['app/api/business-os/insights/quiet/route.ts'], () => fixture)).toEqual([
+      'app/api/business-os/insights/quiet/route.ts -> advisor_quiet_state',
+    ]);
   });
 
   it('fixture: a comment naming the table is not a query', () => {

@@ -263,10 +263,14 @@ describe('the lift is wired into the ranking, not just defined', () => {
     const fs = require('fs');
     const path = require('path');
     const attention = fs.readFileSync(path.join(__dirname, '..', '..', 'learn', 'attention.ts'), 'utf8');
+    /* Learning loop Phase B (SA SB-4): the action list moved to the shared
+       meaning module, which `attention.ts` reads it through. */
+    const meaning = fs.readFileSync(path.join(__dirname, '..', '..', 'learn', 'reactionMeaning.ts'), 'utf8');
     const prioritizer = fs.readFileSync(path.join(__dirname, '..', 'InsightPrioritizer.ts'), 'utf8');
 
-    expect(attention).toMatch(/const ACTIONS = \[[^\]]*'automated'[^\]]*\]/);
-    expect(attention).toMatch(/const ACTIONS = \[[^\]]*'viewed'[^\]]*\]/);
+    expect(meaning).toMatch(/const ACTIONS = \[[^\]]*'automated'[^\]]*\]/);
+    expect(meaning).toMatch(/const ACTIONS = \[[^\]]*'viewed'[^\]]*\]/);
+    expect(attention).toMatch(/asAction\(row\.action\)/);
     expect(prioritizer).toContain('automated: entry.automated');
     expect(prioritizer).toContain('viewed: entry.viewed');
   });
