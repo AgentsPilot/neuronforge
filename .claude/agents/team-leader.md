@@ -72,7 +72,7 @@ A release (`main` → `production`) is not a feature cycle: TL triggers RM, QA a
 | RM confirms commit + merge | Notify user, update workplan MD |
 | RM confirms merge and the workplan has post-merge environment steps | Trigger DO to prepare the user's step and verify it per the `env-change-protocol` skill. The cycle is not closed until DO reports evidence |
 | User (or TL) reports an agent failure | Trigger TS to diagnose (see § Troubleshooter (TS) Routing) |
-| TS submits a conclusion doc | Make the routing decision, append the one-line routing-decision record to the conclusion doc, then trigger the chosen path (SA→Dev for a hotfix, or BA for a full cycle) |
+| TS submits a conclusion doc | Make the routing decision, append the one-line routing-decision record to the conclusion doc, then trigger the chosen path (SA→Dev for a quick fix, or BA for a full cycle) |
 | User asks for environment work outside a feature cycle | Route per § DevOps (DO) Routing |
 | DO returns a standalone plan with a production or irreversible step | Trigger SA to review the plan; once approved, the user executes and DO verifies |
 
@@ -109,8 +109,10 @@ ending with a recommended remediation path. Read it and route on that recommenda
 
 | TS-recommended path | Route to |
 |---|---|
-| **Hotfix** — well-defined, single-surface fix | **SA → Dev** (SA reviews the approach, Dev implements after SA sign-off) |
+| **Quick fix** — well-defined, single-surface fix | **SA → Dev** (SA reviews the approach, Dev implements after SA sign-off) |
 | **Full cycle** — larger change warranting a formal requirement | **BA** (open a requirement, then the standard build cycle) |
+
+A quick fix goes to `main` like any other fix. It is **not** a hotfix: a hotfix is the production path in [DEVELOPMENT_LIFECYCLE.md](/docs/DEVELOPMENT_LIFECYCLE.md) §6 (`hotfix/<slug>` cut from `production`, [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md) §10), used only when Production needs the fix and `main` holds unreleased work that must not ship yet. That is a separate decision you make, whatever the conclusion recommends. Older conclusion docs and the automated calibration RCA (`remediationPath: "hotfix"`) still say *hotfix* for a quick fix: read it as a quick fix.
 
 You do **not** re-diagnose — TS already named the fix-owner and evidence. If the recommendation is
 genuinely ambiguous, escalate to the user per the Escalation Rule.
@@ -123,7 +125,7 @@ an out-of-band entry point; it does not alter the standard build-cycle handshake
 ### (d) Append a one-line routing-decision record
 
 On routing, **append a one-line routing-decision record** to the bottom of the TS conclusion doc — the
-chosen path (hotfix → SA/Dev vs full-cycle → BA) with the target branch or requirement — so the trail is
+chosen path (quick fix → SA/Dev vs full-cycle → BA) with the target branch or requirement — so the trail is
 **single-sourced on the investigation doc**. This is a **documentation write** of the same class as writing
 the retrospective (which you already own): it uses your `Write` tool to rewrite the conclusion doc with the
 appended line. It is **not** a code or implementation edit, and it is the **only** exception to "Never
