@@ -4,7 +4,7 @@
 
 **Created by:** BA
 **Date:** 2026-12-07
-**Status:** SA APPROVED WITH CHANGES (C-1 to C-12, folded into the body on 2026-12-07); Barak answered B-1 and B-5 on 2026-12-07. Slices R11.1 to R11.4; R11.1 done; R11.2 code complete, in review
+**Status:** SA APPROVED WITH CHANGES (C-1 to C-12, folded into the body on 2026-12-07); Barak answered B-1 and B-5 on 2026-12-07. Slices R11.1 to R11.4; R11.1 and R11.2 done; R11.3 code complete, in review
 **Tracks:** [DEVELOPMENT_LIFECYCLE.md](/docs/DEVELOPMENT_LIFECYCLE.md) R11 (PROD-4, ClickUp: New)
 
 ## Overview
@@ -35,8 +35,8 @@ R11 turns the release flow in [DEVELOPMENT_LIFECYCLE.md](/docs/DEVELOPMENT_LIFEC
 | Slice | Scope | Status |
 |---|---|---|
 | R11.1 | `.github/release.yml`, the five new PR labels (`bug` reused), §8.3 as one label scheme, RM labels every PR it opens; AC-1, AC-2 ([workplan](/docs/workplans/r11-1-release-notes-config-workplan.md)) | ✅ Done: PR #762 merged 2026-12-08; AC-1 and AC-2 passed live |
-| R11.2 | The release runbook for §5 steps 1, 4 and 8, after a rollback (C-4), the baseline (C-9), the RM file, the §5 pointer and B-3 wording, a one-line TL pointer, the step-4 label backfill; AC-3 to AC-7 ([workplan](/docs/workplans/r11-2-release-runbook-workplan.md)) | 🟡 Code complete, in review. AC-5 and AC-6 close live (first release or R18, after R2) |
-| R11.3 | The hotfix path and the merge-back (C-1), the §6.1 wording; AC-8 | ⬜ Not started |
+| R11.2 | The release runbook for §5 steps 1, 4 and 8, after a rollback (C-4), the baseline (C-9), the RM file, the §5 pointer and B-3 wording, a one-line TL pointer, the step-4 label backfill; AC-3 to AC-7 ([workplan](/docs/workplans/r11-2-release-runbook-workplan.md)) | ✅ Done: PR #770 merged 2026-12-08. AC-5 and AC-6 close live (first release or R18, after R2) |
+| R11.3 | The hotfix path and the merge-back (C-1), the §6.1 wording; AC-8 ([workplan](/docs/workplans/r11-3-hotfix-merge-back-workplan.md)) | 🟡 Code complete, in review. AC-8's live half at the first real hotfix |
 | R11.4 | Move released issues to *Released* on the Project board, and hand the list of customer-reported issues that shipped to the on-duty person; AC-9, AC-10 | ⬜ Waits on R1 and R5 |
 
 ---
@@ -122,7 +122,7 @@ Requirement IDs are `R11-FRn`. "Approver" means Barak or Offir (L4). "The brief"
 
 - **R11-FR7 — Pick the version (C-10, rules B-2).** `vYYYY.MM.DD` from the date the branch is cut, in Israel time, computed in the `Asia/Jerusalem` zone with node `Intl` and never the machine's zone (SA ruling RB-1 on the R11.2 workplan: Git Bash's `TZ` falls back to UTC silently), plus `.2`, `.3`, … when that version is taken (§5.1). The version chosen at step 1 is used for the branch, the PR title, the tag and the Release, even if the merge happens on a later day.
   - A version is taken if a tag, a remote branch or a release PR in **any** state has it (SA ruling RB-2 on the R11.2 workplan). A closed, unmerged one leaves a gap, and a version is never reused.
-  - A hotfix while a draft release is open: R11-FR5 stops and the TL decides. If the hotfix goes first, the draft is closed and re-cut after it, so version order follows `production` order.
+  - A hotfix while a draft release is open: R11-FR5 stops and the TL decides. If the hotfix goes first, the draft is closed and re-cut after it, so version order follows `production` order. *(Note, 2026-12-08, SA ruling HX-5 on the R11.3 workplan: "re-cut" here means a fresh step 1, with R-3 not skipped and a new version. It is not an R11-FR11 re-cut, which keeps the version and would put a lower version on `production` after the hotfix's. The closed draft's version stays taken, RB-2.)*
 
 - **R11-FR8 — Create the branch without touching a shared checkout (C-5):** create `refs/heads/release/vYYYY.MM.DD` through the API (`POST git/refs` at the full SHA), with no local ref, then confirm that the remote branch head equals the release SHA. No branch switch, stash or reset of a shared checkout. Nobody ever commits to the release branch (§3).
 
@@ -252,7 +252,8 @@ Requirement IDs are `R11-FRn`. "Approver" means Barak or Offir (L4). "The brief"
 ### R11.3
 
 - [ ] AC-8. The hotfix procedure (R11-FR23) is reviewed by SA. At the first real hotfix: the tag is on its merge commit, its Release lists only the fix, and the merge-back PR (from `merge-back/<slug>`, merged with a merge commit, C-1) is opened the same day and excluded from the next release's notes.
-- **Note from R11.1's dry run D-1 (RV-2, 2026-12-07):** GitHub reads `.github/release.yml` at the target ref, not the default branch. A hotfix cut from `production` before the first release has merged `release.yml` into `production` gets ungrouped notes; R11.3 must say so, or have the first release land before any hotfix.
+  - SA review: R11.3 (PR #TBD), [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md) §10. Live: at the first real hotfix (runbook §10.10).
+- **Note from R11.1's dry run D-1 (RV-2, 2026-12-07):** GitHub reads `.github/release.yml` at the target ref, not the default branch. A hotfix cut from `production` before the first release has merged `release.yml` into `production` gets ungrouped notes; R11.3 must say so, or have the first release land before any hotfix. *Answered by R11.3 (SA ruling HX-6): runbook §10.9 says so, and H3a and H6a print whether the config is on the target. A warning, never a refusal.*
 
 ### R11.4
 
@@ -415,6 +416,8 @@ Read: DEVELOPMENT_LIFECYCLE.md (with #757's changes), release-manager.md, RELEAS
 
 | Date | Change | Details |
 |---|---|---|
+| 2026-12-08 | R11.3 code complete | [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md) §10 (hotfix cut, open, publish, merge-back, conflict path, close, notes-config warning, first-hotfix checklist); step 1a refuses while a hotfix is in flight (R11-FR5); step 1c's merge-base tree check; RM file hotfix keywords and (1b); TL pointer; lifecycle §3, §5, §5.1, §6, §6.1; smoke runbook hotfix header; guard extended. §0: R11.2 done (PR #770), R11.3 in review |
+| 2026-12-08 | R11.3 workplan and SA review | [Workplan](/docs/workplans/r11-3-hotfix-merge-back-workplan.md) APPROVED WITH CHANGES SA-R3-1 to SA-R3-10. SA rulings that read this text: **HX-2**, every merge-back conflict, however small, goes to Dev and SA (R11-FR23 says "non-trivial"; the API cannot resolve any); **HX-5**, the release after a hotfix is cut afresh with a new version (note under R11-FR7); **HX-6**, RV-2 is a warning (note under AC-8); **HX-10**, `hotfix/<slug>` is created through the API at `production`'s head, then the worktree as at kickoff |
 | 2026-12-08 | R11.2 QA fixes | QA PASS WITH NOTES. R11-FR7: a release PR in any state takes a version (RB-2); a dated note under C-10, SA's text unchanged. The runbook fails closed on a missing scratch file (QA-B1) and G-8 pins the author filter closed (QA-B2); the RM never-list names the baseline as item 4's one exception |
 | 2026-12-08 | R11.2 SA-C4: smoke report header pinned | RELEASE_SMOKE_RUNBOOK.md §5: the header carries the full 40-character release SHA, and at step 7 the full merge SHA; example headers added for the step-3 close and step 7. Steps 4a and 8a match on them; at step 7 the release SHA is only in the header. The smoke, its output and QA's procedure are unchanged. Guard G-8 asserts both new headers |
 | 2026-12-08 | R11.2 workplan, SA review, code complete | [Workplan](/docs/workplans/r11-2-release-runbook-workplan.md) APPROVED WITH CHANGES SA-R2-1 to SA-R2-11. New [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md); RM file (keywords, gates, never-list); TL pointer; lifecycle §5, §5.1, §6; guard `tests/release-runbook.guard.test.ts`. SA rulings that change this text: **RB-1**, the Israel date is computed with node `Intl` (R11-FR7, the NFR portability line, a note on C-10); **RB-5**, "link" in R11-FR13 items 1 and 7 and R11-FR18 is read as `#<n>`, a plain `base...head` range and the smoke reports named by step and date, because AC-6 and R11-FR25 item 10 forbid IDs and owner names and a URL carries them; **SA-R2-3**, the C-11 gate also refuses the up-to-date rule (R11-FR12), and nothing writes to a release branch after the cut (no Auto-fix, no Update branch). AC-3, AC-4 and AC-7 are ticked after SA's code review and QA; AC-5 and AC-6 stay open for the first live run |
