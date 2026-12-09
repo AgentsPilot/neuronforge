@@ -252,7 +252,7 @@ Requirement IDs are `R11-FRn`. "Approver" means Barak or Offir (L4). "The brief"
 ### R11.3
 
 - [ ] AC-8. The hotfix procedure (R11-FR23) is reviewed by SA. At the first real hotfix: the tag is on its merge commit, its Release lists only the fix, and the merge-back PR (from `merge-back/<slug>`, merged with a merge commit, C-1) is opened the same day and excluded from the next release's notes.
-  - SA review: R11.3 (PR #TBD), [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md) §10. Live: at the first real hotfix (runbook §10.10).
+  - SA review: R11.3 (PR #779), [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md) §10. Live: at the first real hotfix (runbook §10.10).
 - **Note from R11.1's dry run D-1 (RV-2, 2026-12-07):** GitHub reads `.github/release.yml` at the target ref, not the default branch. A hotfix cut from `production` before the first release has merged `release.yml` into `production` gets ungrouped notes; R11.3 must say so, or have the first release land before any hotfix. *Answered by R11.3 (SA ruling HX-6): runbook §10.9 says so, and H3a and H6a print whether the config is on the target. A warning, never a refusal.*
 
 ### R11.4

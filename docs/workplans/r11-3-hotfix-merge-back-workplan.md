@@ -599,10 +599,10 @@ Two commits, one logical change each:
 - ✅ 6. Dev runs L-1 to L-9 (L-9 is SA's `--silent` check), one command at a time, and records the output here
 - ✅ 7. Dev edits the requirement with the script (Status, §0 rows, AC-8 note, RV-2 note, FR7 note, Change History)
 - ✅ 8. Dev checks: `git diff --stat` equals `--ignore-space-at-eol`; `file` still says CRLF for the five CRLF files; public-repo grep of the diff and this workplan
-- ⬜ 9. SA code review (AC-8 first half)
-- ⬜ 10. QA: the guard, the runbook's read-only blocks run as written, the refusals
-- ⬜ 11. Barak sees the diff and approves the commit and the PR
-- ⬜ 12. RM: commits A and B; PR labelled `internal`; `#TBD` filled
+- ✅ 9. SA code review (AC-8 first half)
+- ✅ 10. QA: the guard, the runbook's read-only blocks run as written, the refusals
+- ✅ 11. Barak sees the diff and approves the commit and the PR
+- ✅ 12. RM: commits A and B; PR labelled `internal`; `#TBD` filled (PR #779)
 - ⬜ 13. Later, live: AC-8's second half at the first real hotfix
 
 ---
@@ -1578,7 +1578,13 @@ Each line was added after H3d's body write, or after `git push origin merge-back
 
 ## Commit Info
 
-[RM will populate this section]
+| Commit | SHA | Files |
+|---|---|---|
+| A `docs(requirements): R11.2 done, R11.3 status` | `89ea5308` | The R11 requirement |
+| B `docs(release): hotfix path and merge-back (R11.3)` | `e31583a2` | The runbook, the guard, `release-manager.md`, `team-leader.md`, DEVELOPMENT_LIFECYCLE.md, RELEASE_SMOKE_RUNBOOK.md, this workplan |
+| C `docs(release): fill the R11.3 PR number` | the commit after B | `#TBD` → `#779` in the lifecycle R11 row and the requirement's AC-8 note; this section |
+
+PR #779 into `main`, labelled `internal`. It merges only with Barak's OK.
 
 ---
 
@@ -1586,6 +1592,7 @@ Each line was added after H3d's body write, or after `git push origin merge-back
 
 | Date | Change | Details |
 |---|---|---|
+| 2026-12-09 | Committed, PR #779 | Barak approved the diff ("Yes, open the PR"). Commits A and B; C fills `#779` in the lifecycle R11 row and the AC-8 note. Tasks 9 to 12 ticked |
 | 2026-12-09 | QA re-check 4 | PASS WITH NOTES; ready for commit from QA's side. `muts6.js`: 6 of 6 fail the guard. X-1 and X-2 now fail G-1b, which closes QA-H-8; X-5 now fails G-4, which closes N-10. Guards 24 of 24, gate 1 suite of 18. Stat equal (7 files, +1,182 −62); only the guard changed; CRLF files unchanged; no private text added; no GitHub write. The notes are the guard's named limits |
 | 2026-12-09 | QA-H-8, N-10 fixed | Guard only. G-1b allows no gh call in RM (1b), in a fence or inline, except the exact prose "no `gh pr create`"; this replaces the N-6 `ghProblems` check there. `git fetch` refuses the word `tag`. The out-of-reach list names programs that run a string (`env -S`, `watch`, `su -c`). 18 + 6 tests pass. Added X-1, X-2, M-59 and M-60 |
 | 2026-12-09 | QA re-check 3 | FAIL (Low only). Dev's table is confirmed: 21 of QA's 23 bypasses fail the guard, and T-2 and T-10 pass as named limits. New: QA-H-8, a `gh release create` in RM (1b) passes G-1b in a fence (X-1, `--target main`) and in prose inline code (X-2, `--target production`), because N-6 reuses G-4's allow-list, which allows `release create`, while G-5 and G-5b guard only the runbook. Note N-10: `git fetch --no-tags origin tag "$V"` writes a local tag. Backticks, `sh -c` behind `xargs`, and `Git.exe` are caught. Guards 24 of 24, gate 1 suite of 18. Stat equal; CRLF files unchanged; no GitHub write |
