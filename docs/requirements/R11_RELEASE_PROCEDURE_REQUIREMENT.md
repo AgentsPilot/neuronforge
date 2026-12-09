@@ -1,10 +1,10 @@
 # Requirement: R11 — Release Procedure (RM agent + grouped release notes)
 
-> **Last Updated**: 2026-12-08
+> **Last Updated**: 2026-12-09
 
 **Created by:** BA
 **Date:** 2026-12-07
-**Status:** SA APPROVED WITH CHANGES (C-1 to C-12, folded into the body on 2026-12-07); Barak answered B-1 and B-5 on 2026-12-07. Slices R11.1 to R11.4; R11.1 and R11.2 done; R11.3 code complete, in review
+**Status:** SA APPROVED WITH CHANGES (C-1 to C-12, folded into the body on 2026-12-07); Barak answered B-1 and B-5 on 2026-12-07. Slices R11.1 to R11.4; R11.1, R11.2 and R11.3 done
 **Tracks:** [DEVELOPMENT_LIFECYCLE.md](/docs/DEVELOPMENT_LIFECYCLE.md) R11 (PROD-4, ClickUp: New)
 
 ## Overview
@@ -36,7 +36,7 @@ R11 turns the release flow in [DEVELOPMENT_LIFECYCLE.md](/docs/DEVELOPMENT_LIFEC
 |---|---|---|
 | R11.1 | `.github/release.yml`, the five new PR labels (`bug` reused), §8.3 as one label scheme, RM labels every PR it opens; AC-1, AC-2 ([workplan](/docs/workplans/r11-1-release-notes-config-workplan.md)) | ✅ Done: PR #762 merged 2026-12-08; AC-1 and AC-2 passed live |
 | R11.2 | The release runbook for §5 steps 1, 4 and 8, after a rollback (C-4), the baseline (C-9), the RM file, the §5 pointer and B-3 wording, a one-line TL pointer, the step-4 label backfill; AC-3 to AC-7 ([workplan](/docs/workplans/r11-2-release-runbook-workplan.md)) | ✅ Done: PR #770 merged 2026-12-08. AC-5 and AC-6 close live (first release or R18, after R2) |
-| R11.3 | The hotfix path and the merge-back (C-1), the §6.1 wording; AC-8 ([workplan](/docs/workplans/r11-3-hotfix-merge-back-workplan.md)) | 🟡 Code complete, in review. AC-8's live half at the first real hotfix |
+| R11.3 | The hotfix path and the merge-back (C-1), the §6.1 wording; AC-8 ([workplan](/docs/workplans/r11-3-hotfix-merge-back-workplan.md)) | ✅ Done: PR #779 merged 2026-12-09. AC-8's live half at the first real hotfix |
 | R11.4 | Move released issues to *Released* on the Project board, and hand the list of customer-reported issues that shipped to the on-duty person; AC-9, AC-10 | ⬜ Waits on R1 and R5 |
 
 ---
@@ -416,6 +416,7 @@ Read: DEVELOPMENT_LIFECYCLE.md (with #757's changes), release-manager.md, RELEAS
 
 | Date | Change | Details |
 |---|---|---|
+| 2026-12-09 | R11.3 merged | PR #779 merged into `main`; Status line and the §0 R11.3 row updated. AC-8 stays open until the first real hotfix (runbook §10.10). PR #780 renamed the Troubleshooter and TL routing path "hotfix" to "quick fix", so it is not confused with the production hotfix |
 | 2026-12-08 | R11.3 code complete | [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md) §10 (hotfix cut, open, publish, merge-back, conflict path, close, notes-config warning, first-hotfix checklist); step 1a refuses while a hotfix is in flight (R11-FR5); step 1c's merge-base tree check; RM file hotfix keywords and (1b); TL pointer; lifecycle §3, §5, §5.1, §6, §6.1; smoke runbook hotfix header; guard extended. §0: R11.2 done (PR #770), R11.3 in review |
 | 2026-12-08 | R11.3 workplan and SA review | [Workplan](/docs/workplans/r11-3-hotfix-merge-back-workplan.md) APPROVED WITH CHANGES SA-R3-1 to SA-R3-10. SA rulings that read this text: **HX-2**, every merge-back conflict, however small, goes to Dev and SA (R11-FR23 says "non-trivial"; the API cannot resolve any); **HX-5**, the release after a hotfix is cut afresh with a new version (note under R11-FR7); **HX-6**, RV-2 is a warning (note under AC-8); **HX-10**, `hotfix/<slug>` is created through the API at `production`'s head, then the worktree as at kickoff |
 | 2026-12-08 | R11.2 QA fixes | QA PASS WITH NOTES. R11-FR7: a release PR in any state takes a version (RB-2); a dated note under C-10, SA's text unchanged. The runbook fails closed on a missing scratch file (QA-B1) and G-8 pins the author filter closed (QA-B2); the RM never-list names the baseline as item 4's one exception |
