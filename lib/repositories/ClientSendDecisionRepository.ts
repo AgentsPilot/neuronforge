@@ -34,6 +34,7 @@ import { ADMIN_READ_MAX_PAGES, AdminReadCeilingError, chunkIds, readAllPages } f
 import type {
   AdminEarlierMessageRow,
   AdminSendDecisionRow,
+  AdminWindowMessageRow,
   AgentRepositoryResult as RepositoryResult,
   ClaimClientSendInput,
   ClaimClientSendResult,
@@ -96,6 +97,18 @@ export const ADMIN_DECISION_COLUMNS =
 /** What the once-per-entity lookback reads: enough to pair two messages, nothing else. */
 export const ADMIN_EARLIER_MESSAGE_COLUMNS =
   'id, user_id, created_at, job_id, entity_id, sender, decision, send_failed_at';
+
+/**
+ * What the Health tile's all-accounts read takes (Phase B slice B-3, B2-R3):
+ * enough to pair two messages and to see a prevented double, nothing else.
+ * `user_id` is here because the tile pairs on `(user_id, job_id, entity_id)`
+ * (SA WR-5). Pinned by `adminReadMethods.guard.test.ts`.
+ */
+export const ADMIN_WINDOW_MESSAGE_COLUMNS =
+  'id, user_id, created_at, job_id, entity_id, sender, decision, reasons, send_failed_at';
+
+/** The decisions the tile reads: messages (`pass`, `owner`) and refusals (a prevented double). Holds never pair. */
+const ADMIN_WINDOW_DECISIONS = ['pass', 'owner', 'refuse'] as const;
 
 /** The expiry RPC's row (20261149). Names chosen there to avoid plpgsql OUT-variable clashes. */
 interface ExpireRpcRow {
@@ -516,13 +529,19 @@ export class ClientSendDecisionRepository {
    * send. Entities go in `.in()` chunks of 100; every chunk is paged, and the
    * chunks share ONE budget of 20 pages. At the budget it returns an ERROR.
    * The caller pairs on `(user_id, job_id, entity_id)` (SA WR-5).
-   * Its only caller is the admin learning-loop measures route.
+   *
+   * `accountId` null = ALL accounts (Phase B slice B-3, the Health tile's
+   * lookback): the same entity id under two businesses then comes back as two
+   * businesses' rows, which is exactly why the caller must key on `user_id`
+   * too. Callers: the admin learning-loop measures route (one account) and
+   * `app/api/admin/health-summary/route.ts` (null).
    */
   async listAdminEarlierMessagesForEntities(
-    accountId: string,
+    accountId: string | null,
     jobId: string,
     entityIds: readonly string[],
-    before: Date
+    before: Date,
+    opts: { signal?: AbortSignal } = {}
   ): Promise<RepositoryResult<AdminEarlierMessageRow[]>> {
     const method = 'listAdminEarlierMessagesForEntities';
     const rows: AdminEarlierMessageRow[] = [];
@@ -535,20 +554,23 @@ export class ClientSendDecisionRepository {
       }
       const result = await readAllPages<AdminEarlierMessageRow>(
         method,
-        (from, to) =>
-          this.supabase
-            .from('client_send_decisions')
-            .select(ADMIN_EARLIER_MESSAGE_COLUMNS)
-            .eq('user_id', accountId) // one admin-selected account (B2-R10)
+        (from, to) => {
+          let query = this.supabase.from('client_send_decisions').select(ADMIN_EARLIER_MESSAGE_COLUMNS);
+          /* One admin-selected account (B2-R10), or every account for the Health tile (B-3, documented above). */
+          if (accountId !== null) query = query.eq('user_id', accountId);
+          query = query
             .eq('job_id', jobId)
             .in('entity_id', chunk)
             .in('decision', ['pass', 'owner'])
             .is('send_failed_at', null)
             .lt('created_at', before.toISOString())
             .order('created_at', { ascending: true })
-            .order('id', { ascending: true })
+            .order('id', { ascending: true });
+          if (opts.signal) query = query.abortSignal(opts.signal);
+          return query
             .range(from, to)
-            .then(answer => ({ data: answer.data as AdminEarlierMessageRow[] | null, error: answer.error })),
+            .then(answer => ({ data: answer.data as AdminEarlierMessageRow[] | null, error: answer.error }));
+        },
         pagesLeft
       );
       if (result.error || !result.data) {
@@ -560,6 +582,55 @@ export class ClientSendDecisionRepository {
     }
     this.logger.info({ method, accountId, jobId, entities: entityIds.length, rows: rows.length }, 'Admin read a once-per-entity lookback');
     return { data: rows, error: null };
+  }
+
+  /**
+   * ⟨unscoped by design, admin only⟩ Every client message and every refusal,
+   * of EVERY account, created in `[since, until)`, oldest first (learning loop
+   * Phase B slice B-3, B2-R3, OB-7): the Health tile "Double contact" is
+   * counted across all businesses, so this is the one all-accounts read of
+   * the store (B2-R10).
+   *
+   * Rows of different accounts arrive mixed. The caller MUST pair on
+   * `(user_id, job_id, entity_id)` (SA WR-5): two businesses can hold the same
+   * entity id. Only `pass`, `owner` and `refuse` rows are read (a hold never
+   * pairs; a released hold leaves its own `owner` row).
+   *
+   * Paged at 1,000 under a total order; at 20 pages it returns an
+   * `AdminReadCeilingError`, never a partial list, and the tile turns amber
+   * (C-18). Its only caller is `app/api/admin/health-summary/route.ts`,
+   * behind `requireAdmin` (pinned by `adminReadMethods.guard.test.ts`). Logs
+   * carry counts only: no account id, entity id or row value.
+   */
+  async listAdminMessagesAllAccountsInWindow(
+    window: { since: Date; until: Date },
+    opts: { signal?: AbortSignal } = {}
+  ): Promise<RepositoryResult<AdminWindowMessageRow[]>> {
+    const method = 'listAdminMessagesAllAccountsInWindow';
+    const result = await readAllPages<AdminWindowMessageRow>(method, (from, to) => {
+      let query = this.supabase
+        .from('client_send_decisions')
+        .select(ADMIN_WINDOW_MESSAGE_COLUMNS)
+        /* No user_id filter: all accounts by design (B2-R3, OB-7). */
+        .in('decision', [...ADMIN_WINDOW_DECISIONS])
+        .gte('created_at', window.since.toISOString())
+        .lt('created_at', window.until.toISOString())
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true });
+      if (opts.signal) query = query.abortSignal(opts.signal);
+      return query
+        .range(from, to)
+        .then(answer => ({ data: answer.data as AdminWindowMessageRow[] | null, error: answer.error }));
+    });
+    if (result.error || !result.data) {
+      this.logger.error({ err: result.error, method }, 'Admin all-accounts message read failed');
+      return { data: null, error: result.error };
+    }
+    this.logger.info(
+      { method, rows: result.data.rows.length, pages: result.data.pagesUsed },
+      'Admin read every account\'s client messages in a window'
+    );
+    return { data: result.data.rows, error: null };
   }
 
   /**

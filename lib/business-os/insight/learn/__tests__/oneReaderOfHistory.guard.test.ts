@@ -29,6 +29,10 @@
  *      reaction (a `case 'snoozed'` / `'acted'` / `'automated'` beside a
  *      reaction literal), so `learnAttention` and the admin measures cannot
  *      drift apart.
+ *   7. (Phase B, B-4) quiet state has one interpreter too: only
+ *      `learn/attention.ts` reads `advisor_quiet_state`, through
+ *      `AdvisorQuietStateRepository.listForUser`. A route that needs quiet
+ *      state calls `learnQuiet`; it never reads the rows and decides for itself.
  *
  * Writes go through the same repository: `InsightRepository.logHistory`
  * delegates to `logInsightAction` (A0-R9), so no exception is needed for it.
@@ -107,6 +111,23 @@ function callsTheReader(src: string): boolean {
   return /\.listSince\(/.test(code(src));
 }
 
+/** The quiet-state repository (rule 7). */
+const THE_QUIET_REPOSITORY = 'lib/repositories/AdvisorQuietStateRepository.ts';
+
+/**
+ * Does this source read quiet state (rule 7)? A call of `.listForUser(` in a
+ * file that also names the quiet repository, its singleton or its table.
+ * `listForUser` is a common name (`UserMediaRepository` has one too), so the
+ * call alone is not enough.
+ */
+function readsQuietState(src: string): boolean {
+  const body = code(src);
+  return (
+    /\.listForUser\(/.test(body) &&
+    /AdvisorQuietStateRepository|advisorQuietStateRepository|['"`]advisor_quiet_state['"`]|quietState/.test(body)
+  );
+}
+
 /** Does this source call the admin measures' reader (rule 5)? */
 function callsTheAdminReader(src: string): boolean {
   return /\.listAdminReactionsForAccount\(/.test(code(src));
@@ -167,6 +188,15 @@ describe('the guard can fail', () => {
   it('catches a caller of the admin reader (rule 5)', () => {
     expect(callsTheAdminReader('await ownerReactionRepository.listAdminReactionsForAccount(id, w)')).toBe(true);
     expect(callsTheAdminReader('// .listAdminReactionsForAccount( lives in the admin route')).toBe(false);
+  });
+
+  it('catches a second reader of quiet state (rule 7)', () => {
+    expect(readsQuietState('const rows = await new AdvisorQuietStateRepository(db).listForUser(userId);')).toBe(true);
+    expect(readsQuietState('await advisorQuietStateRepository.listForUser(user.id)')).toBe(true);
+    /* Another repository's method of the same name is not quiet state. */
+    expect(readsQuietState('await userMediaRepository.listForUser(user.id)')).toBe(false);
+    /* A route that only writes through the repository reads nothing. */
+    expect(readsQuietState('await new AdvisorQuietStateRepository(db).startSpell(u, t, i, r, now)')).toBe(false);
   });
 
   it('catches a second A1-R1 mapping (rule 6)', () => {
@@ -255,6 +285,13 @@ describe('one selector, one interpreter', () => {
     const mapping = sources.filter(file => mapsLegacyActions(read(file)));
 
     expect(mapping).toEqual([THE_MEANING]);
+  });
+
+  it('only learnAttention reads quiet state (rule 7, Phase B B-4)', () => {
+    expect(sources).toContain(THE_QUIET_REPOSITORY);
+    const reading = sources.filter(file => file !== THE_QUIET_REPOSITORY && readsQuietState(read(file)));
+
+    expect(reading).toEqual([THE_INTERPRETER]);
   });
 
   it('learnAttention and the admin measures both read rows through the shared module', () => {

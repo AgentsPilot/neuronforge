@@ -32,6 +32,16 @@
  * page is a scan: the per-read timings logged below are how that is watched
  * (workplan §7).
  *
+ * ── Double contact (learning loop Phase B slice B-3, B2-R3, OB-7) ─────────
+ * Tile 8 reads `client_send_decisions` across every account: the last 7 days
+ * plus the largest `hours` interval before them (the earlier half of a pair),
+ * then, for once-per-entity jobs, the earlier messages of the entities seen
+ * (chunked, never a range scan). Both reads error at their ceiling rather than
+ * return a partial list; a ceiling makes the tile amber (C-18), any other
+ * failure makes it unavailable, and neither touches another tile. Pairs are
+ * keyed on (user_id, job_id, entity_id) inside `doubleContact.ts` (SA WR-5),
+ * so two businesses sharing an entity id never pair. Counts only leave here.
+ *
  * @see docs/workplans/ADMIN_MODULE_BOS_REORGANISATION_SLICE4_WORKPLAN.md
  */
 
@@ -57,6 +67,7 @@ import { buildJobsQueuesView, jobsTileFacts, queuesTileFacts } from '@/lib/admin
 import {
   buildHealthSummary,
   type CriticalFacts,
+  type DoubleContactFacts,
   type EntitlementFacts,
   type FailureFacts,
   type HealthRead,
@@ -65,6 +76,17 @@ import {
 } from '@/lib/admin/health/evaluateHealth';
 import { computeHealthWindows, summariseSpend, type HealthWindows } from '@/lib/admin/health/windows';
 import type { JobsTileFacts, QueuesTileFacts } from '@/lib/admin/jobs/jobsQueuesTypes';
+import { clientSendDecisionRepository } from '@/lib/repositories/ClientSendDecisionRepository';
+import { AdminReadCeilingError } from '@/lib/repositories/adminPagedRead';
+import { JOB_IDS } from '@/lib/business-os/jobs/jobs';
+import { measuredIntervalFor, type MeasuredInterval } from '@/lib/business-os/jobs/minInterval';
+import { MEASURE_COUNTED_SINCE } from '@/lib/business-os/learning-loop/countedSince';
+import {
+  computeDoubleContact,
+  maxIntervalHours,
+  onceEntitiesFrom,
+  type DecisionFacts,
+} from '@/lib/business-os/learning-loop/doubleContact';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -110,6 +132,105 @@ async function readSettings(timings: ReadTiming[]): Promise<HealthRead<SettingsF
       timing.ok = false;
       timing.failure = error instanceof Error ? error.name : 'Unknown';
     }
+    return { ok: false };
+  }
+}
+
+const HOUR_MS = 3_600_000;
+
+/** Did a read stop at its row ceiling (amber), rather than fail (unavailable)? */
+function isCeiling(error: Error | undefined): boolean {
+  return error instanceof AdminReadCeilingError || error?.name === 'AdminReadCeilingError';
+}
+
+/**
+ * Tile 8: double contact across all businesses (Phase B slice B-3). Never
+ * rejects. `{ ok: false }` = unavailable; `complete: false` = a read hit its
+ * ceiling, so no count exists and the evaluator shows amber.
+ */
+async function readDoubleContact(
+  windows: HealthWindows,
+  timings: ReadTiming[],
+  log: Pick<typeof logger, 'warn' | 'error'>
+): Promise<HealthRead<DoubleContactFacts>> {
+  const countedSince = MEASURE_COUNTED_SINCE.doubleContact;
+  const atCeiling: HealthRead<DoubleContactFacts> = {
+    ok: true,
+    value: { complete: false, doubles7d: 0, doubles24h: 0, ownerRepeats7d: 0, prevented7d: 0, countedSince },
+  };
+  /*
+   * SA CR-B3-1: before counted-since the tile can count nothing, so it reads
+   * nothing. Complete zeros carrying the date are what the evaluator turns into
+   * "Not measured yet"; reading anyway could hit a ceiling and show amber.
+   */
+  if (countedSince && Date.parse(`${countedSince}T00:00:00.000Z`) >= windows.end.getTime()) {
+    return {
+      ok: true,
+      value: { complete: true, doubles7d: 0, doubles24h: 0, ownerRepeats7d: 0, prevented7d: 0, countedSince },
+    };
+  }
+  try {
+    /* The gate's own intervals, one number for the claim and the measure. */
+    const intervals: Record<string, MeasuredInterval> = Object.fromEntries(
+      await Promise.all(JOB_IDS.map(async (jobId) => [jobId, await measuredIntervalFor(jobId)] as const))
+    );
+    const since = windows.last7dStart;
+    const readFrom = new Date(since.getTime() - maxIntervalHours(intervals) * HOUR_MS);
+
+    const messages = await underDeadline('doubleContactMessages', timings, (signal) =>
+      clientSendDecisionRepository.listAdminMessagesAllAccountsInWindow({ since: readFrom, until: windows.end }, { signal })
+    );
+    if (!messages.ok) {
+      if (isCeiling(messages.error)) {
+        log.warn({ read: 'doubleContactMessages' }, 'Health double contact: the read reached its ceiling; shown as not proven clear');
+        return atCeiling;
+      }
+      return { ok: false };
+    }
+
+    /* Once-per-entity jobs: the history of the entities seen, before the main read (never a range scan). */
+    const onceEntities = onceEntitiesFrom(messages.value, intervals, since.toISOString());
+    const lookbacks = await Promise.all(
+      [...onceEntities].map(([jobId, entityIds]) =>
+        underDeadline(`doubleContactLookback:${jobId}`, timings, (signal) =>
+          clientSendDecisionRepository.listAdminEarlierMessagesForEntities(null, jobId, entityIds, readFrom, { signal })
+        )
+      )
+    );
+    const failed = lookbacks.filter((read) => !read.ok);
+    if (failed.some((read) => !read.ok && !isCeiling(read.error))) return { ok: false };
+    if (failed.length > 0) {
+      log.warn({ read: 'doubleContactLookback' }, 'Health double contact: a lookback reached its ceiling; shown as not proven clear');
+      return atCeiling;
+    }
+
+    const rows: DecisionFacts[] = [
+      ...messages.value,
+      ...lookbacks.flatMap((read) => (read.ok ? read.value : [])),
+    ];
+    // Two buckets that do not overlap: a pair belongs to the bucket of its later message.
+    const [earlier, last24h] = computeDoubleContact(
+      rows,
+      intervals,
+      [
+        { start: since.toISOString(), end: windows.last24hStart.toISOString() },
+        { start: windows.last24hStart.toISOString(), end: windows.end.toISOString() },
+      ],
+      countedSince ? `${countedSince}T00:00:00.000Z` : null
+    );
+    return {
+      ok: true,
+      value: {
+        complete: true,
+        doubles7d: earlier.doubles + last24h.doubles,
+        doubles24h: last24h.doubles,
+        ownerRepeats7d: earlier.ownerRepeats + last24h.ownerRepeats,
+        prevented7d: earlier.prevented + last24h.prevented,
+        countedSince,
+      },
+    };
+  } catch (error) {
+    log.error({ err: error }, 'Health: double contact could not be computed');
     return { ok: false };
   }
 }
@@ -170,6 +291,9 @@ export async function GET(request: NextRequest) {
       windows.end,
       timings
     );
+
+    // Tile 8 runs beside the other reads; its failure is its own.
+    const doubleContactRead = readDoubleContact(windows, timings, requestLogger);
 
     const [settings, failed24h, failed7d, completed24h, critical24h, critical7d, spendCount, spendRows] =
       await Promise.all([
@@ -244,8 +368,10 @@ export async function GET(request: NextRequest) {
       requestLogger.error({ err: error }, 'Health: entitlements mode could not be read');
     }
 
+    const doubleContact = await doubleContactRead;
+
     const summary = buildHealthSummary(
-      { windows, settings, failures, spend, critical, entitlements, jobs, queues },
+      { windows, settings, failures, spend, critical, entitlements, jobs, queues, doubleContact },
       new Date(),
       {
         onRuleError: (report) =>

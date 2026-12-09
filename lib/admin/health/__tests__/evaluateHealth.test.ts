@@ -37,6 +37,7 @@ import {
   firstMatchingRule,
   matchCondition,
   type Completeness,
+  type DoubleContactFacts,
   type HealthInputs,
   type MetricValues,
   type FlagValues,
@@ -72,6 +73,11 @@ function quietQueues(over: Partial<QueuesTileFacts> = {}): QueuesTileFacts {
   };
 }
 
+/** Phase B B-3: a complete read with nothing found, counted from before the window. */
+function quietDoubleContact(over: Partial<DoubleContactFacts> = {}): DoubleContactFacts {
+  return { complete: true, doubles7d: 0, doubles24h: 0, ownerRepeats7d: 0, prevented7d: 0, countedSince: null, ...over };
+}
+
 const W = computeHealthWindows(new Date('2026-09-26T10:30:00.000Z'));
 const STATUSES: TileStatus[] = ['red', 'amber', 'green', 'neutral', 'not_measured', 'unavailable'];
 const MEASURED: MeasuredTileId[] = Object.keys(HEALTH_RULES) as MeasuredTileId[];
@@ -96,6 +102,8 @@ function quietInputs(): HealthInputs {
     entitlements: { ok: true, value: { effective: 'off', refused: false } },
     jobs: { ok: true, value: quietJobs() },
     queues: { ok: true, value: quietQueues() },
+    // Phase B B-3: every message read, none a double; counting began before the window.
+    doubleContact: { ok: true, value: quietDoubleContact() },
   };
 }
 
@@ -163,6 +171,19 @@ function inputsFor(tile: MeasuredTileId, metrics: MetricValues, flags: FlagValue
         }),
       };
       break;
+    case 'learning_loop_double_contact': {
+      // The facts carry no exactness of their own: an inexact metric is the ceiling case.
+      const inexact = [v('doubleContact7d'), v('doubleContact24h')].some((m) => !m.exact);
+      inputs.doubleContact = {
+        ok: true,
+        value: quietDoubleContact({
+          complete: !inexact,
+          doubles7d: inexact ? 0 : v('doubleContact7d').value,
+          doubles24h: inexact ? 0 : v('doubleContact24h').value,
+        }),
+      };
+      break;
+    }
   }
   return inputs;
 }
@@ -310,7 +331,7 @@ describe('no match (C-10R)', () => {
 
   it('GREEN_ELIGIBLE excludes the entitlements mode and includes every other tile', () => {
     expect(GREEN_ELIGIBLE.has('entitlements_mode')).toBe(false);
-    for (const id of ['bos_ai_settings', 'bos_ai_failures', 'bos_ai_spend', 'critical_audit', 'scheduled_jobs', 'queues'] as const) {
+    for (const id of ['bos_ai_settings', 'bos_ai_failures', 'bos_ai_spend', 'critical_audit', 'scheduled_jobs', 'queues', 'learning_loop_double_contact'] as const) {
       expect(GREEN_ELIGIBLE.has(id)).toBe(true);
     }
   });
@@ -771,6 +792,10 @@ function randomInputs(r: () => number): HealthInputs {
         failed24h: r() > 0.8 ? 1 : 0,
       })
     ),
+    // Phase B B-3: completeness (the ceiling) varies independently of the counts.
+    doubleContact: maybe(
+      quietDoubleContact({ complete: r() > 0.3, doubles7d: r() > 0.8 ? 1 : 0, doubles24h: r() > 0.9 ? 1 : 0 })
+    ),
   };
 }
 
@@ -781,6 +806,9 @@ function completeFromInputs(inputs: HealthInputs, id: string): boolean {
   }
   if (id === 'queues') {
     return !!inputs.queues && inputs.queues.ok && inputs.queues.value.readOk === inputs.queues.value.total;
+  }
+  if (id === 'learning_loop_double_contact') {
+    return !!inputs.doubleContact && inputs.doubleContact.ok && inputs.doubleContact.value.complete;
   }
   return true;
 }
@@ -793,6 +821,7 @@ const READ_OF: Record<string, keyof HealthInputs | null> = {
   entitlements_mode: 'entitlements',
   scheduled_jobs: 'jobs',
   queues: 'queues',
+  learning_loop_double_contact: 'doubleContact',
 };
 
 describe('C-10R / C-20 fuzz: random valid rule lists × random inputs', () => {
@@ -805,7 +834,7 @@ describe('C-10R / C-20 fuzz: random valid rule lists × random inputs', () => {
       const tiles = evaluateHealth(inputs, { rules, onRuleError: (e) => errors.push(e) });
 
       expect(errors).toEqual([]); // every generated list is valid
-      expect(tiles).toHaveLength(7);
+      expect(tiles).toHaveLength(8); // Phase B B-3 added "Double contact" (deliberate)
       for (const tile of tiles) {
         expect(STATUSES).toContain(tile.status);
         // C-10R biconditional, end to end: green <=> eligible, read ok, no rule

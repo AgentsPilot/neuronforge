@@ -1592,7 +1592,7 @@ Split by SA SR-1. **5a** (money and quote senders, S-1 to S-12, N-1, the store, 
 - ✅ 5.15 Translations en/he/es (only 5a-X needed a string)
 - ✅ C4-1 team card, C4-2 detect cron, C4-3 one "is the chaser on", C4-4 `CATALOG_SIDE_EFFECT_SENDS` + guard, C4-5 owner routes read the action map
 - ✅ 5a-X email enquiries on Needs-you, owner-only (OQ-14)
-- ⬜ 5.16 ENV-5 (apply 20261145 before merge; 20261146 right after the deploy is Ready)
+- ✅ 5.16 ENV-5 (apply 20261145 before merge; 20261146 right after the deploy is Ready) Recorded 2026-12-09 (Phase B B-4): applied and verified during Phase A, per the coordinator; a read-only catalog check of production that day found the live 8-argument `operator_test_account_cleanup` holding the 20261148 stamp `b539a94df6677165`. Pins moved to `APPLIED` in `scripts/__tests__/testAccountCleanupSql.test.ts`.
 - ⬜ Tests run (QA; owner rule: Dev runs no Jest, tsc or build)
 
 **5b**
@@ -1617,7 +1617,7 @@ Split by SA SR-1. **5a** (money and quote senders, S-1 to S-12, N-1, the store, 
 - ✅ 6.7 `learnAttention.byType` (counts, exposures, recent reactions, both runs); prioritizer maps D-1 reactions onto the existing rates, advisor only; the 3-reaction floor applies to the new-vocabulary reactions and not to the legacy disposition term (S6-D2, D-3 as ruled)
 - ✅ 6.8 Reaction-mapping guard with failing fixtures; shared-path unit test over every inventory action; route integration tests for `gaps/hide` and `.../complete` (S6-D5)
 - ✅ 6.9 Translations en/he/es (`needsYou.notNow`, `needsYou.hiddenUntilTomorrow`)
-- ⬜ 6.10 ENV-7 (apply 20261147 before merge; 20261148 right after the deploy is Ready, same sitting)
+- ✅ 6.10 ENV-7 (apply 20261147 before merge; 20261148 right after the deploy is Ready, same sitting) Recorded 2026-12-09 (Phase B B-4): applied and verified during Phase A, per the coordinator; a read-only catalog check of production that day found the live 8-argument `operator_test_account_cleanup` holding the 20261148 stamp `b539a94df6677165`. Pins moved to `APPLIED` in `scripts/__tests__/testAccountCleanupSql.test.ts`.
 - ⬜ Tests run (QA; owner rule: Dev runs no Jest, tsc or build)
 
 ### Slice 7

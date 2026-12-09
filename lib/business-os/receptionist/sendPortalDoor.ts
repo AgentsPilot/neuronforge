@@ -287,8 +287,23 @@ export async function sendPortalDoor(
 
   if (!result.sent) {
     if (isDefiniteRejection(result)) await recordSendFailed(gate, userId);
-    log.warn({ error: result.error }, 'The door did not send');
-    return { sent: false, reason: 'send_failed' };
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * `blocked` TOO, NOT JUST `error`.
+     *
+     * A guard refusal reports on `blocked` and leaves `error` unset — so a
+     * recipient off `EMAIL_RECIPIENT_ALLOWLIST` logged "The door did not
+     * send" with an undefined reason, returned a bare `send_failed`, and the
+     * agent above reported only that. Three layers, no cause.
+     *
+     * Measured 2026-12-08 on the "מעקב אחרי פניות שנשארו פתוחות" agent: eight
+     * runs, every one dead at `invite_contacts failed: send_failed`, with the
+     * real reason — the allow-list — recorded nowhere.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    const why = result.error ?? (result.blocked ? `blocked: ${result.blocked}` : undefined);
+    log.warn({ error: result.error, blocked: result.blocked }, 'The door did not send');
+    return { sent: false, reason: 'send_failed', ...(why ? { detail: why } : {}) };
   }
 
   /* The send log, as every client-facing email does. Non-blocking: a logging

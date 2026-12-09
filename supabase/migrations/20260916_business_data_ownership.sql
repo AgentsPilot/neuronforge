@@ -161,6 +161,10 @@ DECLARE
     'insight_outcomes',
     'insights',
     'owner_insight_history',
+    -- Whether the advisor keeps quiet about one recommendation type (20261152).
+    -- Kept in step with BUSINESS_OWNED_TABLES (parity test); the constraint itself
+    -- comes from 20261152's own DO block (this loop skips a table not yet created).
+    'advisor_quiet_state',
     -- Daily briefing
     'daily_briefings',
     'daily_briefing_sends',

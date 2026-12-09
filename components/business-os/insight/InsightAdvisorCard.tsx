@@ -23,6 +23,9 @@ import { IntervalPicker } from '@/components/business-os/schedule/IntervalPicker
 import { BeforeAfterPanel, type ProjectionColumn } from './BeforeAfterPanel';
 import { openAgentOnTeam, openChaserOnTeam } from './staffEvents';
 import type { InsightData, InsightProjection } from './InsightDetailModal';
+import { QuietQuestion } from './QuietQuestion';
+import { QuietHiddenList } from './QuietHiddenList';
+import type { QuietAnswer, QuietPrompt, QuietTypeInfo } from '@/hooks/useInsights';
 
 // ===========================
 // Types
@@ -279,6 +282,23 @@ interface InsightAdvisorCardProps {
    * ───────────────────────────────────────────────────────────────────────────
    */
   handlers?: JobHandlers;
+
+  /**
+   * The one-time question after the press that started a quiet spell
+   * (learning loop Phase B, B-5). Set only when the server answered that press
+   * with `askQuiet`; absent, the card is exactly as before.
+   */
+  quietPrompt?: QuietPrompt | null;
+  onQuietAnswer?: (insightId: string, answer: QuietAnswer) => Promise<boolean>;
+  onQuietClose?: () => void;
+
+  /**
+   * The hidden advice footer and list (learning loop Phase B, B-6). The quiet
+   * types the GET reported (empty while the flag is off, so nothing renders)
+   * and Show again. Absent, the card is exactly as before.
+   */
+  quietTypes?: QuietTypeInfo[];
+  onShowAgain?: (recommendationType: string) => Promise<boolean>;
 }
 
 /**
@@ -346,6 +366,11 @@ export function InsightAdvisorCard({
   installedAutomationIds,
   installedAgents,
   handlers,
+  quietPrompt,
+  onQuietAnswer,
+  onQuietClose,
+  quietTypes,
+  onShowAgain,
 }: InsightAdvisorCardProps) {
   const { t, isRTL, formatCurrency } = useLanguage();
   const [cardState, setCardState] = useState<InsightCardState>('default');
@@ -2372,6 +2397,18 @@ export function InsightAdvisorCard({
     >
       {/* Main content area: .adv-in */}
       <div className="adv-in" style={{ padding: '20px 22px' }}>
+        {/*
+          The one-time quiet question (B-5), above the next card: the card the
+          press was about has already left the carousel.
+        */}
+        {quietPrompt && onQuietAnswer && onQuietClose && (
+          <QuietQuestion
+            key={quietPrompt.insightId}
+            insightId={quietPrompt.insightId}
+            onAnswer={onQuietAnswer}
+            onClose={onQuietClose}
+          />
+        )}
         {/* Top row: .adv-top */}
         <div
           className="adv-top"
@@ -3889,6 +3926,9 @@ export function InsightAdvisorCard({
             </div>
           </div>
         )}
+
+        {/* The hidden advice footer and list (B-6): renders nothing when nothing is quiet. */}
+        {quietTypes && onShowAgain && <QuietHiddenList types={quietTypes} onShowAgain={onShowAgain} />}
       </div>
 
       {/* The vectors strip and "what I've handled" used to render here as well

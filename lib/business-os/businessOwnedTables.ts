@@ -121,6 +121,8 @@ export const BUSINESS_OWNED_TABLES = [
   'insight_outcomes',
   'insights',
   'owner_insight_history',
+  // Whether the advisor keeps quiet about one recommendation type (20261152, Learning Loop Phase B)
+  'advisor_quiet_state',
   // Daily briefing
   'daily_briefings',
   'daily_briefing_sends',

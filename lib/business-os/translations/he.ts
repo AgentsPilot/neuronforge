@@ -3556,6 +3556,25 @@ export const he = {
     'automation.chase_invoices_schedule': 'תזכורות על איחור נשלחות בימים {milestones} אחרי מועד התשלום.',
     'insights.automate.refusedPaused': 'הטיפול האוטומטי מושהה כרגע, ולכן לא הוגדר דבר.',
     'insights.snoozed': 'הוסתר לשבוע.',
+    /* Learning Loop Phase B, B-5: the one-time question when a kind of advice goes quiet (requirement 5.3, approved OB-8). */
+    'insights.quiet.prompt.title': 'המלצה מהסוג הזה נדחתה 3 פעמים ברצף.',
+    'insights.quiet.prompt.question': 'זה לא רלוונטי לעסק, או רק לא עכשיו?',
+    'insights.quiet.answer.notRelevant': 'לא רלוונטי',
+    'insights.quiet.answer.notNow': 'לא עכשיו',
+    'insights.quiet.done.notNow': 'המלצות מהסוג הזה יוסתרו ל-30 יום.',
+    'insights.quiet.done.notRelevant': 'המלצות מהסוג הזה לא יוצגו יותר. אפשר להחזיר אותן בכל עת.',
+    'insights.quiet.error': 'השמירה לא הצליחה. המלצות מהסוג הזה עדיין מוסתרות. כדאי לנסות שוב.',
+    /* OB-10: an answer that did not save. The spell the press started stays (unanswered = Not now, 30 days). */
+    'insights.quiet.answerError': 'השמירה לא הצליחה. בינתיים המלצות מהסוג הזה מוסתרות ל-30 יום. כדאי לנסות שוב.',
+    /* Learning Loop Phase B, B-6: the hidden list and Show again (requirement 5.3, approved OB-8). The failed Show again line is `insights.quiet.error` above. */
+    'insights.quiet.footer_one': 'סוג המלצה אחד מוסתר',
+    'insights.quiet.footer_other': '{count} סוגי המלצות מוסתרים',
+    'insights.quiet.showList': 'הצגת הרשימה',
+    'insights.quiet.list.title': 'המלצות מוסתרות',
+    'insights.quiet.row.until': 'מוסתר עד {date}',
+    'insights.quiet.row.notRelevant': 'מוסתר: לא רלוונטי',
+    'insights.quiet.row.showAgain': 'להציג שוב',
+    'insights.quiet.undone': 'המלצות מהסוג הזה יוצגו שוב.',
     'insights.completed.queued': 'נוסף לתור לשליחה פעם אחת. אם זה יחזור, אשאל שוב.',
     /* Learning Loop Phase A slice 4 (J-R6). Gender-neutral: passive, and the
        agent (not the reader) as the subject. */

@@ -382,6 +382,8 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
   flag('BUSINESS_OS_ISSUE_REPORTING_ENABLED', 'features', 'Lets a signed-in owner send a problem report from Business OS; off, the report route answers not found to everyone.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
   // Learning Loop Phase A slice 3 (OQ-7): paused by the owner until a reviewer screen exists.
   flag('INSIGHT_HYPOTHESES_ENABLED', 'features', 'Lets the weekly insight hypotheses run ask the model for new findings. While off the run is paused: it reads nothing, calls no model and writes nothing. Leave unset until a reviewer screen for the findings exists.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
+  // Learning Loop Phase B (B1-R12, OB-4): platform-wide, off until the B-6 deploy is Ready (ENV-B4).
+  flag('ADVISOR_QUIETING_ENABLED', 'features', 'Lets the advisor offer to keep quiet about a kind of suggestion the owner keeps turning down, and hides the kinds she said to keep quiet. Off: nothing is asked and nothing is hidden. The same for every business.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
   configEnum('BOS_ENTITLEMENTS_MODE', 'features', 'How Business OS plan limits are applied: off, shadow (measured, not enforced) or enforce. A launch check can downgrade enforce to shadow, so this shows what was asked for.', ['off', 'shadow', 'enforce']),
   flag('V6_SEMANTIC_SKELETON_ENABLED', 'features', 'V6 pipeline: builds a semantic skeleton before formalising; only the exact word true turns it on.', 'strict-true', false),
   flag('V6_VALIDATION_DRIVEN_ENABLED', 'features', 'V6 pipeline: validation-driven formalising; only the exact word true turns it on.', 'strict-true', false),

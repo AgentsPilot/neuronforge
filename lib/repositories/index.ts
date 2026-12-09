@@ -52,6 +52,10 @@ export type {
   ActiveHideRow,
   AgedOutInput,
 } from './types';
+// Learning loop Phase B, B-4 (20261152): whether the advisor keeps quiet about a type. Server-only.
+// `learn/attention.ts` is its one reader (`listForUser`); the press and undo routes only write.
+export { AdvisorQuietStateRepository, advisorQuietStateRepository } from './AdvisorQuietStateRepository';
+export type { AdvisorQuietState, AdvisorQuietAnswer, AdvisorQuietStateRow } from './types';
 export { ClientSendDecisionRepository, clientSendDecisionRepository } from './ClientSendDecisionRepository';
 export type {
   ClientSendDecisionRow,
