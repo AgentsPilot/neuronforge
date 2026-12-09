@@ -62,10 +62,15 @@ interface FoldProps {
   hideLabel: string;
   testId: string;
   children: ReactNode;
+  /**
+   * Told each time the region opens or closes (learning loop B-2): a child that
+   * reads only once opened learns it here, since it stays mounted while hidden.
+   */
+  onExpandedChange?: (expanded: boolean) => void;
 }
 
 /** A closed-by-default region behind one toggle; its children stay mounted. */
-export function Fold({ showLabel, hideLabel, testId, children }: FoldProps) {
+export function Fold({ showLabel, hideLabel, testId, children, onExpandedChange }: FoldProps) {
   const [expanded, setExpanded] = useState(false);
   const regionId = useId();
 
@@ -76,7 +81,11 @@ export function Fold({ showLabel, hideLabel, testId, children }: FoldProps) {
         data-testid={`${testId}-toggle`}
         aria-expanded={expanded}
         aria-controls={regionId}
-        onClick={() => setExpanded((open) => !open)}
+        onClick={() => {
+          const next = !expanded;
+          setExpanded(next);
+          onExpandedChange?.(next);
+        }}
         className={ADMIN_BUTTON}
       >
         {expanded ? hideLabel : showLabel}
