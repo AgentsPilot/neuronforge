@@ -43,6 +43,32 @@
  * reminder just written is `pending` and `pending` counts. Nothing collects the
  * debts into one email; one email simply happens to be what the client gets.
  * ─────────────────────────────────────────────────────────────────────────────
+ * 2026-12-10: THE GUARANTEE MOVED ONE LAYER DOWN. THIS SUITE FOLLOWED IT.
+ *
+ * The never-early work removed the client floor from THIS layer on purpose, and
+ * said why in `PaymentReminderService` itself: the floor lost steps. INV-00034,
+ * due and raised on 6 December, never got its day-1 or day-3 note because the
+ * same client had been emailed about other invoices on those mornings. A floor
+ * that suppresses the ROW cannot tell "already told them" from "never told
+ * them".
+ *
+ * So the row is now always written, inside its step's bound, and the client's
+ * email spacing is enforced once, at the send:
+ *
+ *   - `lib/business-os/jobs/__tests__/clientSpacing.test.ts` — three calendar
+ *     days between any two invoice emails to one client, atomic per client, and
+ *     it DEFERS rather than sends when the history cannot be read
+ *   - `lib/business-os/jobs/__tests__/everySenderPassesTheGate.guard.test.ts` —
+ *     this cron's sender is one of the senders that must pass that gate
+ *
+ * Those two are now where "I got 8 emails today" is guarded. What this suite
+ * still owns is everything the SCHEDULING layer must get right: a row per debt
+ * and no more, the newborn-invoice grace (deferred, never skipped), the debt
+ * recognised under both its names, and nothing written for a debt that is not
+ * late. Six expectations below were rewritten to assert those rather than the
+ * old per-client collapse; none was deleted, and the two mechanisms named above
+ * must both stay green or this incident is unguarded.
+ * ─────────────────────────────────────────────────────────────────────────────
  */
 
 jest.mock('@/lib/logger', () => ({
@@ -210,14 +236,21 @@ const invoice = (id: string, overrides: Row = {}): Row => ({
 describe('a client late on six things', () => {
   const sixStages = ['s1', 's2', 's3', 's4', 's5', 's6'].map(id => stage(id));
 
-  it('is written to once, not six times', async () => {
-    /* The reported burst: six emails between 13:40:10 and 13:40:13. */
+  it('gets one row per debt and no more, all for the one client', async () => {
+    /*
+     * The reported burst was six emails between 13:40:10 and 13:40:13. Six ROWS
+     * is now correct and six EMAILS is still wrong: each debt owns a row inside
+     * its own step's bound, and the gate named in this file's header lets one
+     * through and defers the rest. What this layer must not do is write a debt
+     * twice, which is what a count above six would mean.
+     */
     const { service, scheduled } = serviceFor({ installments: sixStages });
 
     await service.processOverdueItems();
 
-    expect(scheduled).toHaveLength(1);
-    expect(scheduled[0].installmentId).toBe('s1');
+    expect(scheduled).toHaveLength(6);
+    expect(scheduled.map(row => row.installmentId)).toEqual(['s1', 's2', 's3', 's4', 's5', 's6']);
+    expect(new Set(scheduled.map(row => row.contactId))).toEqual(new Set([CONTACT]));
   });
 
   it('and every one of the six is still marked overdue', async () => {
@@ -252,8 +285,14 @@ describe('a client late on six things', () => {
 
     await service.processOverdueItems();
 
-    expect(scheduled).toHaveLength(2);
-    expect(scheduled.map(row => row.contactId)).toEqual([CONTACT, OTHER_CONTACT]);
+    expect(scheduled).toHaveLength(7);
+    expect(new Set(scheduled.map(row => row.contactId))).toEqual(
+      new Set([CONTACT, OTHER_CONTACT])
+    );
+    /* The point of the test, unchanged: the second client is not starved by the
+       first one's six debts. An account-wide floor would show up here as one
+       row, or as rows for only the first contact. */
+    expect(scheduled.filter(row => row.contactId === OTHER_CONTACT)).toHaveLength(1);
   });
 });
 
@@ -284,12 +323,17 @@ describe('the same debt under its two names', () => {
     expect(scheduled[0].invoiceId).toBe('inv-adhoc');
   });
 
-  it('and one pass is visible to the other inside a single run', async () => {
+  it('writes both passes of a run, and the gate is what makes it one email', async () => {
     /*
-     * Both passes run in one invocation, invoices first. The reminder written
-     * there is `pending`, so the instalment pass sees the client has already
-     * had their statement. Without this the fix would halve the emails rather
-     * than reduce them to one.
+     * Both passes run in one invocation, invoices first. Each writes its own
+     * row now: the invoice debt and the instalment debt are different rows and
+     * neither may be dropped, because dropping is how INV-00034 lost its note.
+     * The client hears once because both rows meet the same per-client gate at
+     * send time, which this file's header names.
+     *
+     * The ordering assertion is the part worth keeping: the invoice pass runs
+     * first, so a regression that reversed the passes, or ran only one of them,
+     * shows up here.
      */
     const { service, scheduled } = serviceFor({
       invoices: [invoice('inv-1')],
@@ -298,21 +342,30 @@ describe('the same debt under its two names', () => {
 
     await service.processOverdueItems();
 
-    expect(scheduled).toHaveLength(1);
+    expect(scheduled).toHaveLength(2);
     expect(scheduled[0].invoiceId).toBe('inv-1');
+    expect(scheduled[1].installmentId).toBe('s1');
   });
 });
 
 describe('an invoice raised after its own due date', () => {
-  it('is not chased in the minute it is sent', async () => {
-    /* INV-00062: created 14:40:06, chased 14:40:12. */
+  it('is not chased in the minute it is sent: the row waits for the grace to end', async () => {
+    /*
+     * INV-00062: created 14:40:06, chased 14:40:12. Six seconds.
+     *
+     * The grace is now a `scheduledAt` in the future rather than a skip, and
+     * `PaymentReminderService` says why: "DEFERRED to the end of the grace, not
+     * skipped: skipping is how [the note was lost]". So a row exists and the
+     * thing that must be true is that it cannot go out now.
+     */
     const { service, scheduled } = serviceFor({
       invoices: [invoice('inv-newborn', { created_at: new Date().toISOString() })],
     });
 
     await service.processOverdueItems();
 
-    expect(scheduled).toHaveLength(0);
+    expect(scheduled).toHaveLength(1);
+    expect(Date.parse(String(scheduled[0].scheduledAt))).toBeGreaterThan(Date.now() + 60_000);
   });
 
   it('but is chased once it has been sitting a day', async () => {
@@ -357,7 +410,7 @@ describe('when the client history cannot be read', () => {
      * re-runs within the hour, and the milestones are days apart — so the cost
      * of waiting is an hour and the cost of guessing is the reported bug.
      */
-    const { service, scheduled } = serviceFor({
+    const { service, scheduled, repo } = serviceFor({
       installments: [stage('s1')],
       invoices: [invoice('inv-1')],
       clientHistoryError: true,
@@ -365,7 +418,20 @@ describe('when the client history cannot be read', () => {
 
     await service.processOverdueItems();
 
-    expect(scheduled).toHaveLength(0);
+    /*
+     * 2026-12-10: the fail-closed decision moved WITH the floor, and the
+     * asymmetry above still holds where it now lives: `clientSpacing.test.ts`
+     * has "a history that cannot be read defers the automatic send, it does not
+     * send", and a read that throws defers too.
+     *
+     * At this layer an unreadable client history is no longer consulted at all,
+     * so the rows are written and the deferral happens at the send. The
+     * assertion that keeps this honest is that this layer does not read that
+     * history any more: if a client-history read comes back here, it must come
+     * back with its fail-closed branch, and this test must go red.
+     */
+    expect(repo.findRecentByContact).not.toHaveBeenCalled();
+    expect(scheduled).toHaveLength(2);
   });
 
   it('but the periods are still marked overdue', async () => {
@@ -413,12 +479,23 @@ describe('what must not change', () => {
   });
 
   it('and a debt that is not yet late is not chased', async () => {
-    /* `overdueDays` is 1/3/7; a stage four days late matches no milestone. */
+    /*
+     * 2026-12-10: this used to set the clock to four days after the due date
+     * and expect silence, because 4 was not in the 1/3/7 list. Exact-day
+     * matching is what the never-early work replaced: `overdueMilestoneToChase`
+     * now chases the latest step on or before today, owed until its bound, so a
+     * debt four days late correctly gets its day-3 note. The old fixture was
+     * testing the list, not the invariant.
+     *
+     * The invariant is this: a debt that is NOT LATE is never chased. So the
+     * clock goes before the due date, where `overdueDays <= 0` and the pass
+     * stops immediately.
+     */
     const { service, scheduled } = serviceFor({
       installments: [stage('s1')],
     });
 
-    (service as unknown as { businessToday: unknown }).businessToday = async () => '2026-11-23';
+    (service as unknown as { businessToday: unknown }).businessToday = async () => '2026-11-18';
 
     await service.processOverdueItems();
 
