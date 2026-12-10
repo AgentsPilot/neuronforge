@@ -56,7 +56,7 @@ jest.mock('@/lib/repositories/BusinessProfileRepository', () => ({
  *
  * Defaults to TWENTY days past due, which is both genuinely late AND past the
  * last milestone of the default schedule — `overdueMilestones`' own
- * `[3, 7, 14]`, which a profile that has never been asked falls back to.
+ * `[3, 7]`, which a profile that has never been asked falls back to.
  *
  * It was ten, and ten is the interesting number: late, and still inside the
  * chaser's reach. The action is now narrowed twice over — late, and past what
@@ -131,9 +131,9 @@ describe('CashRevenueAtRiskDetector', () => {
      * ─────────────────────────────────────────────────────────────────────────
      * THE SECOND HALF OF THE SAME SPLIT.
      *
-     * Ten days past due, against the default milestones `[3, 7, 14]`. The money
-     * is late, so the finding counts it — and the deterministic chaser has a
-     * day 14 still to come, so this invoice is its business and not the agent's.
+     * Five days past due, against the default milestones `[3, 7]`. The money
+     * is late, so the finding counts it, and the deterministic chaser has a
+     * day 7 still to come, so this invoice is its business and not the agent's.
      *
      * This card's paired process installs an AGENT whose find starts after the
      * chaser's last milestone. Offering it here promised work whose first query
@@ -144,13 +144,13 @@ describe('CashRevenueAtRiskDetector', () => {
      * it for the same question since it was written.
      * ─────────────────────────────────────────────────────────────────────────
      */
-    const d = detector({ payment_invoices: invoices(3, 30, 500, 10) });
+    const d = detector({ payment_invoices: invoices(3, 30, 500, 5) });
     const result = await d.evaluate('user-1');
 
     expect(result).not.toBeNull();
     /* Counted: the money is late and has not arrived. */
     expect(result!.estimatedImpactUsd).toBe(1500);
-    /* Not offered: the chaser will speak again on day 14. */
+    /* Not offered: the chaser will speak again on day 7. */
     expect(result!.affectedEntityIds).toHaveLength(0);
     expect(result!.pairedProcessId).toBeUndefined();
   });

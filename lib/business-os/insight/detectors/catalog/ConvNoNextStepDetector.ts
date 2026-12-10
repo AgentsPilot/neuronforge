@@ -11,12 +11,17 @@
  * asks the question those all share — is anything going to happen to this
  * person? — so it catches the cases nobody enumerated.
  *
- * Because it is broad it is also the easiest to make annoying, so three things
+ * Because it is broad it is also the easiest to make annoying, so four things
  * are excluded rather than reported:
  *
  *  - People who have gone quiet for good. A past client or a lost lead has no
  *    next step BY DESIGN; reporting them would make the card a list of everyone
  *    the business has ever finished with.
+ *  - People the owner has made a client (OD-1, 2026-12-10; definition version
+ *    2). The owner moved one lead to "active" and the card kept counting them:
+ *    moving someone to a client stage IS the owner handling them, and OD-6
+ *    says a handled issue must not alert again. `conv_pipeline_stuck` already
+ *    excluded clients; the two now agree.
  *  - People nothing has ever happened to. Without a first event there is no
  *    "next" to be missing — that is an empty CRM, not a dropped thread.
  *  - The first few days. A person who enquired this morning does not need a
@@ -28,6 +33,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
 import { detectorRows } from '../detectorQuery';
+import { contactsWithANextStep } from '../nextStep';
+import { DETECTOR_DEFINITION_VERSIONS } from '../definitionVersions';
+import { CLIENT_STAGE_TYPES } from '@/lib/crm/StageTypeUtils';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
 /**
@@ -38,6 +46,12 @@ import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../ty
  * the type is always one of a handful and is what carries the meaning.
  */
 const TERMINAL_STAGE_TYPES = new Set(['past_client', 'lost', 'archived']);
+
+/**
+ * And the stage types the owner has already acted on (OD-1): a client is
+ * somebody the owner has decided about, not somebody falling through.
+ */
+const HANDLED_STAGE_TYPES = new Set<string>([...TERMINAL_STAGE_TYPES, ...CLIENT_STAGE_TYPES]);
 
 /** Below this, a person is too new to be missing a next step. */
 const GRACE_DAYS = 3;
@@ -97,6 +111,8 @@ export class ConvNoNextStepDetector extends BaseDetector {
     ignoresVectorMaturity: true,
 
     eligibleForAutomation: true,
+    /* Version 2 from OD-1 (clients excluded). See `definitionVersions.ts`. */
+    definitionVersion: DETECTOR_DEFINITION_VERSIONS.conv_no_next_step,
     cooldownHours: 72,
   };
 
@@ -132,7 +148,7 @@ export class ConvNoNextStepDetector extends BaseDetector {
         );
       });
 
-    const [contacts, stages, activity, bookings, tasks] = await Promise.all([
+    const [contacts, stages, activity, withNextStep] = await Promise.all([
       detectorRows<ContactRow>(userId, {
         entity: 'contacts',
         where: [{ field: 'created_at', op: 'lt', value: graceCutoff }],
@@ -157,56 +173,28 @@ export class ConvNoNextStepDetector extends BaseDetector {
         })
       ),
 
-      // A future they already have.
-      named(
-        'scheduling_bookings',
-        detectorRows<{ contact_id: string | null }>(userId, {
-          entity: 'bookings',
-          where: [
-            { field: 'status', op: 'neq', value: 'cancelled' },
-            { field: 'start_time', op: 'gte', value: now.toISOString() },
-          ],
-          select: ['contact_id'],
-        })
-      ),
-
-      // A future the owner has written down.
-      named(
-        'crm_tasks',
-        detectorRows<{ contact_id: string | null }>(userId, {
-          entity: 'tasks',
-          /*
-           * `{ $semantic: 'open' }` rather than the two `.neq` clauses this
-           * replaces. `crm_tasks.status.semanticTerms.open` is declared
-           * `['pending', 'in_progress']`, which against that enum is exactly
-           * "not completed and not cancelled" -- the same rows, now from the
-           * one place that says what an open task is.
-           */
-          where: [{ field: 'status', op: 'in', value: [{ $semantic: 'open' }] }],
-          select: ['contact_id'],
-        })
-      ),
+      /*
+       * A future they already have, or one the owner has written down: the
+       * shared definition of a next step (SA RR-6), the same two reads this
+       * file used to hold inline, so `crm_cold_leads` and
+       * `conv_pipeline_stuck` mean exactly what this means. It names its own
+       * source when a read fails, as `named` does here.
+       */
+      contactsWithANextStep(userId, now),
     ]);
 
-    const terminalStages = new Set(
+    const handledStages = new Set(
       stages
-        .filter(row => TERMINAL_STAGE_TYPES.has(String(row.stage_type)))
+        .filter(row => HANDLED_STAGE_TYPES.has(String(row.stage_type)))
         .map(row => String(row.stage_key))
     );
 
     const hadActivity = new Set(
       activity.map(row => String(row.contact_id)).filter(Boolean)
     );
-    const hasFuture = new Set(
-      bookings.map(row => String(row.contact_id)).filter(Boolean)
-    );
-    const hasOpenTask = new Set(
-      tasks.map(row => String(row.contact_id)).filter(Boolean)
-    );
-
     const stranded = contacts.filter(contact => {
-      if (contact.stage && terminalStages.has(contact.stage)) return false;
-      if (hasFuture.has(contact.id) || hasOpenTask.has(contact.id)) return false;
+      if (contact.stage && handledStages.has(contact.stage)) return false;
+      if (withNextStep.has(contact.id)) return false;
 
       // Something has to have happened. A contact created inside the lookback
       // counts as its own first event — being added IS the thing that happened.

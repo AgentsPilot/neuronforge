@@ -1,6 +1,6 @@
 # Business OS — Insights Module (as-merged into `main`)
 
-> **Last Updated**: 2026-12-09
+> **Last Updated**: 2026-12-10
 > **Verified against**: `main` @ `d3312431` (local == `origin/main`, 0 ahead / 0 behind)
 
 ## Overview
@@ -500,6 +500,7 @@ They remain accurate about the **agent** insight system and are still the right 
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-10 | Handled is not counted (Advisor Freshness F-2a, owner rule OD-6) | **Nightly counts change platform-wide.** `conv_no_next_step` excludes client-stage contacts (OD-1); `crm_cold_leads` and `conv_pipeline_stuck` exclude anyone with a next step (future non-cancelled booking or open task), through one helper `detectors/nextStep.ts`; `conv_followup_overdue` drops tasks on lost / archived contacts (OD-8); `sales_stalled`, the Needs-you gap `enquiry_unanswered` and `ageOutEnquiries` share one "answered" (an email, call, meeting or quote after arrival, never an arrival row), drop client / lost / archived contacts and stop at 14 days (`leads/enquiryAnswered.ts`, OD-9 to OD-11). The `pipeline_stall` story fires less often (both required members narrowed). Outcome loop: `definition_version` stamped on findings (`detectors/definitionVersions.ts`, all five at 2); a stored version different from the current one is `unmeasurable` in both fallbacks. Workplan: [BUSINESS_OS_ADVISOR_FRESHNESS_WORKPLAN.md](/docs/workplans/BUSINESS_OS_ADVISOR_FRESHNESS_WORKPLAN.md) §8.2 |
 | 2026-12-09 | Advisor quieting and held sends mapped (Learning Loop Phase B finalize) | Two sections under §2: **Advisor quieting** (display-only, never read by detect, chat or the briefing; `advisor_quiet_state`; `learnQuiet`; the press, the filter, the label order, Show again; the `ADVISOR_QUIETING_ENABLED` flag) and **Held sends**, owed since Phase A slice 7 (where a hold comes from, the `hold_status` lifecycle, Needs-you, release, expiry, 20261150, and the 20261154 admin read indexes, neither partial on `decision`) |
 | 2026-12-08 | Learning Loop Phase A slice 6: reactions | `owner_insight_history` widened as the one reaction store (20261147); who writes, when a press records (SR-9), the recommendation types, the one reader, what ranks (advisor only, 3-reaction floor on new reactions), "Not now", and the exposure denominators (W-Q10) |
 | 2026-12-08 | Learning Loop Phase A slice 5b: who handles a client job | New §2 subsection on `lib/business-os/jobs/`: the two meanings of unknown, J-R2 as read in Phase A (S5a-D1), ranking is not ownership (S4-D6), and the two known exceptions to one dedupe per job: the `booking_link_chase` ever-claim (W-Q9) and the nudge's 30-day quiet period (S5b-D3, SA) |

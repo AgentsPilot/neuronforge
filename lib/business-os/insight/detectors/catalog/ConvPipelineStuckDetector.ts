@@ -4,12 +4,20 @@
  * Detects contacts stuck in the same pipeline stage for too long (14+ days).
  * Helps identify deals that need attention to move forward.
  *
+ * A contact with a next step is not stuck (OD-6, FU-3, 2026-12-10; definition
+ * version 2): the owner who booked them or wrote a task for them has handled
+ * it, and a handled issue must not alert again. "A next step" is the one
+ * definition in `detectors/nextStep.ts`, shared with `conv_no_next_step` and
+ * `crm_cold_leads`.
+ *
  * @see docs/INSIGHT_SYSTEM_PLAN.md
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
 import { detectorRows } from '../detectorQuery';
+import { contactsWithANextStep } from '../nextStep';
+import { DETECTOR_DEFINITION_VERSIONS } from '../definitionVersions';
 import { createLogger } from '@/lib/logger';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 import { getStageKeysByType, CLIENT_STAGE_TYPES, TERMINAL_STAGE_TYPES } from '@/lib/crm/StageTypeUtils';
@@ -58,6 +66,8 @@ export class ConvPipelineStuckDetector extends BaseDetector {
     ignoresVectorMaturity: true,
 
     eligibleForAutomation: true,
+    /* Version 2 from FU-3 (a contact with a next step is not stuck). */
+    definitionVersion: DETECTOR_DEFINITION_VERSIONS.conv_pipeline_stuck,
     cooldownHours: 48,
   };
 
@@ -169,8 +179,19 @@ export class ConvPipelineStuckDetector extends BaseDetector {
     // Contacts with recent activity might be progressing
     const activeContactIds = new Set(recentActivities.map(a => a.contact_id));
 
-    // Filter to truly stuck contacts (no activity AND no stage change)
-    const stuckContacts = contacts.filter((c) => !activeContactIds.has(c.id));
+    // Filter to quiet contacts (no activity AND no stage change)
+    const quietContacts = contacts.filter((c) => !activeContactIds.has(c.id));
+
+    /*
+     * Stuck = quiet AND nothing planned (FU-3). Asked only about the quiet
+     * ones; a failed read throws, as the activity read above does.
+     */
+    const withNextStep = await contactsWithANextStep(
+      userId,
+      new Date(),
+      quietContacts.map((c) => c.id)
+    );
+    const stuckContacts = quietContacts.filter((c) => !withNextStep.has(c.id));
 
     if (stuckContacts.length === 0) {
       this.logDetection(userId, null);

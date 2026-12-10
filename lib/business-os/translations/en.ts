@@ -243,7 +243,7 @@ export const en = {
     'automation.reconnect': 'Reconnect',
     'automation.reconnect_failed': 'Could not reconnect. Please try again.',
     'automation.chase_invoices': 'Chase unpaid invoices',
-    'automation.chase_invoices_hint': 'Everything this business says to a client about an invoice, under one answer. A courtesy note before it falls due, then reminders on the days your account is set to once it is late. After that the chasing stops, unless you add the collection agent, which writes once a week with everything the client still owes in a single message. No two reminders for one invoice are ever sent within three days of each other, and all of them stop the moment it is paid.',
+    'automation.chase_invoices_hint': 'Everything this business says to a client about an invoice, under one answer. A courtesy note before it falls due, then reminders on the days your account is set to once it is late. After that the chasing stops, unless you add the collection agent, which takes over after the last of them and writes once a week with everything the client still owes in a single message. A client never gets two emails about invoices within three days of each other, and all of them stop the moment it is paid.',
     'automation.chase_intake': 'Remind clients about their form',
     'automation.chase_intake_hint': 'One nudge when an client form has gone unanswered and the appointment is still far enough off to be worth asking.',
     // Learning Loop Phase A, slice 2 (OQ-13, OQ-15, A0-R7, A0-R10): one block, kept together.
@@ -1681,6 +1681,7 @@ export const en = {
     'held.notOpenAnyMore.invoicePaid': 'Not sent: this invoice was paid in the meantime.',
     'held.notOpenAnyMore.quoteAnswered': 'Not sent: the client already answered this quote.',
     'held.notOpenAnyMore.gone': 'Not sent: this is no longer open.',
+    'held.notOpenAnyMore.notDueYet': 'Not sent: this invoice is not late yet, so the reminder waits for its day.',
     'held.noLongerWaiting': 'This message is no longer waiting for you.',
     'held.notSent': 'The message was not sent. Try again.',
     'held.done.sent': 'Sent.',
@@ -1732,7 +1733,7 @@ export const en = {
 
     // Insight Content by Detector ID
     'insight.cash_ar_overdue.title': '{amount} is sitting unpaid across {count} invoices',
-    'insight.cash_ar_overdue.description': 'The oldest is {weeks} weeks past due, about {percent}% of this month\'s income still waiting to land. The reminders on days 1, 3 and 7 have already gone out, and these are past that, so nothing further is scheduled for them. The collection agent can take them from here: one message a week to each client, listing everything they still owe.',
+    'insight.cash_ar_overdue.description': 'The oldest is {weeks} weeks past due, about {percent}% of this month\'s income still waiting to land. The reminders on days 3 and 7 have already gone out, and these are past that, so nothing further is scheduled for them. The collection agent can take them from day 8: one message a week to each client, listing everything they still owe.',
     'insight.cash_ar_overdue.chip.invoices': '{count} unpaid',
     'insight.cash_ar_overdue.chip.total': '{amount} total',
     'insight.cash_ar_overdue.chip.oldest': 'Oldest {days} days',
@@ -2327,6 +2328,14 @@ export const en = {
     'insight.nav.prev': 'Previous',
     'insight.nav.next': 'Next',
     'insight.nav.carousel': 'Carousel',
+    /* When the card's figure was counted (Advisor Freshness, copy approved
+       2026-12-10). {time} is HH:mm on the business clock; {date} is day and
+       short month. `checking` is shown only by the recount (F-3). */
+    'insight.counted.today_morning': 'Counted this morning at {time}',
+    'insight.counted.today': 'Counted today at {time}',
+    'insight.counted.yesterday': 'Counted yesterday at {time}',
+    'insight.counted.date': 'Counted on {date} at {time}',
+    'insight.counted.checking': 'Checking for changes',
     'insight.completed.subtitle': 'I\'ll keep watching this for you.',
     'insight.drawer.done': 'Done',
     'insight.modal.close': 'Close',
@@ -4880,10 +4889,10 @@ export const en = {
     'scheduling.journey.books_same_day': 'They can book the next free slot, with no notice at all.',
     'scheduling.journey.caps_per_day': 'No more than {count} a day: once that many are booked, the day closes itself.',
     'scheduling.modal.money.card_plan': 'They pay {each} by card at the start, then {rest} more {freq} payments of {each}, taken automatically.',
-    'scheduling.modal.money.invoice_once': 'You send one invoice for {amount}. Past due, it is chased for you on days 1, 3 and 7.',
-    'scheduling.modal.money.invoice_plan': 'You send {count} invoices of {each}, {freq}. Each unpaid one is chased for you on days 1, 3 and 7 past due.',
-    'scheduling.modal.money.invoice_once_link': 'You send one invoice for {amount}, with a payment link in it. They can pay it by card, or by transfer, Bit or cash. Past due, it is chased for you on days 1, 3 and 7.',
-    'scheduling.modal.money.invoice_plan_link': 'You send {count} invoices of {each}, {freq}, each with a payment link in it. Every unpaid one is chased for you on days 1, 3 and 7 past due.',
+    'scheduling.modal.money.invoice_once': 'You send one invoice for {amount}. Past due, it is chased for you on days 3 and 7.',
+    'scheduling.modal.money.invoice_plan': 'You send {count} invoices of {each}, {freq}. Each unpaid one is chased for you on days 3 and 7 past due.',
+    'scheduling.modal.money.invoice_once_link': 'You send one invoice for {amount}, with a payment link in it. They can pay it by card, or by transfer, Bit or cash. Past due, it is chased for you on days 3 and 7.',
+    'scheduling.modal.money.invoice_plan_link': 'You send {count} invoices of {each}, {freq}, each with a payment link in it. Every unpaid one is chased for you on days 3 and 7 past due.',
     'scheduling.modal.payment_full': 'One Payment',
     'scheduling.modal.payment_full_desc': 'They pay the whole amount in one go',
     'scheduling.modal.payment_installments': 'Payment Plan',

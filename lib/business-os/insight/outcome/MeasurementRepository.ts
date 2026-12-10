@@ -43,6 +43,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
 import type { MovementVerdict } from './judgeMovement';
 import { readGapAtAction, type GapAtAction } from './gapAtAction';
+import { storedDefinitionVersion } from '@/lib/business-os/insight/detectors/definitionVersions';
 
 const logger = createLogger({ module: 'InsightMeasurementRepository' });
 
@@ -117,6 +118,14 @@ export interface DueInsight {
    * refuses a horizon-0 row (`CHECK (horizon_days > 0)`, verified live).
    */
   gapAtAction: GapAtAction | null;
+  /**
+   * The detector definition the stored figures were counted under (SA RR-2).
+   *
+   * From `process_parameters.definition_version`; a row without one is
+   * version 1. The sweep refuses to compare these stored figures with a
+   * reading taken under a different version.
+   */
+  definitionVersion: number;
 }
 
 export interface MeasurementRow {
@@ -276,6 +285,7 @@ export class MeasurementRepository {
            * error this module exists to avoid.
            */
           gapAtAction: readGapAtAction(c.process_parameters),
+          definitionVersion: storedDefinitionVersion(c.process_parameters),
           outcomeOf,
           actionAt,
         };

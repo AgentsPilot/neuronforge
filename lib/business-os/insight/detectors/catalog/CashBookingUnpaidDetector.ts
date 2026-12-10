@@ -230,7 +230,8 @@ export class CashBookingUnpaidDetector extends BaseDetector {
      * `chaserCanStillReach` is the predicate `invoice_unpaid` already uses for
      * the same question, so the day arithmetic lives in one place. The profile
      * read mirrors that gap's: `overdueMilestones` owns the default, and this
-     * must not become a third copy of `[1,3,7]`.
+     * must not become a third copy of the milestone list (`[3,7]` since
+     * 2026-12-09, owned by `lib/payments/reminderSchedule.ts`).
      * ───────────────────────────────────────────────────────────────────────────
      */
     /*
