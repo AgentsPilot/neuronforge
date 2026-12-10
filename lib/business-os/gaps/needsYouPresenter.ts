@@ -57,6 +57,68 @@ const REFUND_VERDICT: Record<string, [string, string]> = {
   needs_owner: ['gaps.card.verdict.needs_owner', 'It could not decide this one, so it needs you.'],
 };
 
+/**
+ * Gaps whose `entityId` IS a `scheduling_bookings` id.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Some definitions set `bookingId`; the booking-centric ones put the booking in
+ * `entityId` instead, because that is what their action posts to. Elsewhere
+ * `entityId` is an invoice or a proposal, and sending one as `&booking=`
+ * expands nothing, which looks exactly like sending no id.
+ *
+ * Owned HERE so the presenter (which decides whether "Open the booking" is
+ * offered at all) and the card (which decides where it goes) read one list.
+ * Two copies drifted: `quote_unwritten`, `meeting_auto_completed` and
+ * `intake_outstanding` all carry a booking in `entityId` (each reads it from
+ * `scheduling_bookings` in definitions.ts) and were missing from the card's
+ * copy, so their "Open the booking" landed on the client instead.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export const ENTITY_IS_A_BOOKING: ReadonlySet<string> = new Set<string>([
+  'meeting_unmarked',
+  'booking_refunded',
+  'meeting_upcoming',
+  'quote_unwritten',
+  'meeting_auto_completed',
+  'intake_outstanding',
+]);
+
+/**
+ * The booking a gap row is about, or null when it names none.
+ *
+ * A row about ONE MEETING (`meetingId`) opens that meeting: the drawer's focus
+ * matches a meeting id on any card (`holdsFocus`), so the session or make-up
+ * asked about is the one that opens, not the booking's first hour (ClickUp
+ * 1gaepaw0wjg). Only where the gap's entity is a booking or a booking is named:
+ * a meeting id is never a reason to offer the link on its own.
+ */
+export function bookingIdToOpen(
+  gapId: string,
+  item: { bookingId?: string | null; entityId?: string | null; meetingId?: string | null }
+): string | null {
+  const booking = item.bookingId || (ENTITY_IS_A_BOOKING.has(gapId) ? item.entityId || null : null);
+  return booking ? item.meetingId || booking : null;
+}
+
+/**
+ * May the card answer this row's meeting with the BOOKING routes
+ * (`…/complete`, `…/no-show`)?
+ *
+ * Yes for a row that names no meeting (a legacy booking, where the booking IS
+ * the appointment) and for one whose meeting the server judged to be the
+ * booking's own single appointment (`answersThroughBooking`). No for a package
+ * session or a make-up off the booking's hour: the booking route would close
+ * the package, silence its later sessions, or move the make-up back to the
+ * booking's hour (SA B1, ClickUp 1gaepaw0wjg). Those rows open the drawer on
+ * the meeting instead (`mark_meeting`), where a session has its own route.
+ */
+export function bookingLevelAnswerFits(item: {
+  meetingId?: string | null;
+  answersThroughBooking?: boolean | null;
+}): boolean {
+  return !item.meetingId || item.answersThroughBooking === true;
+}
+
 /** Where a card's second link goes. The first is always the client. */
 export type CardTarget = 'client' | 'booking' | 'thread' | 'invoice' | 'quote' | 'plan' | 'payment';
 
@@ -160,6 +222,12 @@ export interface PresentableItem {
   /* Read by the eighteen mockup-built types. All already on `GapItem`. */
   handledBy?: 'chaser' | 'agent' | null;
   entityId?: string | null;
+  /** Read only to decide whether "Open the booking" can be offered. */
+  bookingId?: string | null;
+  /** The meeting a row is about, where it is one. See `GapItem.meetingId`. */
+  meetingId?: string | null;
+  /** See `GapItem.answersThroughBooking` and `bookingLevelAnswerFits`. */
+  answersThroughBooking?: boolean | null;
   staleFrom?: string | null;
   via?: string | null;
   viaProvider?: string | null;
@@ -532,8 +600,20 @@ export function presentGap(
   const card = describeGap(gapId, item, deps);
   const say = sayWith(deps.t);
 
+  /*
+   * "Open the booking" only where there IS a booking to open. Without one the
+   * host fell back to the client's drawer, so the link said booking and showed
+   * the client (an `invoice_unsent` with no `booking_id`, for one). The client
+   * already has its own link on every card, so dropping this loses nothing.
+   */
+  const secondLink =
+    card.secondLink?.target === 'booking' && !bookingIdToOpen(gapId, item)
+      ? undefined
+      : card.secondLink;
+
   return {
     ...card,
+    secondLink,
     /* See `baseFacts`. A heading with nothing under it is the bug being fixed. */
     facts: card.facts.length > 0 ? card.facts : baseFacts(gapId, item, deps),
     /*

@@ -67,6 +67,8 @@ import { HeldSendCard } from '@/components/business-os/insight/HeldSendCard';
 import {
   presentGap,
   ageInWords,
+  bookingIdToOpen,
+  bookingLevelAnswerFits,
   type CardTarget,
   type PresentableItem,
 } from '@/lib/business-os/gaps/needsYouPresenter';
@@ -157,6 +159,15 @@ export interface GapItemView {
    * for `bill_stage` is a payment stage. Only the navigating actions read this.
    */
   bookingId?: string | null;
+  /**
+   * The meeting a row is about, where one booking is several rows (two
+   * unmarked sessions, a make-up). See `GapItem.meetingId`: it keeps the rows
+   * apart and opens the right session (ClickUp 1gaepaw0wjg).
+   */
+  meetingId?: string | null;
+  /** Whether the booking-level meeting buttons answer this row's meeting.
+      See `GapItem.answersThroughBooking` and `bookingLevelAnswerFits`. */
+  answersThroughBooking?: boolean | null;
   /** Which session of a package. See `GapItem.sessionNumber`. */
   sessionNumber?: number | null;
   /**
@@ -485,19 +496,20 @@ type RowState =
  *
  * So "is there a booking to open" cannot be read off one field. Gating on
  * `bookingId` alone hid the icon on exactly the rows an owner would want it on;
- * trusting `entityId` everywhere would pass an ACTIVITY id for
- * `meeting_auto_completed`, which reads from `crm_activities`, and a proposal id
- * for the quote gaps — landing on a list that highlights nothing.
+ * trusting `entityId` everywhere would pass an invoice or a proposal id —
+ * landing on a list that highlights nothing.
  *
  * Listed rather than inferred, for the reason `OPENS_A_SCREEN` below is: the set
  * is small, it is a fact about each definition, and a wrong guess sends the owner
  * somewhere that looks broken.
+ *
+ * The list itself now lives in the presenter (`ENTITY_IS_A_BOOKING` there), so
+ * the presenter's "is there a booking to offer" and this card's "where does it
+ * go" cannot disagree. This card's own copy had drifted: it lacked
+ * `meeting_auto_completed` (whose `entityId` is the booking, not an activity, as
+ * this note used to say), `quote_unwritten` and `intake_outstanding`, so their
+ * "Open the booking" opened the client.
  */
-const ENTITY_IS_A_BOOKING = new Set<string>([
-  'meeting_unmarked',
-  'booking_refunded',
-  'meeting_upcoming',
-]);
 
 const OPENS_A_SCREEN = new Set<string>([
   'write_quote',
@@ -1106,7 +1118,9 @@ function leadQualifier(
  * while only one had actually been sent. The entity is what makes them two.
  */
 function rowKey(gap: GapView, item: GapItemView): string {
-  return `${gap.id}:${item.contactId}:${item.entityId ?? ''}`;
+  /* And the meeting: two unmarked sessions of one booking share the entity,
+     and pressing one must not show "Done" on both (ClickUp 1gaepaw0wjg). */
+  return `${gap.id}:${item.contactId}:${item.entityId ?? ''}${item.meetingId ? `:${item.meetingId}` : ''}`;
 }
 
 /**
@@ -1828,8 +1842,10 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
    * looks exactly like passing no id at all.
    * ───────────────────────────────────────────────────────────────────────────
    */
-  const bookingFor = (gapId: string, item: { bookingId?: string | null; entityId?: string | null }) =>
-    item.bookingId ?? (ENTITY_IS_A_BOOKING.has(gapId) ? item.entityId ?? null : null);
+  const bookingFor = (
+    gapId: string,
+    item: { bookingId?: string | null; entityId?: string | null; meetingId?: string | null }
+  ) => bookingIdToOpen(gapId, item);
 
   const openRecord = (
     gapId: string,
@@ -1837,6 +1853,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
       contactId: string;
       bookingId?: string | null;
       entityId?: string | null;
+      meetingId?: string | null;
       threadId?: string | null;
       viaProvider?: string | null;
     },
@@ -1895,7 +1912,9 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
      * exactly like passing no id at all: the owner lands on the list either
      * way, so the fault never announced itself.
      */
-    const bookingId = item.bookingId ?? item.entityId;
+    /* The meeting first, where the row is about one: the drawer's focus
+       matches a meeting id and opens that session (ClickUp 1gaepaw0wjg). */
+    const bookingId = item.meetingId ?? item.bookingId ?? item.entityId;
     const target = bookingId ? `&booking=${encodeURIComponent(bookingId)}` : '';
     router.push(`/business-os/crm?contact=${item.contactId}&section=bookings${target}`);
   };
@@ -2463,13 +2482,22 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
      * have nowhere to go, so the gap's own navigation stands instead.
      * ─────────────────────────────────────────────────────────────────────────
      */
+    /*
+     * AND ONLY WHERE THE BOOKING ROUTE ANSWERS THIS ROW'S MEETING (SA B1,
+     * ClickUp 1gaepaw0wjg). A package session or a make-up off the booking's
+     * hour is its own row now, and `…/complete` on the booking would close the
+     * package or move the make-up back to the booking's hour. Those rows fall
+     * back to the gap's own `mark_meeting`, which opens the drawer on that
+     * meeting. `bookingLevelAnswerFits` is the one rule.
+     */
+    const meetingGap = gap.id === 'meeting_unmarked' || gap.id === 'meeting_auto_completed';
     const hostPrimary =
       (card.primaryAction === 'mark_held' && gap.id === 'meeting_unmarked') ||
       (card.primaryAction === 'confirm_held' && gap.id === 'meeting_auto_completed') ||
       /* Recording the handover: the same `…/complete` the drawer's mark-held
          makes, which takes the booking off this gap. */
       (card.primaryAction === 'confirm_delivery' && gap.id === 'delivery_unconfirmed')
-        ? Boolean(item.entityId)
+        ? Boolean(item.entityId) && (!meetingGap || bookingLevelAnswerFits(item))
         : false;
     /*
      * A QUOTE CHASED THIS WEEK HAS NO "CHASE IT NOW".
@@ -2627,7 +2655,9 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
           gap.id === 'client_reply_waiting')) ||
       (action === 'mark_no_show' &&
         (gap.id === 'meeting_unmarked' || gap.id === 'meeting_auto_completed') &&
-        Boolean(item.entityId)) ||
+        Boolean(item.entityId) &&
+        /* Never `…/no-show` on the booking for a session or a make-up (SA B1). */
+        bookingLevelAnswerFits(item)) ||
       (action === 'confirm_delivery' && gap.id === 'delivery_unconfirmed' && Boolean(item.entityId));
 
     /*
@@ -3468,9 +3498,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                    owners ever see — the rest stay folded — so an affordance only on
                    the list is an affordance most people never find. See
                    `ENTITY_IS_A_BOOKING`. */
-                const leadBooking =
-                  lead.item.bookingId ??
-                  (ENTITY_IS_A_BOOKING.has(lead.gapId) ? lead.item.entityId : null);
+                const leadBooking = bookingIdToOpen(lead.gapId, lead.item);
                 return (
                   <>
                     {/*

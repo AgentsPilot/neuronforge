@@ -13,8 +13,8 @@
  * The answer is not "hide a gap because an agent exists". It is a hand-off, and
  * both directions matter equally:
  *
- *     days 1–7    the milestone chaser (the owner's own 1/3/7)   card quiet
- *     days 7–60   `chase_overdue_invoices`                       card quiet
+ *     days 1–7    the milestone chaser (days 3 and 7)            card quiet
+ *     days 8–60   `chase_overdue_invoices`                       card quiet
  *     day 60+     nobody                                         CARD SHOWS
  *     paused / blocked / dead-lettered / switched off            CARD SHOWS
  *

@@ -850,6 +850,22 @@ export async function GET(request: NextRequest) {
       action: gap.action,
       count: gap.count,
       items: gap.items.map(item => {
+        /*
+         * An OLD booking-keyed completion answers only the booking's earliest
+         * started unanswered meeting (`legacyCompletionTarget`), so its closing
+         * time belongs on that one row, not on every session row of the
+         * booking (SA nit, ClickUp 1gaepaw0wjg). Rows without a meeting are
+         * the booking itself and keep it.
+         */
+        const earliestOfBooking =
+          !item.meetingId ||
+          !gap.items.some(
+            other =>
+              other !== item &&
+              other.entityId === item.entityId &&
+              Boolean(other.meetingId) &&
+              Date.parse(other.since) < Date.parse(item.since)
+          );
         const pending = pendingByContact.get(item.contactId);
         const recommendation = (pending?.recommendation ?? null) as
           | { label?: string; reason?: string; source?: string }
@@ -991,6 +1007,13 @@ export async function GET(request: NextRequest) {
            * a payment stage, and the card was passing that to `&booking=`.
            */
           bookingId: item.bookingId ?? null,
+          /* The one meeting a row is about, where one booking is several rows:
+             the card's row key and its "Open the booking" read it. Named here
+             for the reason above: this list is field by field. */
+          meetingId: item.meetingId ?? null,
+          /* Whether the card may host the booking-level meeting buttons on
+             this row (SA B1). Named for the same reason as the rest. */
+          answersThroughBooking: item.answersThroughBooking ?? null,
           /*
            * Which session of a package, so two rows about one job can be told
            * apart. Named here for the reason the comment above gives: this list
@@ -1036,9 +1059,13 @@ export async function GET(request: NextRequest) {
            * not. A time and nothing else: no label, no buttons, nothing to
            * press. See the note where `closingByBooking` is built.
            */
-          closingAt: item.entityId
-            ? closingByBooking.get(item.entityId)?.next_attempt_at ?? null
-            : null,
+          /* Keyed by MEETING for completions queued since they became
+             per-meeting, by booking for older rows (ClickUp 1gaepaw0wjg). */
+          closingAt:
+            (item.meetingId ? closingByBooking.get(item.meetingId)?.next_attempt_at : undefined) ??
+            (item.entityId && earliestOfBooking
+              ? closingByBooking.get(item.entityId)?.next_attempt_at ?? null
+              : null),
           /*
            * When THIS one's moment is: a quote's `valid_until`, an
            * appointment's start.

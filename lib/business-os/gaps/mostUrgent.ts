@@ -212,8 +212,9 @@ export function compareUrgency(a: RankedTask, b: RankedTask, now: number): numbe
   }
 
   /* Stable and arbitrary, so the card does not reshuffle between refreshes. */
-  return (a.item.entityId ?? a.item.contactId).localeCompare(
-    b.item.entityId ?? b.item.contactId
+  /* The meeting too: two sessions of one booking share the entity. */
+  return `${a.item.entityId ?? a.item.contactId}:${a.item.meetingId ?? ''}`.localeCompare(
+    `${b.item.entityId ?? b.item.contactId}:${b.item.meetingId ?? ''}`
   );
 }
 
