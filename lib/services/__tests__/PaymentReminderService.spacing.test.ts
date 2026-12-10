@@ -70,7 +70,7 @@ function serviceFor(harness: Harness) {
     .mockResolvedValue({
       enabled: true,
       daysBefore: [3],
-      overdueDays: [3, 7, 14],
+      overdueDays: [3, 7],
       channels: ['email'],
       defaultChannel: 'email',
       chaseOverdue: true,
@@ -229,11 +229,11 @@ describe('what the floor must never do', () => {
 describe('the default schedule', () => {
   it('never puts two touches inside the floor', async () => {
     /*
-     * One courtesy three days out, the due-day note, then 3, 7 and 14 days
-     * past due. Walked here as a sequence so the DEFAULTS themselves are held
-     * to the rule, not only the guard that enforces it.
+     * One courtesy three days out, the due-day note, then 3 and 7 days past
+     * due (owner decision 2026-12-09). Walked here as a sequence so the
+     * DEFAULTS themselves are held to the rule, not only the guard.
      */
-    const days = [-3, 0, 3, 7, 14];
+    const days = [-3, 0, 3, 7];
 
     for (let i = 1; i < days.length; i++) {
       expect(days[i] - days[i - 1]).toBeGreaterThanOrEqual(3);

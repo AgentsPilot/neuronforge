@@ -299,7 +299,7 @@ export interface AutomationAgent {
    * ───────────────────────────────────────────────────────────────────────────
    * The two have different jobs and both keep theirs.
    *
-   *   the chaser   fires on its milestone days — 1, 3 and 7 past due — and
+   *   the chaser   fires on its milestone days (3 and 7 past due) and
    *                then stops. Finite, per item, end of life.
    *   the agent    keeps working the tail: the items the chaser has finished
    *                with and that are still not resolved.

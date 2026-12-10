@@ -38,7 +38,13 @@ jest.mock('@/lib/repositories/ClientSendDecisionRepository', () => ({
     },
     markSendFailed: (id: string, userId: string) => mockStore.markSendFailed(id, userId),
     supersedeLiveHolds: () => mockStore.supersedeLiveHolds(),
+    /* The client spacing read (gate step 3a): nothing sent recently. */
+    lastSendToContact: async () => ({ data: null, error: null }),
   },
+}));
+/* The client claim (gate step 3b) reads the business clock. */
+jest.mock('@/lib/repositories/UserPreferencesRepository', () => ({
+  userPreferencesRepository: { findTimezone: async () => ({ data: 'UTC', error: null }) },
 }));
 jest.mock('@/lib/repositories/LeadResponseRepository', () => ({ leadResponseRepository: {} }));
 jest.mock('@/lib/repositories/PaymentReminderRepository', () => ({ paymentReminderRepository: {} }));
@@ -98,8 +104,10 @@ describe('inputs on every decision (A3-R8)', () => {
   it('a duplicate refusal carries the full set (the checks ran before the claim refused it)', async () => {
     await preSendGate(invoiceReminder('inv-dup', 900, 'ILS', PAID_CLIENT));
     await preSendGate(invoiceReminder('inv-dup', 900, 'ILS', PAID_CLIENT));
-    expect(mockStore.rows[1]).toMatchObject({ decision: 'refuse', reasons: ['duplicate_within:invoice_chase'] });
-    expect(mockStore.rows[1].inputs).toMatchObject({ ...FULL, amount: 900, paid_before: true });
+    /* The first pass also wrote its client claim (gate step 3b), so the refusal is found, not indexed. */
+    const refusal = mockStore.rows.find(row => row.decision === 'refuse');
+    expect(refusal).toMatchObject({ decision: 'refuse', reasons: ['duplicate_within:invoice_chase'] });
+    expect(refusal?.inputs).toMatchObject({ ...FULL, amount: 900, paid_before: true });
   });
 
   it('an ownership refusal carries the amount, the currency, the job\'s owner and the sender, and says the checks were not reached', async () => {

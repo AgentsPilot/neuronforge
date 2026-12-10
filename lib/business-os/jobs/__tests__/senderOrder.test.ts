@@ -50,16 +50,19 @@ describe('sendersForJob', () => {
 });
 
 describe('invoiceChaseOrder (W-Q8)', () => {
-  it('default milestones [3, 7, 14]: chaser through 14, agent from 15 to the stop rule', () => {
+  /* Owner decision 2026-12-09: the chaser writes on days 3 and 7 and stops; the
+     agent takes over from day 8. With [3, 7, 14] the agent was pushed to day 15
+     while its plan still selected invoices from day 8. */
+  it('default milestones [3, 7]: chaser through 7, agent from 8 to the stop rule', () => {
     const windows = invoiceChaseOrder({ milestones: null, chaserOn: true, agentThroughDay: 60 });
 
     expect(windows).toEqual([
-      { sender: 'chaser:chase_invoices', afterDay: null, throughDay: 14 },
-      { sender: 'agent:chase_overdue_invoices', afterDay: 14, throughDay: 60 },
+      { sender: 'chaser:chase_invoices', afterDay: null, throughDay: 7 },
+      { sender: 'agent:chase_overdue_invoices', afterDay: 7, throughDay: 60 },
     ]);
     expect(windowForDay(windows, -2)?.sender).toBe('chaser:chase_invoices');
-    expect(windowForDay(windows, 14)?.sender).toBe('chaser:chase_invoices');
-    expect(windowForDay(windows, 15)?.sender).toBe('agent:chase_overdue_invoices');
+    expect(windowForDay(windows, 7)?.sender).toBe('chaser:chase_invoices');
+    expect(windowForDay(windows, 8)?.sender).toBe('agent:chase_overdue_invoices');
     expect(windowForDay(windows, 60)?.sender).toBe('agent:chase_overdue_invoices');
     /* Past the owner's stop rule nobody automatic reaches it: the owner. */
     expect(windowForDay(windows, 61)).toBeNull();

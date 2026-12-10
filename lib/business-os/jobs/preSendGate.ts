@@ -22,6 +22,12 @@
  *   3. claim     `claim_client_send` (J-R3): a pass row written BEFORE the send.
  *                A live claim for the same job and entity inside the job's
  *                interval turns it into `refuse duplicate_within:<job>`.
+ *   3a. spacing  `invoice_chase` only: no two emails about invoices to the same
+ *                client within `CLIENT_INVOICE_EMAIL_SPACING_DAYS` calendar
+ *                days, whichever sender (owner decision 2026-12-09). A send
+ *                inside the window is refused `client_spacing` with `defer`
+ *                and `notBefore`: the chaser moves its row to that day, the
+ *                agent's next weekly run picks it up. Never dropped.
  *   4. checks    the A3 rule checks (`holdChecks.ts`, slice 8: the money jobs
  *                `invoice_chase` and `quote_follow_up` only, OQ-5). A check's
  *                reason turns the claim into a `hold` row (the held item,
@@ -73,6 +79,9 @@ import { whoHandles, type HandlerEntity, type HandlerFacts } from './whoHandles'
 import { loadHandlerFacts } from './loadHandlerFacts';
 import { HOLD_DAYS, runHoldChecks } from './holdChecks';
 import { minIntervalFor } from './minInterval';
+import { userPreferencesRepository } from '@/lib/repositories/UserPreferencesRepository';
+import { businessDateKey, businessInstant, safeTimezone, shiftBusinessDateKey } from '@/lib/scheduling/businessTime';
+import { CLIENT_INVOICE_EMAIL_SPACING_DAYS, nextAllowedInvoiceEmailDay } from '@/lib/payments/reminderSchedule';
 
 const logger = createLogger({ module: 'BusinessOS', service: 'PreSendGate' });
 
@@ -122,6 +131,12 @@ export interface PreSendGateInput {
   amounts?: ReadonlyArray<{ amount: number | null; currency: string | null }> | null;
   /** Loaded once per run by the caller (`createHandlerFactsCache`). Loaded here when absent. */
   facts?: HandlerFacts;
+  /**
+   * The address the message goes to, for the client claim when there is no CRM
+   * contact (an ad-hoc invoice with only `client_email`, SA R5). Read
+   * user-scoped by the send function, like `contactId`.
+   */
+  recipientEmail?: string | null;
 }
 
 export type GateVerdict = 'pass' | 'hold' | 'refuse' | 'owner';
@@ -137,6 +152,142 @@ export interface GateDecision {
    * attempt (SA SR-11): try again on a later run.
    */
   defer: boolean;
+  /**
+   * The earliest instant (ISO) a deferred send may be tried again, when the
+   * gate knows it: the client-spacing refusal sets it to 08:00 on the first
+   * allowed day on the business's calendar. Absent on every other answer.
+   */
+  notBefore?: string;
+  /**
+   * The client claim this pass also holds (`invoice_chase` only): released with
+   * the entity claim when the provider definitely rejects the send.
+   */
+  clientClaimId?: string;
+}
+
+/** The reason a send waits for the client spacing. Deferred, never terminal. */
+export const CLIENT_SPACING_REASON = 'client_spacing:invoice_chase';
+
+/** The hour a deferred-by-spacing send becomes due, on the business's clock. */
+const SPACING_RESUME_AT = '08:00';
+
+/**
+ * The client spacing (owner decision 2026-12-09): has this business written to
+ * this client about an invoice within the last `CLIENT_INVOICE_EMAIL_SPACING_DAYS`
+ * days on its own calendar? Returns the instant the next email may go, or null
+ * when it may go now.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY HERE. Three senders write to a client about invoices: the milestone
+ * chaser (`payment_reminders`), the collection agent and the owner's chase
+ * button (`sendInvoiceChase`). Each deduped only against itself or one
+ * invoice, so the chaser's day-7 note and the agent's first statement could
+ * land a day apart. Every one of them passes this gate and leaves a `pass` or
+ * `owner` row in `client_send_decisions`, so the gate is the one place that
+ * sees them all.
+ *
+ * CALENDAR DAYS, NOT HOURS. The chaser's own steps are three days apart
+ * (-3, 0, 3) and its send window drifts by an hour or two; a 72-hour floor
+ * would push its own day-3 note by a day. Calendar days on the business's
+ * clock keep the schedule and still stop "yesterday and today".
+ *
+ * A read that FAILS (the repository's `error`, or a throw) defers the send: a
+ * history we cannot read is when a double contact is most likely. The owner's own press
+ * never reaches this (it returns at step 1) but its row counts here, so an
+ * automatic sender waits three days after the owner wrote too.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+async function clientSpacingBlocksUntil(
+  userId: string,
+  contactId: string
+): Promise<{ until: string | null; unreadable: boolean }> {
+  /* A day of slack on the lookback so no zone can put the last send outside it. */
+  const since = new Date(Date.now() - (CLIENT_INVOICE_EMAIL_SPACING_DAYS + 1) * 86_400_000);
+  const last = await clientSendDecisionRepository.lastSendToContact({
+    userId,
+    jobId: 'invoice_chase',
+    contactId,
+    since,
+  });
+  if (last.error) return { until: null, unreadable: true };
+  if (!last.data) return { until: null, unreadable: false };
+
+  const stored = await userPreferencesRepository.findTimezone(userId);
+  const zone = safeTimezone(stored.data);
+  const now = new Date();
+  const allowedOn = nextAllowedInvoiceEmailDay(
+    businessDateKey(new Date(last.data), zone),
+    businessDateKey(now, zone)
+  );
+  if (!allowedOn) return { until: null, unreadable: false };
+  return { until: businessInstant(allowedOn, SPACING_RESUME_AT, zone).toISOString(), unreadable: false };
+}
+
+/** The job id the client claims are written under: its own, so no per-entity measure pairs them. */
+export const CLIENT_CLAIM_JOB = 'invoice_chase_client';
+
+/** The client key of an invoice email: the CRM contact, or the address when there is none (SA R5). */
+export function clientKeyFor(contactId: string | null, recipientEmail?: string | null): string | null {
+  if (contactId) return `client:${contactId}`;
+  const email = recipientEmail?.trim().toLowerCase();
+  return email ? `email:${email}` : null;
+}
+
+type ClientSlot = { claimed: true; id: string } | { claimed: false; notBefore: string | null };
+
+/**
+ * Take the client claim (step 3b). The interval reaches back to 00:00 on the
+ * business day `CLIENT_INVOICE_EMAIL_SPACING_DAYS - 1` days ago, so a claim
+ * conflicts exactly when the last one fell inside the calendar window 3a uses.
+ * A loser reads the winning row to name the first allowed day; if that read
+ * fails it waits the full window from today, which is late, never early.
+ */
+async function claimClientSlot(params: {
+  userId: string;
+  clientKey: string;
+  contactId: string | null;
+  sender: GateSender;
+  origin: SendOrigin;
+  entityId: string;
+}): Promise<ClientSlot> {
+  const stored = await userPreferencesRepository.findTimezone(params.userId);
+  const zone = safeTimezone(stored.data);
+  const now = new Date();
+  const todayKey = businessDateKey(now, zone);
+  const windowStart = businessInstant(
+    shiftBusinessDateKey(todayKey, -(CLIENT_INVOICE_EMAIL_SPACING_DAYS - 1)),
+    '00:00',
+    zone
+  );
+  const seconds = Math.max(1, Math.ceil((now.getTime() - windowStart.getTime()) / 1000));
+
+  const result = await clientSendDecisionRepository.claim({
+    userId: params.userId,
+    jobId: CLIENT_CLAIM_JOB,
+    entityType: 'contact',
+    entityId: params.clientKey,
+    contactId: params.contactId,
+    sender: params.sender,
+    decision: 'pass',
+    reasons: [],
+    inputs: { for_entity: params.entityId },
+    origin: params.origin as Record<string, unknown>,
+    message: null,
+    minInterval: `${seconds} seconds`,
+    holdDays: null,
+  });
+  if (result.error || !result.data) return { claimed: false, notBefore: null };
+  if (result.data.claimed) return { claimed: true, id: result.data.decisionId };
+
+  let lastKey = todayKey;
+  if (result.data.conflictId) {
+    const winner = await clientSendDecisionRepository.findById(result.data.conflictId, params.userId);
+    const createdAt = (winner.data as { created_at?: string } | null)?.created_at;
+    if (createdAt) lastKey = businessDateKey(new Date(createdAt), zone);
+  }
+  const allowedOn =
+    nextAllowedInvoiceEmailDay(lastKey, todayKey) ?? shiftBusinessDateKey(todayKey, CLIENT_INVOICE_EMAIL_SPACING_DAYS);
+  return { claimed: false, notBefore: businessInstant(allowedOn, SPACING_RESUME_AT, zone).toISOString() };
 }
 
 /** May the send go ahead? `owner` and `pass` only. */
@@ -304,6 +455,35 @@ export async function preSendGate(input: PreSendGateInput): Promise<GateDecision
   }
 
   /*
+   * 3a. The client spacing, `invoice_chase` only (see `clientSpacingBlocksUntil`).
+   *     After ownership, so only the sender that owns the send waits; before the
+   *     checks and the claim, so a deferred send writes no claim and holds
+   *     nothing. Nothing is recorded: the row's next attempt asks again.
+   */
+  if (jobId === 'invoice_chase' && contactId) {
+    let spacing: { until: string | null; unreadable: boolean };
+    try {
+      spacing = await clientSpacingBlocksUntil(userId, contactId);
+    } catch (err) {
+      /* FAILS CLOSED (SA re-review R1). This is the one cross-sender guard for a
+         promise printed in the owner's copy, and nothing else stands between the
+         chaser's day-7 note and the agent's statement. A wiring fault that opened
+         it would be invisible; one that closes it shows at once in the drain's
+         `deferred` count and costs no client email. */
+      logger.error({ err, userId, jobId, sender }, 'Client spacing could not be asked; the send waits');
+      spacing = { until: null, unreadable: true };
+    }
+
+    if (spacing.unreadable) {
+      return { verdict: 'refuse', decisionId: null, reasons: ['client_spacing_unreadable'], defer: true };
+    }
+    if (spacing.until) {
+      logger.info({ userId, jobId, sender, notBefore: spacing.until }, 'Invoice email waits: this client was written to within the spacing');
+      return { verdict: 'refuse', decisionId: null, reasons: [CLIENT_SPACING_REASON], defer: true, notBefore: spacing.until };
+    }
+  }
+
+  /*
    * 4. The A3 checks (slice 8: the money jobs only), asked BEFORE the claim so
    *    the one row written is the pass or the hold. `owner_only` jobs have no
    *    automatic owner to check. A check that cannot READ its facts holds
@@ -368,6 +548,54 @@ export async function preSendGate(input: PreSendGateInput): Promise<GateDecision
     return { verdict: 'hold', decisionId: claimed.data.decisionId, reasons: holdReasons, defer: false };
   }
 
+  /*
+   * 3b. THE CLIENT CLAIM, `invoice_chase` only: atomic, one winner per client.
+   *
+   * Step 3a READS when the client last heard from us; it cannot stop two senders
+   * that read at the same moment. Live, 22 November and 7 December: the agent
+   * sent one client TWO statements in the same second (14 rows for 7 invoices),
+   * because its invoices for that client were chased concurrently and each call
+   * passed both reads before either recorded its send (SA R4, proven). So the
+   * pass also takes a claim on the CLIENT, through the same `claim_client_send`
+   * (its advisory lock on user, job and entity serialises the callers), keyed
+   * `client:<contact>` or `email:<address>` under its own job id, with an
+   * interval that reaches back to the start of the business day
+   * `CLIENT_INVOICE_EMAIL_SPACING_DAYS - 1` days ago, the calendar rule of 3a.
+   * Exactly one caller wins; every other defers to the first allowed day and
+   * releases the entity claim it took, so nothing is sent and nothing is stuck.
+   * The chaser, the agent and the advisor all pass here; the owner returned at
+   * step 1 and is never blocked.
+   */
+  if (jobId === 'invoice_chase') {
+    const clientKey = clientKeyFor(contactId, input.recipientEmail);
+    if (clientKey) {
+      let slot: ClientSlot;
+      try {
+        slot = await claimClientSlot({ userId, clientKey, contactId, sender, origin, entityId: entity.id });
+      } catch (err) {
+        logger.error({ err, userId, jobId, sender }, 'The client claim could not be taken; the send waits');
+        slot = { claimed: false, notBefore: null };
+      }
+
+      if (!slot.claimed) {
+        /* Release the entity claim: this send is not happening now. */
+        const { error: releaseError } = await clientSendDecisionRepository.markSendFailed(claimed.data.decisionId, userId);
+        if (releaseError) {
+          logger.error({ err: releaseError, userId, jobId }, 'A deferred send kept its invoice claim; it may wait out the interval');
+        }
+        return {
+          verdict: 'refuse',
+          decisionId: claimed.data.decisionId,
+          reasons: [slot.notBefore ? CLIENT_SPACING_REASON : 'client_spacing_unreadable'],
+          defer: true,
+          ...(slot.notBefore ? { notBefore: slot.notBefore } : {}),
+        };
+      }
+
+      return { verdict: 'pass', decisionId: claimed.data.decisionId, reasons: [], defer: false, clientClaimId: slot.id };
+    }
+  }
+
   /* 5. */
   return { verdict: 'pass', decisionId: claimed.data.decisionId, reasons: [], defer: false };
 }
@@ -393,6 +621,13 @@ export async function recordSendFailed(decision: GateDecision, userId: string): 
   const { error } = await clientSendDecisionRepository.markSendFailed(decision.decisionId, userId);
   if (error) {
     logger.error({ err: error, decisionId: decision.decisionId, userId }, 'A failed send kept its claim; a retry may wait out the interval');
+  }
+  /* The client claim goes with it: nothing reached the client. */
+  if (decision.clientClaimId) {
+    const { error: clientError } = await clientSendDecisionRepository.markSendFailed(decision.clientClaimId, userId);
+    if (clientError) {
+      logger.error({ err: clientError, userId }, 'A failed send kept its client claim; the client waits out the spacing');
+    }
   }
 }
 

@@ -32,7 +32,7 @@ import {
   TRIGGERABLE_PROCESSES,
   type TriggerableProcess,
 } from '@/lib/business-os/insight/kernel/TriggerableProcesses';
-import { overdueMilestones } from '@/lib/payments/overdueMilestones';
+import { DEFAULT_OVERDUE_DAYS, overdueMilestones } from '@/lib/payments/overdueMilestones';
 import type { JobId, SenderId } from './jobs';
 
 /** Every sender of one job, found by its `jobId` on the existing entries. */
@@ -68,9 +68,17 @@ export function sendersForJob(jobId: JobId): JobSenders {
  * line, so an owner with one early milestone never gets the agent earlier than
  * today. `senderOrder.test.ts` reads the plan and fails if the find moves, so
  * this name and the plan cannot drift. Slice 5 moves `tailBoundary` onto it.
+ *
+ * THE CHASER'S LAST OVERDUE DAY, BY CONSTRUCTION (owner decision 2026-12-09:
+ * the chaser writes on days 3 and 7 and stops; the agent takes over from day
+ * 8). With a `[3,7,14]` default the agent's window was silently pushed to day
+ * 15 by `max(lastMilestone, 7)` while its plan still selected from day 8.
+ * Deriving it from `DEFAULT_OVERDUE_DAYS` makes that mismatch impossible in
+ * code, and `reminderScheduleIsOneSchedule.guard.test.ts` pins the plan's
+ * literal `"days": -7` and `tailBoundary` to the same number.
  * ─────────────────────────────────────────────────────────────────────────────
  */
-export const AGENT_TAIL_STARTS_AFTER_DAYS = 7;
+export const AGENT_TAIL_STARTS_AFTER_DAYS = Math.max(...DEFAULT_OVERDUE_DAYS);
 
 /** One sender's stretch of an invoice's life, in days past due. */
 export interface SenderWindow {

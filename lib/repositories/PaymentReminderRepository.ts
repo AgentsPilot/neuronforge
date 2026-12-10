@@ -265,6 +265,58 @@ export class PaymentReminderRepository {
     }
   }
 
+  /**
+   * Move a reminder to the day it belongs on, because the due date it was
+   * written for has changed (the "never early" check, `reminderTiming`).
+   *
+   * Two callers, two starting states:
+   *   - the drain, on a row it has CLAIMED (`claimedAttempts` given): back to
+   *     `pending`, claim released, the attempt the claim spent given back, as
+   *     `defer` does. Moving is not a failure and must never walk a row toward
+   *     the reaper's dead letter.
+   *   - the invoice edit, on a row still `pending` (no `claimedAttempts`).
+   *
+   * `scheduled_at` moves (not only `next_attempt_at`), so every reader of the
+   * queue, the Needs-you card's "next reminder" included, sees the real day.
+   * Conditional on the starting status, so a row another worker has taken in
+   * the meantime is left to it.
+   *
+   * Returns how many rows moved (0 or 1), so a caller never counts a row that
+   * another worker took in the meantime as moved (SA S5/S6).
+   *
+   * B1: scoped by id AND user_id. B2: no `updated_at`.
+   */
+  async reschedule(
+    id: string,
+    userId: string,
+    scheduledAt: string,
+    options: { claimedAttempts?: number } = {}
+  ): Promise<PaymentRepositoryResult<number>> {
+    try {
+      const fromClaim = options.claimedAttempts !== undefined;
+      const { data, error } = await this.supabase
+        .from('payment_reminders')
+        .update({
+          status: 'pending',
+          scheduled_at: scheduledAt,
+          next_attempt_at: null,
+          claimed_by: null,
+          claimed_at: null,
+          ...(fromClaim ? { attempts: Math.max(0, (options.claimedAttempts ?? 1) - 1) } : {}),
+        })
+        .eq('id', id)
+        .eq('user_id', userId)
+        .eq('status', fromClaim ? 'processing' : 'pending')
+        .select('id');
+
+      if (error) throw error;
+      return { data: data?.length || 0, error: null };
+    } catch (error) {
+      logger.error({ err: error, id, userId }, 'Failed to reschedule reminder');
+      return { data: null, error: error as Error };
+    }
+  }
+
   /** Cancel a single pending reminder. Returns the number of rows cancelled. B2: no `updated_at`. */
   async cancel(id: string, userId: string): Promise<PaymentRepositoryResult<number>> {
     try {
@@ -424,6 +476,58 @@ export class PaymentReminderRepository {
    * at its own kind, while the person reading the inbox saw one invoice, three
    * days, three emails.
    */
+  /**
+   * The overdue reminders this business wrote to one client since `since`,
+   * newest first, with their metadata: the collection agent's weekly cadence
+   * reads its OWN statements out of them (`metadata.via`, `askedByAPerson`,
+   * `sender`) in `sendInvoiceChase`.
+   *
+   * Scoped by `user_id` (CLAUDE.md rule 4), unlike `findRecentByContact`. Keyed
+   * on the contact, or on the invoice where there is no CRM contact.
+   * Returns `id, metadata`, at most 50 rows.
+   */
+  async findRecentOverdueForClient(params: {
+    userId: string;
+    /** The client; when absent, the invoice stands in for it (an ad-hoc invoice with no CRM row). */
+    contactId?: string | null;
+    invoiceId?: string | null;
+    /** ISO instant: rows created at or after it. */
+    since: string;
+    statuses: readonly string[];
+  }): Promise<PaymentRepositoryResult<Array<{ id: string; metadata: Record<string, unknown> | null }>>> {
+    try {
+      if (!params.contactId && !params.invoiceId) {
+        throw new Error('findRecentOverdueForClient needs a contactId or an invoiceId');
+      }
+      let query = this.supabase
+        .from('payment_reminders')
+        .select('id, metadata')
+        .eq('user_id', params.userId)
+        .eq('reminder_type', 'overdue')
+        .gte('created_at', params.since)
+        .in('status', [...params.statuses]);
+      query = params.contactId
+        ? query.eq('contact_id', params.contactId)
+        : query.eq('invoice_id', params.invoiceId as string);
+
+      /* Newest first BEFORE the limit, so a client with many consolidated
+         invoices cannot have the agent's own latest row cut off (SA A-R1 nit). */
+      const { data, error } = await query.order('created_at', { ascending: false }).limit(50);
+
+      if (error) throw error;
+      return {
+        data: ((data ?? []) as Array<{ id: string; metadata: Record<string, unknown> | null }>),
+        error: null,
+      };
+    } catch (error) {
+      logger.error(
+        { err: error, userId: params.userId, contactId: params.contactId ?? null, invoiceId: params.invoiceId ?? null },
+        'Failed to read recent overdue reminders for a client'
+      );
+      return { data: null, error: error as Error };
+    }
+  }
+
   /**
    * Has this CLIENT been chased recently, about anything?
    *

@@ -32,7 +32,7 @@
 const findById = jest.fn();
 const listInvoices = jest.fn();
 const findRecentByInvoice = jest.fn();
-const findRecentByContact = jest.fn();
+const findRecentOverdueForClient = jest.fn();
 const createReminder = jest.fn();
 const sendEmail = jest.fn();
 
@@ -48,7 +48,7 @@ jest.mock('@/lib/repositories/PaymentRepository', () => ({
 jest.mock('@/lib/repositories/PaymentReminderRepository', () => ({
   paymentReminderRepository: {
     findRecentByInvoice: (...a: unknown[]) => findRecentByInvoice(...a),
-    findRecentByContact: (...a: unknown[]) => findRecentByContact(...a),
+    findRecentOverdueForClient: (...a: unknown[]) => findRecentOverdueForClient(...a),
     create: (...a: unknown[]) => createReminder(...a),
   },
 }));
@@ -138,12 +138,18 @@ beforeEach(() => {
      single-invoice chase. */
   listInvoices.mockResolvedValue({ data: [], error: null });
   findRecentByInvoice.mockResolvedValue({ data: [], error: null });
-  findRecentByContact.mockResolvedValue({ data: [], error: null });
+  findRecentOverdueForClient.mockResolvedValue({ data: [], error: null });
   createReminder.mockResolvedValue({ data: { id: 'rem-1' }, error: null });
   sendEmail.mockResolvedValue({ sent: true });
 });
 
 describe('it asks before it sends', () => {
+  /*
+   * Since the owner's decision of 2026-12-09 the read goes through
+   * `findRecentOverdueForClient` (SA re-review A-R1) and the weekly window
+   * counts only the agent's OWN statements (`metadata.via: 'invoice_chase'`,
+   * no person asked). The cross-sender spacing is the pre-send gate's.
+   */
   it('reads the chase history for this CLIENT, over seven days', async () => {
     /*
      * The window was always right and the UNIT was wrong. Keyed on the invoice,
@@ -152,20 +158,21 @@ describe('it asks before it sends', () => {
      */
     await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT);
 
-    expect(findRecentByContact).toHaveBeenCalledTimes(1);
+    expect(findRecentOverdueForClient).toHaveBeenCalledTimes(1);
     expect(findRecentByInvoice).not.toHaveBeenCalled();
-    const [contactId, type, since, statuses] = findRecentByContact.mock.calls[0];
+    const [{ userId, contactId, since, statuses }] = findRecentOverdueForClient.mock.calls[0];
 
+    expect(userId).toBe(USER);
     expect(contactId).toBe('contact-1');
-    /* The type the scheduled chaser already writes, so one read sees both
-       senders. */
-    expect(type).toBe('overdue');
     expect(Math.round((Date.now() - Date.parse(since as string)) / 86_400_000)).toBe(7);
     expect(statuses).toEqual(['pending', 'processing', 'sent']);
   });
 
-  it('refuses when anything chased this client inside the window', async () => {
-    findRecentByContact.mockResolvedValue({ data: [{ id: 'rem-earlier' }], error: null });
+  it("refuses when the agent's own statement went to this client inside the window", async () => {
+    findRecentOverdueForClient.mockResolvedValue({
+      data: [{ id: 'rem-earlier', metadata: { via: 'invoice_chase' } }],
+      error: null,
+    });
 
     const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT);
 
@@ -174,13 +181,24 @@ describe('it asks before it sends', () => {
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
+  it("the milestone chaser's own reminder does not hold the agent back (the gate spaces them)", async () => {
+    findRecentOverdueForClient.mockResolvedValue({
+      data: [{ id: 'rem-chaser', metadata: { overdueDays: 7 } }],
+      error: null,
+    });
+
+    const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT);
+
+    expect(String(outcome.reason ?? '')).not.toContain('already chased');
+  });
+
   it('refuses when the history cannot be read — fails closed', async () => {
     /*
      * An unreadable history is exactly when a duplicate is most likely, so it
      * is not permission to send. A chaser that goes quiet is a late invoice;
      * one that sends blind is a client hearing the same demand twice.
      */
-    findRecentByContact.mockResolvedValue({ data: null, error: new Error('database unreachable') });
+    findRecentOverdueForClient.mockResolvedValue({ data: null, error: new Error('database unreachable') });
 
     const outcome = await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT);
 
@@ -200,14 +218,14 @@ describe('it asks before it sends', () => {
      */
     await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT);
 
-    const [, , , statuses] = findRecentByContact.mock.calls[0];
+    const [{ statuses }] = findRecentOverdueForClient.mock.calls[0];
     expect(statuses).toContain('pending');
   });
 
   it('does not count a cancelled or failed one', async () => {
     /* The owner called it off, or it never arrived. Neither is in the client's
        inbox, so neither may silence a week of chasing. */
-    const [, , , statuses] = (await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT), findRecentByContact.mock.calls[0]);
+    const [{ statuses }] = (await sendInvoiceChase(INVOICE, USER, CONTEXT, AS_THE_AGENT), findRecentOverdueForClient.mock.calls[0]);
 
     expect(statuses).not.toContain('cancelled');
     expect(statuses).not.toContain('failed');

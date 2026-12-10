@@ -1,7 +1,13 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { PAYMENT_TERMS_PRESETS } from '@/lib/payments/paymentTerms';
+import {
+  PAYMENT_TERMS_PRESETS,
+  DEFAULT_PAYMENT_TERMS_DAYS,
+  dueDateKeyForTerms,
+  presetForDays,
+  termsValueForDays,
+} from '@/lib/payments/paymentTerms';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
@@ -211,7 +217,7 @@ function InvoiceDocumentStyles() {
 }
 
 export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, contactEmail }: Props) {
-  const { currencyCode, businessCurrency, availableCurrencies, t, isRTL, language } = useLanguage();
+  const { currencyCode, businessCurrency, availableCurrencies, t, isRTL, language, timezone } = useLanguage();
   const { openConfiguration } = useConfigurationDialog();
 
   /*
@@ -234,6 +240,30 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
    */
   const [gateMissing, setGateMissing] = useState<InvoiceField[] | null>(null);
 
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE DUE DATE STARTS FROM THE BUSINESS'S OWN TERMS, ON ITS OWN CALENDAR.
+   *
+   * It was always today + 30 and `net_30`, whatever the business had set:
+   * businesses on 7-day and 45-day terms were raising invoices with a date
+   * they never chose. And it was computed with `toISOString()`, the UTC date,
+   * so after local midnight in Israel it started from yesterday and came out a
+   * day early. The due date decides when the client is reminded, so an early
+   * date is an early reminder.
+   *
+   * `invoice_payment_terms_days` arrives with the readiness read below (the
+   * same GET, no extra request); `null` until it lands, then the default if
+   * the read failed. The day is counted in `timezone` from `useLanguage()`,
+   * which is `user_preferences.timezone`.
+   *
+   * THE OWNER'S PICK WINS. Once a preset or a date has been chosen in this
+   * dialog, `dueDateChosenRef` stops the terms or the zone landing later from
+   * overwriting it.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const [businessTermsDays, setBusinessTermsDays] = useState<number | null>(null);
+  const dueDateChosenRef = React.useRef(false);
+
   const checkInvoiceReadiness = useCallback(async () => {
     try {
       const response = await fetch('/api/business-os/invoice-settings', { cache: 'no-store' });
@@ -241,7 +271,14 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
       // The same function the send gate, the readiness card and the publish
       // gate use. Four surfaces, one definition of "complete".
       setGateMissing(result?.success ? missingInvoiceFields(result.data) : []);
+      const termsDays = result?.success ? result.data?.invoice_payment_terms_days : null;
+      setBusinessTermsDays(
+        typeof termsDays === 'number' && Number.isFinite(termsDays) && termsDays >= 0
+          ? termsDays
+          : DEFAULT_PAYMENT_TERMS_DAYS
+      );
     } catch {
+      setBusinessTermsDays(DEFAULT_PAYMENT_TERMS_DAYS);
       /*
        * A failed check must not stand between an owner and their invoicing.
        * The server refuses a send it cannot justify, so the cost of being wrong
@@ -402,23 +439,26 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
   useEffect(() => {
     // Only reset when transitioning from closed to open
     if (isOpen && !wasOpenRef.current) {
-      const date = new Date();
-      date.setDate(date.getDate() + 30);
+      /* The business's terms where they are already known (a previous open),
+         the default otherwise; the effect below corrects it when the read
+         lands. Counted on the business's calendar, never `toISOString()`. */
+      const termsDays = businessTermsDays ?? DEFAULT_PAYMENT_TERMS_DAYS;
+      dueDateChosenRef.current = false;
 
       setFormData({
         contact_id: contactId || '',
         client_name: contactName || '',
         client_email: contactEmail || '',
         amount: 0,
-        due_date: date.toISOString().split('T')[0],
-        payment_terms: 'net_30',
+        due_date: dueDateKeyForTerms(termsDays, timezone),
+        payment_terms: termsValueForDays(termsDays),
         notes: '',
         send_via_stripe: true,
       });
 
       // Reset line items
       setLineItems([{ description: '', quantity: 1, unit_price: 0, total: 0 }]);
-      setDueDatePreset('net30');
+      setDueDatePreset(presetForDays(termsDays)?.value ?? 'custom');
       // No currency to reset — it is derived from the service on the invoice,
       // and clearing the line items above already returns it to the default.
 
@@ -435,7 +475,25 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
     }
 
     wasOpenRef.current = isOpen;
+    /* `businessTermsDays` and `timezone` are left out on purpose: this effect
+       runs on the open transition only, and the effect below re-derives the
+       pre-filled date when either arrives later (SA review, section 5). */
   }, [isOpen, contactId, contactName, contactEmail]);
+
+  /*
+   * The business's terms or its stored timezone arrived after the dialog
+   * opened: re-derive the pre-filled due date from them, unless the owner has
+   * already chosen one. See `businessTermsDays`.
+   */
+  useEffect(() => {
+    if (!isOpen || businessTermsDays === null || dueDateChosenRef.current) return;
+    setFormData(prev => ({
+      ...prev,
+      due_date: dueDateKeyForTerms(businessTermsDays, timezone),
+      payment_terms: termsValueForDays(businessTermsDays),
+    }));
+    setDueDatePreset(presetForDays(businessTermsDays)?.value ?? 'custom');
+  }, [isOpen, businessTermsDays, timezone]);
 
   const loadContacts = async () => {
     try {
@@ -531,17 +589,19 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
   };
 
   const selectDueDatePreset = (preset: typeof dueDatePresets[0]) => {
+    // The owner's choice: nothing pre-filled may overwrite it from here on.
+    dueDateChosenRef.current = true;
+
     if (preset.value === 'custom') {
       setDueDatePreset('custom');
       setShowDueDateDropdown(false);
       return;
     }
 
-    const date = new Date();
-    date.setDate(date.getDate() + preset.days);
     setFormData(prev => ({
       ...prev,
-      due_date: date.toISOString().split('T')[0],
+      // The business's calendar day, not the UTC one (see `businessTermsDays`).
+      due_date: dueDateKeyForTerms(preset.days, timezone),
       payment_terms: preset.value,
     }));
     setDueDatePreset(preset.value);
@@ -1246,6 +1306,7 @@ export function InvoiceModal({ isOpen, onClose, onSave, contactId, contactName, 
                     className="text-transparent"
                     value={formData.due_date}
                     onChange={(e) => {
+                      dueDateChosenRef.current = true;
                       setFormData(prev => ({ ...prev, due_date: e.target.value }));
                       setDueDatePreset('custom');
                     }}

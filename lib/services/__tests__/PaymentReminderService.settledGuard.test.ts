@@ -210,9 +210,23 @@ describe("the sender's settled guard reads the money, not the projection", () =>
 
   it('a genuinely outstanding invoice is NOT skipped — the guard stays narrow', async () => {
     // Without this, a guard that skipped everything would pass every test above.
-    const { result, send } = await dispatch(OUTSTANDING);
+    /*
+     * The clock is pinned to the morning of the due date. A `due_today` row now
+     * sends only ON the due day (the never-early check, `reminderTiming`), and
+     * this file's real clock is months past 2026-09-30. Only `Date` is faked.
+     */
+    jest.useFakeTimers({
+      now: new Date('2026-09-30T09:00:00.000Z'),
+      doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout',
+        'setInterval', 'clearInterval', 'queueMicrotask', 'performance'],
+    });
+    try {
+      const { result, send } = await dispatch(OUTSTANDING);
 
-    expect(result.skipped).toBeFalsy();
-    expect(send).toHaveBeenCalledTimes(1);
+      expect(result.skipped).toBeFalsy();
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
