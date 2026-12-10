@@ -19,6 +19,7 @@ What each verdict *means*, the checks and the flags are in the tool's manual, [s
 | Release smoke | Step 2, right after the release branch is cut | Staging | TL: `QA release-smoke staging` |
 | Hold-rule close | End of step 3, when the approver says the manual check is done | Staging | TL: `QA release-smoke staging` |
 | Post-deploy verify | Step 7, once the Production deployment of the merge is Ready | Production | TL: `QA release-smoke production` |
+| Hotfix post-deploy verify | Lifecycle §6.1, once the Production deployment of the hotfix's merge is Ready | Production | TL: `QA release-smoke production`, naming the hotfix PR |
 
 `QA release-smoke` with no environment: **ask the TL which one, and send nothing until told.** Never guess.
 
@@ -30,6 +31,7 @@ The step-3 close is a **full re-run**, the same command as step 2. It is 10 GETs
 
 - **Release PR.** RM opens it as a **draft at step 1** (§5, L18), so it exists before the first smoke run. Take its number from the TL's brief, or `gh pr list --base production --head release/vYYYY.MM.DD --state open`. Every report in this runbook goes on it.
 - **Release SHA**: read it from the release PR, not the branch, because the branch can be deleted after the step-6 merge: `gh pr view <release PR> --json headRefOid --jq .headRefOid`. Pass all 40 characters; the smoke compares the first 7.
+- **A hotfix** has no Staging run, only step 7. Its "release PR" is the hotfix PR and its "release SHA" is that PR's head (`headRefOid`); everything else in this runbook is the same.
 - **Step 7 SHA: the merge commit, not the release SHA.** Production's stamp is the commit Vercel built on `production`. The release PR is merged with a merge commit (the `production` ruleset accepts nothing else, L19), and that merge commit is a new SHA, so Production never reports the release-branch SHA.
   1. `git fetch origin production`: this brings the merge commit and, as its second parent, the release SHA.
   2. From the same PR: `gh pr view <release PR> --json headRefOid,mergeCommit --jq '.headRefOid, .mergeCommit.oid'` prints the release SHA, then the merge SHA.
@@ -97,14 +99,15 @@ The fence is required: without it GitHub renders the report's `#   Check …` co
    } > <post file>
    ````
 
-   For the step-3 close and for step 7, only the header line differs, in the same form:
+   For the step-3 close, for step 7 and for a hotfix's step 7, only the header line differs, in the same form:
 
    ```bash
    printf 'Release smoke: step 3 close, staging, release/vYYYY.MM.DD at <full release SHA>, run 1, GREEN, exit 0\n\n'
    printf 'Release smoke: step 7, production, release/vYYYY.MM.DD at <full release SHA>, merge <full merge SHA>, trees identical: yes, run 1, GREEN, exit 0\n\n'
+   printf 'Release smoke: step 7, production, hotfix/<slug> at <full hotfix SHA>, merge <full merge SHA>, trees identical: yes, run 1, GREEN, exit 0\n\n'
    ```
 
-   RM matches these headers at release steps 4 and 8 ([RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md)): a short SHA makes step 8 refuse.
+   RM matches these headers at release steps 4 and 8 and at the hotfix publish ([RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md) §10): a short SHA makes step 8 or H6a refuse.
 
 3. Grep **the post file**, header included: `grep -c vercel.app <post file>` must print `0`. If it prints anything else, do not post; tell the TL.
 4. Post it: `gh pr comment <release PR> --body-file <post file>`.
@@ -123,5 +126,6 @@ A real red (the second run) is a §8.1 intake with the label `source:qa-agent`, 
 
 | Date | Change | Details |
 |---|---|---|
+| 2026-12-08 | Hotfix step 7 | R11.3: the hotfix post-deploy verify in §1, a hotfix's PR and SHA in §2, and the hotfix step-7 header in §5, which RM's hotfix publish (H6a) matches. The smoke, its output and QA's procedure are unchanged. Pinned by `tests/release-runbook.guard.test.ts` G-8 |
 | 2026-12-08 | Header SHA format pinned | R11.2 SA-C4: the report header carries the full 40-character release SHA, and at step 7 the full merge SHA too; example headers for the step-3 close and step 7. RM's release steps 4 and 8 match on them. The smoke, its output and QA's procedure are unchanged. Pinned by `tests/release-runbook.guard.test.ts` G-8 |
 | 2026-12-06 | Created | R10 SM-2: the `release-smoke` procedure for §5 steps 2, 3 (close) and 7. Step 7 passes the merge commit after a tree-equality check; the report no longer prints the origin; QA posts every report on the release PR, which opens as a draft at step 1 (L18); `production` takes merge commits only (L19) |

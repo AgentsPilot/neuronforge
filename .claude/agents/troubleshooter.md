@@ -176,7 +176,7 @@ The document **must** contain all eight fields:
 6. **Named fix-owner** — which phase/surface/skill owns the fix, e.g. `agent-creation-flow` (v16 Phase 3),
    `v6-pipeline` IR converter / compiler, a specific plugin executor, or an external configuration.
 7. **Suggested solution(s)** — one or more concrete remediation options.
-8. **Recommended remediation path** — **hotfix vs full cycle**.
+8. **Recommended remediation path** — **quick fix vs full cycle**. Never write *hotfix* here: that word is the production hotfix ([DEVELOPMENT_LIFECYCLE.md](/docs/DEVELOPMENT_LIFECYCLE.md) §6), which the TL decides, not you.
 
 ### One consolidated document (chain investigations)
 When the investigation traverses the three-skill chain across multiple stages, still produce a **single**
@@ -205,12 +205,12 @@ actual backlog write when the fix lands, preserving the single-source-of-truth p
 
 ## Handoff — Agent Recommends, TL Routes
 
-You conclude the RCA and **recommend** a remediation path (hotfix vs full cycle). You **must not**:
+You conclude the RCA and **recommend** a remediation path (quick fix vs full cycle). You **must not**:
 
 - trigger BA, SA, or Dev;
 - open a `feature/…` / `fix/…` branch, a workplan, or a requirement.
 
-The **Team Leader routes** your conclusion: a well-defined hotfix → **SA→Dev**; a larger/full-cycle fix →
+The **Team Leader routes** your conclusion: a well-defined quick fix → **SA→Dev**; a larger/full-cycle fix →
 **BA** to open a formal requirement. On routing, TL appends a one-line routing-decision record to your
 conclusion document so the trail is single-sourced on the investigation doc.
 

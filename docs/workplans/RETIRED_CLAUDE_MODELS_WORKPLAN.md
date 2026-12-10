@@ -33,7 +33,9 @@ Anthropic has retired several Claude models that the app still names as live cal
 16. [Commit Info](#commit-info)
 17. [SA Code Review — slices 1–3](#sa-code-review--slices-13)
 18. [SA Code Review — slice 4](#sa-code-review--slice-4)
-19. [Change History](#change-history)
+19. [SA Code Review — S2-7 and 5.7](#sa-code-review--s2-7-and-57)
+20. [SA Review — Environment changes (R-7)](#sa-review--environment-changes-r-7)
+21. [Change History](#change-history)
 
 ---
 
@@ -544,7 +546,56 @@ Levels: `console.error` → `error`, `console.warn` → `warn`, `console.log` �
 
 ## Environment changes
 
-*DO adds this section per `env-change-protocol` for slice 3 (two rows, staging then production) and the C-2 probe; SA reviews it with the workplan.*
+*Written by DO, 2026-12-08, per `env-change-protocol` and `supabase-ops` §4 (R-7). SA reviews it before anything is applied. The C-2 probe is a read-only call, not an environment change, so it stays in the QA report (R-7).*
+
+### Pre-apply runs (DO, 2026-12-08)
+
+All runs went through `execute_sql` inside `begin read only; …; commit;`. Neither file has a `SET` line.
+
+| Run | Staging Supabase project | Production Supabase project |
+|---|---|---|
+| Pre-check (`scripts/precheck-retired-claude-model-rows.sql`) | **13 rows.** Gates 1–8 `ok`. Row 6: `anthropic / claude-3-5-haiku-20241022`. Row 7: `"claude-sonnet-4"` (string). Row 9: high `openai / gpt-4o`, low `openai / gpt-4o-mini`, medium `anthropic / claude-3-5-haiku-20241022`. Row 11: tier-2 key absent, `config_value` is `text`. Row 12: 3 reviewer models, 54 sessions (`claude-sonnet-4-20250514` 9, `claude-sonnet-4-5-20250929` 1, `gpt-5.2` 44). Row 13: 18 | **13 rows.** Gates 1–8 `ok`. Rows 6, 7, 9, 10 and 11 are identical to staging. Row 12: no sessions. Row 13: 18 |
+| Checker, step 2b (`scripts/check-retired-claude-model-rows-migration.sql`) | **8 rows.** C1, C2 and C3 `FAIL`. C4 `ok` (absent). C5 `ok` (1 medium row, 1 fallback row). Rows 7–8 equal pre-check rows 12–13 | **8 rows.** C1, C2 and C3 `FAIL`. C4 and C5 `ok`. Rows 7–8 equal pre-check rows 12–13 |
+| SQ-1 sweep for `claude-opus-4-5` (column names checked in `pg_attribute` first: `system_settings_config.value` jsonb, `ais_system_config.config_value` text) | **0 hits** across 218 `system_settings_config` rows and 59 `ais_system_config` rows. Pre-check rows 9 and 11 hold no `claude-opus-4-5` | **0 hits** (218 and 59 rows). Rows 9 and 11 hold no `claude-opus-4-5` |
+| SQ-1 control (to show the sweep can hit) | The same `value::text ~` form finds the fallback row for `claude-sonnet-4`: 1 hit | 1 hit |
+
+**Reader check behind the timing answer** (`git grep` on `origin/main` and `origin/production`, the two deployed branches). The only reader of `model_routing_config` is `AISConfigService.getModelRoutingConfig`. Its only callers are the two manual scripts `scripts/test-phase3-*.ts`, which are not deployed. Nothing in `app/`, `lib/`, `components/` or `hooks/` reads `orchestrator_fallback_model`.
+
+### Common to both steps
+
+| Field | Value |
+|---|---|
+| What | Migration `20261151`: two `UPDATE`s in one transaction. The `medium` routing row goes to `claude-haiku-4-5-20251001`. `orchestrator_fallback_model` goes to the jsonb `"claude-sonnet-4-6"`. Each value has its own gate rows in the checker (C1 and C2 for the routing row, C3 for the setting), so the two changes are not batched behind one check |
+| When | **Before merge** of the slice-3 PR. Timing test, case **1**: the deployed code keeps working against the new values because no deployed code reads either row (reader check above). This holds for both the code on `main` (staging) and the code on `production`. Pre-conditions: SA has reviewed this section **and** Barak has approved the slice-3 diff. Order: staging, then production |
+| Exact action | Barak opens the SQL editor of the named environment, pastes the full contents of `supabase/migrations/20261151_retired_claude_model_rows.sql`, and runs it once. Nothing else is pasted. He reports success or the error text. An error inside the single `BEGIN; … COMMIT;` means nothing was applied: DO re-runs the checker to confirm the pre-apply state, and the rollback is **not** pasted |
+| Probe | The checker, through the wrapper. Pass: **8 rows**, C1–C5 `ok`, and rows 7–8 equal pre-check rows 12–13. Fewer than 8 rows is a failure. The probe can fail: today's 2b run reads C1–C3 `FAIL` in both environments |
+| How to undo | `supabase/SQL Scripts/20261151_retired_claude_model_rows_rollback.sql`. The undo is known (SA ENV-2): the rollback restores both values exactly, so it may be pasted in the same sitting, but **only on an SA ruling**, never automatically. A migration error means nothing was applied, so there is no rollback. On a checker `FAIL` after a successful apply: re-read the failing row once, then **stop, apply nothing more, and escalate to SA and Barak**. There is no blind rollback. The undo is known: the two old values are the pre-check literals above, and the rollback restores exactly those, guarded to rows that hold the new value. Only `updated_at` is not restored. Once SA agrees, Barak pastes the rollback in the same sitting, and DO re-runs the checker, which must show the 2b shape again (C1–C3 `FAIL`) |
+| Advisors | **Not run, and not needed for this change (SA to confirm).** The migration changes two values and no catalog object: no table, column, policy, grant, function or index. Advisor lints read only the catalog, so a before/after advisor comparison cannot fail because of this change, and a probe that cannot fail is not evidence (`env-change-protocol` step 5). This departs from the `supabase-ops` §2 wording "every migration apply" |
+| Side effect | `scripts/check-baseline-seed.sql` hashes both tables. `updated_at = now()` differs per environment, and that checker treats the difference as admin-edit drift, not a failure (see Slice 3 § Timing) |
+
+### Step 1: apply 20261151 on the staging Supabase project
+
+| Field | Value |
+|---|---|
+| Where (by role) | The staging Supabase project |
+| Tier | Reversible write with a known undo. Barak executes it, per the `supabase-ops` §4 paste flow |
+| Before-state | Pre-check 13 rows, gates `ok`. Checker 2b: 8 rows, C1–C3 `FAIL` (table above, 2026-12-08) |
+| Evidence | Advisors: not run (SA ENV-1). `updated_at` before the paste (ENV-5): routing row `medium` 2025-11-07 07:32:43Z, `orchestrator_fallback_model` 2025-11-04 19:21:04Z. Checker after the apply: **8 rows**, C1–C5 `ok`. The `medium` row reads `anthropic / claude-haiku-4-5-20251001` and the fallback reads `"claude-sonnet-4-6"`. Rows 7–8 equal pre-check rows 12–13, so the history is untouched. Both rows' `updated_at` is 2026-12-09 08:00:23Z, one transaction. The first reported paste had not applied (the rows were unchanged on re-read). The second paste applied |
+| Executed by | Barak (paste). The main session (pre-check and checker) |
+| Date | 2026-12-09 |
+
+### Step 2: apply 20261151 on the production Supabase project
+
+Runs only after step 1's checker reads all `ok`. DO re-runs the pre-check (all gates `ok`) and the 2b checker on production on the day of the apply, because the values above may have changed by then.
+
+| Field | Value |
+|---|---|
+| Where (by role) | The production Supabase project |
+| Tier | Production. SA reviews this plan first, and Barak executes it |
+| Before-state | Re-run on the day of the apply (2026-12-09). Pre-check: 13 rows, gates 1–8 `ok`. Checker 2b: 8 rows, C1–C3 `FAIL`, C4–C5 `ok` |
+| Evidence | Advisors: not run (SA ENV-1). `updated_at` before the paste (ENV-5): routing row `medium` 2025-11-07 07:32:43Z, `orchestrator_fallback_model` 2025-11-04 19:21:04Z. Checker after the apply: **8 rows**, C1–C5 `ok`. The `medium` row reads `anthropic / claude-haiku-4-5-20251001` and the fallback reads `"claude-sonnet-4-6"`. Rows 7–8 equal pre-check rows 12–13 (no sessions, 18 retired price rows), so the history is untouched. Both rows' `updated_at` is 2026-12-09 19:14:44Z, one transaction. Production then had configuration tables from the baseline and no user data |
+| Executed by | Barak (paste). The main session (pre-check and checker) |
+| Date | 2026-12-09 |
 
 ---
 
@@ -925,6 +976,31 @@ QA does not need to re-run more than the new test, which SA has already run gree
 
 ---
 
+## SA Review — Environment changes (R-7)
+
+**Reviewed by SA — 2026-12-08**
+**Status:** ✅ Approved. R-7 is met. Steps 1 and 2 of [Environment changes](#environment-changes) are cleared for Barak to execute at their stated point, once he has approved the slice-3 diff (not yet recorded in this doc; that gate still stands).
+
+### Rulings
+
+| # | Point | Ruling |
+|---|---|---|
+| **ENV-1** | Advisors not run (DO open point 1) | **Accepted, for this migration only.** Both statements are `UPDATE`s of two values; no table, column, policy, grant, function, index or trigger changes, so a before/after advisor comparison cannot fail because of this change. A probe that cannot fail is not evidence (`env-change-protocol` step 5). Conditions: (a) each step's Evidence field says "Advisors not run: values-only DML, no catalog object changed (SA ruling ENV-1)", so the gap is recorded, not silent; (b) this is not a precedent for DDL, function bodies, grants, or DML on catalog or policy-bearing objects; (c) the `supabase-ops` §2 wording ("every migration apply") is unchanged here. A one-line carve-out for values-only DML is a separate skill follow-up, if TL wants one |
+| **ENV-2** | Which rollback rule applies, and when the rollback may be pasted (DO open point 2) | **The known-undo case, but pasted only on SA's ruling.** The `supabase-ops` §4 data-rewriting branch exists because a rollback there restores the shape and not the rows. Here it restores the rows exactly: two scalar values captured by the pre-check, guarded to rows holding the new value; only `updated_at` is lost (see ENV-5). So this is **not** "No known undo", and the rollback may be pasted **in the same sitting**. It is still **not** pasted automatically on a checker `FAIL`: after a committed apply, a `FAIL` on C1 (row changed by hand, so the `UPDATE` matched nothing), C2, C4 or C5 is not caused by this migration, and the rollback would then only put the retired id back on the correct fallback row. Sequence: (a) migration error → nothing applied → DO re-runs the checker, no rollback (as the plan says); (b) checker `FAIL` → re-read the row once → stop, report the rows to SA and Barak → SA rules; if the ruling is rollback, Barak pastes `supabase/SQL Scripts/20261151_retired_claude_model_rows_rollback.sql` in the same sitting and DO re-runs the checker, which must show the 2b shape (C1–C3 `FAIL`, C4–C5 `ok`, 8 rows); (c) production does not start while staging is unresolved. DO's procedure already matches this; DO corrects the one sentence in "How to undo" that names the data-rewriting branch, when filling Evidence (wording only, not blocking) |
+
+### Findings
+
+| # | Finding | Result |
+|---|---|---|
+| **ENV-3** | Renumber 20261145 → 20261151 | ✅ Only the number changed. SA diffed the five files against the pre-renumber copies with `20261145` replaced by `20261151`: rollback, pre-check, checker and text test are identical. The migration differs only where QA's red-proof copy had the old-value predicate removed; the worktree file keeps the predicate SA approved. No stray `20261145` in the five files. `origin/main` (cd1fefe0) ends at 20261150. Text test plus number guard: 2 suites, 56/56 |
+| **ENV-4** | Header timing vs plan; reader check | ✅ The migration header says case 1, before the slice-3 PR merges, after SA review and the user's diff approval, staging then production. That agrees with the plan and with the `supabase-ops` §4 timing test. SA re-ran the reader check on `origin/main` and `origin/production`: `getModelRoutingConfig` has no caller in `app/`, `lib/`, `components/` or `hooks/`, nothing there names `orchestrator_fallback_model`, and no `like('key', …)` prefix read covers it |
+| **ENV-5** | Before-state of `updated_at` (Low, not blocking) | The rollback cannot restore `updated_at`, and the pre-check does not print it. DO records both rows' `updated_at` (one read-only select) in each step's Evidence, just before the paste |
+| **ENV-6** | Two changes in one step | ✅ Accepted. One transaction, but each value has its own gate rows (C1/C2 and C3), so neither change hides behind the other's check |
+| **ENV-7** | Number reservation (Low) | TL keeps 20261151 reserved in the coordination file until the PR merges. If main takes it after the paste, only the file name changes: the migration is idempotent and the ledger is not used |
+| **ENV-8** | Plan complete enough for Barak | ✅ Per environment, Barak is told one thing: paste the full contents of `supabase/migrations/20261151_retired_claude_model_rows.sql` in the SQL editor of the staging Supabase project (then, separately, the production one) and run it once. He reports success, or the exact error text. DO runs everything else: the day-of pre-check and 2b checker on production, the checker after each paste (8 rows, C1–C5 `ok`, rows 7–8 equal pre-check rows 12–13), and the Evidence fields. Order: staging, then production only after staging reads all `ok`. Public-repo rule: environments named by role, no ref, URL or key text |
+
+---
+
 ## Change History
 
 | Date | Change | Details |
@@ -940,3 +1016,5 @@ QA does not need to re-run more than the new test, which SA has already run gree
 | 2026-12-08 | SA code review, S2-7 and 5.7 (task 5.8) | Approved. The S2-7 filter matches R-2, `available_models: models` is safe (it is always an array), and the test's fixture guard and "no retired one" case make it able to fail; SA's run of this test plus the R-2 test passed 6/6. The 5.7 logging follows the rules (context first, `{ err }`, no PII), with `requestLogger` defined in GET `:29` and PUT `:144`. SA replayed `slice1` → `slice2` → `slice2-s27` → `slice4` → `slice4-agc` on a HEAD export, and the route and test come out identical to the worktree, so the RM sequence is coherent. CR5-1 (Low, pre-existing): the PUT has no Zod schema or model check and calls Supabase directly; it goes to a follow-up |
 | 2026-12-08 | QA re-test, Bug 1 | PASS. The agent-generation-config and orchestration-config `availableModels` tests: 2 suites, 6/6. Happy path (callable ids present, no retired id) and failure path (the openai row passes through) are both covered. Read in the code, the `modelsError` path still returns 200 with `available_models: []`; QA added no test, to keep `slice2-s27.patch` stable. 0 `console.` in the route. The sweep for other model pickers (`ai_model_pricing`, `claude-` and the catalogue readers) found no new bug: the pricing views show history legitimately, the BOS picker is openai-only, and every hardcoded Claude option is active. The NOT-USED `StepTestRunner` mock string is noted only. Final Status set to ready for commit, and the click-through owed after deploy gains `/admin/agent-generation-config` |
 | 2026-12-08 | Renumbered slice 3; scratchpad paths removed (TL) | Main took 20261145–20261150 while this PR was open, so the slice-3 migration, rollback, text test, pre-check and checker headers and the `.gitattributes` block move to **20261151** (no remote branch or local worktree uses it; the migration text test and the number guard pass). The pre-check and checker results above are unaffected: only the number in comments and messages changed. Local scratchpad paths in this doc are now written as `<session scratchpad>/…`: the Windows backslash paths tripped the Tailwind CSS-escape guard in CI and named a local user folder in a public repo |
+| 2026-12-08 | DO: Environment changes (R-7) + pre-apply runs | DO wrote Environment changes: 2 steps (staging, then production), timing case 1 (before merge, after SA review and Barak's diff approval), the checker as the probe, the data-rewriting rollback rule (stop and escalate on `FAIL`; the undo is known), and advisors not run for a values-only change (SA to confirm). Fresh read-only runs on both projects: pre-check 13 rows with gates `ok`; checker 2b 8 rows with C1–C3 `FAIL` and C4–C5 `ok`; SQ-1 `claude-opus-4-5` sweep 0 hits in both tables, with a control that shows the sweep can hit. Reader check on `origin/main` and `origin/production`: the only reader of `model_routing_config` is called from manual scripts only |
+| 2026-12-08 | SA review: Environment changes (R-7) | Approved; steps 1 and 2 cleared for Barak once he approves the slice-3 diff. ENV-1: advisors not run is accepted for this values-only DML (recorded in Evidence, no precedent for DDL). ENV-2: a known undo, so the rollback may be pasted in the same sitting, but only on an SA ruling after a checker `FAIL`, never automatically. ENV-3: renumber verified, only the number changed (text test + number guard 56/56). ENV-4: header timing and reader check agree with the plan. ENV-5: record both rows' `updated_at` before each paste (Low). ENV-7: keep 20261151 reserved (Low) |

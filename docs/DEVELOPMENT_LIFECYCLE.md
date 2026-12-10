@@ -68,7 +68,7 @@ feature/* fix/*  ──PR──▶  main  ──auto-deploy──▶  Dev/Stagin
                             │
                             └──cut at the Staging SHA──▶  release/vYYYY.MM.DD  ──release PR──▶  production  ──auto-deploy──▶  Production
                                                                                                  ▲
-                                                                        hotfix/*  ──PR───────────┘  (then merged back into main)
+                                                                        hotfix/*  ──PR───────────┘  (then merged back into main through merge-back/*)
 ```
 
 | Branch | Deploys to | Who can merge | Protection |
@@ -77,7 +77,8 @@ feature/* fix/*  ──PR──▶  main  ──auto-deploy──▶  Dev/Stagin
 | `main` | **Dev/Staging** automatically on every merge | Author or reviewer, once the branch is up to date with `main` and checks + review pass | Required checks, **branch must be up to date before merging**, 1 approval (bypass: Barak, Offir — see §4) |
 | `production` | **Production** automatically on every merge | **Barak or Offir only** | PR required, required checks, 1 approval from Barak/Offir, no direct push, no force-push |
 | `release/vYYYY.MM.DD` | — (it is the head of the release PR) | — | Cut by the RM / approver at release step 1 from the exact commit Staging runs; never committed to; deleted after the release PR merges |
-| `hotfix/*` | — | — | Branched from `production` |
+| `hotfix/*` | — | — | Branched from `production` by RM at hotfix point H1 (runbook §10); deleted after the merge back |
+| `merge-back/*` | — | — | Cut by RM at a hotfix's `production` merge commit, with `main` merged into it; its PR into `main` is labelled `release` and merged with a merge commit; committed to only for a conflict fix, or a fix for a red check or a failed queue run on its PR (§6.1); deleted after the merge back |
 
 **No merge queue.** On GitHub Team a private repository cannot have a merge queue (it is Enterprise-only), so `main` uses *require branches to be up to date before merging* instead. Effect: before a PR merges it must contain the current `main` and its required checks must have re-run on that — so two PRs that each pass alone cannot both merge on a stale base. The cost is manual: after another PR lands, press **Update branch** and wait for the checks again. Turn *Require merge queue* off **before** the repo goes private, or every PR is left unmergeable (R4).
 
@@ -117,7 +118,7 @@ Releases are **on demand** — whenever there is something worth shipping and th
 
 **Smoke test (steps 2 and 7, and the step-3 close check):** the QA agent follows the `release-smoke` procedure in [RELEASE_SMOKE_RUNBOOK.md](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md).
 
-**Steps 1, 4 and 8, the baseline and after a rollback:** RM (or the approver by hand) follows [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md). It refuses to start while the `production` ruleset allows squash or rebase, needs no approval, or requires branches to be up to date (R2).
+**Steps 1, 4 and 8, the baseline, after a rollback and a hotfix (§6.1):** RM (or the approver by hand) follows [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md). It refuses to start while the `production` ruleset allows squash or rebase, needs no approval, or requires branches to be up to date (R2).
 
 **A red Jest gate on the release PR can be expected (from step 1, when the draft opens; step 4 is where it is reviewed).** Its quarantine ratchet compares against `production`, so a quarantine addition or refusal-ceiling raise merged to `main` since the last release turns the Jest gate red on the release PR. The approver reviews it and merges through the pull-request bypass (R2, R3).
 
@@ -129,7 +130,7 @@ Releases are **on demand** — whenever there is something worth shipping and th
 
 ### 5.1 Versioning
 
-CalVer: **`vYYYY.MM.DD`**, with a suffix for a second release on the same day — `v2026.12.07`, `v2026.12.07.2`. The tag goes on the `production` merge commit. Hotfix releases are versioned the same way. There is no SemVer: nothing external pins to a version of this app. The date is the day the release branch is cut, in Israel time, fixed for the branch, PR, tag and Release. The first tag is a baseline on `production`'s head before the first release.
+CalVer: **`vYYYY.MM.DD`**, with a suffix for a second release on the same day — `v2026.12.07`, `v2026.12.07.2`. The tag goes on the `production` merge commit. Hotfix releases are versioned the same way, from the Israel date of the hotfix's `production` merge commit, with the next free suffix. There is no SemVer: nothing external pins to a version of this app. The date is the day the release branch is cut, in Israel time, fixed for the branch, PR, tag and Release. The first tag is a baseline on `production`'s head before the first release.
 
 ### 5.2 Release notes
 
@@ -171,14 +172,15 @@ After a rollback, RM tags the rolled-back merge commit and publishes its Release
 | Situation | Path |
 |---|---|
 | `main` holds nothing unreleased that is risky | Fix on `main` as usual, then a normal release (§5), steps 2–3 shortened to the fixed flow |
-| `main` holds unreleased work that must not ship yet | `hotfix/<slug>` from `production` → PR into `production` (same checks, same approval) → release → **merge `production` back into `main` the same day** |
+| `main` holds unreleased work that must not ship yet | `hotfix/<slug>` from `production` → PR into `production` (same checks, same approval) → release → **merge back into `main` the same day** through `merge-back/<slug>` (§6.1) |
 
 Required checks are never waived for a hotfix; they take minutes.
 
 ### 6.1 Hotfix versions
 
-- **A hotfix is a release in its own right:** CalVer tag on its `production` merge commit (`v2026.12.09`, or `v2026.12.09.2` if a release already went out that day) and its own GitHub Release, labelled hotfix, listing only the fix. Its issue moves to *Released* at that point.
-- **The merge back is a PR `production` → `main`**, through the normal checks and up-to-date rule. Without it the next regular release would undo the fix. If `main` changed the same code, the conflict is resolved in that PR — never by force-pushing either branch.
+- **A hotfix is a release in its own right:** CalVer tag on its `production` merge commit (`v2026.12.09`, or `v2026.12.09.2` if a release already went out that day) and its own GitHub Release, titled as a hotfix (its PR labelled `hotfix`), listing only the fix. Its issue moves to *Released* at that point.
+- **The merge back is a PR from `merge-back/<slug>` into `main`, the same day — never with `production` as the head.** RM cuts `merge-back/<slug>` at the hotfix's `production` merge commit, merges `main` into it and opens the PR into `main`, labelled `release` (left out of release notes). It runs the normal `main` checks and is merged with a merge commit, never squash, so the hotfix merge commit becomes an ancestor of `main` and the next release merges cleanly. A conflict, or a red check or failed queue run on the merge-back PR, is fixed on `merge-back/<slug>` by Dev and reviewed by SA — never on `production`, never by force-pushing any branch. Both branches are deleted afterwards. Without it, the next release would put on `production` a combination Staging never ran, so release step 1 refuses to cut one until the merge back lands ([runbook](/docs/runbooks/RELEASE_RUNBOOK.md) §5).
+- **A hotfix while a release PR is open:** the TL decides which goes first. If the hotfix does, the draft release PR is closed and the release is cut afresh after the hotfix, with a new version, so version order follows `production` order. One hotfix runs at a time, and no release is cut while one is in flight.
 - **The next regular release carries the fix automatically** (it is on `main` after the merge back) and does not list it again.
 - **Which environments have the fix** is answered by the version stamp (§5.4): compare each environment's SHA with the hotfix commit.
 
@@ -341,7 +343,7 @@ Each needs to exist before the process can run. "ClickUp" says whether it maps o
 | **R8** | Uptime monitor on `app.agentspilot.ai/api/health`, alerting admin@ | PROD-4 | New (with S8) |
 | **R9** | Error tracking installed with alerts routed to admin@ → Barak/Offir | PROD-4 | **S8.1 / S8.2** + **S0.18** |
 | **R10** | Scripted smoke test runnable by the QA agent against any base URL (Staging and Production). **SM-1 done** (PR #748): `npm run release:smoke -- --base-url --expect-sha --expect-env` checks the version stamp first (WRONG BUILD stops the run), then `/api/health`, three public pages, four signed-in API routes refusing an anonymous caller, and the stamp again at the end; GET only, no cookie, no secret, safe on Production ([requirement](/docs/requirements/R10_SMOKE_TEST_REQUIREMENT.md), [usage](/scripts/release-smoke/README.md), [workplan](/docs/workplans/r10-release-smoke-sm1-workplan.md)). **SM-2 done** (PR #757): QA `release-smoke` procedure ([runbook](/docs/runbooks/RELEASE_SMOKE_RUNBOOK.md)); step 7 passes the merge commit; the report no longer prints the base URL. **Open:** SM-3, signed-in checks (parked on U-4 and U-5) | PROD-4 | **S10.2** |
-| **R11** | `.github/release.yml` for grouped release notes; RM agent updated to cut the release branch, open release PRs from it, tag CalVer, publish Releases and move issues. **R11.1 done** (PR #762): `.github/release.yml` groups the notes Security · Features · Fixes · Internal · Other changes and leaves out `release`-labelled PRs; PR labels `feature`, `security`, `internal`, `release`, `hotfix` (created by R11.1's W-1, on Barak's approval) and `bug` (reused), all in §8.3; RM labels every PR it opens ([requirement](/docs/requirements/R11_RELEASE_PROCEDURE_REQUIREMENT.md), [workplan](/docs/workplans/r11-1-release-notes-config-workplan.md)). **R11.2 done** (PR #770): [release runbook](/docs/runbooks/RELEASE_RUNBOOK.md) for steps 1, 4 and 8, the baseline and after a rollback; RM file (keywords, gates, never-list) and TL pointer; §5 pointer, steps 4, 5 and 8 wording, §5.1, §6 ([workplan](/docs/workplans/r11-2-release-runbook-workplan.md)). **Open:** R11.3 hotfix and merge-back; R11.4 released issues (after R1 and R5); AC-5 and AC-6 at the first release or R18, which need R2 | PROD-4 | New |
+| **R11** | `.github/release.yml` for grouped release notes; RM agent updated to cut the release branch, open release PRs from it, tag CalVer, publish Releases and move issues. **R11.1 done** (PR #762): `.github/release.yml` groups the notes Security · Features · Fixes · Internal · Other changes and leaves out `release`-labelled PRs; PR labels `feature`, `security`, `internal`, `release`, `hotfix` (created by R11.1's W-1, on Barak's approval) and `bug` (reused), all in §8.3; RM labels every PR it opens ([requirement](/docs/requirements/R11_RELEASE_PROCEDURE_REQUIREMENT.md), [workplan](/docs/workplans/r11-1-release-notes-config-workplan.md)). **R11.2 done** (PR #770): [release runbook](/docs/runbooks/RELEASE_RUNBOOK.md) for steps 1, 4 and 8, the baseline and after a rollback; RM file (keywords, gates, never-list) and TL pointer; §5 pointer, steps 4, 5 and 8 wording, §5.1, §6 ([workplan](/docs/workplans/r11-2-release-runbook-workplan.md)). **R11.3 done** (PR #779): hotfix path and merge-back through `merge-back/<slug>` in the runbook §10 (C-1); hotfix keywords in the RM file; TL pointer; §3, §5.1, §6, §6.1 wording ([workplan](/docs/workplans/r11-3-hotfix-merge-back-workplan.md)). **Open:** R11.4 released issues (after R1 and R5); AC-5 and AC-6 at the first release or R18, which need R2; AC-8's live half at the first real hotfix | PROD-4 | New |
 | **R12** | Agent definitions (TL, QA, RM, Dev) updated: file and reference GitHub issues, `Fixes #<n>` in PRs; CLAUDE.md points here | PROD-4 | New |
 | **R13** | **Staging data hygiene** — after the cutover, Staging holds test data only, so Staging credentials can go to outside contributors | PROD-3 | New |
 | **R14** | `CONTRIBUTING.md` + an access matrix: who holds which credentials and dashboards per environment | PROD-4 | Extends **S10.4** (F11/D6) |
@@ -360,6 +362,7 @@ Each needs to exist before the process can run. "ClickUp" says whether it maps o
 | Date | Change | Details |
 |---|---|---|
 | 2026-11-25 | Created | First version, from the ALM scoping session with the user: decisions L1–L12, preparations R1–R18 |
+| 2026-12-08 | R11.3 | The hotfix path in [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md) §10, linked from §5; §3 diagram and a `merge-back/*` row; §5.1 hotfix date; §6 hotfix row; §6.1 merge back through `merge-back/<slug>` (C-1), never `production` as a head, and a hotfix while a release PR is open; R11 row records R11.3. After QA: §3 and §6.1 also let Dev fix a red check or a failed queue run on the merge-back PR |
 | 2026-12-08 | R11.2 | [RELEASE_RUNBOOK.md](/docs/runbooks/RELEASE_RUNBOOK.md) linked from §5; step 4 lists Production settings, step 5 has them set before the merge, step 8 hands flags to DO (B-3, B-6); §5.1 Israel-time date and the baseline; §6 rollback sentence; R11 row records R11.2 |
 | 2026-12-07 | R11.1 | `.github/release.yml` (Security first, `*` catch-all, `release` excluded) with a Jest guard; PR labels `feature`, `security`, `internal`, `release`, `hotfix` (created by R11.1's W-1, on Barak's approval), `bug` reused; §5.2 order and §8.3 table updated (one label scheme, the commit-type mapping, `internal` vs `source:internal`); RM labels every PR it opens; R11 row records R11.2 to R11.4 as open |
 | 2026-12-06 | Draft release PR, merge commits only | Decisions L18 (release PR opened as a draft at step 1, ready for review at step 4; the hold rule's re-cut opens a new draft) and L19 (`production` accepts merge commits only; step 6 merges with one). Barak, 2026-12-06. R2 row notes the merge-method setting |
