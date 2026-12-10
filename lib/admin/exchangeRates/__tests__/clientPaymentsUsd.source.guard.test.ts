@@ -278,7 +278,11 @@ const ZONES: Record<string, string> = {
   briefing: 'lib/business-os/briefing',
   insight: 'lib/business-os/insight',
   insights: 'lib/business-os/insights',
-  chat: 'lib/business-os/chat',
+  // 2026-12-09: re-pointed from the deleted `lib/business-os/chat` (the
+  // un-landed redesign) to the live chat route. W-4 — a zone whose path goes
+  // is re-pointed at the surface that replaced it, never dropped, or the
+  // planted-fixture tests below silently stop proving the guard can fail.
+  chat: 'app/api/business-os/chat-v4',
   bosLib: 'lib/business-os',
 };
 const zoneFile = (zone: string): string => {

@@ -1,5 +1,4 @@
 {
-  "app/api/business-os/chat/route.ts | TS2322 | Type '{ id: string; name: string; price: number | undefined; currency: ServiceCurrency; duration: number | null; }[]' is not assignable to type '{ id: string; name: string; price?: number | undefined; currency?: string | undefined; duration?: number | undefined; }[]'.": 1,
   "app/api/website/blocks/[blockId]/regenerate/route.ts | TS2322 | Type 'undefined | { company_name: any; vertical: any; description: any; }' is not assignable to type 'BusinessProfileData'.": 1,
   "lib/services/WebsiteSectionService.ts | TS2352 | Conversion of type '{ field: string; blockType: string; language: \"en\" | \"es\" | \"he\"; context: { businessName: any; vertical: any; description: any; existingContent: { [x: string]: unknown; }; }; }' to type 'ContentGenerationRequest' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.": 1,
   "scripts/bizql-capability-sweep.ts | TS2339 | Property 'entity' does not exist on type 'Query'.": 1,

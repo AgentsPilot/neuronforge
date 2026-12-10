@@ -805,7 +805,10 @@ describe('what the page reads', () => {
     // non-empty, never calling `hasEnforcementPoint` at all. It reduced to
     // `expect(true).toBe(true)` while reading as coverage of the mechanism.
     const registered: Record<string, readonly string[]> = {
-      'chat.access': ['app/api/business-os/chat/route.ts'],
+      // A fabricated record, not a real registration: any path serves. Named
+      // after the live route since 2026-12-09, when chat v1's route was
+      // deleted, so a reader does not go looking for a file that is gone.
+      'chat.access': ['app/api/business-os/chat-v4/route.ts'],
     };
 
     expect(hasEnforcementPoint('chat.access', registered)).toBe(true);

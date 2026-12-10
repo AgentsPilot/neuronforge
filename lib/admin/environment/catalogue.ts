@@ -263,7 +263,15 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
   secret('GROQ_API_KEY', 'ai', 'Key for Groq-hosted models.'),
   secret('KIMI_API_KEY', 'ai', 'Key for Kimi (Moonshot) models.'),
   config('OPENAI_MODEL', 'ai', 'Overrides the model one older orchestration route uses; unset uses that route\'s default.', 'identifier'),
-  config('OPENAI_CHAT_MODEL', 'ai', 'Overrides the model the Business OS AI data layer chat uses; unset uses its default.', 'identifier'),
+  /*
+   * `OPENAI_CHAT_MODEL` stood here. It overrode the model the Business OS "AI
+   * data layer" chat (v2) used, and that stack was deleted on 2026-12-09 along
+   * with chat v1 and the un-landed redesign. Nothing reads the name now, so the
+   * drift guard reported it unreferenced — dead code hiding dead configuration.
+   *
+   * If it is still SET on a deployment, removing it there is a separate
+   * environment change, not a code one.
+   */
 
   // 6. Plugins & OAuth
   config('GOOGLE_CLIENT_ID', 'plugins', 'Google OAuth client used by the Google plugins (Gmail, Drive, Calendar, Sheets, Docs and others).', 'identifier'),

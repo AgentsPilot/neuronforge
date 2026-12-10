@@ -50,7 +50,9 @@ const NEVER_QUIET_DIRS: readonly string[] = [
    * type is still answered when the owner asks, so the planner, BizQL and the
    * chat routes never read quiet state.
    */
-  'lib/business-os/chat',
+  /* `lib/business-os/chat` was listed here. That directory was the un-landed
+     redesign and was deleted on 2026-12-09; the live chat is covered by the
+     BizQL entries in this list. */
   'lib/business-os/bizql',
   ...chatRouteDirs(),
 ];
@@ -133,9 +135,16 @@ function passesQuietReader(src: string): boolean {
 }
 
 describe('quiet state never reaches the detect run, chat or the briefing (WR-3)', () => {
-  it('the chat folders are covered: at least four chat route folders were found (CR-B4-3)', () => {
-    expect(chatRouteDirs().length).toBeGreaterThanOrEqual(4);
-    expect(NEVER_QUIET_DIRS).toEqual(expect.arrayContaining(['lib/business-os/chat', 'lib/business-os/bizql']));
+  /*
+   * This asked for at least FOUR chat route folders, from when chat v1, v2,
+   * chat-command and v4 all existed. The first three were deleted on
+   * 2026-12-09 and only `chat-v4` is left, so the floor is one. The discovery
+   * is what matters and is kept: a chat v5 added tomorrow is covered without
+   * anyone editing this list.
+   */
+  it('the chat folders are covered: every chat route folder is found (CR-B4-3)', () => {
+    expect(chatRouteDirs()).toEqual(['app/api/business-os/chat-v4']);
+    expect(NEVER_QUIET_DIRS).toEqual(expect.arrayContaining(['lib/business-os/bizql']));
   });
 
   it('every named file exists and every named folder has sources, so the guard is not vacuous', () => {
