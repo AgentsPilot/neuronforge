@@ -99,12 +99,38 @@ function zoneOffsetMinutes(date: Date, timezone: string): number {
  * the plan validator ask the same question of the same shape, for different
  * reasons.
  */
+/**
+ * A pinned day, written as a day OR as an instant on that day.
+ *
+ * `isIsoCalendarDate` is strict about `YYYY-MM-DD` and right to be, because it
+ * also parses. But the question here is only whether a specific calendar day was
+ * pinned, and a full timestamp pins one just as firmly — which is how an
+ * invented day got past the guard that exists to catch it: asked to "update it",
+ * with no day and no digit anywhere in the message, the planner wrote
+ * `{"$date":"2026-12-12T09:00:00Z"}` and `{"$date":"2026-12-12T17:00:00Z"}` — a
+ * Monday, nine to five, invented entirely — and nothing objected, because
+ * neither string is ten characters long.
+ *
+ * Both callers want the wider reading: the validator asks whether the day could
+ * have been read from the message, and the plan cache asks whether the plan is
+ * tied to today's clock. A timestamp is as tied as a date.
+ */
+function pinsACalendarDay(value: unknown): boolean {
+  if (isIsoCalendarDate(value)) return true;
+
+  return (
+    typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T/.test(value) &&
+    isIsoCalendarDate(value.slice(0, 10))
+  );
+}
+
 export function containsCalendarDate(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(containsCalendarDate);
 
   if (value !== null && typeof value === 'object') {
     const record = value as Record<string, unknown>;
-    if ('$date' in record && isIsoCalendarDate(record.$date)) return true;
+    if ('$date' in record && pinsACalendarDay(record.$date)) return true;
 
     return Object.values(record).some(containsCalendarDate);
   }
