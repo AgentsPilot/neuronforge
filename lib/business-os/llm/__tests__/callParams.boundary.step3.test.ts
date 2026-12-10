@@ -507,6 +507,17 @@ describe('T3-S: the request each Step 3 call site puts on the wire (AC-2)', () =
      * catalog is part of this prompt. +844 characters, about 2.4%, on every
      * planner turn.
      *
+     * Updated 2026-12-10, from 36,386 characters to 37,576: rule 10 was
+     * generalised from "RANKING BY MONEY EARNED" to "RANKING ACROSS A
+     * RELATION", covering a count as well as a sum, and SUPERLATIVES was
+     * narrowed to say its find-order-limit shape is for a measure that is a
+     * field on the entity itself. Neither named the counted shape, so "which
+     * contact has the most bookings" reached for `$item` in a filter and
+     * dead-ended. +1,190 characters, about 3.3%, on every planner turn.
+     * The golden set was re-run cold as this comment requires: 93 scenarios x 3,
+     * attempts 222/270 -> 234/270 on the unchanged 90, repairs per 100 plans
+     * 78.6 -> 74.7.
+     *
      * A diff here is only ever one of two things. Either somebody widened what
      * the planner can be asked about — in which case the figure above moves and
      * the chat golden set must be re-run with `--no-cache`, because the catalog

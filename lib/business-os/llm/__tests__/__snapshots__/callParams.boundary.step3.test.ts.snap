@@ -37,7 +37,7 @@ exports[`T3-S: the request each Step 3 call site puts on the wire (AC-2) chat/pl
       "max_tokens": 1500,
       "messages": [
         {
-          "content": "sha256:5d710be3af45feb8c3168ee4c425387bf58d5d9e21a564d2009107612f5bf8ac (len 36386)",
+          "content": "sha256:cd6262a648caa5405f150c47b7fb7b2eb2e18f302a0c7f6036b57ada9ed6f8d6 (len 37576)",
           "role": "system",
         },
         {
@@ -49,7 +49,7 @@ Request: show my contacts",
         },
       ],
       "model": "gpt-4o-mini",
-      "prompt_cache_key": "bizchat-planner-b405308f743c",
+      "prompt_cache_key": "bizchat-planner-f4e2bd5a7bf2",
       "temperature": 0,
       "tool_choice": "required",
       "tools": [
