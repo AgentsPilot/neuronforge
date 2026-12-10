@@ -284,7 +284,8 @@ export interface CancelBookingOutcome {
    * The invoice scan is not the only chaser. `processOverdueItems` has a SECOND
    * pass over `payment_plan_installments` — pending rows with a past due date,
    * with no reference to the booking — and it emails the CLIENT in the owner's
-   * name on days 1, 3 and 7. So voiding the invoices stopped half of it: a
+   * name on its overdue milestones (then 1, 3 and 7; 3 and 7 since 2026-12-09).
+   * So voiding the invoices stopped half of it: a
    * quote's remaining stages went on demanding money for a cancelled job, and
    * a stage already invoiced kept being chased through its installment row even
    * after its invoice was voided.
@@ -463,8 +464,9 @@ export async function cancelBooking(
    * ───────────────────────────────────────────────────────────────────────────
    * An unpaid invoice used to survive the cancellation untouched, and the
    * overdue scan reads `status in ('sent','overdue')` with no reference to the
-   * booking at all — so the platform went on emailing the client on days 1, 3
-   * and 7 past due, in the owner's name, demanding payment for an appointment
+   * booking at all — so the platform went on emailing the client on its
+   * overdue milestones (then days 1, 3 and 7; 3 and 7 since 2026-12-09), in the
+   * owner's name, demanding payment for an appointment
    * that had been cancelled. Moving it to `cancelled` takes it out of that scan
    * by itself; no change to the reminder service is needed.
    *

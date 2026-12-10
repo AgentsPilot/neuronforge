@@ -45,8 +45,20 @@ describe('the meeting step', () => {
      * the call spans lines and a contiguous substring no longer matches. What
      * has to stay true is that both appear, not how they are wrapped.
      */
-    expect(fact).toMatch(/formatShortDate\(\s*booking\.start_time/);
-    expect(fact).toContain('formatTime(booking.start_time)');
+    /*
+     * `currentSlot`, not `booking.start_time` (ClickUp 1gaepaw0wjg): the step
+     * names the hour still to come, which after a make-up or a meeting-level
+     * move is an attempt's time rather than the booking's first hour. What this
+     * protects is unchanged: the date and the time both appear.
+     */
+    expect(fact).toMatch(/formatShortDate\(\s*currentSlot\.start_time/);
+    expect(fact).toContain('formatTime(currentSlot.start_time)');
+  });
+
+  it('reads the hour from the earliest unanswered attempt, else the booking', () => {
+    const slot = code.slice(code.indexOf('const currentSlot ='), code.indexOf('const scheduleFact ='));
+    expect(slot).toContain('attempt.meeting_status === null');
+    expect(slot).toContain('start_time: booking.start_time, end_time: booking.end_time');
   });
 
   it('names the weekday beside its own date', () => {
@@ -76,7 +88,7 @@ describe('the meeting step', () => {
   });
 
   it('keeps the range when the booking has an end', () => {
-    expect(fact).toContain('formatTime(booking.end_time)');
+    expect(fact).toContain('formatTime(currentSlot.end_time)');
   });
 
   it('and so does the booking header above it', () => {

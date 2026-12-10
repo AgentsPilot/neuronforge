@@ -23,6 +23,7 @@ type Row = Record<string, unknown>;
 const tables: Record<string, Row[]> = {
   scheduling_bookings: [],
   crm_contacts: [],
+  scheduling_meetings: [],
 };
 
 jest.mock('@/lib/supabaseServer', () => ({
@@ -33,8 +34,11 @@ jest.mock('@/lib/supabaseServer', () => ({
         {
           get(_t, prop) {
             if (prop === 'then') {
+              /* `tables.__fail` names tables whose read errors, for the
+                 "a failed read never hides a question" cases. */
+              const fails = (tables.__fail ?? []).some(row => row.table === table);
               return (resolve: (v: unknown) => unknown) =>
-                resolve({ data: tables[table] ?? [], error: null });
+                resolve(fails ? { data: null, error: { message: 'read failed' } } : { data: tables[table] ?? [], error: null });
             }
             return () => builder;
           },
@@ -77,6 +81,8 @@ async function run() {
 beforeEach(() => {
   tables.scheduling_bookings = [];
   tables.crm_contacts = [CONTACT];
+  tables.scheduling_meetings = [];
+  tables.__fail = [];
 });
 
 describe('meeting_unmarked', () => {
@@ -217,5 +223,215 @@ describe('the query, read at the source', () => {
   it('stops asking once it is too old to answer', () => {
     expect(definition).toContain('UNMARKED_MAX_AGE_DAYS');
     expect(source).toContain('const UNMARKED_MAX_AGE_DAYS = 90');
+  });
+});
+
+/*
+ * ClickUp 1gaepaw0wjg. A paid booking for Nov 26; that hour was marked a
+ * no-show, and the owner then moved the appointment to Dec 10. The move writes
+ * the new hour as a MEETING and re-derives the booking's `meeting_status` to
+ * null (something is still to come), but the booking's own `start_time` stays
+ * on Nov 26. Read alone, that asked "Did it happen?" about Nov 26, the day
+ * after the owner gave the client a new date.
+ */
+describe('the hour asked about is the next meeting nobody has answered', () => {
+  const MISSED = '2026-09-20T08:00:00.000Z';
+  const NEXT_WEEK = '2026-10-09T09:30:00.000Z';
+
+  it('says nothing while the moved-to meeting is still ahead', async () => {
+    tables.scheduling_bookings = [booking({ start_time: MISSED, end_time: '2026-09-20T09:00:00.000Z' })];
+    tables.scheduling_meetings = [
+      { id: 'm1', booking_id: 'b1', start_time: MISSED, end_time: '2026-09-20T09:00:00.000Z', meeting_status: 'no_show' },
+      { id: 'm2', booking_id: 'b1', start_time: '2026-09-24T07:00:00.000Z', end_time: '2026-09-24T08:00:00.000Z', meeting_status: 'moved' },
+      { id: 'm3', booking_id: 'b1', start_time: NEXT_WEEK, end_time: '2026-10-09T10:30:00.000Z', meeting_status: null },
+    ];
+
+    expect((await run())?.count ?? 0).toBe(0);
+  });
+
+  it('asks about the moved-to meeting once it has passed, by its own time', async () => {
+    tables.scheduling_bookings = [booking({ start_time: MISSED, end_time: '2026-09-20T09:00:00.000Z' })];
+    tables.scheduling_meetings = [
+      { id: 'm1', booking_id: 'b1', start_time: MISSED, end_time: '2026-09-20T09:00:00.000Z', meeting_status: 'no_show' },
+      { id: 'm2', booking_id: 'b1', start_time: YESTERDAY, end_time: '2026-10-01T11:00:00.000Z', meeting_status: null },
+    ];
+
+    const gap = await run();
+    expect(gap.count).toBe(1);
+    expect(gap.items[0]).toMatchObject({ since: YESTERDAY, entityId: 'b1', meetingId: 'm2' });
+  });
+
+  it('asks only about the package session that has passed, not the one ahead', async () => {
+    tables.scheduling_bookings = [booking({ start_time: MISSED })];
+    tables.scheduling_meetings = [
+      { id: 'm1', booking_id: 'b1', start_time: NEXT_WEEK, end_time: null, meeting_status: null },
+      { id: 'm2', booking_id: 'b1', start_time: YESTERDAY, end_time: null, meeting_status: null },
+    ];
+
+    const gap = await run();
+    expect(gap.count).toBe(1);
+    expect(gap.items[0]).toMatchObject({ since: YESTERDAY, meetingId: 'm2' });
+  });
+
+  /*
+   * Changed with the per-meeting rule: where the booking HAS meetings, they are
+   * the truth, so every one answered means nothing to ask. The booking's own
+   * clock is only for a booking with no meeting rows (see the next describe).
+   */
+  it('asks nothing when every meeting of the booking is answered', async () => {
+    tables.scheduling_bookings = [booking()];
+    tables.scheduling_meetings = [
+      { id: 'm1', booking_id: 'b1', start_time: YESTERDAY, end_time: null, meeting_status: 'held' },
+    ];
+
+    expect((await run())?.count ?? 0).toBe(0);
+  });
+});
+
+/*
+ * ONE ROW PER UNANSWERED PAST MEETING (owner decision, ClickUp 1gaepaw0wjg).
+ *
+ * Each case below would have been wrong under the booking-clock rule, which
+ * asked once per booking about `start_time`.
+ */
+describe('one row per unanswered meeting', () => {
+  const MONTHS_AGO = '2026-06-01T08:00:00.000Z';
+  const LAST_WEEK = '2026-09-25T08:00:00.000Z';
+  const THREE_DAYS_AGO = '2026-09-29T08:00:00.000Z';
+
+  it('a single meeting is asked about once, with its meeting id', async () => {
+    tables.scheduling_bookings = [booking()];
+    tables.scheduling_meetings = [
+      { id: 'm1', booking_id: 'b1', start_time: YESTERDAY, end_time: '2026-10-01T11:00:00.000Z', meeting_status: null },
+    ];
+
+    const gap = await run();
+    expect(gap.count).toBe(1);
+    expect(gap.items[0]).toMatchObject({ since: YESTERDAY, staleFrom: '2026-10-01T11:00:00.000Z', meetingId: 'm1' });
+    /* Not a series: no "Session n" on a single appointment. */
+    expect(gap.items[0].sessionNumber).toBeUndefined();
+  });
+
+  it('a series with sessions 2 and 3 unmarked is two rows, each at its own hour', async () => {
+    /* The container: no hour of its own, which the booking-clock rule could
+       never ask about at all. */
+    tables.scheduling_bookings = [booking({ start_time: null })];
+    tables.scheduling_meetings = [
+      { id: 's1', booking_id: 'b1', start_time: LAST_WEEK, end_time: null, meeting_status: 'held', session_number: 1 },
+      { id: 's2', booking_id: 'b1', start_time: THREE_DAYS_AGO, end_time: null, meeting_status: null, session_number: 2 },
+      { id: 's3', booking_id: 'b1', start_time: YESTERDAY, end_time: null, meeting_status: null, session_number: 3 },
+      { id: 's4', booking_id: 'b1', start_time: '2026-10-09T08:00:00.000Z', end_time: null, meeting_status: null, session_number: 4 },
+    ];
+
+    const gap = await run();
+    expect(gap.count).toBe(2);
+    expect(gap.items.map(i => [i.meetingId, i.since, i.sessionNumber])).toEqual([
+      ['s3', YESTERDAY, 3],
+      ['s2', THREE_DAYS_AGO, 2],
+    ]);
+    /* Same booking, two rows: the entity is shared, the meeting is not. */
+    expect(gap.items.every(i => i.entityId === 'b1')).toBe(true);
+  });
+
+  it('never asks about a moved attempt, only the attempt that replaced it', async () => {
+    tables.scheduling_bookings = [booking({ start_time: THREE_DAYS_AGO })];
+    tables.scheduling_meetings = [
+      { id: 'old', booking_id: 'b1', start_time: THREE_DAYS_AGO, end_time: null, meeting_status: 'moved', session_number: 1, occurrence_number: 1 },
+      { id: 'new', booking_id: 'b1', start_time: YESTERDAY, end_time: null, meeting_status: null, session_number: 1, occurrence_number: 2 },
+    ];
+
+    const gap = await run();
+    expect(gap.count).toBe(1);
+    expect(gap.items[0]).toMatchObject({ meetingId: 'new', since: YESTERDAY });
+  });
+
+  it('applies the 90-day window to the MEETING: an old series with a recent session is still asked', async () => {
+    tables.scheduling_bookings = [booking({ start_time: MONTHS_AGO })];
+    tables.scheduling_meetings = [
+      { id: 'early', booking_id: 'b1', start_time: MONTHS_AGO, end_time: null, meeting_status: null, session_number: 1 },
+      { id: 'recent', booking_id: 'b1', start_time: LAST_WEEK, end_time: null, meeting_status: null, session_number: 2 },
+    ];
+
+    const gap = await run();
+    /* The four-month-old session is a record now, not a question. */
+    expect(gap.items.map(i => i.meetingId)).toEqual(['recent']);
+  });
+
+  it('a legacy booking with no meeting rows keeps the booking clock', async () => {
+    tables.scheduling_bookings = [booking({ end_time: '2026-10-01T11:00:00.000Z' })];
+    tables.scheduling_meetings = [];
+
+    const gap = await run();
+    expect(gap.count).toBe(1);
+    expect(gap.items[0]).toMatchObject({ since: YESTERDAY, entityId: 'b1' });
+    expect(gap.items[0].meetingId).toBeUndefined();
+  });
+
+  it('a failed meeting read falls back to the booking clock rather than hiding the question', async () => {
+    tables.scheduling_bookings = [booking()];
+    tables.scheduling_meetings = [
+      { id: 'm1', booking_id: 'b1', start_time: '2026-10-09T08:00:00.000Z', end_time: null, meeting_status: null },
+    ];
+    tables.__fail = [{ table: 'scheduling_meetings' }];
+
+    const gap = await run();
+    expect(gap.count).toBe(1);
+    expect(gap.items[0]).toMatchObject({ since: YESTERDAY, entityId: 'b1' });
+  });
+
+  it('keeps the money facts per row, for both rows of one booking', async () => {
+    tables.scheduling_bookings = [booking({ start_time: null })];
+    tables.scheduling_meetings = [
+      { id: 's2', booking_id: 'b1', start_time: THREE_DAYS_AGO, end_time: null, meeting_status: null, session_number: 2 },
+      { id: 's3', booking_id: 'b1', start_time: YESTERDAY, end_time: null, meeting_status: null, session_number: 3 },
+    ];
+
+    const gap = await run();
+    /* `waitingOn` is set on every row or on none: the reads are per booking
+       and both rows name the same one. */
+    const waits = gap.items.map(i => i.waitingOn === undefined);
+    expect(new Set(waits).size).toBe(1);
+  });
+});
+
+/*
+ * SA B1: each per-meeting row says whether the card's booking-level buttons
+ * answer THIS meeting (`answersThroughBooking`). Only the booking's own single
+ * appointment does; a package session or a make-up off the booking's hour
+ * must be answered on the meeting.
+ */
+describe('whether the booking route answers the row', () => {
+  it("is true for the booking's own single appointment", async () => {
+    tables.scheduling_bookings = [booking()];
+    tables.scheduling_meetings = [
+      { id: 'm1', booking_id: 'b1', start_time: YESTERDAY, end_time: null, meeting_status: null, session_number: null, occurrence_number: 1 },
+    ];
+
+    expect((await run()).items[0]).toMatchObject({ meetingId: 'm1', answersThroughBooking: true });
+  });
+
+  it('is false for a package session', async () => {
+    tables.scheduling_bookings = [booking({ start_time: null })];
+    tables.scheduling_meetings = [
+      { id: 's2', booking_id: 'b1', start_time: YESTERDAY, end_time: null, meeting_status: null, session_number: 2, occurrence_number: 1 },
+    ];
+
+    expect((await run()).items[0]).toMatchObject({ meetingId: 's2', answersThroughBooking: false });
+  });
+
+  it("is false for a make-up off the booking's hour (122bde3a)", async () => {
+    tables.scheduling_bookings = [booking({ start_time: '2026-09-20T08:00:00.000Z' })];
+    tables.scheduling_meetings = [
+      { id: 'm1', booking_id: 'b1', start_time: '2026-09-20T08:00:00.000Z', end_time: null, meeting_status: 'no_show', session_number: null, occurrence_number: 1 },
+      { id: 'm2', booking_id: 'b1', start_time: YESTERDAY, end_time: null, meeting_status: null, session_number: null, occurrence_number: 2 },
+    ];
+
+    expect((await run()).items[0]).toMatchObject({ meetingId: 'm2', answersThroughBooking: false });
+  });
+
+  it('is absent on a legacy row, which the card answers through the booking as before', async () => {
+    tables.scheduling_bookings = [booking()];
+
+    expect((await run()).items[0].answersThroughBooking).toBeUndefined();
   });
 });
