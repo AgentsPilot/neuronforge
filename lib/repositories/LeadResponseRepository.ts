@@ -479,6 +479,80 @@ export class LeadResponseRepository {
     return (data || []).length > 0;
   }
 
+  /**
+   * The row for (kind, contact, entity), as a tri-state.
+   *
+   * `hasRowFor` answers "is there one"; the meeting hand-over also needs WHEN
+   * it went and whether it is still pending (`meetingQueue.ts`), to tell a
+   * booking-keyed reminder for this hour from one for an hour that moved.
+   *
+   * `{ ok: false }` on a read error, never a plain null (SA S3): this is a
+   * stand-down check in front of a client send, and "unreadable" read as "no
+   * row" would let a legacy row and a meeting row both send. Each caller
+   * decides: the dispatcher defers, the sweep may fail open (the dispatcher
+   * re-checks at send time).
+   */
+  async findRowFor(
+    userId: string,
+    kind: LeadResponseKind,
+    contactId: string,
+    entityId: string
+  ): Promise<
+    | { ok: true; row: Pick<LeadResponse, 'id' | 'status' | 'sent_at' | 'next_attempt_at' | 'created_at'> | null }
+    | { ok: false }
+  > {
+    try {
+      const { data, error } = await this.supabase
+        .from('lead_responses')
+        .select('id, status, sent_at, next_attempt_at, created_at')
+        .eq('user_id', userId)
+        .eq('kind', kind)
+        .eq('contact_id', contactId)
+        .eq('entity_id', entityId)
+        .limit(1);
+      if (error) throw error;
+      const row = ((data || [])[0] as Pick<LeadResponse, 'id' | 'status' | 'sent_at' | 'next_attempt_at' | 'created_at'> | undefined) ?? null;
+      return { ok: true, row };
+    } catch (err) {
+      this.logger.warn({ err, userId, kind }, 'Could not read a queued row');
+      return { ok: false };
+    }
+  }
+
+  /**
+   * Is there a row of this kind for ANY of these entities? Tri-state, as
+   * `findRowFor` (SA S3): `{ ok: false }` on a read error, which the advisor's
+   * safety net treats as "stand down".
+   *
+   * The safety net stands down when the standing reminder has this booking's
+   * next meeting; since reminders queue per MEETING, that is the booking id
+   * (old rows) or the meeting id (ClickUp 1gaepaw0wjg).
+   */
+  async hasRowForAny(
+    userId: string,
+    kind: LeadResponseKind,
+    contactId: string,
+    entityIds: string[]
+  ): Promise<{ ok: boolean; found: boolean }> {
+    const ids = [...new Set(entityIds.filter(Boolean))];
+    if (ids.length === 0) return { ok: true, found: false };
+    try {
+      const { data, error } = await this.supabase
+        .from('lead_responses')
+        .select('id')
+        .eq('user_id', userId)
+        .eq('kind', kind)
+        .eq('contact_id', contactId)
+        .in('entity_id', ids)
+        .limit(1);
+      if (error) throw error;
+      return { ok: true, found: (data || []).length > 0 };
+    } catch (err) {
+      this.logger.warn({ err, userId, kind }, 'Could not read queued rows');
+      return { ok: false, found: false };
+    }
+  }
+
   /** What is queued for these contacts, so the dashboard can show it. */
   async listForContacts(userId: string, contactIds: string[]): Promise<LeadResponse[]> {
     if (contactIds.length === 0) return [];

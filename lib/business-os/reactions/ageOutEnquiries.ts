@@ -7,8 +7,9 @@
  * ─────────────────────────────────────────────────────────────────────────────
  * `enquiry_unanswered` shows somebody who got in touch for
  * `ENQUIRY_UNANSWERED_DAYS` (14) from when they did, then stops reading them.
- * If nobody sent them a booking link (or its chase) and they never booked,
- * that is the clearest "ignored" signal the card has. One `expired` reaction,
+ * If nobody answered them (an email, a call, a meeting or a quote after they
+ * wrote, OD-9) and the owner did not move them to a client, lost or archived
+ * stage (OD-10), that is the clearest "ignored" signal the card has. One `expired` reaction,
  * sub-reason `aged_out`, keyed on the contact (the same key the row's daily
  * exposure uses), at most once (partial UNIQUE, 20261147).
  *
@@ -27,10 +28,16 @@
 
 import type { Logger } from '@/lib/logger';
 import { ANSWERED_ACTIVITIES, ENQUIRY_UNANSWERED_DAYS } from '@/lib/business-os/gaps/definitions';
+import {
+  ENQUIRY_CLOSED_STAGE_TYPES,
+  answeredEnquiryIds,
+  enquiryClosedByStage,
+} from '@/lib/business-os/leads/enquiryAnswered';
+import { crmPipelineStagesRepository } from '@/lib/repositories/CRMPipelineStagesRepository';
 import { ENQUIRY_CONTACT_FILTER } from '@/lib/business-os/leads/emailEnquiry';
 import { needsYouRecommendationType, rowActionFor } from '@/lib/business-os/gaps/actions';
 import { crmContactRepository } from '@/lib/repositories/CRMContactRepository';
-import { crmActivityRepository } from '@/lib/repositories/CRMActivityRepository';
+import { crmActivityRepository, ANSWER_ACTIVITIES_PAGE } from '@/lib/repositories/CRMActivityRepository';
 import { schedulingBookingRepository } from '@/lib/repositories/SchedulingRepository';
 import { ownerReactionRepository } from '@/lib/repositories/OwnerReactionRepository';
 import type { AgedOutInput } from '@/lib/repositories/types';
@@ -86,26 +93,51 @@ export async function ageOutEnquiries(options: { now: Date; deadlineMs: number; 
   }
   result.swept = crossed.length;
 
-  const byUser = new Map<string, Array<{ id: string }>>();
+  const byUser = new Map<string, Array<{ id: string; created_at: string | null; stage: string | null }>>();
   for (const row of crossed) {
     if (!row.user_id || !row.id) continue;
-    byUser.set(row.user_id, [...(byUser.get(row.user_id) ?? []), { id: row.id }]);
+    byUser.set(row.user_id, [
+      ...(byUser.get(row.user_id) ?? []),
+      { id: row.id, created_at: row.created_at ?? null, stage: row.stage ?? null },
+    ]);
   }
 
   for (const [userId, rows] of byUser) {
     if (Date.now() >= deadlineMs) break;
     const ids = rows.map(row => row.id);
-    const [answered, booked] = await Promise.all([
-      crmActivityRepository.contactIdsWithActivities(userId, ids, ANSWERED_ACTIVITIES),
+    const [answers, booked, stages] = await Promise.all([
+      crmActivityRepository.answerActivitiesFor(userId, ids, ANSWERED_ACTIVITIES),
       schedulingBookingRepository.contactIdsWithBookings(userId, ids),
+      crmPipelineStagesRepository.list(userId),
     ]);
-    if (answered.error || booked.error || !answered.data || !booked.data) {
+    if (answers.error || booked.error || stages.error || !answers.data || !booked.data || !stages.data) {
       /* Could not tell whether they were answered: record nothing rather than a false "ignored". */
       result.failed += 1;
       continue;
     }
+    /*
+     * A full page may be a truncated one, and the answer that was cut off is
+     * exactly what would make "ignored" false. Could not tell, so nothing is
+     * recorded for this business this run (SA F-2a comment 1).
+     */
+    if (answers.data.length >= ANSWER_ACTIVITIES_PAGE) {
+      logger.warn(
+        { userId, rows: answers.data.length, page: ANSWER_ACTIVITIES_PAGE },
+        'Enquiry age-out: answers read hit its page cap; recording nothing for this business'
+      );
+      result.failed += 1;
+      continue;
+    }
 
-    const records = agedOutEnquiries(rows, new Set([...answered.data, ...booked.data]));
+    /* The gap's own verdicts (OD-9, OD-10), so the record and the card agree. */
+    const answered = answeredEnquiryIds(rows, answers.data, booked.data);
+    const closedTypes = new Set(ENQUIRY_CLOSED_STAGE_TYPES);
+    const closedStages = new Set(
+      stages.data.filter(s => closedTypes.has(String(s.stage_type))).map(s => String(s.stage_key))
+    );
+    for (const row of rows) if (enquiryClosedByStage(row.stage, closedStages)) answered.add(row.id);
+
+    const records = agedOutEnquiries(rows, answered);
     if (records.length === 0) continue;
 
     /* `userId` is the processed rows' own, never a caller's (tenant-isolation-guard). */

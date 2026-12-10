@@ -1105,11 +1105,14 @@ export class CRMContactRepository {
     from: Date,
     to: Date,
     limit: number
-  ): Promise<CRMContactRepositoryResult<Array<{ id: string; user_id: string; created_at: string }>>> {
+  ): Promise<CRMContactRepositoryResult<Array<{ id: string; user_id: string; created_at: string; stage: string | null }>>> {
     try {
+      /* `stage` so the age-out can skip a person the owner already moved to a
+         client, lost or archived stage (OD-10): they never left the card
+         unanswered, they left it decided. */
       const { data, error } = await this.supabase
         .from('crm_contacts')
-        .select('id, user_id, created_at')
+        .select('id, user_id, created_at, stage')
         .or(filter)
         .gte('created_at', from.toISOString())
         .lt('created_at', to.toISOString())
@@ -1117,7 +1120,10 @@ export class CRMContactRepository {
         .order('id', { ascending: true })
         .limit(Math.min(Math.max(limit, 1), 1000));
       if (error) throw error;
-      return { data: (data ?? []) as Array<{ id: string; user_id: string; created_at: string }>, error: null };
+      return {
+        data: (data ?? []) as Array<{ id: string; user_id: string; created_at: string; stage: string | null }>,
+        error: null,
+      };
     } catch (error) {
       logger.error({ err: error }, 'Failed to read the enquiries leaving the card');
       return { data: null, error: error as Error };
