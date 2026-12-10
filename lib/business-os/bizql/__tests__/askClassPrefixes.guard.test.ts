@@ -191,7 +191,17 @@ const REACHES: Array<{ askClass: AskClass; request: GroundingRequest; plan: Plan
       answer: { text: 'It is {s2.rows}.', primary_step: 's2' },
     },
   },
-].map((entry) => ({ ...entry, plan: entry.plan as unknown as Plan }));
+].map((entry) => ({
+  ...entry,
+  /*
+   * `.map` drops the contextual type of the literals above, so `askClass`
+   * widens to `string` and no longer satisfies `AskClass`. Narrow it back here;
+   * the `it.each(ASK_CLASSES)` below is what actually proves each value is a
+   * real class, by failing to find a fixture for one that is missing.
+   */
+  askClass: entry.askClass as AskClass,
+  plan: entry.plan as unknown as Plan,
+}));
 
 describe('every declared prefix is reachable', () => {
   it.each(ASK_CLASSES)('a real plan produces an ask of class %s', (askClass) => {

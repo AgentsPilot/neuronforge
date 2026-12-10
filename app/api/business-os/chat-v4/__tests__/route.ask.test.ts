@@ -255,6 +255,7 @@ describe('a dead end is a statement, so nothing is left pending', () => {
         },
         exhausted: true,
         suppressedSteps: SUPPRESSED,
+        userEnumLabels: {},
       },
       diagnostics: {
         model: 'gpt-4o-mini',

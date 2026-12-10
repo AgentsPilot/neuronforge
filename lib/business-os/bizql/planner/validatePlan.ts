@@ -3772,7 +3772,12 @@ export function validatePlanWithAsks(
       const source = fanOut.over ? byId.get(fanOut.over) : undefined;
       const where = (source?.where as unknown[] | undefined) ?? [];
 
-      const subject = source?.entity ?? fanOut.entity ?? 'row';
+      /*
+       * `byId` holds the plan's steps read loosely, so `source.entity` widens to
+       * `{}`. The descriptor's `entity` is a string the renderer puts in a
+       * sentence, so narrow here rather than at the two `asks.push` sites below.
+       */
+      const subject = (source?.entity as string | undefined) ?? fanOut.entity ?? 'row';
 
       if (where.length === 0 && !authorisesEveryone(userMessage)) {
         // UNCHANGED MESSAGE. Its opening is already stable, so it is the prefix
