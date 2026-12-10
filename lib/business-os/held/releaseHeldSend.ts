@@ -50,7 +50,10 @@ import type { ReminderChannel, ReminderType } from '@/lib/services/PaymentRemind
 import { canRelease } from './heldItem';
 
 /** Why a release sent nothing because the thing is no longer open (A2-R5). The card's copy key. */
-export type NotOpenReason = 'invoice_paid' | 'quote_answered' | 'gone';
+/* `not_due_yet` (invoice SA review, item c): the timing check refused a released
+   reminder because the invoice is still owed but not late yet (its due date was
+   moved, or has not passed). Reported as such, never as "paid". */
+export type NotOpenReason = 'invoice_paid' | 'quote_answered' | 'gone' | 'not_due_yet';
 
 /**
  * `unknown`: the record could not be read (a transient error, never a
@@ -180,7 +183,9 @@ export async function sendHeldAsOwner(
           await supersedeAfterOwnerSend({ userId, jobId: 'invoice_chase', entityId: decision.entity_id, decisionId: null });
           return { kind: 'sent' };
         }
-        if (result.data.skipped) return { kind: 'not_open', reason: 'invoice_paid' };
+        if (result.data.skipped) {
+          return { kind: 'not_open', reason: result.data.notYet ? 'not_due_yet' : 'invoice_paid' };
+        }
         /* `unconfirmed`: the transport answered nothing definite (CR7-1). */
         return result.data.unconfirmed
           ? { kind: 'failed', reason: 'send_unconfirmed', definite: false }

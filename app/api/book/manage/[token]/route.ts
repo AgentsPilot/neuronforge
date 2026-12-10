@@ -11,6 +11,7 @@ import { createLogger } from '@/lib/logger';
 import { generateBookingToken } from '@/lib/services/bookingToken';
 import { generateProposalToken } from '@/lib/business-os/proposalToken';
 import { generateInvoiceToken } from '@/lib/payments/invoiceAccessToken';
+import { isSettledInvoice } from '@/lib/payments/invoiceSettlement';
 import { refundableBookingsFor } from '@/lib/payments/refundableBookings';
 import { resolveIntakeForSending } from '@/lib/business-os/intake/resolveIntake';
 import { supabaseServer } from '@/lib/supabaseServer';
@@ -854,7 +855,23 @@ export async function GET(
     const owing = (invoices ?? []).filter(invoice =>
       ['draft', 'sent', 'overdue'].includes(String(invoice.status))
     );
-    const settled = (invoices ?? []).filter(invoice => String(invoice.status) === 'paid');
+    /*
+     * PAID, INCLUDING WHAT WAS LATER PARTLY OR FULLY GIVEN BACK.
+     *
+     * This was `status === 'paid'`, and a refund moves an invoice to
+     * `partially_refunded` (or `refunded`). The money still arrived, so the
+     * invoice dropped out of the paid total the moment anything went back: two
+     * $50 payments, $25 of the first refunded, and the portal's headline read
+     * "$50 PAID" beside "2 of 2 payments made" (ClickUp 1gaepaw0wm5). The refund
+     * is reported on its own line below, from `refunded_amount`, as the comment
+     * there says it should be.
+     *
+     * The shared definition, so this page and the rules that guard deletion and
+     * voiding agree on what "settled" means.
+     */
+    const settled = (invoices ?? []).filter(invoice =>
+      isSettledInvoice({ status: String(invoice.status) })
+    );
 
     /*
      * AGREED BUT NOT YET BILLED.

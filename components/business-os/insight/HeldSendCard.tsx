@@ -72,6 +72,9 @@ function refusalCopy(code: string | undefined, say: (key: string, fallback: stri
   if (code === 'not_open:invoice_paid') {
     return say('held.notOpenAnyMore.invoicePaid', 'Not sent: this invoice was paid in the meantime.');
   }
+  if (code === 'not_open:not_due_yet') {
+    return say('held.notOpenAnyMore.notDueYet', 'Not sent: this invoice is not late yet, so the reminder waits for its day.');
+  }
   if (code === 'not_open:quote_answered') {
     return say('held.notOpenAnyMore.quoteAnswered', 'Not sent: the client already answered this quote.');
   }
