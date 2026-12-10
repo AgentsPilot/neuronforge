@@ -1368,6 +1368,48 @@
           ]
         }
       }
+    },
+    {
+      "name": "most-bookings-per-contact",
+      "utterance": "which contact has the most bookings?",
+      "language": "en",
+      "why": "Ranking by HOW MANY, across a relation. Measured live 2026-12-10 this dead-ended: the planner grouped by the raw `bookings.contact_id` (a uuid no owner can read), then reached for {\"$item\":...} inside a filter to name the contact, which is forbidden, and both repair rounds failed. The grammar expresses it in ONE step and always did — `compute count(bookings) group_by 'contact' order_by total desc` validates with 0 problems — but no prompt rule named that shape: the money-ranking rule covered `sum` only, and SUPERLATIVES pointed at a find, which cannot order contacts by a count that lives across a relation. Counting bookings grouped by contact is the only plannable shape, so this asserts the entity being COUNTED, not the thing being ranked.",
+      "expect": {
+        "op": "compute",
+        "entity": "bookings",
+        "agg": "count",
+        "groupBy": [
+          "contact"
+        ]
+      }
+    },
+    {
+      "name": "most-bookings-per-contact-he",
+      "utterance": "לאיזה לקוח יש הכי הרבה פגישות?",
+      "language": "he",
+      "why": "Ranking by HOW MANY, across a relation. Measured live 2026-12-10 this dead-ended: the planner grouped by the raw `bookings.contact_id` (a uuid no owner can read), then reached for {\"$item\":...} inside a filter to name the contact, which is forbidden, and both repair rounds failed. The grammar expresses it in ONE step and always did — `compute count(bookings) group_by 'contact' order_by total desc` validates with 0 problems — but no prompt rule named that shape: the money-ranking rule covered `sum` only, and SUPERLATIVES pointed at a find, which cannot order contacts by a count that lives across a relation. Counting bookings grouped by contact is the only plannable shape, so this asserts the entity being COUNTED, not the thing being ranked.",
+      "expect": {
+        "op": "compute",
+        "entity": "bookings",
+        "agg": "count",
+        "groupBy": [
+          "contact"
+        ]
+      }
+    },
+    {
+      "name": "most-bookings-per-contact-es",
+      "utterance": "¿qué cliente tiene más reservas?",
+      "language": "es",
+      "why": "Ranking by HOW MANY, across a relation. Measured live 2026-12-10 this dead-ended: the planner grouped by the raw `bookings.contact_id` (a uuid no owner can read), then reached for {\"$item\":...} inside a filter to name the contact, which is forbidden, and both repair rounds failed. The grammar expresses it in ONE step and always did — `compute count(bookings) group_by 'contact' order_by total desc` validates with 0 problems — but no prompt rule named that shape: the money-ranking rule covered `sum` only, and SUPERLATIVES pointed at a find, which cannot order contacts by a count that lives across a relation. Counting bookings grouped by contact is the only plannable shape, so this asserts the entity being COUNTED, not the thing being ranked.",
+      "expect": {
+        "op": "compute",
+        "entity": "bookings",
+        "agg": "count",
+        "groupBy": [
+          "contact"
+        ]
+      }
     }
   ]
 }
