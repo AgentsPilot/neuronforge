@@ -4,6 +4,7 @@
  * Abstract base class for all detectors with common functionality.
  */
 
+import { DEFINITION_VERSION_KEY } from '../definitionVersions';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { mayRaiseAgain } from '@/lib/business-os/insight/lifecycle/mayRaiseAgain';
 import { createLogger } from '@/lib/logger';
@@ -334,15 +335,32 @@ export abstract class BaseDetector implements Detector {
        * card that says nothing.
        * ─────────────────────────────────────────────────────────────────────
        */
-      processParameters:
+      processParameters: this.withDefinitionVersion(
         typeof sampleSize === 'number'
           ? {
               ...(rest.processParameters ?? {}),
               sample_size: sampleSize,
               sample_unit: sampleUnit ?? rest.affectedEntityType ?? null,
             }
-          : rest.processParameters,
+          : rest.processParameters
+      ),
     };
+  }
+
+  /**
+   * The version this finding was counted under, on the row (SA RR-2).
+   *
+   * Only for a detector that declares one: a row without the stamp reads as
+   * version 1, so stamping every detector would change every row for nothing.
+   * The outcome loop reads it to refuse a before and after counted by two
+   * different definitions (`detectors/definitionVersions.ts`).
+   */
+  private withDefinitionVersion(
+    processParameters: Record<string, unknown> | undefined
+  ): Record<string, unknown> | undefined {
+    const version = this.definition.definitionVersion;
+    if (typeof version !== 'number') return processParameters;
+    return { ...(processParameters ?? {}), [DEFINITION_VERSION_KEY]: version };
   }
 
   /**

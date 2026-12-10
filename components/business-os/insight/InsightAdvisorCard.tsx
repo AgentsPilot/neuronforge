@@ -2,7 +2,15 @@
 
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { Loader2, Check, Clock, Bot, AlertTriangle, UserRound } from 'lucide-react';
-import { useLanguage, type CurrencyCode } from '@/lib/business-os/LanguageContext';
+import { useLanguage, useBusinessTimezone, type CurrencyCode } from '@/lib/business-os/LanguageContext';
+/* The business clock for the "counted at" line (Advisor Freshness F-1). */
+import {
+  safeTimezone,
+  businessDateKey,
+  businessClock,
+  businessHhmm,
+  shiftBusinessDateKey,
+} from '@/lib/scheduling/businessTime';
 /* The registry, for the one field that joins an insight to the standing
    automation doing the same work — see `nextStep` below. */
 import { OPERATIONAL_AUTOMATIONS } from '@/lib/business-os/gaps/automations';
@@ -345,6 +353,129 @@ const RUNNING_STEP_KEYS: Record<string, string[]> = {
   default: ['insight.step.default.1', 'insight.step.default.2', 'insight.step.default.3'],
 };
 
+
+// ===========================
+// "Counted at" (Advisor Freshness F-1)
+// ===========================
+
+/**
+ * The four ways the line can read. `insight.counted.checking` is the fifth key
+ * in the dictionaries, but it belongs to the recount trigger (F-3), not here.
+ */
+export type CountedAtKey =
+  | 'insight.counted.today_morning'
+  | 'insight.counted.today'
+  | 'insight.counted.yesterday'
+  | 'insight.counted.date';
+
+export interface CountedAtLabel {
+  key: CountedAtKey;
+  /** `HH:mm`, 24-hour, on the business clock, in every language. */
+  time: string;
+  /** Day and short month in the owner's language; only for the `date` key. */
+  date?: string;
+}
+
+/**
+ * How far ahead of the reader's clock a stamp may be and still count as "now".
+ *
+ * `detected_at` is written on the server's clock and compared here with the
+ * browser's. A laptop a minute behind would otherwise drop the line right
+ * after a count, which is exactly when the owner is looking for it. Anything
+ * further ahead is not a clock difference, and is not shown.
+ */
+const COUNTED_AT_FUTURE_SKEW_MS = 2 * 60 * 1000;
+
+/** The workplan's "this morning": a count before 12:00 on the business clock. */
+const COUNTED_AT_MORNING_ENDS_HOUR = 12;
+
+const COUNTED_AT_LOCALE: Record<string, string> = { en: 'en-GB', he: 'he-IL', es: 'es-ES' };
+
+/**
+ * When the card's figure was counted, as a dictionary key and its parameters.
+ *
+ * Pure, so the day boundaries are tested without rendering the card. Days and
+ * hours are read on the BUSINESS clock (`businessDateKey`), never the
+ * browser's: an owner in Tel Aviv reading at 00:30 must see a 23:50 count as
+ * yesterday, whatever zone the laptop is set to.
+ *
+ * The zone comes from `user_preferences.timezone`. When that is NULL the
+ * language context falls back to the browser's zone, so the hour shown is a
+ * guess in that one case. Acceptable for a display line, and it is the same
+ * guess every other clock on the page makes.
+ *
+ * Returns null for a missing, unparseable or future stamp: the line is
+ * omitted, never invented.
+ */
+export function countedAtLabel(
+  detectedAtIso: string | null | undefined,
+  now: Date,
+  timezone: string,
+  language: string
+): CountedAtLabel | null {
+  if (!detectedAtIso) return null;
+  const at = new Date(detectedAtIso);
+  if (Number.isNaN(at.getTime())) return null;
+  if (at.getTime() - now.getTime() > COUNTED_AT_FUTURE_SKEW_MS) return null;
+
+  const zone = safeTimezone(timezone);
+  const time = businessHhmm(at, zone);
+  /* Within the skew allowance a stamp may sit just past midnight while the
+     reader's clock is just before it; "today" is then the stamp's day. */
+  const reference = at.getTime() > now.getTime() ? at : now;
+  const today = businessDateKey(reference, zone);
+  const day = businessDateKey(at, zone);
+
+  if (day === today) {
+    return {
+      key:
+        businessClock(at, zone).hour < COUNTED_AT_MORNING_ENDS_HOUR
+          ? 'insight.counted.today_morning'
+          : 'insight.counted.today',
+      time,
+    };
+  }
+  if (day === shiftBusinessDateKey(today, -1)) {
+    return { key: 'insight.counted.yesterday', time };
+  }
+
+  const date = new Intl.DateTimeFormat(COUNTED_AT_LOCALE[language] ?? 'en-GB', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: zone,
+  }).format(at);
+  return { key: 'insight.counted.date', time, date };
+}
+
+/**
+ * The muted line under the title.
+ *
+ * Its own component so the timezone hook runs only when there is a stamp to
+ * show, and the line is one element the card can drop without touching
+ * anything around it.
+ */
+function CountedAtLine({ detectedAt }: { detectedAt: string }) {
+  const { t, isRTL, language } = useLanguage();
+  const { timezone } = useBusinessTimezone();
+  const label = countedAtLabel(detectedAt, new Date(), timezone, language);
+  if (!label) return null;
+
+  return (
+    <div
+      data-testid="insight-counted-at"
+      style={{
+        fontSize: '11.5px',
+        fontWeight: 400,
+        color: 'var(--v2-text-secondary)',
+        marginTop: '-3px',
+        marginBottom: '8px',
+        fontFamily: isRTL ? '"Heebo", system-ui, sans-serif' : '"Inter", system-ui, sans-serif',
+      }}
+    >
+      {t(label.key, label.date ? { time: label.time, date: label.date } : { time: label.time })}
+    </div>
+  );
+}
 
 // ===========================
 // Component (matching mockup .adv)
@@ -2727,6 +2858,18 @@ export function InsightAdvisorCard({
         </div>
 
         {/*
+          WHEN THIS WAS COUNTED (Advisor Freshness F-1).
+
+          Every figure on the card is a snapshot of the last count, and the
+          owner moved a lead and watched "12" stay 12 with nothing saying the
+          12 was from 05:30. Open cards only: a closed card has its own line,
+          and a row without a stamp shows nothing rather than an invented time.
+        */}
+        {!isResolved && !wasHandled && typeof insight?.detected_at === 'string' && insight.detected_at && (
+          <CountedAtLine detectedAt={insight.detected_at} />
+        )}
+
+        {/*
           ─────────────────────────────────────────────────────────────────────
           IS THIS BEING HANDLED, OR IS IT MINE? ON EVERY CARD, BEFORE ANYTHING
           ELSE.
@@ -3284,7 +3427,8 @@ export function InsightAdvisorCard({
                * question only appeared after the one-off had already gone out.
                *
                * An insight means the deterministic chaser has run its course —
-               * 1, 3 and 7 days, then it stops — so what is left is not one
+               * days 3 and 7, then it stops (the agent takes over from day 8)
+               * — so what is left is not one
                * more manual send, it is somebody to take the job over. Opening
                * the offer asks how often first, which is the only question
                * that has to be answered before the platform writes to a client

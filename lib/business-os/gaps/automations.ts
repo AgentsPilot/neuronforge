@@ -317,6 +317,21 @@ export interface OperationalAutomation {
   sweepQueues?: LeadResponseKind;
 
   /**
+   * Queue one row per MEETING rather than per booking.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * The queue dedupes on (kind, contact, entity) for ever, so keyed on the
+   * booking a package got one reminder in its life, a make-up session after a
+   * missed one got none, and the completion closed the whole booking after one
+   * session (ClickUp 1gaepaw0wjg). With this set the sweep writes the gap
+   * item's `meetingId` as the row's entity, and the dispatcher resolves the
+   * meeting first. Items with no meeting (a legacy booking) keep the booking.
+   * See `meetingQueue.ts` for the hand-over from rows already queued.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  queuesPerMeeting?: boolean;
+
+  /**
    * Which system actually does the work once the owner has said yes.
    *
    * ───────────────────────────────────────────────────────────────────────────
@@ -580,6 +595,8 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     leadHoursColumn: 'meeting_reminder_hours_before',
     covers: ['meeting_reminder'],
     sweepQueues: 'meeting_reminder',
+    /* One reminder per appointment: every session, every make-up. */
+    queuesPerMeeting: true,
     // A business that takes no bookings has no meetings to remind anyone
     // about. Same reasoning as the intake chase, different fact.
     requires: 'takes_bookings',
@@ -615,6 +632,8 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     delayHours: 12,
     covers: ['meeting_complete'],
     sweepQueues: 'meeting_complete',
+    /* One session answered at a time, never the whole package. */
+    queuesPerMeeting: true,
     /*
      * Only a business that takes bookings has meetings to mark. The same guard
      * `remind_about_meeting` uses, and for the same reason: an invoicing
@@ -659,7 +678,9 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
      *
      * ─────────────────────────────────────────────────────────────────────────
      * Of the four client-blocked gaps, three had a chaser and this one did not:
-     * an unpaid invoice is chased on days 1/3/7, an outstanding intake form
+     * an unpaid invoice is chased 3 days before, on the due day, then 3 and 7
+     * days overdue (the collection agent from day 8, never two invoice emails
+     * to one client within 3 days), an outstanding intake form
      * after a day, an upcoming meeting before it happens. An unanswered quote
      * reached nobody. Its only reader was the briefing's `quotesOut`, which is
      * opt-in and had sent nothing in thirty days.

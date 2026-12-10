@@ -34,6 +34,7 @@ import { findGaps } from '@/lib/business-os/gaps/findGaps';
 import { agentCoverage, NO_COVERAGE, type AgentCoverage } from '@/lib/business-os/gaps/coverage';
 import { attributableToOwner, gapMeasureFor, gapSize } from './gapAsMeasure';
 import { comparableAcross } from './definitionChanges';
+import { definitionVersionOf } from '@/lib/business-os/insight/detectors/definitionVersions';
 import { rerunForReading } from './detectorRerun';
 import { MeasurementRepository, type DueInsight } from './MeasurementRepository';
 
@@ -226,7 +227,40 @@ async function measureOne(
    * what the fallback reads.
    * ───────────────────────────────────────────────────────────────────────────
    */
-  if (before === null && after === null) {
+  /*
+   * ─────────────────────────────────────────────────────────────────────────
+   * NOT ACROSS A DEFINITION CHANGE (SA RR-2, Advisor Freshness F-2a).
+   *
+   * Both fallbacks below start from figures stored on the card, and the re-run
+   * reads the detector as it counts TODAY. When the detector's definition
+   * narrowed in between (OD-1, OD-6: handled people stop being counted), the
+   * pair would show a fall the owner did not earn, and it would be stored and
+   * learned from. What decides it is the version the stored figure was counted
+   * under, stamped on the row, not when the owner acted: an acted card's
+   * figure is frozen at its last detection.
+   *
+   * The whole fallback is refused, the gap reading included, even where the
+   * baseline is the gap size taken at action: `conv_followup_overdue`, the one
+   * detector here that has a gap pair, is paired with `enquiry_unanswered`,
+   * whose definition changed in the same slice (OD-9, OD-10). Acted and
+   * dismissed outcomes alike. The verdict is `unmeasurable`, which is the
+   * honest answer and already a stored verdict.
+   * ─────────────────────────────────────────────────────────────────────────
+   */
+  const sameDefinition = insight.definitionVersion === definitionVersionOf(insight.detectorId);
+  if (before === null && after === null && !sameDefinition) {
+    logger.debug(
+      {
+        insightId: insight.id,
+        detectorId: insight.detectorId,
+        storedVersion: insight.definitionVersion,
+        currentVersion: definitionVersionOf(insight.detectorId),
+      },
+      'Stored figure was counted under another definition; leaving it unmeasurable'
+    );
+  }
+
+  if (before === null && after === null && sameDefinition) {
     const viaGap = gapMeasureFor(insight.detectorId);
 
     /*

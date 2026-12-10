@@ -957,7 +957,12 @@ export function buildMoneyItems(input: BuildMoneyItemsInput): MoneyItem[] {
       date: booking.startTime ?? '',
       bookingId,
       contactId: booking.contactId ?? null,
-      contactName: null,
+      /* The booking's own client name, as the entry-built twin above falls back
+         to. It was null here, so a plan-only order led with its service name
+         while every other order led with the client: "why do only some rows
+         show Tal Omer" (ClickUp 1gaepaw0qzw). `||`, as above: an empty string
+         is a booking that does not know the name either. */
+      contactName: booking.clientName || null,
       /* No entries, and that is the point: there is no paper for this money yet. */
       entries: [],
       plan,

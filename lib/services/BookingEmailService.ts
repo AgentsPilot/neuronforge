@@ -67,7 +67,8 @@ import { hasBeenRefunded } from '@/lib/payments/invoiceSettlement';
 import { resolveInvoicePaymentOptions } from '@/lib/payments/invoicePaymentOptions';
 import { invoicePayLink } from '@/lib/payments/invoicePayLink';
 import { resolvePaymentCollectionCapability } from '@/lib/payments/stripeAccountContext';
-import { safeTimezone } from '@/lib/scheduling/businessTime';
+/* `businessDateKey`: the intake reminder's wording follows the business calendar (SA audit M3). */
+import { businessDateKey, safeTimezone } from '@/lib/scheduling/businessTime';
 
 const logger = createLogger({ service: 'BookingEmailService' });
 
@@ -129,6 +130,29 @@ interface EmailResult {
 
 
 /**
+ * Whole calendar days from `from` to `to`, each read as a date on the
+ * business's clock. Exported for the intake wording test (SA audit M3).
+ */
+export function calendarDaysOnBusinessClock(from: Date, to: Date, timezone: string): number {
+  const asUtc = (key: string) => {
+    const [y, m, d] = key.split('-').map(Number);
+    return Date.UTC(y, m - 1, d);
+  };
+  return Math.round((asUtc(businessDateKey(to, timezone)) - asUtc(businessDateKey(from, timezone))) / 86_400_000);
+}
+
+/**
+ * The reschedule URL for a manage token: on a named session where there is
+ * one (`?task=reschedule&session=<id>`, the shape the confirmation email
+ * uses), the plain path otherwise. Exported for the guard test (SA audit M4).
+ */
+export function rescheduleLink(token: string, meetingId?: string | null): string {
+  return meetingId
+    ? `${appUrl()}/book/manage/${token}?task=reschedule&session=${encodeURIComponent(meetingId)}`
+    : `${appUrl()}/book/manage/${token}/reschedule`;
+}
+
+/**
  * The reschedule link, or nothing at all.
  *
  * Both reasons to have no link are handled here rather than at the call site:
@@ -138,12 +162,20 @@ interface EmailResult {
 function manageUrlFor(
   bookingId: string,
   clientEmail: string,
-  log: { warn: (ctx: Record<string, unknown>, msg: string) => void }
+  log: { warn: (ctx: Record<string, unknown>, msg: string) => void },
+  /**
+   * The SESSION the link should move, where the caller named one (SA audit
+   * M4, ClickUp 1gaepaw0wjg). The plain `/reschedule` path drops any query and
+   * lands on the newest occurrence, so a session-2 reminder opened the panel
+   * on the package's last session. With a meeting, the same shape the
+   * confirmation email uses: `?task=reschedule&session=<id>`.
+   */
+  meetingId?: string | null
 ): string | null {
   if (!appUrl()) return null;
 
   try {
-    return `${appUrl()}/book/manage/${generateBookingToken(bookingId, clientEmail)}/reschedule`;
+    return rescheduleLink(generateBookingToken(bookingId, clientEmail), meetingId);
   } catch (err) {
     log.warn({ err, bookingId }, 'Could not sign a manage link; sending the reminder without one');
     return null;
@@ -2641,7 +2673,20 @@ export class BookingEmailService {
   static async sendMeetingReminder(
     bookingId: string,
     userId: string,
-    options: { notifyClient: boolean; notifyOwner: boolean }
+    options: {
+      notifyClient: boolean;
+      notifyOwner: boolean;
+      /**
+       * The MEETING this reminder is for, where the caller resolved one.
+       *
+       * The booking's `start_time` is its FIRST hour; a make-up or a package
+       * session lives only in `scheduling_meetings`, so a reminder for it named
+       * the wrong day (ClickUp 1gaepaw0wjg). Given, its hour is the one the
+       * email names and its id files the mail on that attempt. Absent, the
+       * booking's own time, as before.
+       */
+      meeting?: { id: string; startTime: string; timezone?: string | null };
+    }
   ): Promise<{ sent: boolean; error?: string }> {
     const requestLogger = logger.child({ bookingId, userId, action: 'sendMeetingReminder' });
 
@@ -2654,7 +2699,11 @@ export class BookingEmailService {
       }
       const booking = bookingResult.data;
 
-      const startsAt = booking.start_time ? new Date(booking.start_time) : null;
+      const startsAt = options.meeting
+        ? new Date(options.meeting.startTime)
+        : booking.start_time
+          ? new Date(booking.start_time)
+          : null;
       if (!startsAt || Number.isNaN(startsAt.getTime())) {
         return { sent: false, error: 'Booking has no start time' };
       }
@@ -2670,7 +2719,10 @@ export class BookingEmailService {
       const businessName =
         (profile?.company_name as string) || (profile?.invoice_company_name as string) || 'your appointment';
       const serviceName = serviceResult.data?.service_name ?? 'appointment';
-      const timezone = (booking as { timezone?: string }).timezone ?? 'UTC';
+      /* The meeting's own zone where it has one (SA audit F1): a session can
+         be agreed in a different zone from the booking that sold it. */
+      const timezone =
+        options.meeting?.timezone || ((booking as { timezone?: string }).timezone ?? 'UTC');
 
       /*
        * Who this is about.
@@ -2758,7 +2810,7 @@ export class BookingEmailService {
              * does not point at one.
              */
             manageUrl: canStillChange
-              ? manageUrlFor(booking.id, clientEmail, requestLogger)
+              ? manageUrlFor(booking.id, clientEmail, requestLogger, options.meeting?.id ?? null)
               : null,
             branding,
             locale,
@@ -2819,6 +2871,8 @@ export class BookingEmailService {
              * that currently stands.
              */
             bookingId: booking.id,
+            /* The attempt it is for, when the caller named one. */
+            ...(options.meeting ? { meetingId: options.meeting.id } : {}),
             kind: 'meeting_reminder',
             result: outcome,
           }).catch(err => requestLogger.warn({ err }, 'Email logging failed (non-blocking)'));
@@ -2908,6 +2962,7 @@ export class BookingEmailService {
              * that currently stands.
              */
             bookingId: booking.id,
+            ...(options.meeting ? { meetingId: options.meeting.id } : {}),
             kind: 'meeting_reminder_owner',
             result: outcome,
           }).catch(err => requestLogger.warn({ err }, 'Email logging failed (non-blocking)'));
@@ -2966,6 +3021,14 @@ export class BookingEmailService {
        * receive a message that reads as if it were the first one.
        */
       reminder?: boolean;
+      /**
+       * The hour the form prepares for, where the caller resolved the
+       * booking's next meeting (ClickUp 1gaepaw0wjg). A make-up or a package
+       * session is not the booking's `start_time`, and a package container
+       * has none, so the email named the wrong day or the day it was bought.
+       * Absent, the booking's own time, as before.
+       */
+      slot?: { start: string; end: string | null; meetingId?: string | null };
     }
   ): Promise<EmailResult> {
     const requestLogger = logger.child({ bookingId, userId, action: 'sendIntakeFormRequest' });
@@ -3080,7 +3143,8 @@ export class BookingEmailService {
       // Generate booking management token and URLs
       const token = generateBookingToken(bookingId, clientEmail);
       const intakeFormUrl = `${appUrl()}/book/manage/${token}/intake`;
-      const rescheduleUrl = `${appUrl()}/book/manage/${token}/reschedule`;
+      /* On the named session where the caller resolved one (SA audit M4). */
+      const rescheduleUrl = rescheduleLink(token, options.slot?.meetingId ?? null);
       const cancelUrl = `${appUrl()}/book/manage/${token}/cancel`;
 
       /*
@@ -3094,10 +3158,18 @@ export class BookingEmailService {
        * Falls back to when the booking was made, which is a true date about
        * this booking rather than a fabricated one.
        */
-      const startTime = booking.start_time
-        ? new Date(booking.start_time)
-        : new Date(booking.created_at);
-      const endTime = booking.end_time ? new Date(booking.end_time) : null;
+      const startTime = options.slot
+        ? new Date(options.slot.start)
+        : booking.start_time
+          ? new Date(booking.start_time)
+          : new Date(booking.created_at);
+      const endTime = options.slot
+        ? options.slot.end
+          ? new Date(options.slot.end)
+          : null
+        : booking.end_time
+          ? new Date(booking.end_time)
+          : null;
       const durationMinutes = endTime
         ? Math.round((endTime.getTime() - startTime.getTime()) / 60000)
         : 0;
@@ -3108,9 +3180,20 @@ export class BookingEmailService {
       // The business's clock, resolved once and reused by the CRM entry below.
       const businessZone = await getBusinessTimezone(userId, booking.timezone);
 
+      /*
+       * Which day the meeting is, on the business calendar, so a reminder says
+       * "today", "tomorrow" or the date instead of always "tomorrow" (SA audit
+       * M3): the chase goes up to 7 days ahead, the day-before reminder can go
+       * the same day.
+       */
+      const meetingDays = calendarDaysOnBusinessClock(new Date(), startTime, businessZone);
+      const reminderWhen: 'today' | 'tomorrow' | 'later' =
+        meetingDays <= 0 ? 'today' : meetingDays === 1 ? 'tomorrow' : 'later';
+
       // Generate email
       const { subject, html } = generateIntakeRequestEmail({
         isReminder: !!options.reminder,
+        reminderWhen,
         clientName,
         clientEmail,
         serviceName: service.service_name,
@@ -3241,7 +3324,8 @@ export class BookingEmailService {
           description: JSON.stringify({
             kind: 'intake_form_sent',
             service: service.service_name,
-            bookingDate: booking.start_time || undefined,
+            /* The hour the email named (see `slot`). */
+            bookingDate: options.slot?.start || booking.start_time || undefined,
             /* Same reasoning as the confirmation entry. */
             timeZone: businessZone,
           }),

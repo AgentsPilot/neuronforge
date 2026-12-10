@@ -433,6 +433,38 @@ export interface GapItem {
    */
   bookingId?: string;
   /**
+   * The MEETING (`scheduling_meetings.id`) this row is about, where it is about
+   * one appointment rather than the whole job.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * `entityId` stays the booking, because that is what the actions post to.
+   * But one booking can now be several rows (two unmarked sessions of one
+   * package, a make-up session after a missed one), and those rows would
+   * otherwise be indistinguishable: one React key, one queue row, one link.
+   *
+   * Three readers, all additive: the card's row key, "Open the booking" (the
+   * drawer's focus already matches a meeting id, `holdsFocus`), and the
+   * automation sweep, which queues `meeting_reminder` and `meeting_complete`
+   * per meeting (`meetingQueue.ts`). Absent on a legacy booking with no meeting
+   * rows, where the booking's own time is the appointment (ClickUp 1gaepaw0wjg).
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  meetingId?: string;
+  /**
+   * Whether answering this row's meeting through the BOOKING is the same act
+   * (`meetingFacts.answersThroughBooking`). Set on per-meeting rows of the
+   * two meeting-outcome gaps only.
+   *
+   * The card's "It went ahead", confirm and "No-show" post to the BOOKING
+   * routes. On a package session that closes the package or takes every later
+   * session out of every chase, and on a make-up off the booking's hour it
+   * moves the meeting back to that hour (SA B1, ClickUp 1gaepaw0wjg). So the
+   * card hosts those buttons only when this is true or the row names no
+   * meeting; otherwise it opens the drawer on the meeting, where a session is
+   * answered on its own route.
+   */
+  answersThroughBooking?: boolean;
+  /**
    * What this one is worth, where money is involved.
    *
    * Typed rather than folded into `note` as text. `invoice_unpaid` used to put

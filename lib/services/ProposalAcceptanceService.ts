@@ -30,7 +30,7 @@ import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRep
 import { paymentPlanRepository, type PaymentPlanInstallmentInsert } from '@/lib/repositories/PaymentPlanRepository';
 import { crmContactRepository } from '@/lib/repositories/CRMContactRepository';
 import {
-  dueDateFromTerms,
+  dueDateKeyForTerms,
   resolveTermsDays,
   termsValueForDays,
 } from '@/lib/payments/paymentTerms';
@@ -210,7 +210,7 @@ export async function applyAcceptance(proposal: Proposal): Promise<AcceptanceRes
    * there. Terms and cadence answer different questions — "how long to pay"
    * versus "how far apart" — and the first period needs both.
    */
-  const firstDue = dueDateFromTerms(await termsDaysFor(proposal));
+  const firstDue = await dueDateForTerms(proposal.user_id, await termsDaysFor(proposal));
 
   const rows = stages.map((stage, index) => ({
     user_id: proposal.user_id,
@@ -290,7 +290,8 @@ export async function applyAcceptance(proposal: Proposal): Promise<AcceptanceRes
    * Its first stage is the first MEETING, and that meeting has not happened. An
    * invoice at this point would ask the client to pay for a session before it
    * took place, which is the opposite of what they agreed to — and it would be
-   * chased on days 1, 3 and 7 while the session sat in the future.
+   * chased on its overdue milestones (days 3 and 7) while the session sat in
+   * the future.
    *
    * `billSessionOnCompletion` raises each one as its meeting is marked held, so
    * the client is billed for exactly what happened.
@@ -400,6 +401,27 @@ async function termsDaysFor(proposal: Proposal): Promise<number> {
   );
 
   return resolveTermsDays(proposal.payment_terms_days, businessDays);
+}
+
+/**
+ * The due date for these terms, counted from TODAY WHERE THE BUSINESS IS.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * `dueDateFromTerms` stepped from the UTC date, so a quote accepted between
+ * local midnight and about 02:00 or 03:00 in Israel started from yesterday and
+ * the invoice was due one day short of the terms the client agreed to (invoice
+ * SA review, item a). The reminders follow the printed date, so nobody was
+ * chased before that date; but the date itself was a day early, which is the
+ * owner's "never early" rule broken at the source.
+ *
+ * `user_preferences.timezone` is the authority for the clock (CLAUDE.md,
+ * Currency & Timezone). A read that fails, or a business that never set one,
+ * counts in UTC, which is exactly what this did before: never worse.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+async function dueDateForTerms(userId: string, termsDays: number): Promise<string> {
+  const { data: storedZone } = await userPreferencesRepository.findTimezone(userId);
+  return dueDateKeyForTerms(termsDays, safeTimezone(storedZone));
 }
 
 /**
@@ -708,6 +730,8 @@ async function raiseInvoice(
   try {
     // The terms this client agreed to, falling back to the business's default.
     const termsDays = await termsDaysFor(proposal);
+    /* One date for the invoice and its reminders, on the business's calendar. */
+    const dueDate = await dueDateForTerms(proposal.user_id, termsDays);
     const { data: contact } = await crmContactRepository.findById(
       proposal.contact_id,
       proposal.user_id
@@ -740,7 +764,7 @@ async function raiseInvoice(
        * service starts chasing — so a wrong one has the business dunning a
        * client who is paying exactly as agreed.
        */
-      due_date: dueDateFromTerms(termsDays),
+      due_date: dueDate,
       payment_terms: termsValueForDays(termsDays),
       notes: null,
       internal_notes: null,
@@ -805,7 +829,7 @@ async function raiseInvoice(
           proposal.user_id,
           invoiceId,
           proposal.contact_id,
-          dueDateFromTerms(termsDays)
+          dueDate
         )
         .catch(err =>
           logger.warn(

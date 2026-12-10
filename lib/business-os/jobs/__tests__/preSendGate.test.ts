@@ -41,7 +41,13 @@ jest.mock('@/lib/repositories/ClientSendDecisionRepository', () => ({
     claim: (input: never) => mockStore.claim(input),
     markSendFailed: (id: string, userId: string) => mockStore.markSendFailed(id, userId),
     supersedeLiveHolds: () => mockStore.supersedeLiveHolds(),
+    /* The client spacing read (gate step 3a): nothing sent recently. */
+    lastSendToContact: async () => ({ data: null, error: null }),
   },
+}));
+/* The client claim (gate step 3b) reads the business clock. */
+jest.mock('@/lib/repositories/UserPreferencesRepository', () => ({
+  userPreferencesRepository: { findTimezone: async () => ({ data: 'UTC', error: null }) },
 }));
 jest.mock('@/lib/repositories/LeadResponseRepository', () => ({
   leadResponseRepository: { supersedePending: (...args: unknown[]) => mockSupersedeLead(...(args as [])) },
@@ -125,11 +131,12 @@ describe('1. the owner', () => {
 describe('2. ownership (J-R2), the invoice timeline (W-Q8)', () => {
   const live = facts({ on: ['chase_invoices'], agents: { chase_overdue_invoices: 60 } });
 
+  /* Default milestones [3, 7] (owner decision 2026-12-09): the chaser owns through day 7. */
   it('the chaser passes on its own milestone; the agent is refused there', async () => {
-    const chaser = await preSendGate({ userId: USER, jobId: 'invoice_chase', entity: invoice('inv-2', 14), contactId: null, sender: 'chaser:chase_invoices', origin: {}, facts: live });
+    const chaser = await preSendGate({ userId: USER, jobId: 'invoice_chase', entity: invoice('inv-2', 7), contactId: null, sender: 'chaser:chase_invoices', origin: {}, facts: live });
     expect(chaser.verdict).toBe('pass');
 
-    const agent = await preSendGate({ userId: USER, jobId: 'invoice_chase', entity: invoice('inv-3', 10), contactId: null, sender: 'agent:chase_overdue_invoices', origin: {}, facts: live });
+    const agent = await preSendGate({ userId: USER, jobId: 'invoice_chase', entity: invoice('inv-3', 5), contactId: null, sender: 'agent:chase_overdue_invoices', origin: {}, facts: live });
     expect(agent.verdict).toBe('refuse');
     expect(agent.reasons).toEqual(['owned_by:chaser:chase_invoices']);
   });

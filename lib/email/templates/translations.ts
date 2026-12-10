@@ -290,7 +290,7 @@ export const emailTranslations = {
     subject: {
       en: (serviceName: string) => `Please complete your intake form - ${serviceName}`,
       es: (serviceName: string) => `Por favor completa tu formulario de admisión - ${serviceName}`,
-      he: (serviceName: string) => `אנא השלם את טופס הקבלה שלך - ${serviceName}`
+      he: (serviceName: string) => `נא להשלים את טופס הקבלה - ${serviceName}`
     },
     /*
      * The second ask, a day before.
@@ -304,10 +304,36 @@ export const emailTranslations = {
       es: (serviceName: string) => `Mañana: tu formulario para ${serviceName}`,
       he: (serviceName: string) => `מחר: הטופס שלך ל${serviceName}`
     },
+    /*
+     * The reminder named "tomorrow" whatever the day (SA audit M3): the chase
+     * opens up to 7 days before the meeting, and the day-before reminder can
+     * go the same day. So the subject and greeting follow the meeting's day on
+     * the business calendar. No em dash; Hebrew gender-neutral.
+     */
+    reminderSubjectToday: {
+      en: (serviceName: string) => `Today: your form for ${serviceName}`,
+      es: (serviceName: string) => `Hoy: tu formulario para ${serviceName}`,
+      he: (serviceName: string) => `היום: הטופס ל${serviceName}`
+    },
+    reminderSubjectLater: {
+      en: (serviceName: string, date: string) => `Before ${date}: your form for ${serviceName}`,
+      es: (serviceName: string, date: string) => `Antes del ${date}: tu formulario para ${serviceName}`,
+      he: (serviceName: string, date: string) => `לפני ${date}: הטופס ל${serviceName}`
+    },
     reminderGreeting: {
-      en: 'Your appointment is tomorrow — one thing left',
+      en: 'Your appointment is tomorrow. One thing left',
       es: 'Tu cita es mañana: falta una cosa',
-      he: 'הפגישה שלכם מחר — נשאר דבר אחד'
+      he: 'הפגישה מחר. נשאר עוד דבר אחד'
+    },
+    reminderGreetingToday: {
+      en: 'Your appointment is today. One thing left',
+      es: 'Tu cita es hoy: falta una cosa',
+      he: 'הפגישה היום. נשאר עוד דבר אחד'
+    },
+    reminderGreetingLater: {
+      en: (date: string) => `Your appointment is on ${date}. One thing left`,
+      es: (date: string) => `Tu cita es el ${date}: falta una cosa`,
+      he: (date: string) => `הפגישה ב-${date}. נשאר עוד דבר אחד`
     },
     greeting: {
       en: 'One more step before your appointment!',
@@ -2479,7 +2505,35 @@ export const emailTranslations = {
       es: (invoiceNumber: string, money: string) =>
         `La factura ${invoiceNumber} de ${money} sigue pendiente y te agradecería que la liquidaras.`,
       he: (invoiceNumber: string, money: string) =>
-        `חשבונית ${invoiceNumber} על סך ${money} עדיין פתוחה, ואשמח אם תוכל להסדיר אותה.`
+        `חשבונית ${invoiceNumber} על סך ${money} עדיין פתוחה, ואשמח להסדרה שלה.`
+    },
+    /*
+     * BEFORE THE DUE DATE (SA impact audit M1). The day -3 note used `askFriendly`
+     * ("still showing as unpaid") and `dueOn` ("It was due on…"), both past
+     * tense: three days early, the client was told they were already late.
+     */
+    askFriendlyUpcoming: {
+      en: (invoiceNumber: string, money: string) =>
+        `A friendly note that invoice ${invoiceNumber} for ${money} is coming up for payment.`,
+      es: (invoiceNumber: string, money: string) =>
+        `Un recordatorio amistoso: la factura ${invoiceNumber} de ${money} vence pronto.`,
+      he: (invoiceNumber: string, money: string) =>
+        `תזכורת ידידותית: חשבונית ${invoiceNumber} על סך ${money} מגיעה בקרוב למועד התשלום.`
+    },
+    askFirmUpcoming: {
+      en: (invoiceNumber: string, money: string) => `Invoice ${invoiceNumber} for ${money} is due soon.`,
+      es: (invoiceNumber: string, money: string) => `La factura ${invoiceNumber} de ${money} vence pronto.`,
+      he: (invoiceNumber: string, money: string) => `חשבונית ${invoiceNumber} על סך ${money} מגיעה בקרוב למועד התשלום.`
+    },
+    dueOnUpcoming: {
+      en: (date: string) => `It is due on ${date}.`,
+      es: (date: string) => `Vence el ${date}.`,
+      he: (date: string) => `מועד התשלום הוא ${date}.`
+    },
+    dueToday: {
+      en: (date: string) => `It is due today, ${date}.`,
+      es: (date: string) => `Vence hoy, ${date}.`,
+      he: (date: string) => `מועד התשלום הוא היום, ${date}.`
     },
     dueOn: {
       en: (date: string) => `It was due on ${date}.`,

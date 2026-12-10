@@ -247,6 +247,48 @@ export class ClientSendDecisionRepository {
     }
   }
 
+  /**
+   * When this business last wrote to this client for this job, whichever
+   * sender and whichever entity, since `since`: the newest `pass` or `owner`
+   * row whose send did not definitely fail. Null data when there is none.
+   *
+   * The client-spacing read of the pre-send gate (owner decision 2026-12-09:
+   * no two emails about invoices to the same client within 3 days). A `pass`
+   * row is written before its send and kept unless the provider definitely
+   * rejected it, so an unconfirmed send counts, which is the safe side.
+   * User-scoped; served by the claim index (user_id, job_id, ...).
+   */
+  async lastSendToContact(params: {
+    userId: string;
+    jobId: string;
+    contactId: string;
+    since: Date;
+  }): Promise<RepositoryResult<string>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('client_send_decisions')
+        .select('created_at')
+        .eq('user_id', params.userId)
+        .eq('job_id', params.jobId)
+        .eq('contact_id', params.contactId)
+        .in('decision', ['pass', 'owner'])
+        .is('send_failed_at', null)
+        .gte('created_at', params.since.toISOString())
+        .order('created_at', { ascending: false })
+        .limit(1);
+
+      if (error) throw error;
+      const latest = (data as Array<{ created_at: string }> | null)?.[0]?.created_at ?? null;
+      return { data: latest, error: null };
+    } catch (error) {
+      this.logger.error(
+        { err: error, userId: params.userId, jobId: params.jobId },
+        'Could not read when this client was last written to'
+      );
+      return { data: null, error: error as Error };
+    }
+  }
+
   /** One decision, this user's only. Null data when it is not theirs or does not exist. */
   async findById(id: string, userId: string): Promise<RepositoryResult<ClientSendDecisionRow>> {
     try {

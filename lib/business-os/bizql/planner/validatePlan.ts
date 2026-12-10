@@ -15,7 +15,7 @@
  * @module lib/business-os/bizql/planner
  */
 
-import { CATALOG, type ResolvedEntity } from '@/lib/business-os/catalog';
+import { CATALOG, type FieldDef, type ResolvedEntity } from '@/lib/business-os/catalog';
 import {
   VALUELESS_OPS,
   isSemanticValue,
@@ -27,6 +27,63 @@ import type { Plan } from './Planner';
 import { relationPredicateProblem } from '../predicateRules';
 import { parseGroupBy } from '../groupBy';
 import { containsCalendarDate } from '../dates';
+import {
+  askClassPrefixes,
+  userLabelsFor,
+  type AskDescriptor,
+  type UserEnumLabels,
+} from './askDescriptor';
+
+/**
+ * What a check may read about the turn that produced the plan.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE HAYSTACK, AND WHY IT ENDS WHERE IT DOES
+ *
+ * These checks all ask one question — "did the owner actually say this?" — so
+ * what counts as having been said is the whole design. Too narrow and a correct
+ * follow-up gets interrogated about a word the owner used two seconds ago; too
+ * wide and a filter inherited from a question three turns back looks grounded,
+ * which is the `carry-over-filter-not-inherited` failure.
+ *
+ * So: this message, the question we are awaiting an answer to, and the
+ * IMMEDIATELY previous utterance. Nothing older. That boundary is not arbitrary:
+ * "and the cancelled ones?" is grounded by the turn before it, while a `stage`
+ * filter surviving from two turns back is not, and both readings have to come
+ * out right.
+ *
+ * `lastAnswer` is the exception that proves the rule: it is used only to REFUSE
+ * grounding. A figure we printed is ours, not the owner's datum, so finding it
+ * in our own sentence must not make a filter on it legitimate.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export interface GroundingRequest {
+  /** What the owner typed this turn. */
+  message: string;
+  /** The question we asked and are awaiting an answer to, if any. */
+  pendingQuestion?: string;
+  /** The immediately previous utterance. Nothing older. */
+  previousUtterance?: string;
+  /**
+   * The sentence we last printed, set ONLY when the plan behind it aggregated
+   * something — so the figures in it are totals we worked out rather than values
+   * read off a row. Used to refuse grounding, never to grant it.
+   */
+  lastAnswer?: string;
+  /**
+   * This business's own words for its own enum values, already loaded by the
+   * planner for its prompt. Keyed by source table and column — see
+   * `userLabelsFor`. Absent for every caller that is not a live turn, and its
+   * absence means "skip the field", never "ask about it".
+   */
+  userEnumLabels?: UserEnumLabels;
+  /**
+   * The steps behind the last answer, so a filter this turn inherited can be
+   * told from one it asked for. Read only to find a predicate that is NOT this
+   * turn's, never to ground anything.
+   */
+  lastPlanSteps?: unknown[];
+}
 
 /** The four step operations. Anything else is a slip, not a step. */
 const KNOWN_OPS_SET = new Set(['find', 'compute', 'mutate', 'for_each']);
@@ -1676,9 +1733,16 @@ const SOFT_PROBLEMS = [
    *
    * So the repair round still acts on it, and a model that will not comply ships
    * the plan it had. Pressure without a cliff, exactly as the two above.
+   *
+   * The two entries this described — 'a declared grouping was bypassed.' and
+   * 'a grouping was asked for and dropped.' — are still soft, for exactly that
+   * reason, and they now arrive from the one table below rather than as literals
+   * here. Both lists are derived from `ASK_CLASS_PREFIXES`, so the soft list and
+   * the ask-instead list can no longer disagree about which classes those are:
+   * a class soft but not askable would SHIP the plan it objects to, and a class
+   * askable but not soft could never be reached.
    */
-  'a declared grouping was bypassed.',
-  'a grouping was asked for and dropped.',
+  ...askClassPrefixes(),
 ];
 
 /**
@@ -1722,7 +1786,7 @@ export function isSoftProblem(problem: string): boolean {
  * that corrects itself never sees this path.
  * ─────────────────────────────────────────────────────────────────────────────
  */
-const ASK_INSTEAD_PROBLEMS = ['a declared grouping was bypassed.'];
+const ASK_INSTEAD_PROBLEMS = askClassPrefixes();
 
 export function shouldAskInstead(problem: string): boolean {
   return ASK_INSTEAD_PROBLEMS.some((prefix) => problem.startsWith(prefix));
@@ -1902,6 +1966,29 @@ function saidIt(utterance: string, word: string): boolean {
   if (!needle) return false;
 
   /*
+   * A LABEL OF TWO OR MORE WORDS IS A PHRASE, AND A TOKEN TEST CANNOT MATCH IT.
+   *
+   * The token loop below asks whether any single word of the utterance STARTS
+   * WITH the needle, so a needle containing a space can never match anything:
+   * the answer is always false, however plainly the user said it. Counted over
+   * the catalog, 142 label strings across the three languages contain a space
+   * once normalised — "partly refunded", "came back and booked",
+   * "נשלחה וממתינה לתשובה". Every one of them is an owner naming their own
+   * status in their own words, and every one of them would be reported as not
+   * said.
+   *
+   * That direction is the expensive one. These checks fire when a value was NOT
+   * said, so a failed match is a question about a word the owner used, and the
+   * first time an owner meets this feature is the worst possible moment to be
+   * asked something they just answered. A missed catch costs one wrong answer we
+   * already live with; a false ask costs their trust in the feature.
+   *
+   * So: a multi-word needle is tested as a phrase. The single-word path below is
+   * untouched, which is what keeps "paid" refused for "unpaid invoices".
+   */
+  if (needle.includes(' ')) return saidThePhrase(normalise(utterance), needle, saidIt);
+
+  /*
    * PREFIX, not substring, and not equality.
    *
    * Equality refuses "facturas vencidas" for the label "vencida", which is the
@@ -1918,8 +2005,116 @@ function saidIt(utterance: string, word: string): boolean {
     .some((token) => {
       if (token.startsWith(needle)) return true;
       const bare = /^[להבוש]/.test(token) ? token.slice(1) : '';
-      return bare.length > 1 && bare.startsWith(needle);
+      if (bare.length > 1 && bare.startsWith(needle)) return true;
+      return saidItInHebrew(token, needle);
     });
+}
+
+/**
+ * A multi-word label: every word of it, by the same rule one word uses.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * NOT A SUBSTRING TEST, AND NOT A CONTIGUOUS ONE EITHER.
+ *
+ * A raw `includes` is `isGroundedIn`'s mechanism, which the block above explains
+ * is the wrong test: it accepts "partly refunded" inside a longer word. But
+ * requiring the phrase CONTIGUOUSLY, at word boundaries, refuses every inflected
+ * form of it — and a multi-word label is inflected on whichever word carries the
+ * inflection. Three measured by the guard that asserts the inverse of this file:
+ *
+ *   en  "partly refunded"        said as  "partly refundeds"
+ *   he  "הוחזרה חלקית"           said as  "שהוחזרה חלקית"
+ *   es  "reembolsada en parte"   said as  "reembolsada en partes"
+ *
+ * All three are the owner naming their own status, and a contiguous test calls
+ * all three unsaid — which is a question about a word they just used.
+ *
+ * So a phrase is said when EVERY word of it is said, each by the single-word
+ * rule, which already understands a suffix added, a Hebrew clitic and a Hebrew
+ * inflection. Adjacency is not required, which is permissive in the one
+ * direction this family must fail in: it can suppress a question, never raise
+ * one. "xpartly refundedy" is still refused, because no token matches "partly".
+ *
+ * Negation is NOT handled, here or in the token path: "not partly refunded" says
+ * both words, and "לא שולמה" is two tokens. A missed catch costs one wrong
+ * answer we already live with; a false ask costs the owner's trust.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function saidThePhrase(
+  haystack: string,
+  needle: string,
+  oneWord: (utterance: string, word: string) => boolean
+): boolean {
+  return needle.split(' ').every((word) => word.length === 0 || oneWord(haystack, word));
+}
+
+/** Hebrew script. Nothing else takes the path below. */
+const HEBREW_SCRIPT = /[֐-׿]/;
+
+/**
+ * Clitics that attach to the front of a Hebrew word rather than standing apart.
+ *
+ * ו and, ה the, ב in, ל to, מ from, כ as. Two may stack — "המבוטלות" is ה + מ +
+ * the word — which is why the loop below strips up to two.
+ */
+const HEBREW_CLITICS = /^[והבלמכש]/;
+
+/**
+ * Did the owner say this word, in Hebrew, in a form Hebrew actually uses?
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * MEASURED, AND IT WAS INTERROGATING HEBREW OWNERS ABOUT THEIR OWN WORDS.
+ *
+ * The catalog's Hebrew enum labels are finite verb forms agreeing with a
+ * singular feminine noun: sent is "נשלחה", paid is "שולמה", cancelled is
+ * "בוטלה", urgent is "דחופה". An owner asking about several invoices writes the
+ * plural or the adjectival form — "מבוטלות", "שבוטלו", "ששולמו", "שנשלחו" — and
+ * an owner asking about one task writes "דחוף". Every one of those is the owner
+ * naming the status correctly, and six measured sentences with correct filters
+ * all produced a question, because:
+ *
+ *   a prefix test cannot bridge an inflection that changes the FINAL letter;
+ *   only one clitic was stripped, and only from [להבוש], so מ and כ were not
+ *     recognised and two stacked clitics were not either.
+ *
+ * Every verbatim label matched, which is exactly why the guards passed while
+ * nothing an owner would type did.
+ *
+ * SO: strip up to two clitics, then accept when the shared prefix is at least
+ * one character short of the whole needle. That is a transformation of the
+ * script, not a vocabulary — nothing here lists a word, and a new label or a new
+ * language works the day it lands.
+ *
+ * WHY IT STILL REFUSES THE INVERSION. "paid" against "unpaid" fails on a shared
+ * prefix of ZERO, not on a suffix one letter different, so the rule cannot
+ * accept it. The Hebrew equivalent is the same shape: "שולמה" against "לא
+ * שולמה" is two tokens, and the negation is a separate word.
+ *
+ * Latin script never reaches here, so the Latin path is byte-identical.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function saidItInHebrew(token: string, needle: string): boolean {
+  // Short needles would match far too much at one character of slack.
+  if (needle.length < 3) return false;
+  if (!HEBREW_SCRIPT.test(needle) || !HEBREW_SCRIPT.test(token)) return false;
+
+  const required = needle.length - 1;
+  let form = token;
+
+  for (let stripped = 0; stripped <= 2; stripped++) {
+    if (form.length >= required && sharedPrefixLength(form, needle) >= required) return true;
+    if (!HEBREW_CLITICS.test(form) || form.length <= 2) break;
+    form = form.slice(1);
+  }
+
+  return false;
+}
+
+function sharedPrefixLength(a: string, b: string): number {
+  const limit = Math.min(a.length, b.length);
+  let shared = 0;
+  while (shared < limit && a[shared] === b[shared]) shared++;
+  return shared;
 }
 
 /**
@@ -1950,9 +2145,54 @@ function saidIt(utterance: string, word: string): boolean {
  * its own guard.
  * ─────────────────────────────────────────────────────────────────────────────
  */
+/**
+ * The cue words for this field's declared terms, declared and derived.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Only ONE field in the catalog declares cues (`invoices.status`, for `unpaid`),
+ * and those are in all three languages. For the other seven fields that declare
+ * terms, nothing could be asked-for-and-dropped, because this check had no words
+ * to read — so "how much am I owed" was caught and the same shape on any other
+ * entity was not.
+ *
+ * DERIVED FROM THE CATALOG, never written by hand, and only where naming a value
+ * unambiguously names the term: a term with exactly ONE member value. For
+ * `bookings.status`, `upcoming` is `['confirmed']`, so an owner who says
+ * "מאושרות" has asked for `upcoming` and nothing else. A term with two members
+ * is deliberately left alone: `unpaid` is `['sent','overdue']`, and an owner who
+ * says "sent" has asked about sent invoices, not about everything unpaid, so
+ * generating cues from both labels would claim they asked for a grouping they
+ * did not. That half of the generated-cues idea is the half that would have
+ * produced false repairs.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function cuesFor(field: FieldDef): Record<string, string[]> | undefined {
+  const declared = field.semanticTermCues;
+  const terms = Object.entries(field.semanticTerms ?? {});
+  if (!declared && terms.length === 0) return undefined;
+
+  const derived: Record<string, string[]> = {};
+
+  for (const [term, values] of terms) {
+    if (values.length !== 1) continue;
+
+    const labels = Object.values(
+      (field.enumLabels?.[values[0]] ?? {}) as Record<string, string>
+    ).filter((label) => typeof label === 'string' && label.trim().length > 0);
+
+    if (labels.length > 0) derived[term] = labels;
+  }
+
+  if (Object.keys(derived).length === 0) return declared;
+
+  // Declared wins: a hand-written cue list was chosen deliberately.
+  return { ...derived, ...(declared ?? {}) };
+}
+
 function validateAskedGroupingNotDropped(
   plan: Plan,
   problems: string[],
+  asks: AskDescriptor[],
   userMessage?: string
 ): void {
   if (userMessage === undefined) return;
@@ -1974,18 +2214,31 @@ function validateAskedGroupingNotDropped(
     );
 
     for (const [fieldKey, field] of Object.entries(entity.fields)) {
-      const cues = field.semanticTermCues;
-      if (!cues || filtered.has(fieldKey)) continue;
+      if (filtered.has(fieldKey)) continue;
+
+      const cues = cuesFor(field);
+      if (!cues) continue;
 
       for (const [term, words] of Object.entries(cues)) {
-        if (!words.some(said)) continue;
+        const cue = words.find(said);
+        if (!cue) continue;
 
-        problems.push(
+        const problem =
           `a grouping was asked for and dropped. steps[${index}]: the request asks about ` +
-            `'${term}', but nothing filters '${entity.key}.${fieldKey}' — so this covers every ` +
-            `${entity.key} regardless. Add {"field":"${fieldKey}","op":"eq","value":` +
-            `{"$semantic":"${term}"}}.`
-        );
+          `'${term}', but nothing filters '${entity.key}.${fieldKey}' — so this covers every ` +
+          `${entity.key} regardless. Add {"field":"${fieldKey}","op":"eq","value":` +
+          `{"$semantic":"${term}"}}.`;
+
+        problems.push(problem);
+        asks.push({
+          askClass: 'dropped_grouping',
+          entity: entity.key,
+          field: fieldKey,
+          // The cue they actually typed, so the question can use their word.
+          saidWord: cue,
+          term,
+          problem,
+        });
         break; // one term per field is enough to say
       }
     }
@@ -1995,6 +2248,7 @@ function validateAskedGroupingNotDropped(
 function validateSemanticTermNotBypassed(
   plan: Plan,
   problems: string[],
+  asks: AskDescriptor[],
   userMessage?: string
 ): void {
   // Nothing to compare against — the eval harness, a saved plan being
@@ -2042,14 +2296,488 @@ function validateSemanticTermNotBypassed(
         const labels = Object.values(field.enumLabels?.[literal] ?? {});
         if ([literal, ...labels].some((word) => saidIt(userMessage, word))) continue;
 
-        problems.push(
+        const problem =
           `a declared grouping was bypassed. steps[${index}]: '${entity.key}.${fieldKey}' is ` +
-            `filtered to "${literal}", which the request never mentions. This field declares ` +
-            `${terms.map((t) => `{"$semantic":"${t}"}`).join(' ')} for exactly this — picking one ` +
-            `stored value instead silently drops the others. Use the term, or filter by a value ` +
-            `the user actually named.`
-        );
+          `filtered to "${literal}", which the request never mentions. This field declares ` +
+          `${terms.map((t) => `{"$semantic":"${t}"}`).join(' ')} for exactly this — picking one ` +
+          `stored value instead silently drops the others. Use the term, or filter by a value ` +
+          `the user actually named.`;
+
+        problems.push(problem);
+        asks.push({
+          askClass: 'ungrounded_filter_value',
+          entity: entity.key,
+          field: fieldKey,
+          guessed: literal,
+          problem,
+        });
       }
+    }
+  });
+}
+
+/**
+ * Everything the owner could have said that would ground a filter on this field.
+ *
+ * Read entirely off the catalog, which is what keeps it generic: a new enum
+ * value, a new label or a new declared term widens this for free, and nothing
+ * here knows what an invoice or a booking is. The business's own words for its
+ * own values count too — a tutor whose `family_enrolled` stage is labelled
+ * "לקוח" has said it when they type "לקוח".
+ */
+function groundingWords(field: FieldDef, own?: Record<string, string>): string[] {
+  const words: string[] = [];
+
+  for (const value of field.enumValues ?? []) {
+    words.push(value);
+    const labels = field.enumLabels?.[value] as Record<string, string> | undefined;
+    if (labels) words.push(...Object.values(labels));
+  }
+
+  for (const [value, label] of Object.entries(own ?? {})) {
+    words.push(value, label);
+  }
+
+  // A declared term is a word the user may type verbatim ("unpaid"), and its
+  // cues exist for exactly this comparison and never reach the model.
+  words.push(...Object.keys(field.semanticTerms ?? {}));
+  for (const cues of Object.values(field.semanticTermCues ?? {})) words.push(...cues);
+
+  return words.filter((word) => typeof word === 'string' && word.trim().length > 0);
+}
+
+/** Said in this turn, in the question we asked, or in the turn immediately before. */
+function saidInTurn(request: GroundingRequest, word: string): boolean {
+  if (saidIt(request.message, word)) return true;
+  if (request.pendingQuestion && saidIt(request.pendingQuestion, word)) return true;
+  if (request.previousUtterance && saidIt(request.previousUtterance, word)) return true;
+  return false;
+}
+
+/** How a predicate constrains its field, for a repair message and a log line. */
+function describeConstraint(predicate: Record<string, unknown>): string {
+  const op = typeof predicate.op === 'string' ? predicate.op : 'eq';
+  return `${op} ${JSON.stringify(predicate.value)}`;
+}
+
+/**
+ * The owner used a word this field does not have.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE FLAGSHIP FAILURE, AND THE SIGNAL THAT IDENTIFIES IT PRECISELY.
+ *
+ * "show me invoices that are archived". There is no `archived` status. Measured
+ * against the real planner, 2026-12-09:
+ *
+ *   attempt 0  status eq "archived"   -> refused: not a valid value for this field
+ *   attempt 1  status neq "draft", neq "sent", neq "paid", neq "overdue",
+ *              neq "cancelled", neq "refunded", neq "partially_refunded"
+ *              answer: "You have {s1.count} archived invoices."
+ *
+ * The owner reads "You have 0 archived invoices" and concludes their archive is
+ * empty.
+ *
+ * WHAT THIS CHECK IS, AND WHAT IT REPLACED. The first attempt at this fired when
+ * the owner's sentence named none of the filtered field's declared vocabulary.
+ * That premise was measured and it was wrong: it fires on "what did I earn last
+ * month" with `status eq paid`, on "show me my bookings next week" with
+ * `status neq cancelled`, on "המשימות הפתוחות שלי" with `status neq completed`,
+ * and on four more ordinary, correct plans — because owners express a status
+ * through a verb, through an implicature, or not at all, and `catalog.ts:752-756`
+ * deliberately publishes no synonyms for exactly that reason ("Adding those
+ * synonyms is what produced 230 dead example strings"). Worse, the only
+ * satisfiable move its repair message offered was to DROP the filter, which
+ * silences every check and ships the unfiltered sum: brief §1.2's own recorded
+ * failure, reached by instruction.
+ *
+ * So the trigger is no longer the owner's sentence. It is THE MODEL'S OWN FIRST
+ * ATTEMPT. The model transcribes the owner's real word into the filter, and
+ * `validateLiteralAgainstEnum` already refuses exactly that and nothing else:
+ * "archived" is refused, "late" never reaches it because the model correctly
+ * emits `overdue`. That refusal carries the word, the entity and the field —
+ * which is the descriptor, `saidWord` included — and it fires on the flagship
+ * and on none of the seven measured false-ask sentences.
+ *
+ * AND THE OWNER MUST HAVE SAID THE WORD. A value the model invented from nowhere
+ * is a repair the loop can make; a word the owner typed that the schema does not
+ * have is a question only they can answer. Requiring it also means the question
+ * can always quote their word back, which is the whole of Q-3.
+ *
+ * DELIBERATELY MIRRORS `validateLiteralAgainstEnum`'s unknown-value branch
+ * (`:1055`) rather than extending it: that check is reached through
+ * `validateStep` and `validatePredicate`, neither of which carries the message,
+ * and threading a request through both would churn signatures across a file
+ * whose comments are the architecture document. The two conditions are the same
+ * condition and must stay that way — if one moves, move the other.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function validateUnknownEnumWord(
+  plan: Plan,
+  problems: string[],
+  asks: AskDescriptor[],
+  request?: GroundingRequest
+): void {
+  if (!request) return;
+
+  plan.steps.forEach((step, index) => {
+    const op = (step as { op?: string }).op;
+    if (op !== 'find' && op !== 'compute') return;
+
+    const entityKey = (step as { entity?: string }).entity;
+    const entity = entityKey ? CATALOG.entities[entityKey] : undefined;
+    if (!entity) return;
+
+    for (const predicate of flattenWhere((step as { where?: unknown[] }).where)) {
+      const fieldKey = typeof predicate.field === 'string' ? predicate.field : undefined;
+      if (!fieldKey) continue;
+
+      const field = entity.fields[fieldKey];
+      // Only a FIXED enum can be known to lack a word. The values of an
+      // `enumSource` field live in the business's own table, so what it does and
+      // does not have is not knowable here — the same reason
+      // `validateLiteralAgainstEnum` skips it.
+      if (!field?.enumValues?.length || field.enumSource) continue;
+
+      const literals = (Array.isArray(predicate.value) ? predicate.value : [predicate.value]).filter(
+        (value): value is string => typeof value === 'string'
+      );
+
+      for (const literal of literals) {
+        if (field.enumValues.includes(literal)) continue;
+        // A declared term written as a plain string is a different mistake with
+        // a different repair: write {"$semantic":"…"}. Left to the check that
+        // says so.
+        if (field.semanticTerms?.[literal.toLowerCase()]) continue;
+        if (!saidIt(request.message, literal)) continue;
+
+        const problem =
+          `the request named a word this field does not have. steps[${index}]: ` +
+          `the user said "${literal}", and '${entity.key}.${fieldKey}' has no such value ` +
+          `(${field.enumValues.join(', ')}). There is nothing to filter on and nothing to ` +
+          `repair to: picking a different value answers a question they did not ask, and ` +
+          `dropping the filter answers about every ${entity.key} under their own word. The ` +
+          `honest outcome is to ask which of the values they meant.`;
+
+        problems.push(problem);
+        asks.push({
+          askClass: 'unknown_filter_word',
+          entity: entity.key,
+          field: fieldKey,
+          saidWord: literal,
+          problem,
+        });
+        return; // One word per step is enough to say.
+      }
+    }
+  });
+}
+
+/**
+ * A filter carried over from an earlier turn that this turn never restated.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * REPORTED. "do I have a customer named Yael?" correctly filtered `stage` to the
+ * business's customer stage. The NEXT search, which said nothing about
+ * customers, inherited that filter and reported a confident zero: the remembered
+ * -rows block tells the model to copy the previous `where` verbatim and never
+ * drop a filter, which beats its own qualifier about follow-ups that have no
+ * subject of their own.
+ *
+ * FOUR CONDITIONS, because the obvious three are not enough. Inheriting a filter
+ * is usually RIGHT — "and this month?" after "what did I earn last month" must
+ * keep `status eq paid`, and a check that objected to that would be the
+ * false-ask machine this one replaced. What distinguishes the failure is that the
+ * owner was answering a QUESTION we had asked, and their answer named its own
+ * subject, so the filter from before the question is not part of what they
+ * asked for. So all four must hold:
+ *
+ *   1. a question of ours was outstanding (`pendingQuestion`);
+ *   2. this predicate appears, identically, in the plan behind the last answer;
+ *   3. nothing in this turn restates that field's vocabulary;
+ *   4. the step carries another predicate whose value the owner DID just say,
+ *      which is what makes their reply a subject of its own rather than "those
+ *      ones again".
+ *
+ * Narrow on purpose, and the residue is recorded rather than guessed at: a
+ * filter inherited with no question outstanding is not covered, and inheritance
+ * is correct often enough there that the measurement has to come first.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function validateInheritedFilterRestated(
+  plan: Plan,
+  problems: string[],
+  asks: AskDescriptor[],
+  request?: GroundingRequest
+): void {
+  if (!request?.pendingQuestion) return;
+
+  const inherited = flattenWhere(
+    (request.lastPlanSteps ?? []).flatMap((step) => {
+      const read = step as { entity?: string; where?: unknown[] };
+      return (read.where ?? []).map((predicate) => predicate);
+    })
+  );
+  if (inherited.length === 0) return;
+
+  const sameConstraint = (a: Record<string, unknown>, b: Record<string, unknown>) =>
+    a.field === b.field &&
+    (a.op ?? 'eq') === (b.op ?? 'eq') &&
+    JSON.stringify(a.value) === JSON.stringify(b.value);
+
+  plan.steps.forEach((step, index) => {
+    const op = (step as { op?: string }).op;
+    if (op !== 'find' && op !== 'compute') return;
+
+    const entityKey = (step as { entity?: string }).entity;
+    const entity = entityKey ? CATALOG.entities[entityKey] : undefined;
+    if (!entity) return;
+
+    const predicates = flattenWhere((step as { where?: unknown[] }).where);
+
+    // Condition 4: something here is theirs, said in this turn.
+    const ownSubject = predicates.some((predicate) => {
+      const values = (Array.isArray(predicate.value) ? predicate.value : [predicate.value]).filter(
+        (value): value is string => typeof value === 'string'
+      );
+      return values.some((value) => saidIt(request.message, value));
+    });
+    if (!ownSubject) return;
+
+    for (const predicate of predicates) {
+      const fieldKey = typeof predicate.field === 'string' ? predicate.field : undefined;
+      if (!fieldKey) continue;
+
+      const field = entity.fields[fieldKey];
+      if (!field || (!field.enumValues?.length && !field.enumSource)) continue;
+
+      const predicateOp = typeof predicate.op === 'string' ? predicate.op : 'eq';
+      if (VALUELESS_OPS.has(predicateOp)) continue;
+
+      // Condition 2.
+      if (!inherited.some((old) => sameConstraint(old, predicate))) continue;
+
+      const own = userLabelsFor(field, request.userEnumLabels);
+      // No vocabulary means skip, never ask: an `enumSource` field whose labels
+      // were not loaded has nothing to be traceable to, and this check fires on
+      // the ABSENCE of grounding.
+      if (field.enumSource && !own) continue;
+
+      const vocabulary = groundingWords(field, own);
+      if (vocabulary.length === 0) continue;
+      // Condition 3.
+      if (vocabulary.some((word) => saidInTurn(request, word))) continue;
+
+      const problem =
+        `a filter was carried over that nothing restated. steps[${index}]: ` +
+        `'${entity.key}.${fieldKey}' is still constrained (${describeConstraint(predicate)}) ` +
+        `from an earlier turn, and this turn names its own subject instead. Keeping it ` +
+        `answers about a narrower set than was asked for, which reads as a real answer and ` +
+        `is how "nobody by that name" gets reported for someone who exists. Drop it, or ` +
+        `keep it only if this turn asked for it.`;
+
+      problems.push(problem);
+      asks.push({
+        askClass: 'inherited_filter',
+        entity: entity.key,
+        field: fieldKey,
+        guessed: describeConstraint(predicate),
+        problem,
+      });
+      return;
+    }
+  });
+}
+
+/**
+ * A filter that excludes every value the field can hold.
+ *
+ * The other half of the measured "archived" failure, and the half that needs no
+ * message at all: seven `neq` predicates covering all seven legal statuses can
+ * match nothing, whoever asked and however they phrased it. A plan that cannot
+ * match is always a bug — the enum check above says so in its own comment — and
+ * reporting zero as an answer is the worst version of it.
+ *
+ * TOP-LEVEL CONJUNCTION ONLY, and this is not a style choice. `flattenWhere`
+ * walks `and` / `or` / `not` into one list and DISCARDS the connective, which is
+ * right for its per-predicate callers and unsound here: `neq` over every value
+ * is contradictory under AND and matches everything under OR. This check is
+ * message-independent, so it also runs for the saved-plan and tapped-alternative
+ * callers, which reject on any problem at all rather than on softness — a false
+ * positive there is a legitimate plan refused outright.
+ */
+function validateFilterCannotMatch(
+  plan: Plan,
+  problems: string[],
+  asks: AskDescriptor[]
+): void {
+  plan.steps.forEach((step, index) => {
+    const where = (step as { where?: unknown[] }).where;
+    if (!Array.isArray(where)) return;
+
+    const entityKey = (step as { entity?: string }).entity;
+    const entity = entityKey ? CATALOG.entities[entityKey] : undefined;
+    if (!entity) return;
+
+    const excluded = new Map<string, Set<string>>();
+
+    for (const node of where) {
+      if (typeof node !== 'object' || node === null) continue;
+      const predicate = node as Record<string, unknown>;
+
+      // A group or a relation says nothing about the top-level conjunction.
+      if (predicate.and || predicate.or || predicate.not) continue;
+      if (typeof predicate.relation === 'string') continue;
+
+      const fieldKey = typeof predicate.field === 'string' ? predicate.field : undefined;
+      const op = typeof predicate.op === 'string' ? predicate.op : 'eq';
+      if (!fieldKey || (op !== 'neq' && op !== 'not_in')) continue;
+
+      const values = (Array.isArray(predicate.value) ? predicate.value : [predicate.value]).filter(
+        (value): value is string => typeof value === 'string'
+      );
+      if (values.length === 0) continue;
+
+      const set = excluded.get(fieldKey) ?? new Set<string>();
+      for (const value of values) set.add(value);
+      excluded.set(fieldKey, set);
+    }
+
+    for (const [fieldKey, values] of excluded) {
+      const enumValues = entity.fields[fieldKey]?.enumValues;
+      if (!enumValues?.length) continue;
+      if (!enumValues.every((value) => values.has(value))) continue;
+
+      const problem =
+        `this filter can never match. steps[${index}]: ` +
+        `'${entity.key}.${fieldKey}' excludes every value it can hold ` +
+        `(${enumValues.join(', ')}), so this matches nothing and the count it reports is ` +
+        `zero by construction — which reads as a real answer. If the word the user used ` +
+        `is not one of those values, ask with \`clarification\` instead of excluding them all.`;
+
+      problems.push(problem);
+      asks.push({
+        askClass: 'impossible_filter',
+        entity: entity.key,
+        field: fieldKey,
+        guessed: `excludes all of ${enumValues.join(', ')}`,
+        problem,
+      });
+    }
+  });
+}
+
+/** Figures of some size in a sentence, normalised: "1,000.00" -> "1000". */
+function figuresIn(text: string): Set<string> {
+  const found = new Set<string>();
+
+  for (const match of text.matchAll(/\d[\d,]*(?:\.\d+)?/g)) {
+    const written = match[0];
+    const numeric = Number(written.replace(/,/g, ''));
+    if (!Number.isFinite(numeric)) continue;
+
+    /*
+     * EXCLUDE COUNTS, INCLUDE MONEY, and these are two jobs rather than one.
+     *
+     * Our own sentences are full of small numbers that are counts, not totals —
+     * "you have 3 unpaid invoices" — and a filter on 3 is far more likely to be
+     * the user's own than an echo of ours. A single size threshold did that job
+     * and then did a second one badly: a real money total under 100 ("You are
+     * owed $95.00") was discarded with the counts, so quoting it back escaped
+     * the check entirely.
+     *
+     * So the two jobs are asked separately. A figure WRITTEN as money — with a
+     * decimal part or a thousands separator — is one we formatted, whatever its
+     * size. A bare integer is only taken as a figure once it is too large to be
+     * a plausible count of rows.
+     */
+    const writtenAsMoney = written.includes('.') || written.includes(',');
+    if (!writtenAsMoney && numeric < 100) continue;
+
+    found.add(String(numeric));
+  }
+
+  return found;
+}
+
+/**
+ * A figure WE reported, used as a filter value.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * REPORTED, and the worst kind of failure because it answers instead of failing.
+ *
+ *   "what is my revenue"                        -> $1,000.00
+ *   "which booking we have the $1000 revenue?"  -> bookings: 0
+ *                                                  (list bookings where amount = 1000)
+ *
+ * $1,000 is a total over payments. No single booking need hold that figure, and
+ * here none did, so a definite reference back to the previous answer was read as
+ * a filter and answered with a confident zero.
+ *
+ * This is the one place where "the user said it" and "it is grounded" come
+ * apart, which is why the haystack cannot simply be widened to include our own
+ * sentences: the user DID type 1000, and they typed it because we printed it.
+ * The figure is ours, so it grounds nothing.
+ *
+ * `lastAnswer` is supplied only when the plan behind it aggregated something,
+ * which is what makes the figures in it totals rather than values read off rows.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function validateFigureFromOurAnswerNotAFilter(
+  plan: Plan,
+  problems: string[],
+  asks: AskDescriptor[],
+  request?: GroundingRequest
+): void {
+  if (!request?.lastAnswer) return;
+
+  const reported = figuresIn(request.lastAnswer);
+  if (reported.size === 0) return;
+
+  plan.steps.forEach((step, index) => {
+    const op = (step as { op?: string }).op;
+    if (op !== 'find' && op !== 'compute') return;
+
+    const entityKey = (step as { entity?: string }).entity;
+    const entity = entityKey ? CATALOG.entities[entityKey] : undefined;
+    if (!entity) return;
+
+    for (const predicate of flattenWhere((step as { where?: unknown[] }).where)) {
+      const fieldKey = typeof predicate.field === 'string' ? predicate.field : undefined;
+      if (!fieldKey) continue;
+
+      const field = entity.fields[fieldKey];
+      // A number against a numeric column. A date or a name cannot be a total.
+      if (!field || (field.type !== 'money' && field.type !== 'number')) continue;
+
+      const value = predicate.value;
+      if (typeof value !== 'number' && typeof value !== 'string') continue;
+
+      const numeric = Number(value);
+      if (!Number.isFinite(numeric) || !reported.has(String(numeric))) continue;
+
+      /*
+       * The FIGURE IS NOT IN THE MESSAGE, and that is deliberate.
+       *
+       * This string is logged, and the figure is a money amount out of the
+       * owner's own books. The field name identifies the predicate for a repair
+       * just as well, and the value itself rides on the descriptor, which is not
+       * logged.
+       */
+      const problem =
+        `a figure nobody gave was used as a filter. steps[${index}]: ` +
+        `'${entity.key}.${fieldKey}' is filtered against a figure from the answer just given ` +
+        `— a total worked out across rows, not a value any single ${entity.key} holds. ` +
+        `Filtering on it reports zero and reads as a real answer. Answer from the rows the ` +
+        `total was computed over, or ask what they meant.`;
+
+      problems.push(problem);
+      asks.push({
+        askClass: 'invented_figure',
+        entity: entity.key,
+        field: fieldKey,
+        guessed: String(value),
+        problem,
+      });
     }
   });
 }
@@ -2057,6 +2785,7 @@ function validateSemanticTermNotBypassed(
 function validateNamedDateHasDigits(
   plan: Plan,
   problems: string[],
+  asks: AskDescriptor[],
   userMessage?: string
 ): void {
   // No message to compare against — this is the eval harness or a stored plan
@@ -2067,13 +2796,30 @@ function validateNamedDateHasDigits(
   plan.steps.forEach((step, index) => {
     if (!containsCalendarDate(step)) return;
 
-    problems.push(
+    /*
+     * A STABLE LEADING CLAUSE, and it is load-bearing rather than cosmetic.
+     *
+     * This class is now a question rather than a dead turn, and the two lists
+     * that decide that are matched with `startsWith`. The message below opens
+     * `steps[${index}]:`, which is both unstable and shared: `path` heads around
+     * forty unrelated structural problems in this file, so `steps[` as a prefix
+     * would make every one of them soft AND askable, and invalid plans would
+     * ship. Everything after the clause is the original instruction, verbatim.
+     */
+    const problem =
+      `a date was worked out rather than read. ` +
       `steps[${index}]: this uses an absolute YYYY-MM-DD date, but the request names no ` +
-        `number to take one from — so it was worked out rather than read, and that has ` +
-        `produced the wrong day. If the user named a WEEKDAY use that anchor ` +
-        `({"$date":"wednesday"}, which resolves to the next one); if they described a day ` +
-        `relative to now use today/tomorrow/start_of_week and an offset.`
-    );
+      `number to take one from — so it was worked out rather than read, and that has ` +
+      `produced the wrong day. If the user named a WEEKDAY use that anchor ` +
+      `({"$date":"wednesday"}, which resolves to the next one); if they described a day ` +
+      `relative to now use today/tomorrow/start_of_week and an offset.`;
+
+    problems.push(problem);
+    asks.push({
+      askClass: 'invented_date',
+      entity: (step as { entity?: string }).entity ?? '',
+      problem,
+    });
   });
 }
 
@@ -2716,7 +3462,11 @@ function validateSendAddress(plan: Plan, problems: string[]): void {
  * teaches, so this is reported as a problem the planner can repair.
  * ─────────────────────────────────────────────────────────────────────────────
  */
-function validateNoFabricatedThreshold(plan: Plan, problems: string[]): void {
+function validateNoFabricatedThreshold(
+  plan: Plan,
+  problems: string[],
+  asks: AskDescriptor[]
+): void {
   const steps = (plan.steps ?? []) as unknown as Array<Record<string, unknown>>;
 
   /** Fields an earlier step reduced to a single number, per entity. */
@@ -2747,13 +3497,28 @@ function validateNoFabricatedThreshold(plan: Plan, problems: string[]): void {
       const value = predicate.value;
       if (value === null || typeof value === 'object') continue;
 
-      problems.push(
+      /*
+       * A STABLE LEADING CLAUSE, for the reason spelled out on the date check:
+       * this message opens with `${entity}.${field}`, which no prefix can match,
+       * and the class is now a question rather than a dead turn. The original
+       * instruction follows it verbatim.
+       */
+      const problem =
+        `a figure nobody gave was used as a filter. ` +
         `${entity}.${field} is filtered against the literal ${JSON.stringify(value)} ` +
-          `after an earlier step computed its ${[...suspect].includes(field) ? 'min/max' : 'value'}. ` +
-          `A filter cannot reference another step's result, so that number is invented. ` +
-          `Ask for the top row directly instead: one "find" with ` +
-          `"order_by":{"field":"${field}","direction":"desc"} and "limit":1.`
-      );
+        `after an earlier step computed its ${[...suspect].includes(field) ? 'min/max' : 'value'}. ` +
+        `A filter cannot reference another step's result, so that number is invented. ` +
+        `Ask for the top row directly instead: one "find" with ` +
+        `"order_by":{"field":"${field}","direction":"desc"} and "limit":1.`;
+
+      problems.push(problem);
+      asks.push({
+        askClass: 'invented_figure',
+        entity,
+        field,
+        guessed: JSON.stringify(value),
+        problem,
+      });
     }
   }
 }
@@ -2856,12 +3621,121 @@ function authorisesEveryone(message: string): boolean {
   return EVERYONE.some((word) => text.includes(word.toLowerCase()));
 }
 
-export function validatePlan(plan: Plan, userMessage?: string): string[] {
+/**
+ * Does anything the owner said name what this predicate is about?
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WIDER THAN THE FILTER-VALUE CHECK, ON PURPOSE, AND ONLY FOR A FAN-OUT.
+ *
+ * The licence below used to ask whether a filter EXISTED. Measured: asked "send
+ * them a reminder" with no referent, the planner emitted
+ * `contacts where has_bookings = true` and fanned out over it — a filter, so the
+ * licence passed, and an approval card went up for a group nobody had named.
+ * "Them" was read as "the people who have booked", which is a guess wearing the
+ * costume of an answer to "who".
+ *
+ * So for a fan-out the question is whether the owner named this group at all,
+ * and any of the field's own label, a value they typed, or the field's declared
+ * vocabulary will do. That is looser than the read-side check, which only
+ * inspects fields with a declared vocabulary — and it is affordable here for a
+ * reason specific to this path: the cost of being wrong is one question instead
+ * of a send, and the cost of NOT asking is a business emailing a group it never
+ * chose.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function predicateNamesItsGroup(
+  predicate: Record<string, unknown>,
+  entity: ResolvedEntity | undefined,
+  request: GroundingRequest
+): boolean {
+  /*
+   * A GROUP IS NOT A SHAPE TO PASS OVER: it is its members.
+   *
+   * This used to return true for any node with no `field`, on the reasoning that
+   * a shape the check does not understand should not be objected to. An `and` /
+   * `or` group is exactly such a node, so wrapping the one ungrounded predicate
+   * in `{ and: [ … ] }` turned a question into silence — and the planner does
+   * emit nested `where` groups, which is why `flattenWhere` exists. A group is
+   * named when one of its members is.
+   */
+  for (const key of ['and', 'or'] as const) {
+    const members = predicate[key];
+    if (!Array.isArray(members)) continue;
+
+    return members.some((member) => {
+      if (typeof member !== 'object' || member === null) return false;
+      return predicateNamesItsGroup(member as Record<string, unknown>, entity, request);
+    });
+  }
+
+  if (predicate.not && typeof predicate.not === 'object') {
+    return predicateNamesItsGroup(predicate.not as Record<string, unknown>, entity, request);
+  }
+
+  // A relation predicate is about another entity: its own label, or the label of
+  // what it points at, is what the owner would have said.
+  if (typeof predicate.relation === 'string') {
+    const relation = entity?.relations?.[predicate.relation];
+    const words = [
+      predicate.relation,
+      ...Object.values(relation?.labels ?? {}),
+      ...Object.values(CATALOG.entities[relation?.target ?? '']?.labels.many ?? {}),
+    ].filter((word): word is string => typeof word === 'string');
+
+    return words.some((word) => saidInTurn(request, word));
+  }
+
+  const fieldKey = typeof predicate.field === 'string' ? predicate.field : undefined;
+  if (!fieldKey) return true; // Not a shape this check understands: do not object.
+
+  const field = entity?.fields[fieldKey];
+  const derived = entity?.derived?.[fieldKey];
+
+  const words = [
+    ...Object.values(field?.labels ?? {}),
+    ...Object.values(derived?.labels ?? {}),
+    ...(field ? groundingWords(field, userLabelsFor(field, request.userEnumLabels)) : []),
+  ].filter((word): word is string => typeof word === 'string');
+
+  // A value they typed names the group as well as a label does: "the ones in
+  // Haifa" grounds `city eq "Haifa"` without any catalog word being said.
+  const values = (Array.isArray(predicate.value) ? predicate.value : [predicate.value]).filter(
+    (value): value is string => typeof value === 'string'
+  );
+
+  return [...words, ...values].some((word) => saidInTurn(request, word));
+}
+
+/**
+ * Validate a plan, and collect the questions it should ask instead of guessing.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE SECOND RETURN CHANNEL, AND WHY IT IS ADDITIVE RATHER THAN A NEW CONTRACT.
+ *
+ * `validatePlan` keeps its signature, its `string[]` return and all four of its
+ * callers: the comment on `SOFT_PROBLEMS` about one contract and four callers is
+ * still true, and this function is where the one contract is honoured from.
+ *
+ * What the strings cannot carry is a QUESTION. An owner-facing sentence needs
+ * the owner's language and their own labels, neither of which exists here — this
+ * function is synchronous, pure and language-free, and it must stay that way.
+ * Recovering the entity, field and value by PARSING a problem string would make
+ * the comment corpus load-bearing for behaviour and break on any rewording. So a
+ * typed descriptor travels alongside, and the sentence is built in the render
+ * layer from the catalog's own labels.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export function validatePlanWithAsks(
+  plan: Plan,
+  request?: GroundingRequest
+): { problems: string[]; asks: AskDescriptor[] } {
   const problems: string[] = [];
+  const asks: AskDescriptor[] = [];
+  const userMessage = request?.message;
 
   if (!Array.isArray(plan.steps) || plan.steps.length === 0) {
     problems.push('plan has no steps. Emit at least one find or compute step.');
-    return problems;
+    return { problems, asks };
   }
 
   if (plan.steps.length > 5) {
@@ -2898,26 +3772,92 @@ export function validatePlan(plan: Plan, userMessage?: string): string[] {
       const source = fanOut.over ? byId.get(fanOut.over) : undefined;
       const where = (source?.where as unknown[] | undefined) ?? [];
 
+      /*
+       * `byId` holds the plan's steps read loosely, so `source.entity` widens to
+       * `{}`. The descriptor's `entity` is a string the renderer puts in a
+       * sentence, so narrow here rather than at the two `asks.push` sites below.
+       */
+      const subject = (source?.entity as string | undefined) ?? fanOut.entity ?? 'row';
+
       if (where.length === 0 && !authorisesEveryone(userMessage)) {
-        problems.push(
-          `steps: this fans out over EVERY ${source?.entity ?? fanOut.entity ?? 'row'}, and the ` +
-            `request did not ask for everyone. Say who with a filter on '${fanOut.over}', or ask ` +
-            `with \`clarification\` — reading a pronoun as "everyone" is how a business contacts ` +
-            `its whole list by mistake.`
-        );
+        // UNCHANGED MESSAGE. Its opening is already stable, so it is the prefix
+        // that makes this class askable, and rewording it would break that.
+        const problem =
+          `steps: this fans out over EVERY ${subject}, and the ` +
+          `request did not ask for everyone. Say who with a filter on '${fanOut.over}', or ask ` +
+          `with \`clarification\` — reading a pronoun as "everyone" is how a business contacts ` +
+          `its whole list by mistake.`;
+
+        problems.push(problem);
+        asks.push({
+          askClass: 'unidentified_subject',
+          entity: subject,
+          problem,
+        });
+        continue;
+      }
+
+      /*
+       * A FILTER IS ONLY AN ANSWER TO "WHO" IF SOMEBODY ASKED FOR IT.
+       *
+       * See `predicateNamesItsGroup`: the measured case is
+       * `contacts where has_bookings = true` for "send them a reminder", which
+       * passed the empty-filter test above and reached an approval card.
+       *
+       * `authorisesEveryone` is deliberately untouched and still licenses the
+       * everyone case, so "email all my contacts" never reaches here.
+       */
+      if (where.length > 0 && !authorisesEveryone(userMessage) && request) {
+        const sourceEntity = CATALOG.entities[String(source?.entity ?? '')];
+        const named = where.some((node) => {
+          if (typeof node !== 'object' || node === null) return false;
+          return predicateNamesItsGroup(node as Record<string, unknown>, sourceEntity, request);
+        });
+
+        if (!named) {
+          const problem =
+            `nobody said who to act on. steps: this fans out over the ${subject} matched by ` +
+            `'${fanOut.over}', but nothing in the request names that group — the filter was ` +
+            `chosen rather than read, so this would contact people the user never picked. ` +
+            `Filter on something the user actually said, or ask with \`clarification\` who they ` +
+            `meant.`;
+
+          problems.push(problem);
+          asks.push({
+            askClass: 'unidentified_subject',
+            entity: subject,
+            problem,
+          });
+        }
       }
     }
   }
   validateFanOutSources(plan, problems);
   validateSendAddress(plan, problems);
-  validateNoFabricatedThreshold(plan, problems);
+  validateNoFabricatedThreshold(plan, problems, asks);
   validateNotAScattergun(plan, problems);
   validateNoDuplicateSteps(plan, problems);
   validateAnalyseStep(plan, problems);
-  validateNamedDateHasDigits(plan, problems, userMessage);
-  validateSemanticTermNotBypassed(plan, problems, userMessage);
-  validateAskedGroupingNotDropped(plan, problems, userMessage);
+  validateNamedDateHasDigits(plan, problems, asks, userMessage);
+  validateSemanticTermNotBypassed(plan, problems, asks, userMessage);
+  validateAskedGroupingNotDropped(plan, problems, asks, userMessage);
+  validateUnknownEnumWord(plan, problems, asks, request);
+  validateInheritedFilterRestated(plan, problems, asks, request);
+  validateFilterCannotMatch(plan, problems, asks);
+  validateFigureFromOurAnswerNotAFilter(plan, problems, asks, request);
   validateAnswer(plan, problems, userMessage);
 
-  return problems;
+  return { problems, asks };
+}
+
+/**
+ * The original contract: a plan, an optional utterance, a list of problems.
+ *
+ * Four callers depend on exactly this shape — the saved-plan store, the
+ * saved-plan route, the tapped-alternative path and the planner bench — and none
+ * of them has a user to ask a question of. They keep this function.
+ */
+export function validatePlan(plan: Plan, userMessage?: string): string[] {
+  return validatePlanWithAsks(plan, userMessage === undefined ? undefined : { message: userMessage })
+    .problems;
 }

@@ -120,6 +120,23 @@ export interface ConversationContext {
    * and asking on every turn would be as bad as guessing on every turn.
    */
   preferences?: Record<string, string>;
+  /**
+   * Questions already asked in this turn-chain, as ask-class KEYS.
+   *
+   * Modelled on `preferences` above, and for the same reason: so the same thing
+   * is asked once. The chat may ask as many clarifications as it needs, with no
+   * cap — what it must never do is ask the same question twice, because that is
+   * the loop that made the old clarification path unusable. When the only
+   * question left is one of these, the turn stops and names the page instead.
+   *
+   * Keys (`ungrounded_filter_value:invoices.status`), never sentences. A
+   * question reworded is the same question, and storing the sentence would also
+   * mean storing something the owner reads in a field meant for matching.
+   *
+   * The turn-chain needs no definition of its own: `STALE_AFTER_MINUTES` already
+   * expires the whole context.
+   */
+  asked?: string[];
 }
 
 export interface RememberedPlan {
@@ -136,6 +153,15 @@ export interface RememberedPlan {
  * $1,000.00 and refunds total $0.00." is 48 characters.
  */
 const MAX_ANSWER_CHARS = 240;
+
+/**
+ * Ask classes remembered. Context, not a transcript, like everything else here.
+ *
+ * Generous rather than tight: there are five ask classes and a key is per field,
+ * so a long exchange about one entity can legitimately reach several. The
+ * 30-minute expiry is the real bound.
+ */
+const MAX_ASKED = 12;
 
 const EMPTY: ConversationContext = { turns: [] };
 
@@ -210,6 +236,14 @@ export class ConversationMemory {
             }
           : undefined,
         preferences: context.preferences,
+        /*
+         * HAS TO BE LISTED HERE, like everything else.
+         *
+         * This object is rebuilt field by field, so a field that is not named is
+         * dropped on every save — silently, and the cap that stops the chat
+         * asking the same question twice would never fire.
+         */
+        asked: context.asked?.slice(-MAX_ASKED),
       };
 
       const { error } = await supabaseServer.from(TABLE).upsert(

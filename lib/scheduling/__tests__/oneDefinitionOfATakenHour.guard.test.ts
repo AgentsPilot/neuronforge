@@ -167,7 +167,12 @@ describe('every availability surface asks the same question', () => {
     'app/api/website/booking/availability/route.ts',
     'app/api/website/scheduling/availability/route.ts',
     'app/api/conversion/[userCode]/availability/route.ts',
-    'lib/business-os/ChatCommandExecutor.ts',
+    /*
+     * `lib/business-os/ChatCommandExecutor.ts` was the fourth surface. It went
+     * with chat v1 on 2026-12-09. The chat still asks this question, but
+     * through BizQL's `business_profile.open_time` action, which reaches the
+     * same shared helper by a different road.
+     */
   ];
 
   it('delegates to the shared helper', () => {

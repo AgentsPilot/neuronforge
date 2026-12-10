@@ -109,3 +109,50 @@ describe('an invoice the client still has time to pay', () => {
     expect((await run())?.count).toBe(1);
   });
 });
+
+/*
+ * "Past due" is asked on the BUSINESS's calendar, not in UTC.
+ *
+ * `due_date` is a calendar date the owner gave their client. Compared with
+ * the UTC date, an invoice turned late hours away from the owner's own
+ * midnight: a day early for a business west of UTC, a day late east of it.
+ * `user_preferences.timezone` is the authority (CLAUDE.md § Currency &
+ * Timezone); with none stored the comparison is UTC, as it always was.
+ *
+ * The fake answers `maybeSingle()` with whatever the table holds, so the
+ * preferences "table" is a single object here rather than a list.
+ */
+describe('today is the business calendar date', () => {
+  const runAt = async (now: Date) => {
+    const [gap] = await findGaps('user-1', { only: ['invoice_unpaid'], now });
+    return gap;
+  };
+  const setZone = (timezone: string | null) => {
+    (tables as Record<string, unknown>).user_preferences = timezone ? { timezone } : null;
+  };
+
+  afterEach(() => setZone(null));
+
+  it('in Los Angeles, an invoice due today is not late though UTC has moved on', async () => {
+    /* 03:00 UTC on the 29th is 20:00 on the 28th in Los Angeles. */
+    setZone('America/Los_Angeles');
+    tables.payment_invoices = [invoice({ due_date: '2026-10-28' })];
+
+    expect(await runAt(new Date('2026-10-29T03:00:00.000Z'))).toBeUndefined();
+  });
+
+  it('in Israel, an invoice due yesterday is late though UTC is still on that day', async () => {
+    /* 22:30 UTC on the 29th is 00:30 on the 30th in Israel. */
+    setZone('Asia/Jerusalem');
+    tables.payment_invoices = [invoice({ due_date: '2026-10-29' })];
+
+    expect((await runAt(new Date('2026-10-29T22:30:00.000Z')))?.count).toBe(1);
+  });
+
+  it('with no timezone stored, the comparison is UTC, exactly as before', async () => {
+    setZone(null);
+    tables.payment_invoices = [invoice({ due_date: '2026-10-28' })];
+
+    expect((await runAt(new Date('2026-10-29T03:00:00.000Z')))?.count).toBe(1);
+  });
+});

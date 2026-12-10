@@ -1,3 +1,5 @@
+import { businessDateKey, shiftBusinessDateKey } from '@/lib/scheduling/businessTime';
+
 /**
  * How long a client has to pay, in one place.
  *
@@ -77,6 +79,22 @@ export function dueDateFromTerms(days: number, from: Date = new Date()): string 
   );
   base.setUTCDate(base.getUTCDate() + Math.max(0, days));
   return base.toISOString().slice(0, 10);
+}
+
+/**
+ * The due date, as `YYYY-MM-DD`, counted from TODAY WHERE THE BUSINESS IS.
+ *
+ * `dueDateFromTerms` steps from the UTC date. For a business east of UTC an
+ * invoice raised after local midnight but before UTC's still starts from
+ * yesterday, so the due date (and every reminder hung on it) lands a day early.
+ * The invoice dialog wrote `toISOString()` dates the same way. This counts from
+ * the business's own calendar day (`user_preferences.timezone`, the authority
+ * for the clock), so "30 days" is thirty of the business's days.
+ *
+ * Negative days (the "custom" preset's -1) count as zero: the owner picks.
+ */
+export function dueDateKeyForTerms(days: number, timezone: string, now: Date = new Date()): string {
+  return shiftBusinessDateKey(businessDateKey(now, timezone), Math.max(0, days));
 }
 
 /** The preset whose days match, for showing the owner a label rather than a number. */

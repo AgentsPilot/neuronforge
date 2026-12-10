@@ -57,7 +57,7 @@ function returnEffect(): string {
   expect(from).toBeGreaterThan(-1);
 
   return page
-    .slice(from, from + 1800)
+    .slice(from, from + 3600)
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/^\s*\/\/.*$/gm, '');
 }
@@ -113,6 +113,64 @@ describe('the wait is bounded and quiet', () => {
     const effect = returnEffect();
 
     expect(effect).toMatch(/return \(\) => \{\s*live = false;/);
+  });
+});
+
+/*
+ * ClickUp 1gaepaw0wfx, a regression of the fix above. The page mounts empty
+ * (`payment` is null, and `settled(null)` is 'done'), so a baseline taken at
+ * mount made the FIRST read look like the figure moving, and the loop stopped
+ * after one pass, ~1.5 s in. The invoice was marked paid ~3 s after the card
+ * cleared, so the client went on seeing "overdue".
+ */
+describe('the baseline is the first figure read, not the empty page', () => {
+  it('is not taken before the first read', () => {
+    const effect = returnEffect();
+
+    expect(effect).not.toMatch(/const before = settled\(paymentRef\.current\)/);
+    expect(effect).toMatch(/let before: string \| null = null/);
+  });
+
+  it('is set from the first read, which does not end the wait', () => {
+    const effect = returnEffect();
+    const firstRead = effect.indexOf('if (before === null)');
+
+    expect(firstRead).toBeGreaterThan(-1);
+    expect(effect.slice(firstRead, firstRead + 120)).toMatch(/before = now;\s*continue;/);
+  });
+
+  it('ends at once when nothing is left owing', () => {
+    expect(returnEffect()).toMatch(/if \(now === 'done'\) return;/);
+  });
+
+  /* The rule run against the sequence from the report, so it can fail. */
+  it('waits through the read that still says due, and stops on the paid one', () => {
+    const settled = (p: { state: string; amount: number; plan?: { paid: number } } | null) =>
+      p === null || p.state !== 'due' ? 'done' : `${p.plan?.paid ?? 0}/${p.amount ?? 0}`;
+
+    const run = (reads: Array<Parameters<typeof settled>[0]>) => {
+      let before: string | null = null;
+      for (let attempt = 0; attempt < reads.length; attempt += 1) {
+        const now = settled(reads[attempt]);
+        if (now === 'done') return attempt;
+        if (before === null) {
+          before = now;
+          continue;
+        }
+        if (now !== before) return attempt;
+      }
+      return -1;
+    };
+
+    const due = { state: 'due', amount: 50 };
+    const paid = { state: 'paid', amount: 50 };
+    /* Read 1 still due (webhook not in yet), read 2 paid: stops on read 2. */
+    expect(run([due, paid, paid])).toBe(1);
+    /* The old rule stopped on read 1, the stale one. */
+    const oldBefore = settled(null);
+    expect(settled(due) !== oldBefore).toBe(true);
+    /* A plan: 0 of 2, then 1 of 2. */
+    expect(run([{ ...due, plan: { paid: 0 } }, { ...due, plan: { paid: 1 } }])).toBe(1);
   });
 });
 

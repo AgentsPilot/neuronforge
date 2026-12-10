@@ -1364,10 +1364,10 @@ export const he = {
     'scheduling.journey.books_same_day': 'אפשר לתפוס את השעה הפנויה הבאה, בלי התראה מראש.',
     'scheduling.journey.caps_per_day': 'לא יותר מ-{count} ביום: כשמגיעים למספר הזה, היום נסגר מעצמו.',
     'scheduling.modal.money.card_plan': 'הם משלמים {each} בכרטיס בהתחלה, ואחר כך עוד {rest} תשלומים {freq} של {each}, נגבים אוטומטית.',
-    'scheduling.modal.money.invoice_once': 'אתה שולח חשבונית אחת על {amount}. אם היא עוברת את מועד התשלום, נשלחת תזכורת בימים 1, 3 ו-7.',
-    'scheduling.modal.money.invoice_plan': 'אתה שולח {count} חשבוניות של {each}, {freq}. כל אחת שלא שולמה נגבית בתזכורות בימים 1, 3 ו-7 לאחר המועד.',
-    'scheduling.modal.money.invoice_once_link': 'אתה שולח חשבונית אחת על {amount} עם קישור לתשלום. אפשר לשלם אותה בכרטיס, או בהעברה, ביט או מזומן. אם היא עוברת את המועד, נשלחות תזכורות בימים 1, 3 ו-7.',
-    'scheduling.modal.money.invoice_plan_link': 'אתה שולח {count} חשבוניות של {each}, {freq}, כל אחת עם קישור לתשלום. כל אחת שלא שולמה נגבית בתזכורות בימים 1, 3 ו-7 לאחר המועד.',
+    'scheduling.modal.money.invoice_once': 'נשלחת חשבונית אחת על {amount}. אם מועד התשלום עובר, נשלחות תזכורות בימים 3 ו-7 לאחריו.',
+    'scheduling.modal.money.invoice_plan': 'נשלחות {count} חשבוניות של {each}, {freq}. כל אחת שלא שולמה נגבית בתזכורות בימים 3 ו-7 לאחר המועד.',
+    'scheduling.modal.money.invoice_once_link': 'נשלחת חשבונית אחת על {amount} עם קישור לתשלום. אפשר לשלם אותה בכרטיס, או בהעברה, ביט או מזומן. אם מועד התשלום עובר, נשלחות תזכורות בימים 3 ו-7 לאחריו.',
+    'scheduling.modal.money.invoice_plan_link': 'נשלחות {count} חשבוניות של {each}, {freq}, כל אחת עם קישור לתשלום. כל אחת שלא שולמה נגבית בתזכורות בימים 3 ו-7 לאחר המועד.',
     'scheduling.modal.payment_full': 'תשלום אחד',
     'scheduling.modal.payment_full_desc': 'משלמים את כל הסכום בפעם אחת',
     'scheduling.modal.payment_installments': 'תוכנית תשלומים',
@@ -3545,7 +3545,7 @@ export const he = {
     'automation.reconnect': 'התחבר מחדש',
     'automation.reconnect_failed': 'ההתחברות מחדש לא הצליחה. נסה שוב.',
     'automation.chase_invoices': 'תזכורת על חשבוניות שלא שולמו',
-    'automation.chase_invoices_hint': 'כל מה שהעסק אומר ללקוח על חשבונית, תחת תשובה אחת. הודעה מקדימה לפני מועד התשלום, ואחר כך תזכורות בימים שהוגדרו בחשבון שלך מרגע שהחשבונית מאחרת. לאחר מכן הגבייה נפסקת, אלא אם תוסיף את סוכן הגבייה, שכותב פעם בשבוע הודעה אחת עם כל מה שהלקוח עדיין חייב. שתי תזכורות על אותה חשבונית לא נשלחות בהפרש של פחות משלושה ימים, והכול נפסק ברגע שהיא משולמת.',
+    'automation.chase_invoices_hint': 'כל מה שהעסק אומר ללקוח על חשבונית, תחת תשובה אחת. הודעה מקדימה לפני מועד התשלום, ואחר כך תזכורות בימים שהוגדרו בחשבון מרגע שהחשבונית מאחרת. לאחר מכן הגבייה נפסקת, אלא אם מוסיפים את סוכן הגבייה, שממשיך אחרי התזכורת האחרונה וכותב פעם בשבוע הודעה אחת עם כל מה שהלקוח עדיין חייב. לקוח אף פעם לא מקבל שתי הודעות על חשבוניות בהפרש של פחות משלושה ימים, והכול נפסק ברגע שהחשבונית משולמת.',
     'automation.chase_intake': 'תזכורת ללקוחות על הטופס',
     'automation.chase_intake_hint': 'תזכורת אחת כשטופס לא הוחזר והפגישה עדיין רחוקה מספיק כדי שיהיה טעם לבקש.',
     // Learning Loop Phase A, slice 2 (OQ-13, OQ-15, A0-R7, A0-R10): one block, kept together. Gender-neutral forms.
@@ -4910,6 +4910,7 @@ export const he = {
     'held.notOpenAnyMore.invoicePaid': 'לא נשלח: החשבונית שולמה בינתיים.',
     'held.notOpenAnyMore.quoteAnswered': 'לא נשלח: כבר התקבלה תשובה להצעת המחיר.',
     'held.notOpenAnyMore.gone': 'לא נשלח: זה כבר לא פתוח.',
+    'held.notOpenAnyMore.notDueYet': 'לא נשלח: מועד התשלום של החשבונית עוד לא עבר, ולכן התזכורת ממתינה ליום שלה.',
     'held.noLongerWaiting': 'ההודעה הזו כבר לא ממתינה לאישור.',
     'held.notSent': 'ההודעה לא נשלחה. אפשר לנסות שוב.',
     'held.done.sent': 'נשלח.',
@@ -4961,7 +4962,7 @@ export const he = {
 
     // Insight Content by Detector ID
     'insight.cash_ar_overdue.title': '{amount} יושב ללא תשלום ב-{count} חשבוניות',
-    'insight.cash_ar_overdue.description': 'הוותיקה ביותר ב-{weeks} שבועות איחור, בערך {percent}% מההכנסה של החודש עדיין מחכה. התזכורות בימים 1, 3 ו-7 כבר נשלחו, והחשבוניות האלה מאוחרות מזה, כך שלא מתוכנן עבורן שום דבר נוסף. סוכן הגבייה יכול להמשיך מכאן: הודעה אחת בשבוע לכל לקוח, עם כל מה שהוא עדיין חייב.',
+    'insight.cash_ar_overdue.description': 'הוותיקה ביותר ב-{weeks} שבועות איחור, בערך {percent}% מההכנסה של החודש עדיין מחכה. התזכורות בימים 3 ו-7 כבר נשלחו, והחשבוניות האלה מאוחרות מזה, כך שלא מתוכנן עבורן שום דבר נוסף. סוכן הגבייה יכול להמשיך מהיום ה-8: הודעה אחת בשבוע לכל לקוח, עם כל מה שהלקוח עדיין חייב.',
     'insight.cash_ar_overdue.chip.invoices': '{count} לא שולמו',
     'insight.cash_ar_overdue.chip.total': '{amount} סה״כ',
     'insight.cash_ar_overdue.chip.oldest': 'ותיקה {days} ימים',
@@ -5514,6 +5515,14 @@ export const he = {
     'insight.nav.prev': 'הקודם',
     'insight.nav.next': 'הבא',
     'insight.nav.carousel': 'קרוסלה',
+    /* When the card's figure was counted (Advisor Freshness, copy approved
+       2026-12-10). "נכון ל…" is a noun phrase, so nothing agrees with the
+       reader's gender. `checking` is shown only by the recount (F-3). */
+    'insight.counted.today_morning': 'נכון לבוקר, {time}',
+    'insight.counted.today': 'נכון להיום, {time}',
+    'insight.counted.yesterday': 'נכון לאתמול, {time}',
+    'insight.counted.date': 'נכון ל-{date}, {time}',
+    'insight.counted.checking': 'בודקים אם משהו השתנה',
     'insight.completed.subtitle': 'אמשיך לעקוב אחרי זה בשבילך.',
     'insight.drawer.done': 'בוצע',
     'insight.modal.close': 'סגור',

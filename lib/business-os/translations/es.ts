@@ -238,7 +238,7 @@ export const es = {
     'automation.reconnect': 'Reconectar',
     'automation.reconnect_failed': 'No se pudo reconectar. Inténtalo de nuevo.',
     'automation.chase_invoices': 'Reclamar facturas impagadas',
-    'automation.chase_invoices_hint': 'Todo lo que este negocio dice a un cliente sobre una factura, bajo una sola respuesta. Un aviso de cortesía antes del vencimiento y después recordatorios en los días configurados en tu cuenta una vez que se retrasa. A partir de ahí el cobro se detiene, salvo que añadas el agente de cobros, que escribe una vez por semana un único mensaje con todo lo que el cliente sigue debiendo. Nunca se envían dos recordatorios de la misma factura con menos de tres días de diferencia, y todos se detienen en cuanto se paga.',
+    'automation.chase_invoices_hint': 'Todo lo que este negocio dice a un cliente sobre una factura, bajo una sola respuesta. Un aviso de cortesía antes del vencimiento y después recordatorios en los días configurados en tu cuenta una vez que se retrasa. A partir de ahí el cobro se detiene, salvo que añadas el agente de cobros, que sigue tras el último y escribe una vez por semana un único mensaje con todo lo que el cliente sigue debiendo. Un cliente nunca recibe dos correos sobre facturas con menos de tres días de diferencia, y todos se detienen en cuanto se paga.',
     'automation.chase_intake': 'Recordar el formulario a los clientes',
     'automation.chase_intake_hint': 'Un aviso cuando un formulario sigue sin devolverse y la cita aún está lo bastante lejos como para que valga la pena pedirlo.',
     // Learning Loop Phase A, slice 2 (OQ-13, OQ-15, A0-R7, A0-R10): one block, kept together.
@@ -1600,6 +1600,7 @@ export const es = {
     'held.notOpenAnyMore.invoicePaid': 'No se envió: la factura ya se pagó.',
     'held.notOpenAnyMore.quoteAnswered': 'No se envió: el cliente ya respondió a este presupuesto.',
     'held.notOpenAnyMore.gone': 'No se envió: ya no está abierto.',
+    'held.notOpenAnyMore.notDueYet': 'No se envió: esta factura aún no está vencida, así que el recordatorio espera a su día.',
     'held.noLongerWaiting': 'Este mensaje ya no espera tu visto bueno.',
     'held.notSent': 'El mensaje no se envió. Inténtalo de nuevo.',
     'held.done.sent': 'Enviado.',
@@ -1651,7 +1652,7 @@ export const es = {
 
     // Insight Content by Detector ID
     'insight.cash_ar_overdue.title': '{amount} sin cobrar en {count} facturas',
-    'insight.cash_ar_overdue.description': 'La más antigua tiene {weeks} semanas de retraso, aproximadamente {percent}% de los ingresos de este mes esperando llegar. Los recordatorios de los días 1, 3 y 7 ya se enviaron y estas facturas los han superado, así que no hay nada más programado para ellas. El agente de cobros puede continuar desde aquí: un mensaje por semana a cada cliente, con todo lo que sigue debiendo.',
+    'insight.cash_ar_overdue.description': 'La más antigua tiene {weeks} semanas de retraso, aproximadamente {percent}% de los ingresos de este mes esperando llegar. Los recordatorios de los días 3 y 7 ya se enviaron y estas facturas los han superado, así que no hay nada más programado para ellas. El agente de cobros puede continuar desde el día 8: un mensaje por semana a cada cliente, con todo lo que sigue debiendo.',
     'insight.cash_ar_overdue.chip.invoices': '{count} sin pagar',
     'insight.cash_ar_overdue.chip.total': '{amount} total',
     'insight.cash_ar_overdue.chip.oldest': 'Más antigua {days} días',
@@ -2202,6 +2203,14 @@ export const es = {
     'insight.nav.prev': 'Anterior',
     'insight.nav.next': 'Siguiente',
     'insight.nav.carousel': 'Carrusel',
+    /* When the card's figure was counted (Advisor Freshness, copy approved
+       2026-12-10). "a las" for every hour, 01:xx included (owner approved).
+       `checking` is shown only by the recount (F-3). */
+    'insight.counted.today_morning': 'Recuento de esta mañana, a las {time}',
+    'insight.counted.today': 'Recuento de hoy, a las {time}',
+    'insight.counted.yesterday': 'Recuento de ayer, a las {time}',
+    'insight.counted.date': 'Recuento del {date}, a las {time}',
+    'insight.counted.checking': 'Comprobando cambios',
     'insight.completed.subtitle': 'Seguiré vigilando esto por ti.',
     'insight.drawer.done': 'Listo',
     'insight.modal.close': 'Cerrar',
@@ -4560,10 +4569,10 @@ export const es = {
     'scheduling.journey.books_same_day': 'Pueden tomar el siguiente hueco libre, sin aviso previo.',
     'scheduling.journey.caps_per_day': 'No más de {count} al día: al llegar a esa cifra, el día se cierra solo.',
     'scheduling.modal.money.card_plan': 'Pagan {each} con tarjeta al empezar y luego {rest} pagos más {freq} de {each}, cobrados automáticamente.',
-    'scheduling.modal.money.invoice_once': 'Envías una factura de {amount}. Si se vence, se reclama por ti los días 1, 3 y 7.',
-    'scheduling.modal.money.invoice_plan': 'Envías {count} facturas de {each}, {freq}. Cada una sin pagar se reclama por ti los días 1, 3 y 7 tras el vencimiento.',
-    'scheduling.modal.money.invoice_once_link': 'Envías una factura de {amount} con un enlace de pago. Pueden pagarla con tarjeta, o por transferencia, Bit o efectivo. Si se vence, se reclama por ti los días 1, 3 y 7.',
-    'scheduling.modal.money.invoice_plan_link': 'Envías {count} facturas de {each}, {freq}, cada una con un enlace de pago. Cada una sin pagar se reclama por ti los días 1, 3 y 7 tras el vencimiento.',
+    'scheduling.modal.money.invoice_once': 'Envías una factura de {amount}. Si se vence, se reclama por ti los días 3 y 7.',
+    'scheduling.modal.money.invoice_plan': 'Envías {count} facturas de {each}, {freq}. Cada una sin pagar se reclama por ti los días 3 y 7 tras el vencimiento.',
+    'scheduling.modal.money.invoice_once_link': 'Envías una factura de {amount} con un enlace de pago. Pueden pagarla con tarjeta, o por transferencia, Bit o efectivo. Si se vence, se reclama por ti los días 3 y 7.',
+    'scheduling.modal.money.invoice_plan_link': 'Envías {count} facturas de {each}, {freq}, cada una con un enlace de pago. Cada una sin pagar se reclama por ti los días 3 y 7 tras el vencimiento.',
     'scheduling.modal.payment_full': 'Un Solo Pago',
     'scheduling.modal.payment_full_desc': 'Paga el importe completo de una vez',
     'scheduling.modal.payment_installments': 'Plan de Pagos',

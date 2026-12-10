@@ -21,8 +21,9 @@
  *
  * So a quote raised from the CRM rather than from an appointment had no stop
  * path at all. Its stages sat `pending` forever: counted as owed, and chased at
- * the client by the installment pass of `processOverdueItems` on days 1, 3 and 7
- * in the owner's name, for a job that ended months ago.
+ * the client by the installment pass of `processOverdueItems` on its overdue
+ * milestones (then 1, 3 and 7; 3 and 7 since 2026-12-09) in the owner's name,
+ * for a job that ended months ago.
  *
  * This is the third path, scoped by `proposal_id` — the one thing those stages
  * always have.

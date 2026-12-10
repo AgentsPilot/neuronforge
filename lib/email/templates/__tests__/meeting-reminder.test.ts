@@ -201,3 +201,49 @@ describe('the owner heads-up', () => {
     expect(owner.html).not.toContain('Looking forward to seeing you');
   });
 });
+
+/*
+ * SA audit M2: "how near" is decided by the CALENDAR in the appointment's own
+ * timezone. With the default 24-hour lead time the reminder drains at about
+ * 24 hours before, and the old hours-only rule called a 10:00 meeting
+ * tomorrow "later today".
+ */
+describe('how near, by the calendar', () => {
+  const TEN_TOMORROW = new Date('2026-12-10T08:00:00.000Z'); // 10:00 in Israel
+  const israel = { ...base, startsAt: TEN_TOMORROW, timezone: 'Asia/Jerusalem' };
+
+  it('a 10:00 meeting tomorrow, reminded 23 hours before, says tomorrow', () => {
+    const email = generateMeetingReminderEmail({ ...israel, now: TEN_TOMORROW.getTime() - 23 * HOUR });
+    expect(email.subject).toContain('tomorrow');
+    expect(email.subject).not.toContain('later today');
+  });
+
+  it('three calendar days away says in 3 days', () => {
+    const email = generateMeetingReminderEmail({ ...israel, now: TEN_TOMORROW.getTime() - (2 * 24 + 23) * HOUR });
+    expect(email.subject).toContain('in 3 days');
+  });
+
+  it('later the same day, more than 12 hours ahead, says later today', () => {
+    /* 23:00 meeting, reminded at 07:00 the same day (Israel). */
+    const late = new Date('2026-12-10T21:00:00.000Z');
+    const email = generateMeetingReminderEmail({
+      ...base,
+      startsAt: late,
+      timezone: 'Asia/Jerusalem',
+      now: late.getTime() - 16 * HOUR,
+    });
+    expect(email.subject).toContain('later today');
+  });
+
+  it('within 12 hours on the same day says in about N hours', () => {
+    const email = generateMeetingReminderEmail({ ...israel, now: TEN_TOMORROW.getTime() - 3 * HOUR });
+    expect(email.subject).toContain('in about 3 hours');
+  });
+
+  it('subjects carry no em dash', () => {
+    const client = generateMeetingReminderEmail({ ...israel, now: TEN_TOMORROW.getTime() - 23 * HOUR });
+    const owner = generateOwnerMeetingReminderEmail({ ...israel, clientName: 'Dana', now: TEN_TOMORROW.getTime() - 23 * HOUR });
+    expect(client.subject).not.toContain('—');
+    expect(owner.subject).not.toContain('—');
+  });
+});

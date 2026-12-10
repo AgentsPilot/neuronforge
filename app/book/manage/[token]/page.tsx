@@ -376,16 +376,39 @@ export default function BookingManagePage() {
     const settled = (p: PortalPayment | null) =>
       p === null || p.state !== 'due' ? 'done' : `${p.plan?.paid ?? 0}/${p.amount ?? 0}`;
 
-    const before = settled(paymentRef.current);
+    /*
+     * THE BASELINE IS THE FIRST FIGURE READ, NOT THE ONE ON SCREEN AT MOUNT.
+     *
+     * This arrival is a full navigation, so the page mounts EMPTY: `payment`
+     * is null until the first read lands, and `settled(null)` is 'done'. Taking
+     * the baseline here, before that read, meant the first read itself looked
+     * like the figure moving ('done' → '0/50'), and the loop stopped after one
+     * pass, about a second and a half in. The payment record lands a few
+     * seconds after Stripe releases the client (measured on the report: card
+     * cleared 17:35:25, invoice marked paid 17:35:28), so the page stopped
+     * looking just before the answer arrived and kept saying "overdue" until a
+     * manual refresh (ClickUp 1gaepaw0wfx).
+     *
+     * So the baseline is taken from the first read, and a figure that reads
+     * 'done' (nothing left owing) ends the wait at once.
+     */
+    let before: string | null = null;
 
     void (async () => {
       for (let attempt = 0; attempt < 5 && live; attempt += 1) {
         await loadBooking(true);
         await new Promise(resolve => window.setTimeout(resolve, 1500));
+        if (!live) return;
 
         /* Read through the ref: `payment` closed over here would be the value
            from the render that started this, never the one just fetched. */
-        if (!live || settled(paymentRef.current) !== before) return;
+        const now = settled(paymentRef.current);
+        if (now === 'done') return;
+        if (before === null) {
+          before = now;
+          continue;
+        }
+        if (settled(paymentRef.current) !== before) return;
       }
     })();
 

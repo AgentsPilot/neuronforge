@@ -1,6 +1,7 @@
 // types/portal.ts
 
 import type { PublicBookingSummary } from '@/components/public/AppointmentCard';
+import type { RefundableBooking } from '@/lib/payments/refundableBookings';
 
 /**
  * What `GET /api/book/manage/[token]` returns, declared once.
@@ -253,4 +254,11 @@ export interface PortalResponse {
   intake: PortalIntake;
   /** Empty for an ordinary booking; the siblings when this is a package. */
   meetings: PortalPackageMeeting[];
+  /**
+   * What this client could ask to have refunded, by booking. The route has
+   * sent it since the refund-request work, but the type never named it, so the
+   * route's response literal failed the typecheck (TS2353). Empty when nothing
+   * paid can be returned.
+   */
+  refundableBookings: RefundableBooking[];
 }

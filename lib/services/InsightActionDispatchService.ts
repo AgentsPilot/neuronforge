@@ -47,6 +47,9 @@ import { paymentInvoiceRepository } from '@/lib/repositories/PaymentRepository';
 import { isSettledInvoice } from '@/lib/payments/invoiceSettlement';
 import { paymentReminderRepository } from '@/lib/repositories/PaymentReminderRepository';
 import { leadResponseRepository } from '@/lib/repositories/LeadResponseRepository';
+/* Which meeting the safety-net reminder is for (ClickUp 1gaepaw0wjg). */
+import { meetingsToJudge, nextUpcomingSlot, readMeetingsForBookings } from '@/lib/scheduling/meetingFacts';
+import { meetingGateKey } from '@/lib/business-os/gaps/meetingQueue';
 import { schedulingBookingRepository, schedulingServiceRepository } from '@/lib/repositories/SchedulingRepository';
 import { resolveEmailBranding } from '@/lib/email/branding';
 import { sendEmail, type SendEmailResult } from '@/lib/notifications/emailTransport';
@@ -70,7 +73,13 @@ import {
 } from '@/lib/business-os/jobs/preSendGate';
 import type { GateSender } from '@/lib/business-os/jobs/jobs';
 import type { HandlerFacts } from '@/lib/business-os/jobs/whoHandles';
+/* The business's calendar date and its own chase days, for the not-yet-due
+   refusal and the agent's statement window (invoice SA review). */
 import { AGENT_TAIL_STARTS_AFTER_DAYS } from '@/lib/business-os/jobs/senderOrder';
+import { agentStatementStartsAfter, isAgentStatement } from '@/lib/business-os/jobs/agentStatements';
+import { userPreferencesRepository } from '@/lib/repositories/UserPreferencesRepository';
+import { businessDateKey, FALLBACK_TIMEZONE, shiftBusinessDateKey } from '@/lib/scheduling/businessTime';
+import { calendarDaysBetween } from '@/lib/payments/reminderSchedule';
 import { isStrangerEmailEnquiry } from '@/lib/business-os/leads/emailEnquiry';
 import { stillAStranger } from '@/lib/business-os/leads/stillAStranger';
 import { createHandlerFactsCache } from '@/lib/business-os/jobs/loadHandlerFacts';
@@ -292,6 +301,18 @@ async function dispatch(
   }
 }
 
+/*
+ * The agent's two invoice rules live in `jobs/agentStatements.ts`, so the
+ * Needs-you card reads the same answers (owner decision 2026-12-09).
+ * Re-exported under the names this file's callers and tests already use.
+ */
+export { agentStatementStartsAfter };
+
+/** The agent's OWN earlier statements among a client's recent overdue reminders. */
+export function agentsOwnStatements<T extends { metadata?: Record<string, unknown> | null }>(rows: T[]): T[] {
+  return rows.filter(row => isAgentStatement(row.metadata));
+}
+
 interface Context {
   businessName: string;
   locale: Locale;
@@ -427,7 +448,9 @@ export async function sendInvoiceChase(
     ? { data: null, error: null }
     : await supabaseServer
         .from('business_profiles')
-        .select('chase_invoices_enabled')
+        /* And the business's own overdue chase days, for the statement's
+           window below: the agent picks up only after the chaser's last. */
+        .select('chase_invoices_enabled, payment_overdue_reminder_days')
         .eq('user_id', userId)
         .maybeSingle();
 
@@ -576,9 +599,19 @@ export async function sendInvoiceChase(
 
   if (!dueKey) return { sent: false, reason: 'invoice has no due date' };
 
-  /* Whole days, on the same footing `dueDateFromTerms` writes them, so an
-     invoice falling due today is not chased at half past midnight. */
-  if (dueKey >= new Date().toISOString().slice(0, 10)) {
+  /*
+   * Whole days, on the same footing `dueDateFromTerms` writes them, so an
+   * invoice falling due today is not chased at half past midnight.
+   *
+   * TODAY ON THE BUSINESS'S CALENDAR, not in UTC (invoice SA review). The due
+   * date is a calendar date the owner gave their client; in UTC the day turns
+   * hours away from the owner's midnight, and for those hours an owner's press
+   * could call an invoice overdue on its own due day. `user_preferences.
+   * timezone` is the authority; none stored, or unreadable, is UTC as before.
+   */
+  const zone = await userPreferencesRepository.findTimezone(userId);
+  const businessToday = businessDateKey(new Date(), zone.data ?? FALLBACK_TIMEZONE);
+  if (dueKey >= businessToday) {
     /* Not overdue yet. Nothing to chase, nothing wrong. */
     return { sent: false, skipped: true, reason: `not due until ${dueKey}` };
   }
@@ -605,8 +638,10 @@ export async function sendInvoiceChase(
    * existing type for exactly this; a new one would show as "Other" on the
    * admin queue page's fixed label table.
    *
-   * Seven days, matching the window the agent's own plan describes and sitting
-   * outside the chaser's 1/3/7 milestones.
+   * Seven days, matching the window the agent's own plan describes. The
+   * chaser writes 3 days before, on the due day, then 3 and 7 days overdue;
+   * the collection agent takes over from day 8; and never two invoice emails
+   * to one client within 3 days (that spacing lives in the pre-send gate).
    *
    * FAILS CLOSED. A read we cannot do is not permission to send: an unreadable
    * history is exactly when a duplicate is most likely.
@@ -641,25 +676,44 @@ export async function sendInvoiceChase(
     'sent',
   ] as const;
 
-  const { data: alreadyChased, error: historyError } = invoice.contact_id
-    ? await paymentReminderRepository.findRecentByContact(
-        invoice.contact_id,
-        'overdue',
-        cooldownSince,
-        RECENT_STATUSES
-      )
-    : await paymentReminderRepository.findRecentByInvoice(
-        invoiceId,
-        'overdue',
-        cooldownSince,
-        RECENT_STATUSES
-      );
+  /*
+   * ── THE AGENT'S OWN CADENCE, NOT EVERY SENDER'S (owner decision 2026-12-09) ─
+   *
+   * This counted every overdue reminder to the client, the milestone CHASER's
+   * included, so the chaser's day-7 reminder pushed the agent's first
+   * statement to day 14. The schedule the owner chose is: chaser on days 3 and
+   * 7, the agent from day 8, weekly after that, and never two invoice emails to
+   * one client within 3 days. That last rule is the cross-sender gap and it is
+   * enforced once, in the pre-send gate; repeating it here as a 7-day window
+   * is what delayed the agent.
+   *
+   * So the weekly window counts only the agent's OWN statements: rows this
+   * function wrote (`metadata.via: 'invoice_chase'`) that no person asked for
+   * (`askedByAPerson`). With the chaser's day-7 reminder the agent's first
+   * statement can go on day 10 (the gate's 3 days), then weekly.
+   *
+   * Read through `paymentReminderRepository.findRecentOverdueForClient`
+   * (CLAUDE.md rule 1, SA re-review A-R1): `id, metadata`, scoped by `user_id`
+   * (rule 4), newest first before the limit, the same statuses and window as
+   * before.
+   */
+  const { data: recentChases, error: historyError } = await paymentReminderRepository.findRecentOverdueForClient({
+    userId,
+    contactId: invoice.contact_id ?? null,
+    invoiceId,
+    since: cooldownSince,
+    statuses: RECENT_STATUSES,
+  });
 
   if (historyError) {
     return { sent: false, reason: 'could not read this client chase history' };
   }
 
-  if (alreadyChased && alreadyChased.length > 0 && !options.askedByAPerson) {
+  const alreadyChased = agentsOwnStatements(
+    (recentChases ?? []) as Array<{ metadata?: Record<string, unknown> | null }>
+  );
+
+  if (alreadyChased.length > 0 && !options.askedByAPerson) {
     /* THE COOLDOWN, WORKING. The whole point of this agent running daily is
        that most days it finds nothing new to do. */
     return { sent: false, skipped: true, reason: `already chased within ${CHASE_COOLDOWN_DAYS} days` };
@@ -688,7 +742,11 @@ export async function sendInvoiceChase(
    */
 
   const dueDate = new Date(invoice.due_date as string);
-  const daysOverdue = Math.max(0, Math.floor((Date.now() - dueDate.getTime()) / 86_400_000));
+  /* Whole days late on the BUSINESS's calendar, the same count that decided
+     the invoice is late above (SA impact audit S1). It was a UTC-instant
+     subtraction: between local midnight and 02:00 or 03:00 in Israel a day-3
+     invoice read "2 days", and the gate placed a day-8 invoice on day 7. */
+  const daysOverdue = Math.max(0, calendarDaysBetween(dueKey, businessToday));
 
   /*
    * ───────────────────────────────────────────────────────────────────────────
@@ -724,15 +782,23 @@ export async function sendInvoiceChase(
       baseUrl: platformOrigin(),
     });
 
-  const todayKey = new Date().toISOString().slice(0, 10);
+  const todayKey = businessToday;
   /*
-   * The agent's day-7 line, by its name (SA condition on S4-D4, slice 4 carry
-   * C4-5). It was `CHASE_COOLDOWN_DAYS`, the same number under the cooldown's
-   * name; the cooldown above stays the per-contact floor, as W-Q8 ruled.
+   * Where the agent's stretch starts: the same `max(last overdue milestone,
+   * AGENT_TAIL_STARTS_AFTER_DAYS)` that `invoiceChaseOrder` uses for the
+   * agent's window (`senderOrder.ts`), read from the business's own chase
+   * days, so the statement never lists an invoice the chaser is still
+   * working (invoice SA review). With the owner's decision (overdue reminders
+   * on days 3 and 7) that is day 8 onward. On the business's calendar, like
+   * `todayKey`. The cooldown above stays the per-contact floor, as W-Q8 ruled.
    */
-  const tailBoundary = new Date(Date.now() - AGENT_TAIL_STARTS_AFTER_DAYS * 86_400_000)
-    .toISOString()
-    .slice(0, 10);
+  const fromChaseDays = agentStatementStartsAfter(
+    (consent as { payment_overdue_reminder_days?: number[] | null } | null)?.payment_overdue_reminder_days ?? null
+  );
+  /* Already at least the floor (`agentStatements.ts`); stated here as well so
+     the boundary reads as the one rule at the point it is used. */
+  const tailStartsAfter = Math.max(fromChaseDays, AGENT_TAIL_STARTS_AFTER_DAYS);
+  const tailBoundary = shiftBusinessDateKey(todayKey, -tailStartsAfter);
 
   /*
    * ───────────────────────────────────────────────────────────────────────────
@@ -789,10 +855,7 @@ export async function sendInvoiceChase(
       currency: row.currency ?? 'USD',
       dueDate: row.due_date ? new Date(row.due_date as string) : null,
       daysOverdue: row.due_date
-        ? Math.max(
-            0,
-            Math.floor((Date.now() - new Date(row.due_date as string).getTime()) / 86_400_000)
-          )
+        ? Math.max(0, calendarDaysBetween(String(row.due_date).slice(0, 10), businessToday))
         : 0,
       payUrl: await payLinkFor(row as { id: string; booking_id?: string | null }),
     }))
@@ -847,6 +910,8 @@ export async function sendInvoiceChase(
     jobId: 'invoice_chase',
     entity: { type: 'invoice', id: invoiceId, ageDays: daysOverdue, since: String(invoice.due_date) },
     contactId: invoice.contact_id ?? null,
+    /* The client claim's key when there is no CRM contact (SA R5). */
+    recipientEmail: to,
     sender: options.sender,
     origin: options.origin ?? {},
     amount: Number(invoice.amount ?? 0),
@@ -962,6 +1027,9 @@ export async function sendInvoiceChase(
           /* So a count of what the platform did on its own can leave out what
              the owner sent by pressing the button. */
           askedByAPerson: options.askedByAPerson ? true : undefined,
+          /* Who sent it, so the agent's weekly cadence can read its own
+             statements exactly (`agentsOwnStatements`). */
+          sender: options.sender,
         },
       } as never);
 
@@ -1181,7 +1249,43 @@ async function bookingReminder(action: InsightAction, ctx: Context, facts?: Hand
     return { sent: false, reason: `booking is ${booking.status}` };
   }
 
-  const startsAt = booking.start_time ? new Date(booking.start_time) : null;
+  /*
+   * ── THE MEETING, NOT THE BOOKING'S FIRST HOUR (ClickUp 1gaepaw0wjg) ──────
+   *
+   * The standing reminder queues per MEETING now, so "already handled this
+   * booking" also means a row for any of its meetings. And the hour this names
+   * is the booking's next unanswered meeting: a make-up or a package session
+   * is not `start_time`, which is how a reminder came to name a day nobody
+   * held. No meeting rows, or a failed read: the booking's own time, as before.
+   */
+  const meetingFacts = await readMeetingsForBookings(supabaseServer, action.user_id, [booking.id]);
+  const meetings = meetingsToJudge({ id: booking.id }, meetingFacts);
+  const next = meetings
+    ? nextUpcomingSlot({ id: booking.id, start_time: booking.start_time ?? null }, meetingFacts, Date.now())
+    : null;
+  /*
+   * Stand down only for THIS meeting (SA S2): the booking id (old rows) or the
+   * next meeting's id. A row for a past session must not silence the safety
+   * net for the next one. Unreadable: stand down, because this is the check
+   * in front of a second reminder (SA S3).
+   */
+  if (next?.meetingId && booking.contact_id) {
+    const covered = await leadResponseRepository.hasRowForAny(
+      action.user_id,
+      'meeting_reminder',
+      booking.contact_id,
+      [booking.id, next.meetingId]
+    );
+    if (!covered.ok) return { sent: false, reason: 'standing meeting reminder could not be checked' };
+    if (covered.found) return { sent: false, reason: 'standing meeting reminder already handled this booking' };
+  }
+
+  const startsAt = meetings
+    ? (next ? new Date(next.start) : null)
+    : booking.start_time
+      ? new Date(booking.start_time)
+      : null;
+  if (meetings && !startsAt) return { sent: false, reason: 'appointment has passed' };
   if (!startsAt) return { sent: false, reason: 'booking has no start time' };
   // A reminder for something that has already happened is noise.
   if (startsAt.getTime() < Date.now()) return { sent: false, reason: 'appointment has passed' };
@@ -1219,7 +1323,10 @@ async function bookingReminder(action: InsightAction, ctx: Context, facts?: Hand
   const gate = await preSendGate({
     userId: action.user_id,
     jobId: 'booking_reminder',
-    entity: { type: 'booking', id: action.booking_id },
+    /* The same claim the standing reminder makes for this meeting
+       (`meetingGateKey`, SA S2), so the two stay exclusive per appointment.
+       A booking with no meeting rows keeps the booking, as before. */
+    entity: { type: 'booking', id: next?.meetingId ? meetingGateKey(next.meetingId) : action.booking_id },
     contactId: booking.contact_id ?? null,
     sender: 'advisor:send_reminder_sequence',
     origin: { queue: 'insight_actions', rowId: action.id },

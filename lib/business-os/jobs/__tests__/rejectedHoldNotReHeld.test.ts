@@ -40,7 +40,13 @@ jest.mock('@/lib/repositories/ClientSendDecisionRepository', () => ({
     },
     markSendFailed: (id: string, userId: string) => mockStore.markSendFailed(id, userId),
     supersedeLiveHolds: () => mockStore.supersedeLiveHolds(),
+    /* The client spacing read (gate step 3a): nothing sent recently. */
+    lastSendToContact: async () => ({ data: null, error: null }),
   },
+}));
+/* The client claim (gate step 3b) reads the business clock. */
+jest.mock('@/lib/repositories/UserPreferencesRepository', () => ({
+  userPreferencesRepository: { findTimezone: async () => ({ data: 'UTC', error: null }) },
 }));
 jest.mock('@/lib/repositories/LeadResponseRepository', () => ({ leadResponseRepository: {} }));
 jest.mock('@/lib/repositories/PaymentReminderRepository', () => ({ paymentReminderRepository: {} }));

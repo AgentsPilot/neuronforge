@@ -139,3 +139,10 @@ supabase/migrations/20261154_client_send_decisions_admin_read_indexes.sql text e
 supabase/SQL[[:space:]]Scripts/20261154_client_send_decisions_admin_read_indexes_rollback.sql text eol=lf
 scripts/precheck-client-send-decisions-admin-read-indexes.sql text eol=lf
 scripts/check-client-send-decisions-admin-read-indexes-migration.sql text eol=lf
+
+# Invoice reminders never early: migration 20261157 (reminder schedule defaults), its rollback, the pre-check
+# and the checker are pasted in the SQL editor or run read-only and must stay LF (SA C1).
+supabase/migrations/20261157_invoice_reminder_schedule_defaults.sql text eol=lf
+supabase/SQL[[:space:]]Scripts/20261157_invoice_reminder_schedule_defaults_rollback.sql text eol=lf
+scripts/precheck-invoice-reminder-schedule-defaults.sql text eol=lf
+scripts/check-invoice-reminder-schedule-defaults-migration.sql text eol=lf

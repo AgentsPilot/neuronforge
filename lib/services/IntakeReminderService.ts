@@ -38,6 +38,8 @@ import { BookingEmailService } from '@/lib/services/BookingEmailService';
 import { intakeAppliesToService } from '@/lib/business-os/intakeReach';
 import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
 import { createHandlerFactsCache } from '@/lib/business-os/jobs/loadHandlerFacts';
+/* Which meeting the form prepares for (ClickUp 1gaepaw0wjg). */
+import { nextUpcomingSlot, readMeetingsForBookings } from '@/lib/scheduling/meetingFacts';
 
 const logger = createLogger({ service: 'IntakeReminderService' });
 
@@ -73,6 +75,12 @@ interface DueBooking {
   user_id: string;
   start_time: string;
   service: { sale_mode: string | null; is_scheduled: boolean | null } | null;
+  /**
+   * The appointment the form prepares for: the booking's next unanswered
+   * meeting, or its own time when it has no meeting rows. Set by
+   * `judgeByMeetings`; the email names this hour.
+   */
+  slot?: { start: string; end: string | null; meetingId?: string | null };
 }
 
 export class IntakeReminderService {
@@ -119,20 +127,37 @@ export class IntakeReminderService {
       return { considered: 0, sent: 0, skipped: 0, failed: 0 };
     }
 
-    const rows: DueBooking[] = [];
-    for (let i = 0; i < consent.data.length && rows.length < limit; i += CONSENT_CHUNK) {
+    const candidates: DueBooking[] = [];
+    for (let i = 0; i < consent.data.length && candidates.length < limit; i += CONSENT_CHUNK) {
       const businesses = consent.data.slice(i, i + CONSENT_CHUNK);
-      const { data, error } = await this.findDue(businesses, from, to, limit - rows.length);
+      const { data, error } = await this.findDue(businesses, from, to, limit - candidates.length);
 
       if (error) {
         logger.error({ err: error }, 'Could not read bookings due an intake reminder');
         return { considered: 0, sent: 0, skipped: 0, failed: 0 };
       }
-      rows.push(...data);
+      candidates.push(...data);
+
+      /*
+       * And the bookings whose MEETING is due though their own clock is not: a
+       * make-up moved to tomorrow on a booking made for last week, or a
+       * package session (the container has no hour). Never fatal: a failed
+       * read leaves the booking-clock rows above, which is the old behaviour.
+       */
+      const byMeeting = await this.findDueByMeeting(
+        businesses,
+        from,
+        to,
+        limit,
+        new Set(candidates.map(row => row.id))
+      );
+      candidates.push(...byMeeting);
     }
 
+    const rows = await this.judgeByMeetings(candidates, from, to);
+
     /* Soonest first across every chunk, as the single read used to order them. */
-    rows.sort((a, b) => Date.parse(a.start_time) - Date.parse(b.start_time));
+    rows.sort((a, b) => Date.parse(a.slot?.start ?? a.start_time) - Date.parse(b.slot?.start ?? b.start_time));
 
     return this.sendEach(rows.slice(0, limit));
   }
@@ -180,6 +205,97 @@ export class IntakeReminderService {
     return { data: (data || []) as unknown as DueBooking[], error: null };
   }
 
+  /**
+   * Bookings due by a MEETING in the window rather than by their own clock.
+   *
+   * Cross-tenant by design, like `findDue`: limited to the businesses whose
+   * switch is on, and every booking is matched back to the meeting's own
+   * `user_id`, so one business's meeting can never name another's booking.
+   */
+  private async findDueByMeeting(
+    businesses: string[],
+    from: string,
+    to: string,
+    limit: number,
+    already: Set<string>
+  ): Promise<DueBooking[]> {
+    try {
+      const { data: meetings, error } = await supabaseServer
+        .from('scheduling_meetings')
+        .select('booking_id, user_id')
+        .in('user_id', businesses)
+        .is('meeting_status', null)
+        .gte('start_time', from)
+        .lte('start_time', to)
+        .limit(limit);
+      if (error) throw error;
+
+      const ownerOf = new Map<string, string>();
+      for (const row of (meetings || []) as Array<{ booking_id: string | null; user_id: string | null }>) {
+        if (row.booking_id && row.user_id && !already.has(row.booking_id)) ownerOf.set(row.booking_id, row.user_id);
+      }
+      if (ownerOf.size === 0) return [];
+
+      const { data, error: bookingError } = await supabaseServer
+        .from('scheduling_bookings')
+        .select('id, user_id, start_time, service:scheduling_services(sale_mode, is_scheduled)')
+        .in('user_id', businesses)
+        .in('id', [...ownerOf.keys()])
+        .eq('status', 'confirmed')
+        /* Same reasons as `findDue`: still unanswered, form out, not back,
+           not yet reminded. */
+        .is('meeting_status', null)
+        .is('intake_completed_at', null)
+        .is('intake_reminded_at', null)
+        .not('intake_sent_at', 'is', null);
+      if (bookingError) throw bookingError;
+
+      return ((data || []) as unknown as DueBooking[]).filter(
+        booking => ownerOf.get(booking.id) === booking.user_id
+      );
+    } catch (err) {
+      logger.warn({ err }, 'Could not read bookings due by meeting; using the booking clock only');
+      return [];
+    }
+  }
+
+  /**
+   * Keep only the bookings whose NEXT unanswered meeting is in the window, and
+   * attach that hour (ClickUp 1gaepaw0wjg).
+   *
+   * A booking moved by its meeting out of tomorrow is no longer due (it was
+   * reminded a day before an hour nobody holds); one moved into tomorrow is.
+   * Meetings are read per business with its own `user_id`. No meeting rows, or
+   * a failed read: the booking's own time, exactly as `findDue` selected it.
+   */
+  private async judgeByMeetings(candidates: DueBooking[], from: string, to: string): Promise<DueBooking[]> {
+    const fromMs = Date.parse(from);
+    const toMs = Date.parse(to);
+    const byUser = new Map<string, DueBooking[]>();
+    for (const booking of candidates) {
+      const list = byUser.get(booking.user_id) ?? [];
+      list.push(booking);
+      byUser.set(booking.user_id, list);
+    }
+
+    const due: DueBooking[] = [];
+    for (const [userId, bookings] of byUser) {
+      const facts = await readMeetingsForBookings(supabaseServer, userId, bookings.map(b => b.id));
+      for (const booking of bookings) {
+        const slot = nextUpcomingSlot(
+          { id: booking.id, start_time: booking.start_time, meeting_status: null },
+          facts,
+          fromMs
+        );
+        if (!slot) continue;
+        const at = Date.parse(slot.start);
+        if (at < fromMs || at > toMs) continue;
+        due.push({ ...booking, slot: { start: slot.start, end: slot.end, meetingId: slot.meetingId } });
+      }
+    }
+    return due;
+  }
+
   /** Send to each booking, one at a time. Unchanged from the single-read version. */
   private async sendEach(due: DueBooking[]): Promise<IntakeReminderResult> {
     const result: IntakeReminderResult = { considered: due.length, sent: 0, skipped: 0, failed: 0 };
@@ -206,6 +322,8 @@ export class IntakeReminderService {
          */
         const email = await BookingEmailService.sendIntakeFormRequest(booking.id, booking.user_id, {
           reminder: true,
+          /* The meeting the form prepares for; the email names its hour. */
+          ...(booking.slot ? { slot: booking.slot } : {}),
           /*
            * S-23 (Learning Loop Phase A 5b), and F-5: the gate's claim row is
            * written before the send, so two overlapping hourly runs cannot

@@ -805,7 +805,8 @@ export const BOS_CRON_JOBS: readonly BosCronJob[] = [
      * This route is a queue DRAIN: it finds what is due, stamps a reminder row
      * `scheduled_at`, and sends what is due. Running it once a day meant a debt
      * that came due at 09:00 was not noticed until the next morning, and the
-     * owner's own cadence — days 1, 3 and 7 past due — was pushed a day late.
+     * owner's own cadence (then days 1, 3 and 7 past due; 3 and 7 since
+     * 2026-12-09) was pushed a day late.
      *
      * The 08:00 was never a schedule; it was a quiet-hours rule enforced by
      * running the job once a day. That rule now lives in

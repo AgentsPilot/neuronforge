@@ -4285,7 +4285,26 @@ export function CRMContactDrawerV2({
          * three fields `fetchSessions` sets. Without them the journey's payment
          * receipt has no refund to show and renders the charge alone.
          */
-        refundedAmount: Number(bookingWithInvoice.refunded_total ?? 0) || undefined,
+        /*
+         * AND ACROSS THE PLAN'S OWN INVOICES (ClickUp 1gaepaw0wm5).
+         *
+         * `refunded_total` reads the booking's ONE invoice plus its direct
+         * charges. A plan bills each period through its own invoice, so $25
+         * refunded off period 1 sat on an invoice this figure never read, and
+         * the strip went on saying "Collected $100" while the period row below
+         * it said "$25 refunded · $25 kept". Each period already carries its
+         * own refund (`stage.refundedAmount`); the larger of the two sums is
+         * taken, since the booking's invoice can itself be one of the periods
+         * and adding them would count that refund twice.
+         */
+        refundedAmount:
+          Math.max(
+            Number(bookingWithInvoice.refunded_total ?? 0) || 0,
+            (sessionPlan?.stages ?? []).reduce(
+              (sum, stage) => sum + (Number(stage.refundedAmount ?? 0) || 0),
+              0
+            )
+          ) || undefined,
         /* From the transaction as well as the invoice — see
            `refundedAtFromRecords`. The amount above already counts both. */
         refundedAt: refundedAtFromRecords,
@@ -5014,10 +5033,18 @@ export function CRMContactDrawerV2({
              * plan refund invisible here. And not `payment_status`, which only
              * moves on a FULL refund, so a partial one showed nothing at all.
              */
+            /* And across the plan's own invoices, as at the call above
+               (ClickUp 1gaepaw0wm5): the larger of the two sums. */
             refundedAmount:
-              Number(
-                (booking as SchedulingBooking & { refunded_total?: number | string | null })
-                  .refunded_total ?? 0
+              Math.max(
+                Number(
+                  (booking as SchedulingBooking & { refunded_total?: number | string | null })
+                    .refunded_total ?? 0
+                ) || 0,
+                (sessionPlan?.stages ?? []).reduce(
+                  (sum, stage) => sum + (Number(stage.refundedAmount ?? 0) || 0),
+                  0
+                )
               ) || undefined,
             // When the money went back, so the receipt can date the line the way
             // a statement does. From the transaction as well as the invoice.

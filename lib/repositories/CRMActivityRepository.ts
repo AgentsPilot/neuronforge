@@ -79,6 +79,12 @@ export const RAISED_REPLY_TYPES = ['reply_drafted', 'reply_needs_owner'];
 /** One page of the age-out reads, at PostgREST's max-rows (FF-1d: no single read above 1,000). */
 const AGE_OUT_PAGE = 1000;
 
+/**
+ * The page `answerActivitiesFor` reads. Exported so the age-out can tell a
+ * full page (maybe truncated) from a complete answer (SA F-2a comment 1).
+ */
+export const ANSWER_ACTIVITIES_PAGE = AGE_OUT_PAGE;
+
 /** A raised client reply, as the age-out step reads it (slice 7, A1-R11). */
 export interface RaisedReplyRow {
   id: string;
@@ -485,9 +491,12 @@ export class CRMActivityRepository {
   }
 
   /**
-   * Which of these contacts carry an activity of one of these types (the
-   * enquiry age-out: answered by a booking link or its chase). User-scoped,
-   * read-only; `error` means "could not tell".
+   * Which of these contacts carry an activity of one of these types.
+   * User-scoped, read-only; `error` means "could not tell".
+   *
+   * No caller since Advisor Freshness F-2a: the enquiry age-out now reads
+   * `answerActivitiesFor`, which returns each answer's type and date so the
+   * shared "answered after it arrived" rule can be applied. Kept, not deleted.
    */
   async contactIdsWithActivities(
     userId: string,
@@ -511,6 +520,40 @@ export class CRMActivityRepository {
             .map(row => row.contact_id)
             .filter((id): id is string => Boolean(id))
         ),
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to read which enquiries were answered');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The activities of these types on these contacts, with their type and date
+   * (the enquiry age-out, OD-9: `answeredEnquiryIds` decides whether each one
+   * came after the enquiry). User-scoped, read-only; `error` means "could not
+   * tell".
+   */
+  async answerActivitiesFor(
+    userId: string,
+    contactIds: string[],
+    types: readonly string[]
+  ): Promise<
+    CRMActivityRepositoryResult<Array<{ contact_id: string | null; activity_type: string | null; activity_date: string | null }>>
+  > {
+    if (contactIds.length === 0) return { data: [], error: null };
+    try {
+      const { data, error } = await this.supabase
+        .from('crm_activities')
+        .select('contact_id, activity_type, activity_date')
+        .eq('user_id', userId)
+        .in('contact_id', contactIds)
+        .in('activity_type', [...types])
+        .limit(ANSWER_ACTIVITIES_PAGE);
+
+      if (error) throw error;
+      return {
+        data: (data ?? []) as Array<{ contact_id: string | null; activity_type: string | null; activity_date: string | null }>,
         error: null,
       };
     } catch (error) {

@@ -188,6 +188,33 @@ export async function PUT(
       );
     }
 
+    /*
+     * A moved due date moves the reminders written for the old one. Without
+     * this a "due soon" note scheduled for the old date still fired on it, to a
+     * client who now had longer to pay. The send-time check in
+     * `dispatchReminderRow` is the guarantee; this keeps the queue truthful in
+     * between. Non-fatal: the invoice is already saved, and a reminder that is
+     * not moved here is still refused at send time.
+     *
+     * Imported on demand: the reminder service pulls in the email stack, which
+     * every other branch of this route does not need.
+     */
+    if (validated.due_date && data?.due_date) {
+      try {
+        const { paymentReminderService } = await import('@/lib/services/PaymentReminderService');
+        const { error: realignError } = await paymentReminderService.realignPendingReminders(
+          user.id,
+          id,
+          String(data.due_date)
+        );
+        if (realignError) {
+          requestLogger.warn({ err: realignError, invoiceId: id }, 'Due date saved; pending reminders not realigned');
+        }
+      } catch (err) {
+        requestLogger.warn({ err, invoiceId: id }, 'Due date saved; pending reminders not realigned');
+      }
+    }
+
     // Audit log (non-blocking)
     auditTrail.log({
       action: 'PAYMENT_INVOICE_UPDATED',

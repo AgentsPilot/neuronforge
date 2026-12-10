@@ -68,6 +68,36 @@ describe('a day the user named, with no number', () => {
 
     expect(complaint(write, 'שנה תאריך יעד ליום רביעי')).toBeDefined();
   });
+
+  it('rejects a TIMESTAMP as readily as a date, which is how one got through', () => {
+    /*
+     * MEASURED 2026-12-09. Asked "update it", with no day and no digit anywhere
+     * in the message, the planner emitted
+     *
+     *   business_profile.set_availability
+     *   { day: "monday",
+     *     start: {"$date":"2026-12-12T09:00:00Z"},
+     *     end:   {"$date":"2026-12-12T17:00:00Z"} }
+     *
+     * Monday, nine to five, invented entirely, and valid: the detector tested
+     * for a ten-character `YYYY-MM-DD` and neither string is ten characters
+     * long. A timestamp pins a calendar day just as firmly as a date does.
+     */
+    const write = {
+      steps: [
+        {
+          id: 's1',
+          op: 'mutate',
+          entity: 'bookings',
+          action: 'reschedule',
+          target: { id: 'x' },
+          data: { start_time: { $date: '2026-12-12T09:00:00Z' } },
+        },
+      ],
+    } as unknown as Plan;
+
+    expect(complaint(write, 'update it')).toBeDefined();
+  });
 });
 
 describe('a day the user numbered', () => {

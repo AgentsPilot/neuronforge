@@ -46,10 +46,12 @@ import { auditLog } from '@/lib/services/AuditTrailService';
 import { paymentInvoiceRepository } from '@/lib/repositories/PaymentRepository';
 import { sendInvoice } from '@/lib/services/InvoiceDeliveryService';
 import {
-  dueDateFromTerms,
+  dueDateKeyForTerms,
   resolveTermsDays,
   termsValueForDays,
 } from '@/lib/payments/paymentTerms';
+import { userPreferencesRepository } from '@/lib/repositories/UserPreferencesRepository';
+import { safeTimezone } from '@/lib/scheduling/businessTime';
 
 const logger = createLogger({ service: 'PaymentStageBilling' });
 
@@ -288,7 +290,16 @@ export async function billStage(
 
     const amount = Number(stage.amount);
 
-    const dueDate = options.dueDate || dueDateFromTerms(termsDays);
+    /*
+     * The manual path (no stage date) counts the terms from TODAY WHERE THE
+     * BUSINESS IS. `dueDateFromTerms` stepped from the UTC date, so a milestone
+     * billed between local midnight and about 02:00 or 03:00 in Israel was due
+     * one day short of its terms (invoice SA review, item a). A zone that cannot
+     * be read counts in UTC, as before. The dated path keeps the stage's own date.
+     */
+    const dueDate =
+      options.dueDate ||
+      dueDateKeyForTerms(termsDays, safeTimezone((await userPreferencesRepository.findTimezone(userId)).data));
 
     /*
      * ── THE TERMS ARE READ OFF THE DUE DATE THE INVOICE ACTUALLY CARRIES ─────

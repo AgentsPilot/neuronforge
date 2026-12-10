@@ -63,8 +63,8 @@ async function runJob(request: NextRequest) {
      * scan had already missed its own run and sat until the next one — and
      * this cron runs once a day, at 08:00.
      *
-     * So the schedule an owner configures as days 1, 3 and 7 past due was
-     * delivering on days 2, 4 and 8. Visible in the data: a reminder stamped
+     * So the schedule an owner configures as days 1, 3 and 7 past due (the
+     * schedule then; 3 and 7 since 2026-12-09) was delivering on days 2, 4 and 8. Visible in the data: a reminder stamped
      * 2026-09-16T08:00:12 went out at 2026-09-17T08:00:12, exactly
      * twenty-four hours later.
      *

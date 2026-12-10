@@ -39,6 +39,11 @@ export interface IntakeRequestData {
    * needs the same link, not a different letter.
    */
   isReminder?: boolean;
+  /**
+   * When the meeting is, on the business calendar, for a reminder's subject
+   * and greeting (SA audit M3). Absent reads as tomorrow, the old wording.
+   */
+  reminderWhen?: 'today' | 'tomorrow' | 'later';
 }
 
 /**
@@ -60,7 +65,8 @@ export function generateIntakeRequestEmail(data: IntakeRequestData): {
     cancelUrl,
     branding,
     locale = 'en',
-    isReminder = false
+    isReminder = false,
+    reminderWhen = 'tomorrow'
   } = data;
 
   const firstName = clientName.split(' ')[0] || clientName;
@@ -77,10 +83,24 @@ export function generateIntakeRequestEmail(data: IntakeRequestData): {
   const dateStr = dateParts[0] || formattedDate;
   const timeStr = dateParts[1] || '';
 
+  /* A reminder names the meeting's real day: today, tomorrow, or its date. */
+  const reminderGreeting =
+    reminderWhen === 'today'
+      ? t.reminderGreetingToday[locale]
+      : reminderWhen === 'later'
+        ? t.reminderGreetingLater[locale](dateStr)
+        : t.reminderGreeting[locale];
+  const reminderSubject =
+    reminderWhen === 'today'
+      ? t.reminderSubjectToday[locale](serviceName)
+      : reminderWhen === 'later'
+        ? t.reminderSubjectLater[locale](serviceName, dateStr)
+        : t.reminderSubject[locale](serviceName);
+
   const content = `
     <!-- Greeting -->
     <h2 style="margin: 0 0 8px; font-size: 22px; font-weight: 600; color: ${c.ink};">
-      ${isReminder ? t.reminderGreeting[locale] : t.greeting[locale]}
+      ${isReminder ? reminderGreeting : t.greeting[locale]}
     </h2>
     <p style="margin: 0 0 24px; font-size: 15px; color: ${c.inkMuted}; line-height: 1.6;">
       ${t.intro[locale](firstName, branding.businessName)}
@@ -173,7 +193,7 @@ export function generateIntakeRequestEmail(data: IntakeRequestData): {
   `;
 
   return {
-    subject: isReminder ? t.reminderSubject[locale](serviceName) : t.subject[locale](serviceName),
+    subject: isReminder ? reminderSubject : t.subject[locale](serviceName),
     html: wrapInBrandedTemplate(content, brandingWithLocale)
   };
 }

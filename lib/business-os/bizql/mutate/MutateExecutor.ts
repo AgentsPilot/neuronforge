@@ -962,8 +962,13 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
 
       /* S-3 (agent) or the owner from chat: the run decides, never the plan
          (Learning Loop Phase A 5a). The gate's refusal comes back as `skipped`. */
+      const sender = await senderForRun(ctx);
       const outcome = await sendInvoiceChase(invoiceId, ctx.userId, undefined, {
-        sender: await senderForRun(ctx),
+        sender,
+        /* The owner's press from chat is a person asking (SA re-review): stored
+           on the row as `askedByAPerson`, so the agent's weekly cadence never
+           counts it as one of the agent's own statements. An agent run is not. */
+        ...(sender === 'owner' ? { askedByAPerson: true } : {}),
         origin: { action: 'invoices.remind', ...(ctx.agentId ? { agentId: ctx.agentId } : {}) },
       });
 

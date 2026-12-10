@@ -237,6 +237,82 @@ interface Attempt {
   repaired: boolean;
   durationMs: number;
   rows?: number;
+  /** Set when the turn asked a question rather than answering. See `judgeAsk`. */
+  ask?: AskJudgement;
+}
+
+/**
+ * HOW OFTEN THE CHAT ASKS WHEN IT WOULD HAVE BEEN RIGHT.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The metric nobody has ever measured, and the one the next decision rests on.
+ * A check that asks when it is unsure also asks when it was about to be
+ * correct, and if that ratio is high then owners experience interrogation about
+ * things the chat already knew — which reads as worse even when the answers are
+ * more right.
+ *
+ * Definition, fixed BEFORE the measurement so it cannot be argued into a
+ * flattering shape afterwards: a FALSE ask is one whose suppressed plan — the
+ * plan that existed at the moment the check fired — passes the scenario's own
+ * `expect` block under `assertPlan`. If the suppressed plan would have failed
+ * the scenario, the ask was a TRUE ask.
+ *
+ * Two outcomes are neither, and are counted separately rather than folded in:
+ *
+ *   expected      the scenario asked for a clarification; asking is the pass
+ *   unjudgeable   the scenario makes no claim about the plan (a write asserted
+ *                 on its outcome), so there is nothing to compare against
+ *
+ * Never reported as one blended percentage: the noise band is ±3 scenarios, and
+ * a blended figure would hide which family is doing the asking.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+interface AskJudgement {
+  verdict: 'false' | 'true' | 'expected' | 'unjudgeable';
+  /**
+   * The scenario's language.
+   *
+   * Reported beside the class because the two known systematic false-ask
+   * sources are language-specific — Hebrew inflection on one side, an English
+   * derived-field label on the other — and "the number is high" and "the number
+   * is high in Hebrew" are different decisions at the gate.
+   */
+  language?: string;
+  /**
+   * Which family asked: the ask class, or 'model' when the model asked in its
+   * own words. Reported per family, because one blended figure cannot tell you
+   * which check to reconsider.
+   */
+  askClass?: string;
+}
+
+/** Does this expectation make a claim about the plan at all? */
+function judgesAPlan(expect: Expectation): boolean {
+  return Boolean(
+    expect.op ||
+      expect.entity ||
+      expect.anyEntity ||
+      expect.agg ||
+      expect.groupBy ||
+      expect.mustFilter ||
+      expect.mustNotFilter
+  );
+}
+
+function judgeAsk(
+  expect: Expectation,
+  suppressed: unknown[] | undefined,
+  askClass?: string
+): AskJudgement {
+  if (expect.clarification || expect.clarificationOrFailure) {
+    return { verdict: 'expected', askClass };
+  }
+  if (expect.write || !judgesAPlan(expect) || !suppressed?.length) {
+    return { verdict: 'unjudgeable', askClass };
+  }
+
+  const problems = assertPlan({ steps: suppressed } as unknown as Plan, expect);
+  return { verdict: problems.length === 0 ? 'false' : 'true', askClass };
 }
 
 // ============================================================================
@@ -550,16 +626,47 @@ async function runOnce(
       : { passed: false, problems: [`planning failed: ${outcome.error}`], ...base };
   }
 
-  if (outcome.clarification) {
+  /*
+   * A QUESTION, from either channel.
+   *
+   * `clarification` is the model's own sentence; `ask` is a deterministic check
+   * finding a value the user never said, which arrives as a typed descriptor and
+   * carries the plan it suppressed. Both reach the user as a question, so both
+   * are judged the same way here — and without this, an ask would fall through
+   * to the plan assertions below and be reported as "plan has no steps", which
+   * is a harness failure wearing the costume of a finding.
+   */
+  if (outcome.clarification || outcome.ask) {
+    /*
+     * BOTH CHANNELS ARE COUNTED, and the second one used to be invisible.
+     *
+     * A model-authored question has no descriptor and no suppressed plan, so it
+     * can never be judged false or true — but it was not counted at all, and the
+     * new checks name `clarification` as a legal move, so it is where a good
+     * share of the volume now goes. An uncounted channel is worse than an
+     * unjudgeable one: the figure the gate rests on could not see it.
+     */
+    const ask = outcome.ask
+      ? judgeAsk(expect, outcome.ask.suppressedSteps, outcome.ask.descriptor.askClass)
+      : judgeAsk(expect, undefined, 'model');
+    const judged = { ...base, ask };
+
     // The planner asking for the missing detail satisfies `asks_for` just as
     // well as the executor demanding it. Both reach the user as a question, and
     // pinning which layer produced it would make the suite brittle for no gain.
-    if (wantsOutcome(want, 'asks_for')) return { passed: true, problems: [], ...base };
+    if (wantsOutcome(want, 'asks_for')) return { passed: true, problems: [], ...judged };
 
     const wanted = expect.clarification || expect.clarificationOrFailure;
     return wanted
-      ? { passed: true, problems: [], ...base }
-      : { passed: false, problems: ['asked for clarification instead of planning'], ...base };
+      ? { passed: true, problems: [], ...judged }
+      : {
+          passed: false,
+          problems: [
+            `asked for clarification instead of planning` +
+              (outcome.ask ? ` (${outcome.ask.descriptor.askClass})` : ''),
+          ],
+          ...judged,
+        };
   }
 
   // --- writes: assert what the USER would experience ------------------------
@@ -605,7 +712,21 @@ async function runOnce(
   }
 
   const problems = assertPlan(outcome.plan!, expect);
-  if (problems.length > 0) return { passed: false, problems, ...base };
+  if (problems.length > 0) {
+    /*
+     * Say what the plan WAS.
+     *
+     * A single-turn failure used to report only which assertion broke, so every
+     * investigation started by re-running the scenario by hand to see the plan —
+     * and three of this cycle's findings were plans nobody had looked at. The
+     * conversation path has carried the plan in its report from the start.
+     */
+    return {
+      passed: false,
+      problems: [...problems, `plan: ${JSON.stringify(outcome.plan!.steps)}`],
+      ...base,
+    };
+  }
 
   if (expect.unmatched) {
     // Run it and require the "no such thing" signal. A number here — even 0 —
@@ -672,7 +793,13 @@ interface TurnResponse {
   needs?: { entity: string; action: string; fields: Array<{ key: string; label: string }> };
   confirmation?: { id: string; preview: string[] };
   error?: string;
-  debug?: { plan?: unknown };
+  debug?: {
+    plan?: unknown;
+    suppressedPlan?: unknown;
+    promptTokens?: number;
+    repairAttempted?: boolean;
+    askClass?: string;
+  };
 }
 
 function kindOf(payload: TurnResponse): ResponseKind {
@@ -778,7 +905,21 @@ function assertTurn(payload: TurnResponse, expect: TurnExpectation): string[] {
  */
 async function runConversation(scenario: Scenario, userId: string): Promise<Attempt> {
   const started = Date.now();
+  /*
+   * `promptTokens` is SUMMED over the turns, and that matters more than it looks.
+   *
+   * It used to be hardcoded to zero here and never written again, while the
+   * summary line below counts a scenario reporting zero tokens as "served from
+   * the plan cache, so no model call". Every conversation therefore reported
+   * itself as cache-served, and the baseline for this cycle was read as "6
+   * scenarios never reached the model" when the 6 were simply the 6
+   * conversations. A harness that misreports its own findings is worse than one
+   * that finds nothing.
+   */
   const base = { promptTokens: 0, repaired: false, durationMs: 0 };
+  let promptTokens = 0;
+  let repaired = false;
+  let ask: AskJudgement | undefined;
 
   /*
    * Imported here rather than at the top of the file.
@@ -835,6 +976,8 @@ async function runConversation(scenario: Scenario, userId: string): Promise<Atte
     );
 
     const payload = (await response.json()) as TurnResponse;
+    promptTokens += payload.debug?.promptTokens ?? 0;
+    repaired = repaired || Boolean(payload.debug?.repairAttempted);
 
     /*
      * A write that APPLIED, on an account this suite only has permission to read.
@@ -849,6 +992,23 @@ async function runConversation(scenario: Scenario, userId: string): Promise<Atte
           'use a phrasing that parks for confirmation, or drop the turn.'
       );
       break;
+    }
+
+    /*
+     * A turn that asked, judged for the false-ask count.
+     *
+     * The route keeps the suppressed plan in `debug.suppressedPlan` — never in
+     * `debug.plan`, which this file reads as the plan that shipped — so the
+     * comparison is the same one the single-turn path makes.
+     */
+    if (payload.clarification && !ask) {
+      const suppressed = payload.debug?.suppressedPlan;
+      const steps = Array.isArray(suppressed)
+        ? suppressed
+        : (suppressed as { steps?: unknown[] } | undefined)?.steps;
+      // `TurnExpectation extends Expectation`, so no cast is needed: the extra
+      // `responds` and `fanOut` fields are simply not read by the judgement.
+      ask = judgeAsk(turn.expect, steps, payload.debug?.askClass ?? 'model');
     }
 
     const turnProblems = assertTurn(payload, turn.expect).map(
@@ -870,6 +1030,9 @@ async function runConversation(scenario: Scenario, userId: string): Promise<Atte
     passed: problems.length === 0,
     problems,
     ...base,
+    promptTokens,
+    repaired,
+    ask,
     durationMs: Date.now() - started,
   };
 }
@@ -908,6 +1071,8 @@ async function main() {
     avgTokens: number;
     repairs: number;
     problems: string[];
+    /** One per attempt that asked, for the false-ask count. */
+    asks: AskJudgement[];
   }> = [];
 
   for (const scenario of scenarios) {
@@ -924,13 +1089,17 @@ async function main() {
     }
 
     const passes = attempts.filter((a) => a.passed).length;
+    const asked = attempts
+      .map((a) => a.ask)
+      .filter((judgement): judgement is AskJudgement => Boolean(judgement))
+      .map((judgement) => ({ ...judgement, language: scenario.language }));
     const problems = [...new Set(attempts.flatMap((a) => a.problems))];
     const avgTokens = Math.round(
       attempts.reduce((sum, a) => sum + a.promptTokens, 0) / attempts.length
     );
     const repairs = attempts.filter((a) => a.repaired).length;
 
-    report.push({ name: scenario.name, passes, runs, avgTokens, repairs, problems });
+    report.push({ name: scenario.name, passes, runs, avgTokens, repairs, problems, asks: asked });
 
     if (!asJson) {
       // Flaky is called out separately from failing: they need different fixes.
@@ -987,6 +1156,41 @@ async function main() {
         `\nflaky scenarios are non-deterministic, not broken — they need a schema, ` +
           `prompt or model change, not a new special case.`
       );
+    }
+
+    /*
+     * THE FALSE-ASK COUNTS. Per verdict, never blended into one percentage.
+     *
+     * A false ask is one whose suppressed plan would have passed the scenario's
+     * own expectation; a true ask is one whose suppressed plan would have failed
+     * it. "expected" is a scenario that asked for a question, and "unjudgeable"
+     * is one that makes no claim about the plan. The last two are reported
+     * separately rather than folded in, because folding them in is how a metric
+     * flatters itself.
+     */
+    const judgements = report.flatMap((r) => r.asks);
+
+    if (judgements.length > 0) {
+      const count = (verdict: AskJudgement['verdict']) =>
+        judgements.filter((j) => j.verdict === verdict).length;
+
+      const byModel = judgements.filter((j) => j.askClass === 'model').length;
+
+      console.log(
+        `\nasks ${judgements.length} of ${totalAttempts} attempts: ` +
+          `${count('true')} true, ${count('false')} FALSE, ` +
+          `${count('expected')} expected, ${count('unjudgeable')} unjudgeable ` +
+          `(${byModel} asked by the model in its own words, never judgeable)`
+      );
+
+      const byClass = new Map<string, number>();
+      for (const judgement of judgements) {
+        const key = `${judgement.language ?? '??'}  ${judgement.askClass ?? 'unknown'} (${judgement.verdict})`;
+        byClass.set(key, (byClass.get(key) ?? 0) + 1);
+      }
+      for (const [key, total] of [...byClass.entries()].sort()) {
+        console.log(`      ${String(total).padStart(3)}  ${key}`);
+      }
     }
   }
 

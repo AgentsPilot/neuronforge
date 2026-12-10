@@ -160,7 +160,8 @@ export const AUTOMATION_AGENTS: AutomationAgent[] = [
     /*
      * ALONGSIDE the deterministic chaser, never instead of it.
      *
-     * `chase_invoices` fires on days 1, 3 and 7 past due and then stops. This
+     * `chase_invoices` fires on days 3 and 7 past due and then stops; this
+     * agent starts on day 8 (owner decision 2026-12-09). This
      * agent works the tail it leaves behind — which is why the plan's filter
      * excludes anything still inside those milestones. Four real invoices
      * reached 13 to 31 days overdue in exactly that gap, with the chaser

@@ -4,13 +4,24 @@
  * Detects CRM tasks that are past their due date and not completed.
  * Helps ensure timely follow-ups with leads and clients.
  *
+ * A task on a contact the owner closed as `lost` or `archived` is not counted
+ * (OD-8, 2026-12-10; definition version 2): there is nobody left to follow up,
+ * and OD-6 says a handled issue must not alert again. A task on an ACTIVE
+ * client still counts, because moving someone to a client stage does not do
+ * the task ("send the treatment plan" is still owed). `past_client` is not on
+ * the owner's list and stays counted. A task with no contact stays counted.
+ *
  * @see docs/INSIGHT_SYSTEM_PLAN.md
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
 import { detectorRows } from '../detectorQuery';
+import { DETECTOR_DEFINITION_VERSIONS } from '../definitionVersions';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
+
+/** Stage types whose people have no follow-up left to do (OD-8). */
+const CLOSED_CONTACT_STAGE_TYPES = new Set(['lost', 'archived']);
 
 export class ConvFollowupOverdueDetector extends BaseDetector {
   definition: DetectorDefinition = {
@@ -77,6 +88,8 @@ export class ConvFollowupOverdueDetector extends BaseDetector {
     claimType: 'instance',
 
     eligibleForAutomation: false,
+    /* Version 2 from OD-8 (tasks on lost or archived contacts not counted). */
+    definitionVersion: DETECTOR_DEFINITION_VERSIONS.conv_followup_overdue,
     cooldownHours: 24,
   };
 
@@ -100,7 +113,7 @@ export class ConvFollowupOverdueDetector extends BaseDetector {
      * stated once — and it is the shape the catalog can check, where two
      * chained negations are just two strings nobody validated.
      */
-    const overdueTasks = await detectorRows<{
+    const openOverdue = await detectorRows<{
       id: string;
       title: string;
       due_date: string;
@@ -116,6 +129,74 @@ export class ConvFollowupOverdueDetector extends BaseDetector {
       select: ['id', 'title', 'due_date', 'contact_id', 'priority', 'created_at'],
       orderBy: [{ field: 'due_date', dir: 'asc' }],
     });
+
+    if (openOverdue.length === 0) {
+      this.logDetection(userId, null);
+      return null;
+    }
+
+    // Get contact info (and stage, OD-8) for affected tasks
+    const contactIds = [...new Set(openOverdue.map((t) => t.contact_id).filter(Boolean))];
+    let contactNames: Record<string, string> = {};
+    let closedContactIds = new Set<string>();
+
+    if (contactIds.length > 0) {
+      /*
+       * The names, also through BizQL. The scoping note this carried is no
+       * longer something a reader has to trust: `.in('id', …)` alone IS a
+       * cross-tenant read under the service role, and the compiler now adds
+       * the owner filter whether or not anybody remembers to.
+       */
+      const [contacts, stages] = await Promise.all([
+        detectorRows<{
+          id: string;
+          first_name: string | null;
+          last_name: string | null;
+          email: string | null;
+          stage: string | null;
+        }>(userId, {
+          entity: 'contacts',
+          /*
+           * Filtered, because `contact_id` is optional on a task and an
+           * `undefined` in an `in` list is a malformed filter rather than a
+           * no-op. BizQL would refuse it; better not to build it.
+           */
+          where: [
+            {
+              field: 'id',
+              op: 'in',
+              value: contactIds.filter((id): id is string => typeof id === 'string'),
+            },
+          ],
+          select: ['id', 'first_name', 'last_name', 'email', 'stage'],
+        }),
+        /* Stage keys are per account; the type carries the meaning (OD-8). */
+        detectorRows<{ stage_key: string | null; stage_type: string | null }>(userId, {
+          entity: 'pipeline_stages',
+          select: ['stage_key', 'stage_type'],
+        }),
+      ]);
+
+      contactNames = contacts.reduce((acc, c) => {
+        const label = `${c.first_name || ''} ${c.last_name || ''}`.trim() || c.email;
+        /* Left out rather than keyed to '', which reads as a bug on a card. */
+        if (label) acc[c.id] = label;
+        return acc;
+      }, {} as Record<string, string>);
+
+      const closedStageKeys = new Set(
+        stages
+          .filter((row) => CLOSED_CONTACT_STAGE_TYPES.has(String(row.stage_type)))
+          .map((row) => String(row.stage_key))
+      );
+      closedContactIds = new Set(
+        contacts.filter((c) => c.stage && closedStageKeys.has(c.stage)).map((c) => c.id)
+      );
+    }
+
+    const overdueTasks = openOverdue.filter(
+      (t) => !(t.contact_id && closedContactIds.has(t.contact_id))
+    );
 
     if (overdueTasks.length === 0) {
       this.logDetection(userId, null);
@@ -136,47 +217,6 @@ export class ConvFollowupOverdueDetector extends BaseDetector {
 
     // Calculate severity
     const severity = this.definition.severityFn(overdueTasks.length, avgDaysOverdue);
-
-    // Get contact info for affected tasks
-    const contactIds = [...new Set(overdueTasks.map((t) => t.contact_id).filter(Boolean))];
-    let contactNames: Record<string, string> = {};
-
-    if (contactIds.length > 0) {
-      /*
-       * The names, also through BizQL. The scoping note this carried is no
-       * longer something a reader has to trust: `.in('id', …)` alone IS a
-       * cross-tenant read under the service role, and the compiler now adds
-       * the owner filter whether or not anybody remembers to.
-       */
-      const contacts = await detectorRows<{
-        id: string;
-        first_name: string | null;
-        last_name: string | null;
-        email: string | null;
-      }>(userId, {
-        entity: 'contacts',
-        /*
-         * Filtered, because `contact_id` is optional on a task and an
-         * `undefined` in an `in` list is a malformed filter rather than a
-         * no-op. BizQL would refuse it; better not to build it.
-         */
-        where: [
-          {
-            field: 'id',
-            op: 'in',
-            value: contactIds.filter((id): id is string => typeof id === 'string'),
-          },
-        ],
-        select: ['id', 'first_name', 'last_name', 'email'],
-      });
-
-      contactNames = contacts.reduce((acc, c) => {
-        const label = `${c.first_name || ''} ${c.last_name || ''}`.trim() || c.email;
-        /* Left out rather than keyed to '', which reads as a bug on a card. */
-        if (label) acc[c.id] = label;
-        return acc;
-      }, {} as Record<string, string>);
-    }
 
     // Estimate impact: each overdue task represents missed opportunity
     // This business's own figure, not a constant — see BaseDetector.

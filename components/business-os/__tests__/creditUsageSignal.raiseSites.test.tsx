@@ -124,7 +124,9 @@ describe('S-1 to S-4 — the chat panel (source)', () => {
     expect(segment).toMatch(/finally \{\s*setLoading\(false\);\s*notifyCreditUsageChanged\(\);\s*\}/);
   });
 
-  it.each(['handleV4Send', 'handleV2Send'])('%s does not raise (its callers do: once per action, never twice)', (name) => {
+  /* `handleV2Send` was the second name here. The v2 chat stack was deleted on
+     2026-12-09, so only the v4 sender remains to check. */
+  it.each(['handleV4Send'])('%s does not raise (its callers do: once per action, never twice)', (name) => {
     expect(count(body(name), RAISE)).toBe(0);
   });
 

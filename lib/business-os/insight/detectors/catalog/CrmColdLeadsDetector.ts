@@ -4,6 +4,12 @@
  * Detects leads that have gone cold (no activity in 7+ days).
  * This is an absolute threshold detector - fires immediately when cold leads exist.
  *
+ * A lead with a next step is not cold (OD-6, FU-2, 2026-12-10; definition
+ * version 2): a future booking or an open task is the owner having handled
+ * them, and a handled issue must not alert again. "A next step" is the one
+ * definition in `detectors/nextStep.ts`, shared with `conv_no_next_step` and
+ * `conv_pipeline_stuck`.
+ *
  * @see docs/INSIGHT_SYSTEM_PLAN.md
  */
 
@@ -11,6 +17,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
 import { runBusinessQuery } from '@/lib/business-os/bizql';
 import type { FindQuery, FindResult } from '@/lib/business-os/bizql/types';
+import { contactsWithANextStep } from '../nextStep';
+import { DETECTOR_DEFINITION_VERSIONS } from '../definitionVersions';
 
 /**
  * How many leads this detector will look at.
@@ -82,6 +90,8 @@ export class CrmColdLeadsDetector extends BaseDetector {
     claimType: 'instance',
 
     eligibleForAutomation: true,
+    /* Version 2 from FU-2 (a lead with a next step is not cold). */
+    definitionVersion: DETECTOR_DEFINITION_VERSIONS.crm_cold_leads,
     cooldownHours: 24,
   };
 
@@ -209,14 +219,25 @@ export class CrmColdLeadsDetector extends BaseDetector {
     // Find leads with recent activity
     const activeLeadIds = new Set(activities?.map((a) => a.contact_id) || []);
 
-    // Cold leads = leads without recent activity
-    const coldLeads = leads.filter((lead) => {
+    // Quiet leads = leads without recent activity
+    const quietLeads = leads.filter((lead) => {
       // If lead was created after the cold threshold, it's not cold yet
       if (new Date(lead.created_at) > coldDate) {
         return false;
       }
       return !activeLeadIds.has(lead.id);
     });
+
+    /*
+     * Cold = quiet AND nothing planned (FU-2). Asked only about the quiet
+     * ones, so the read stays small; it throws rather than excluding nobody.
+     */
+    const withNextStep = await contactsWithANextStep(
+      userId,
+      new Date(),
+      quietLeads.map((lead) => lead.id)
+    );
+    const coldLeads = quietLeads.filter((lead) => !withNextStep.has(lead.id));
 
     if (coldLeads.length === 0) {
       this.logDetection(userId, null);

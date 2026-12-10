@@ -147,8 +147,13 @@ function labelOf(labels: Record<string, string> | undefined, language: Lang): st
  * `enumLabels` carries what the BUSINESS calls its statuses — a studio that
  * renamed "lead" to "enquiry" should see "enquiry" here, or the sentence is
  * describing a system they do not recognise.
+ *
+ * Exported for `describeAsk`, which needs the same words for a chip and for a
+ * resolved semantic term. One implementation of "what does this value read as",
+ * so a question and the answer line beside it cannot name the same value two
+ * different ways.
  */
-function valueLabel(
+export function valueLabel(
   entityKey: string,
   fieldKey: string,
   field: FieldDef | undefined,

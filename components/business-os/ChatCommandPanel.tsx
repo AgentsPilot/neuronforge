@@ -182,9 +182,20 @@ interface ChatMessage {
     | 'result_list'
     | 'understood'
     | 'choice'
+    | 'clarification'
     | 'pending_write';
   content: string;
   resultRows?: V4Row[];
+  /**
+   * The values a clarification offered, when it offered any.
+   *
+   * A question with nothing to offer stays a plain message, exactly as before.
+   * With values it renders through the same quiet chip line as "did you mean"
+   * and "which David", because they are the same affordance: one line and one
+   * tap to settle it. A tap sends the LABEL as an ordinary message, so the
+   * server resolves it against the question it asked, like a typed answer.
+   */
+  clarificationOptions?: Array<{ value: string; label: string }>;
   /**
    * The parked question this message is asking, so a tapped chip knows which
    * choice it is answering. Without it the pick would have to be read off the
@@ -698,7 +709,6 @@ export const ChatCommandPanel = forwardRef<ChatCommandPanelRef, ChatCommandPanel
   } | null>(null);
   // V3 session state
   // Which engine answers. v4 = BizQL (catalog-driven); v2 = legacy AI Data Layer.
-  const [useV4API, setUseV4API] = useState(true);
 
   // Default examples
   const defaultExamples = [
@@ -981,7 +991,20 @@ export const ChatCommandPanel = forwardRef<ChatCommandPanelRef, ChatCommandPanel
 
     // The planner declined to guess and asked something back.
     if (result.clarification) {
-      setMessages(prev => [...prev, { type: 'ai', content: result.clarification }]);
+      const offered = result.clarificationOptions as
+        | Array<{ value: string; label: string }>
+        | undefined;
+
+      setMessages(prev => [
+        ...prev,
+        offered?.length
+          ? {
+              type: 'clarification',
+              content: result.clarification,
+              clarificationOptions: offered,
+            }
+          : { type: 'ai', content: result.clarification },
+      ]);
       return;
     }
 
@@ -1223,18 +1246,19 @@ export const ChatCommandPanel = forwardRef<ChatCommandPanelRef, ChatCommandPanel
     setLoading(true);
 
     try {
-      // v4 is the BizQL path; v2 remains reachable for side-by-side comparison
-      // while the new stack is being evaluated.
-      if (useV4API) {
-        await handleV4Send(command);
-      } else {
-        await handleV2Send(command);
-      }
+      /*
+       * ONE STACK. The v2 comparison path and its toggle are gone (2026-12-09)
+       * along with chat v1, v2 and the un-landed redesign. v2 ran gpt-4o for up
+       * to ten tool iterations through a raw OpenAI client with no provider
+       * factory and no cost tracking, so a tap on that toggle left no trace in
+       * `token_usage` at all.
+       */
+      await handleV4Send(command);
 
       onCommand?.(command, null);
 
     } catch (error) {
-      logger.error({ err: error, engine: useV4API ? 'v4' : 'v2' }, 'Chat turn failed');
+      logger.error({ err: error }, 'Chat turn failed');
 
       // Show error message
       setMessages(prev => [
@@ -1249,7 +1273,7 @@ export const ChatCommandPanel = forwardRef<ChatCommandPanelRef, ChatCommandPanel
       // The turn is over, success or failure: the credits card may re-read (S-1, FR-39 a).
       notifyCreditUsageChanged();
     }
-  }, [input, loading, router, onCommand, onAction, pendingContext, pendingAvailabilityDays, messages, useV4API, handleV4Send]);
+  }, [input, loading, router, onCommand, onAction, pendingContext, pendingAvailabilityDays, messages, handleV4Send]);
 
 
 
@@ -1292,144 +1316,6 @@ export const ChatCommandPanel = forwardRef<ChatCommandPanelRef, ChatCommandPanel
   };
 
   // V2 API handler (legacy)
-  const handleV2Send = useCallback(async (command: string) => {
-    // Build message history for conversation context (last 6 messages = 3 exchanges)
-    // Format: V2 API expects { role: 'user' | 'assistant', content: string }
-    const conversationHistory = messages.slice(-6).map(m => ({
-      role: m.type === 'user' ? 'user' as const : 'assistant' as const,
-      content: m.content,
-    }));
-
-    // Check if user selected from candidates - if so, include the entity ID
-    // This ensures the LLM uses the correct ID instead of trying to match by name
-    let messageToSend = command;
-    if (pendingContext?.candidates && pendingContext.candidates.length > 0) {
-      // Try to find matching candidate by label (with or without detail)
-      const matchedCandidate = pendingContext.candidates.find(c => {
-        const labelWithDetail = c.detail ? `${c.name} (${c.detail})` : c.name;
-        return command === c.name || command === labelWithDetail || command.startsWith(c.name);
-      });
-
-      if (matchedCandidate) {
-        // Include the ID in the message so LLM can use it directly
-        messageToSend = `${command} [ID: ${matchedCandidate.id}]`;
-      }
-    }
-
-    // Call AI Data Layer V2 endpoint - autonomous LLM with capability-aware tools
-    const response = await fetch('/api/business-os/chat-v2', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message: messageToSend,
-        conversationHistory,
-        pendingConfirmationId: pendingContext?.confirmationId || undefined,
-        // Pass active entity context for follow-up commands
-        activeEntity: activeEntity || undefined,
-      }),
-    });
-
-    const result = await response.json();
-
-    if (!result.success) {
-      throw new Error(result.error || 'Failed to process message');
-    }
-
-    const { data } = result;
-
-    // Handle pending confirmation - render UI based on actionType
-    if (data.pendingConfirmation) {
-      const { id, actionType, entity, preview } = data.pendingConfirmation;
-
-      // Generate localized confirmation message based on actionType (using translation keys)
-      const confirmationMessage = generateConfirmationMessage(actionType, entity);
-      setMessages(prev => [...prev, { type: 'ai', content: confirmationMessage }]);
-
-      // Store confirmation context for next message
-      setPendingContext({
-        confirmationId: id,
-        actionType,
-        entity,
-        preview,
-        awaitingConfirmation: true
-      });
-
-      // Set confirmation suggestion chips
-      setSuggestions(getConfirmationSuggestions());
-    } else {
-      // Add AI response (only if there's a message)
-      if (data.message) {
-        setMessages(prev => [...prev, { type: 'ai', content: data.message }]);
-      }
-
-      // Clear pending context
-      setPendingContext(null);
-      setPendingAvailabilityDays(null);
-
-      // Handle actions
-      if (data.actions?.length > 0) {
-        for (const action of data.actions) {
-          if (action.type === 'present_choices') {
-            // Present choices as suggestion chips
-            const choiceLabels = action.choices.map((c: { label: string; detail?: string }) =>
-              c.detail ? `${c.label} (${c.detail})` : c.label
-            );
-            setSuggestions(choiceLabels);
-            // Store pending action context so we know what to do with selection
-            // Map label -> name for PendingContext.candidates compatibility
-            const candidates = action.choices.map((c: { id: string; label: string; detail?: string }) => ({
-              id: c.id,
-              name: c.label,
-              detail: c.detail
-            }));
-            setPendingContext({
-              entityType: action.entityType,
-              candidates,
-              // Store the pending action (e.g., 'deactivate') for when user selects
-              actionType: action.pendingAction as PendingContext['actionType']
-            });
-            break;
-          } else if (action.type === 'navigate') {
-            setTimeout(() => {
-              router.push(action.destination);
-            }, 1500);
-            break;
-          } else if (action.type === 'open_modal') {
-            setTimeout(() => {
-              onAction?.(action);
-            }, 300);
-            break;
-          } else if (action.type === 'present_entity_card') {
-            // Display entity card in chat
-            setMessages(prev => [...prev, {
-              type: 'entity_card',
-              content: '',
-              entityCard: {
-                entityType: action.entityType,
-                entity: action.entity,
-                actions: action.actions
-              }
-            }]);
-            // Track this entity for context-aware follow-ups
-            setActiveEntity({
-              type: action.entityType as 'tasks' | 'contacts' | 'services' | 'bookings' | 'invoices',
-              id: action.entity.id as string,
-              data: action.entity
-            });
-            break;
-          } else if (action.type === 'present_booking_list') {
-            // Display booking list as styled cards
-            setMessages(prev => [...prev, {
-              type: 'booking_list',
-              content: '',
-              bookingList: action.bookings
-            }]);
-            break;
-          }
-        }
-      }
-    }
-  }, [messages, pendingContext, activeEntity, router, onAction, generateConfirmationMessage, getConfirmationSuggestions]);
 
   /**
    * Give the cursor back when the answer arrives.
@@ -1701,29 +1587,6 @@ export const ChatCommandPanel = forwardRef<ChatCommandPanelRef, ChatCommandPanel
               {t('chat.subtitle') || "Change anything, anywhere — I'll handle it"}
             </small>
           </div>
-          {/* V2/V3 Toggle - for comparison testing */}
-          <button
-            onClick={() => {
-              setUseV4API(!useV4API);
-              setMessages(prev => [...prev, {
-                type: 'ai',
-                content: useV4API ? '🔄 Switched to V2 (legacy)' : '🔄 Switched to V4 (BizQL)',
-              }]);
-            }}
-            className="flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-medium transition-colors hover:bg-[var(--v2-bg)]"
-            style={{
-              color: useV4API ? '#F97316' : 'var(--v2-text-muted)',
-              border: '1px solid var(--v2-border)',
-            }}
-            title={useV4API ? 'Using V4 (BizQL) — click to compare with V2' : 'Using V2 (legacy) — click to switch back to V4'}
-          >
-            {useV4API ? (
-              <ToggleRight className="w-4 h-4" />
-            ) : (
-              <ToggleLeft className="w-4 h-4" />
-            )}
-            <span className="hidden sm:inline">{useV4API ? 'V4' : 'V2'}</span>
-          </button>
         </div>
       </div>
 
@@ -1818,6 +1681,34 @@ export const ChatCommandPanel = forwardRef<ChatCommandPanelRef, ChatCommandPanel
                     (a) => `${a.stepId}.${a.field}.${a.value}` === key
                   );
                   if (alternative) void applyCorrection(alternative);
+                }}
+              />
+            )}
+            {msg.type === 'clarification' && (
+              <UnderstoodMessage
+                text={msg.content}
+                chips={(msg.clarificationOptions ?? []).map((option) => ({
+                  // Keyed on the stored value, which is unique by construction;
+                  // two values could in principle read the same in one language.
+                  key: option.value,
+                  label: option.label,
+                }))}
+                isHebrew={language === 'he'}
+                onPick={(value) => {
+                  const picked = (msg.clarificationOptions ?? []).find(
+                    (option) => option.value === value
+                  );
+                  if (!picked) return;
+                  /*
+                   * The LABEL, as an ordinary message.
+                   *
+                   * Not the stored value: the transcript is what the owner reads,
+                   * and an English key in a Hebrew conversation is the one word
+                   * they cannot check. The server already knows which question is
+                   * pending, so a label answers it exactly as typing would, and
+                   * the word is then part of what they said.
+                   */
+                  void sendDirect(picked.label);
                 }}
               />
             )}
