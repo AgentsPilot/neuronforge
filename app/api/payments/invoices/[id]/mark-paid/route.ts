@@ -18,6 +18,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { needsYouFieldSchema, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
 import { getUser } from '@/lib/auth';
 import { createLogger } from '@/lib/logger';
 import { supabaseServer } from '@/lib/supabaseServer';
@@ -59,6 +60,8 @@ const MarkPaidSchema = z.object({
   amount: z.number().positive().optional(),
   paid_at: z.string().datetime().optional(),
   notes: z.string().max(500).optional(),
+  /* Learning Loop Phase A slice 6: the Needs-you row this press answers, if any (SR-9). */
+  ...needsYouFieldSchema,
 });
 
 export async function POST(
@@ -219,6 +222,17 @@ export async function POST(
           }
         });
     }
+
+    /* The owner's reaction (A1-R5), after the settlement; never changes this answer (A1-R10). */
+    await recordNeedsYouReaction({
+      userId: user.id,
+      context: parsed.data.needsYou,
+      pressed: 'mark_paid',
+      entityType: 'payment_invoice',
+      entityId: invoice.id,
+      contactId: invoice.contact_id ?? null,
+      logger: requestLogger,
+    });
 
     if (result.alreadySettled) {
       return NextResponse.json({

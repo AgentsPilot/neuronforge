@@ -629,13 +629,22 @@ describe('D-16 / D-18 / D-19 / D-20 the body', () => {
     expect(within(cell()).getByTestId('row-login-failed').className).toContain('text-red-300');
   });
 
-  it('D-19: an inactive plugin says "inactive"; no green dot in the drawer', async () => {
+  it('D-19: an inactive plugin says "inactive"; only a connected plugin has the green dot', async () => {
+    /* Owner request 2026-12-09: the dot is a status tone (green = connected and
+       active, grey = not). The word still carries the state (A-7). The only
+       green in the drawer is that dot. */
     await renderPage();
     const dialog = await openWithButton('Dana Cohen');
     const plugins = within(dialog).getByTestId('plugins-card');
-    expect(within(plugins).getByText('Slack', { exact: false }).textContent).toContain('inactive');
-    expect(within(plugins).getByText('Google Mail', { exact: false }).textContent).not.toContain('inactive');
-    expect(dialog.querySelector('.bg-green-400')).toBeNull();
+    const slack = within(plugins).getByText('Slack', { exact: false });
+    const mail = within(plugins).getByText('Google Mail', { exact: false });
+    expect(slack.textContent).toContain('inactive');
+    expect(mail.textContent).not.toContain('inactive');
+    expect(mail.querySelector('.bg-green-400')).not.toBeNull();
+    expect(slack.querySelector('.bg-green-400')).toBeNull();
+    expect(slack.querySelector('.bg-slate-500')).not.toBeNull();
+    const greens = Array.from(dialog.querySelectorAll('.bg-green-400'));
+    expect(greens.every((el) => plugins.contains(el))).toBe(true);
   });
 
   it('D-20: one h1 on the page; the title is the only h2; each drawer section has exactly one heading', async () => {
@@ -660,6 +669,8 @@ describe('D-16 / D-18 / D-19 / D-20 the body', () => {
       'Credits & billing',
       'Plan & entitlements',
       'AI usage',
+      // Learning loop B-2 (requirement 6.1).
+      'Learning loop measures',
       'Account & security',
       'Activity',
       'Data export',

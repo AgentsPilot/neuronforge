@@ -9,7 +9,6 @@
     "agent_id": "670cac2a-7e49-4a5b-9556-ae641570d873",
     "branch": "feature/v6-v2-integration",
     "feature_flags": {
-      "NEXT_PUBLIC_USE_V6_AGENT_GENERATION": "true",
       "NEXT_PUBLIC_USE_V6_PIPELINE_A": "true"
     }
   },

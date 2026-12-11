@@ -1731,6 +1731,82 @@ export class SchedulingBookingRepository {
   }
 
   /**
+   * The conditional write behind `setMeetingOutcome`, on its own so the
+   * mutationOrSelect guard (which reads the whole block around an `.update(`)
+   * sees an UPDATE with `.or(...)` and NO `.select()`, the only form production
+   * PostgREST accepts. Resolves to `{ count, error }`: 1 when this call won.
+   */
+  private async claimMeetingOutcome(
+    meetingId: string,
+    userId: string,
+    status: 'held' | 'no_show' | 'cancelled',
+    by: MeetingOutcomeActor
+  ) {
+    const claim = this.supabase
+      .from('scheduling_meetings')
+      .update(
+        {
+          meeting_status: status,
+          outcome_by: by,
+          outcome_at: new Date().toISOString(),
+        },
+        /*
+         * `count`, never `.select()`: production PostgREST rejects an UPDATE
+         * that carries `.or(...)` AND asks for rows back (42703, see
+         * lib/repositories/__tests__/mutationOrSelect.guard.test.ts). The
+         * person-over-clock filter below is an `.or`, so the claim reports
+         * how many rows it won and the row is read back separately.
+         */
+        { count: 'exact' }
+      )
+      .eq('id', meetingId)
+      .eq('user_id', userId);
+    /*
+     * Never over an outcome already recorded. Two presses, or a chat and a
+     * button racing, must leave the first answer standing rather than the
+     * last — and the money keys on this: `billSessionOnCompletion` is
+     * idempotent through the STAGE's claim, not through this write.
+     *
+     * `moved` is in the list on purpose. A superseded attempt gave its hour
+     * back; saying something happened at it would put the hour back on hold
+     * and contradict the attempt that replaced it.
+     *
+     * ONE EXCEPTION: A PERSON MAY ANSWER OVER THE CLOCK (SA B2, ClickUp
+     * 1gaepaw0wjg). `auto_complete_meetings` now answers a single session
+     * through this method, with `held` and `outcome_by: 'system'`, because
+     * held is the only answer a clock has. The `meeting_auto_completed` row
+     * then asks the owner whether that was right, and their answer must
+     * land: under the plain null test it came back `alreadyRecorded` and
+     * changed nothing, so a no-show could never be recorded and the row
+     * never cleared. So an owner or client answer may replace exactly a
+     * `held` written by `system`, and nothing else, still in this one
+     * conditional UPDATE so two presses cannot both win. The automation's
+     * answer never billed, so the owner's `held` bills once through the
+     * route as usual. The clock itself never overwrites anything.
+     */
+    return (by === 'system'
+      ? claim.is('meeting_status', null)
+      : claim.or('meeting_status.is.null,and(meeting_status.eq.held,outcome_by.eq.system)'));
+  }
+
+  /**
+   * The row `setMeetingOutcome` just claimed, read back on its own.
+   *
+   * A separate method on purpose: the claim is an UPDATE with an `.or(...)`
+   * filter, and production PostgREST rejects such an UPDATE if it also asks for
+   * rows back (42703). The mutationOrSelect guard reads the whole block around
+   * an `.update(`, so the read lives here, outside it. Scoped to the owner.
+   */
+  private async readClaimedMeeting(meetingId: string, userId: string) {
+    return this.supabase
+      .from('scheduling_meetings')
+      .select('id, booking_id, session_number, start_time')
+      .eq('id', meetingId)
+      .eq('user_id', userId)
+      .maybeSingle();
+  }
+
+  /**
    * Record the owner's charge decision on a session — see
    * `scheduling_meetings.billable`. What stops `reconcileSessionStages`
    * billing a session the owner gave away.
@@ -1800,30 +1876,17 @@ export class SchedulingBookingRepository {
     }>
   > {
     try {
-      const { data: meeting, error } = await this.supabase
-        .from('scheduling_meetings')
-        .update({
-          meeting_status: status,
-          outcome_by: by,
-          outcome_at: new Date().toISOString(),
-        })
-        .eq('id', meetingId)
-        .eq('user_id', userId)
-        /*
-         * Never over an outcome already recorded. Two presses, or a chat and a
-         * button racing, must leave the first answer standing rather than the
-         * last — and the money keys on this: `billSessionOnCompletion` is
-         * idempotent through the STAGE's claim, not through this write.
-         *
-         * `moved` is in the list on purpose. A superseded attempt gave its hour
-         * back; saying something happened at it would put the hour back on hold
-         * and contradict the attempt that replaced it.
-         */
-        .is('meeting_status', null)
-        .select('id, booking_id, session_number, start_time')
-        .maybeSingle();
+      /* The conditional claim, in its own method: see `claimMeetingOutcome`. */
+      const { count: won, error } = await this.claimMeetingOutcome(meetingId, userId, status, by);
 
       if (error) return { data: null, error: error as unknown as Error };
+
+      /* Read back only when this call won the claim, scoped to the owner. */
+      const { data: meeting, error: readError } = won
+        ? await this.readClaimedMeeting(meetingId, userId)
+        : { data: null, error: null };
+
+      if (readError) return { data: null, error: readError as unknown as Error };
 
       if (!meeting) {
         /* Already answered, or not this owner's. Neither is a fault. */
@@ -3915,6 +3978,43 @@ export class SchedulingBookingRepository {
       };
     } catch (error) {
       logger.error({ err: error, userId }, 'Failed to get sync stats');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Which of these contacts have ever booked with this business (Learning
+   * Loop Phase A slice 7, the enquiry age-out, SA ruling on S7-D10). A booked
+   * enquiry was answered, so it did not age out. User-scoped, read-only;
+   * `error` means "could not tell" and the caller records nothing.
+   *
+   * Kept ABOVE the Stripe webhook sections: those run to the end of the class,
+   * and their source-shape guard (`SchedulingBookingRepository.webhook.test.ts`,
+   * SA C-3) forbids try/catch and logging there.
+   */
+  async contactIdsWithBookings(
+    userId: string,
+    contactIds: string[]
+  ): Promise<{ data: Set<string> | null; error: Error | null }> {
+    if (contactIds.length === 0) return { data: new Set(), error: null };
+    try {
+      const { data, error } = await this.supabase
+        .from('scheduling_bookings')
+        .select('contact_id')
+        .eq('user_id', userId)
+        .in('contact_id', contactIds)
+        .limit(1000);
+      if (error) throw error;
+      return {
+        data: new Set(
+          ((data ?? []) as Array<{ contact_id: string | null }>)
+            .map(row => row.contact_id)
+            .filter((id): id is string => Boolean(id))
+        ),
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to read which enquiries booked');
       return { data: null, error: error as Error };
     }
   }

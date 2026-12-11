@@ -24,6 +24,7 @@ import type { SessionCardData } from './types';
 import { PaymentPlanTotals } from '@/components/payments/PaymentPlanTotals';
 import { useBusinessTimezone } from '@/lib/business-os/LanguageContext';
 import { REFUND_CLASS, REFUND_HEX, refundExtent } from '@/components/payments/refundTone';
+import { MANUAL_METHODS } from '@/lib/payments/manualMethods';
 
 const logger = createLogger({ module: 'PaymentManagementModal' });
 
@@ -60,30 +61,8 @@ interface PaymentManagementModalProps {
 
 type ModalView = 'details' | 'refund';
 
-/**
- * The ways money arrives without a processor.
- *
- * ─────────────────────────────────────────────────────────────────────────────
- * The values are the SERVER's enum, verbatim, from `MarkPaidSchema` — anything
- * else is rejected by Zod before it reaches the ledger.
- *
- * `cheque` carries its label key explicitly because the two halves disagree:
- * the API spells it `cheque` and the translation files spell it `check`, in all
- * three languages. Mapping it here is why that mismatch cannot become a blank
- * option in the dropdown — and why neither side has to be renamed, which would
- * mean either a migration of stored values or a sweep of translation keys.
- *
- * `card` is last and deliberately present: a card machine that is not ours
- * produces no event we ever see, so from here it is as manual as cash.
- * ─────────────────────────────────────────────────────────────────────────────
- */
-const MANUAL_METHODS = [
-  { value: 'bank_transfer', labelKey: 'payments.payment_method.bank_transfer', fallback: 'Bank transfer' },
-  { value: 'cash', labelKey: 'payments.payment_method.cash', fallback: 'Cash' },
-  { value: 'cheque', labelKey: 'payments.payment_method.check', fallback: 'Cheque' },
-  { value: 'card', labelKey: 'payments.payment_method.card', fallback: 'Card' },
-  { value: 'other', labelKey: 'payments.payment_method.other', fallback: 'Other' },
-] as const;
+/* The ways money arrives without a processor — one list, shared with the
+   money drawer's action row. See `lib/payments/manualMethods`. */
 
 export function PaymentManagementModal({
   isOpen,

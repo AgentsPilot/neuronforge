@@ -54,6 +54,16 @@ import { recordEmailSend } from '@/lib/notifications/recordEmailSend';
 import { platformOrigin } from '@/lib/utils/origins';
 import { generateBookingToken } from '@/lib/services/bookingToken';
 import { getBusinessLocale } from '@/lib/services/BookingEmailService';
+import { schedulingBookingRepository } from '@/lib/repositories/SchedulingRepository';
+import {
+  preSendGate,
+  mayProceed,
+  refusalReason,
+  recordSendFailed,
+  isDefiniteRejection,
+  supersedeAfterOwnerSend,
+} from '@/lib/business-os/jobs/preSendGate';
+import type { GateSender } from '@/lib/business-os/jobs/jobs';
 import { resolveEmailBranding } from '@/lib/email/branding';
 import {
   generatePortalDoorEmail,
@@ -80,12 +90,22 @@ export interface SendPortalDoorInput {
   threadId?: string | null;
   /** Which booking the door opens on. Resolved from the contact when absent. */
   bookingId?: string | null;
+  /**
+   * Who is sending, for the one pre-send gate (Learning Loop Phase A 5b,
+   * S-28). Required, no default: the receptionist agent of the run, or the
+   * owner from chat.
+   */
+  sender: GateSender;
+  /** The agent run's own id, stored on the decision. Never read from the plan. */
+  agentId?: string;
 }
 
 export interface SendPortalDoorResult {
   sent: boolean;
   skipped?: boolean;
-  reason?: 'already_sent' | 'no_booking' | 'no_email' | 'send_failed';
+  reason?: 'already_sent' | 'no_booking' | 'no_email' | 'send_failed' | 'gate_refused' | 'gate_deferred';
+  /** The gate's own reason, when it stopped the door (`owned_by:…`, `duplicate_within:…`). */
+  detail?: string;
 }
 
 /**
@@ -144,7 +164,19 @@ export async function sendPortalDoor(
     }
   }
 
-  const bookingId = input.bookingId ?? (await bookingFor(userId, contactId));
+  /*
+   * A booking the caller named is read user-scoped before it is used (Phase A
+   * 5b, SA SR-12, `tenant-isolation-guard`). The id arrives from a plan's
+   * parameters; a token minted for another business's booking would be a door
+   * into their portal. Not this business's: treated as no booking.
+   */
+  let namedBooking: string | null = null;
+  if (input.bookingId) {
+    const { data: owned } = await schedulingBookingRepository.findById(input.bookingId, userId);
+    namedBooking = owned ? input.bookingId : null;
+    if (!owned) log.warn({ bookingId: input.bookingId }, 'Named booking is not this business’s; ignoring it');
+  }
+  const bookingId = input.bookingId ? namedBooking : await bookingFor(userId, contactId);
   if (!bookingId) {
     /*
      * No booking means no portal, so there is no door to open. `book` is the
@@ -211,6 +243,39 @@ export async function sendPortalDoor(
     locale,
   });
 
+  /*
+   * THE ONE GATE (Learning Loop Phase A 5b, S-28, J-R2 and J-R3 only). The
+   * `client_reply` job is counted once per conversation: a second door to the
+   * same thread from any sender is refused `duplicate_within:client_reply`
+   * (the activity check above stays too). The receptionist that is installed
+   * and live owns the job; another agent is refused `owned_by:<sender>`. The
+   * owner from chat is recorded and never refused.
+   *
+   * WITHOUT A THREAD there was no dedupe at all, and inventing one here would
+   * stop doors that go today. So an unthreaded door is keyed on its own send
+   * and the claim conflicts with nothing: ownership is still asked and the
+   * decision is still recorded.
+   */
+  const gate = await preSendGate({
+    userId,
+    jobId: 'client_reply',
+    entity: {
+      type: 'thread',
+      id: input.threadId ? input.threadId : `unthreaded:${contactId}:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`,
+    },
+    contactId,
+    sender: input.sender,
+    origin: { action: 'contacts.send_portal_door', ...(input.agentId ? { agentId: input.agentId } : {}) },
+  });
+  if (gate.defer) {
+    log.info({ reasons: gate.reasons }, 'Door waits: who handles this job could not be read');
+    return { sent: false, skipped: true, reason: 'gate_deferred', detail: refusalReason(gate) };
+  }
+  if (!mayProceed(gate)) {
+    log.info({ reasons: gate.reasons }, 'Door not sent: the gate refused it');
+    return { sent: false, skipped: true, reason: 'gate_refused', detail: refusalReason(gate) };
+  }
+
   const result = await sendEmail({
     kind: 'transactional',
     to: [clientEmail],
@@ -221,8 +286,24 @@ export async function sendPortalDoor(
   });
 
   if (!result.sent) {
-    log.warn({ error: result.error }, 'The door did not send');
-    return { sent: false, reason: 'send_failed' };
+    if (isDefiniteRejection(result)) await recordSendFailed(gate, userId);
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * `blocked` TOO, NOT JUST `error`.
+     *
+     * A guard refusal reports on `blocked` and leaves `error` unset — so a
+     * recipient off `EMAIL_RECIPIENT_ALLOWLIST` logged "The door did not
+     * send" with an undefined reason, returned a bare `send_failed`, and the
+     * agent above reported only that. Three layers, no cause.
+     *
+     * Measured 2026-12-08 on the "מעקב אחרי פניות שנשארו פתוחות" agent: eight
+     * runs, every one dead at `invite_contacts failed: send_failed`, with the
+     * real reason — the allow-list — recorded nowhere.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    const why = result.error ?? (result.blocked ? `blocked: ${result.blocked}` : undefined);
+    log.warn({ error: result.error, blocked: result.blocked }, 'The door did not send');
+    return { sent: false, reason: 'send_failed', ...(why ? { detail: why } : {}) };
   }
 
   /* The send log, as every client-facing email does. Non-blocking: a logging
@@ -258,6 +339,12 @@ export async function sendPortalDoor(
     .then(({ error }) => {
       if (error) log.warn({ err: error }, 'Could not record that the door was sent');
     });
+
+  /* The owner's own door from chat went: close what was queued or held for
+     this conversation (J-R8, SA SR-6). Only after success. */
+  if (input.sender === 'owner' && input.threadId) {
+    await supersedeAfterOwnerSend({ userId, jobId: 'client_reply', entityId: input.threadId, decisionId: gate.decisionId });
+  }
 
   log.info({ bookingId }, 'Sent the client a door');
   return { sent: true };

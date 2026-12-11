@@ -8,7 +8,7 @@
 
 ## Overview
 
-> **Rendered for admins only, on every deployment (PROD-1c A-1 and F-2).** The page is rendered for admins only on production, Vercel previews, `next dev` and a local `next start` alike; the API routes it calls are the boundary (`lib/security/testSurfaceGate.ts`; see [Admin Identification & Access](/docs/admin/ADMIN_IDENTIFICATION_AND_ACCESS.md) § The test and debug surface). Anyone else gets the not-found screen. Sign in through the app first, as an admin in the database your deployment uses (an `admin_users` row, or your address in that deployment's `ADMIN_EMAILS`). Session-scoped actions such as "Grant Free Tier to Me" act on the signed-in admin's own account; a flow that needs a separate test account runs through the product itself, and a test account is never added to `admin_users`.
+> **Rendered for admins only, on every deployment (PROD-1c A-1 and F-2).** The page is rendered for admins only on production, Vercel previews, `next dev` and a local `next start` alike; the API routes it calls are the boundary (`lib/security/testSurfaceGate.ts`; see [Admin Identification & Access](/docs/admin/ADMIN_IDENTIFICATION_AND_ACCESS.md) § The test and debug surface). Anyone else gets the not-found screen. Sign in through the app first, as an admin in the database your deployment uses (an active `admin_users` row there; no environment setting grants admin). Session-scoped actions such as "Grant Free Tier to Me" act on the signed-in admin's own account; a flow that needs a separate test account runs through the product itself, and a test account is never added to `admin_users`.
 
 The Test Plugins V2 page is a multi-tabbed testing interface that provides developers and administrators with tools to test and manage various aspects of the NeuronForge system. It includes five main functional areas accessible through tabs:
 1. **Plugins** - Plugin connectivity, authentication, and action execution
@@ -305,7 +305,7 @@ When Phase 3 detects `user_inputs_required` in the enhanced prompt, the system a
 #### 3.5 Phase 3 - Enhanced Prompt
 
 **Feature Flag Behavior:**
-When `NEXT_PUBLIC_USE_V6_AGENT_GENERATION=true`, the Phase 4 buttons are hidden and only the V6 Intent Validation flow is available. This is controlled by the `useV6AgentGeneration()` feature flag from `@/lib/utils/featureFlags`.
+Historical: this was controlled by `NEXT_PUBLIC_USE_V6_AGENT_GENERATION` (via `useV6AgentGeneration()`). The page no longer reads that flag, and the flag itself was retired on 2026-12-06 (see [FEATURE_FLAGS.md § Retired Flags](/docs/FEATURE_FLAGS.md#retired-flags)).
 
 - **Plan Title & Description**: High-level overview
 - **Workflow Sections**:
@@ -397,9 +397,7 @@ apiCommunications = [{ phase: 'import', ... }]
 
 **Purpose:** Test the V6 agent generation pipeline with 5-layer ambiguity detection and user review flow.
 
-**Feature Flag:** `NEXT_PUBLIC_USE_V6_AGENT_GENERATION`
-- When `true`: V6 flow is enabled by default, Phase 4 buttons are hidden
-- When `false`: V6 flow must be triggered manually, Phase 4 buttons are visible
+**Feature Flag:** none. It used to follow `NEXT_PUBLIC_USE_V6_AGENT_GENERATION`; the page no longer reads it, and the flag was retired on 2026-12-06.
 
 **Button Location:** Phase 3 Action Buttons section (blue button: "🔍 V6 Intent Validation")
 
@@ -1271,5 +1269,5 @@ For issues or questions about the Test Page:
 
 ---
 
-**Last Updated:** December 4, 2026 (V6 API Call 1 takes identity from the session, identity sweep row 18)
+**Last Updated:** December 6, 2026 (admin access only from admin_users; ADMIN_EMAILS retired; V6 agent generation flag retired)
 **Maintained By:** NeuronForge Development Team

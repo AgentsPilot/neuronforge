@@ -161,6 +161,10 @@ DECLARE
     'insight_outcomes',
     'insights',
     'owner_insight_history',
+    -- Whether the advisor keeps quiet about one recommendation type (20261152).
+    -- Kept in step with BUSINESS_OWNED_TABLES (parity test); the constraint itself
+    -- comes from 20261152's own DO block (this loop skips a table not yet created).
+    'advisor_quiet_state',
     -- Daily briefing
     'daily_briefings',
     'daily_briefing_sends',
@@ -175,6 +179,10 @@ DECLARE
     'email_sequences',
     -- Leads
     'lead_responses',
+    -- Every pre-send gate decision about a client send (20261145). Existing
+    -- databases get the constraint from 20261145; naming it here is what makes
+    -- a FRESH install correct, the same pairing as `crm_client_standing`.
+    'client_send_decisions',
     -- What the business switched on
     'user_capabilities',
     -- Business chat

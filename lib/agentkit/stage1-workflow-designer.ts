@@ -23,6 +23,9 @@ import { PluginManagerV2 } from '../server/plugin-manager-v2';
 import { ProviderFactory, PROVIDERS } from '@/lib/ai/providerFactory';
 import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 import type { CallContext } from '@/lib/ai/providers/baseProvider';
+import { createLogger } from '@/lib/logger';
+
+const logger = createLogger({ module: 'Stage1WorkflowDesigner' });
 
 // ProviderFactory handles LLM client initialization - no direct SDK instantiation needed
 
@@ -117,14 +120,14 @@ export async function designWorkflowStructure(
   connectedPlugins: string[]
 ): Promise<Stage1WorkflowDesign> {
 
-  console.log('🎨 [Stage 1] Designing workflow structure with Claude Sonnet 4...');
+  logger.info({ connectedPluginCount: connectedPlugins.length }, 'Designing workflow structure');
 
   // Get CONDENSED plugin summaries for token optimization (73% reduction)
   // Full definitions: ~1,500 tokens → Summaries: ~400 tokens
   const pluginManager = await PluginManagerV2.getInstance();
   const pluginSummaries = pluginManager.getPluginSummariesForStage1(connectedPlugins);
 
-  console.log(`📊 [Stage 1] Using ${Object.keys(pluginSummaries).length} plugin summaries (token optimized)`);
+  logger.debug({ pluginSummaryCount: Object.keys(pluginSummaries).length }, 'Using condensed plugin summaries');
 
   // Build system prompt for Stage 1
   const systemPrompt = buildStage1SystemPrompt(pluginSummaries);
@@ -132,19 +135,14 @@ export async function designWorkflowStructure(
   // Build user message
   const userMessage = `Design a workflow for the following task:\n\n${userPrompt}\n\nAvailable plugins: ${connectedPlugins.join(', ')}`;
 
-  // Log full prompt for debugging
-  console.log('\n' + '='.repeat(80));
-  console.log('📝 [Stage 1] FULL SYSTEM PROMPT SENT TO LLM:');
-  console.log('='.repeat(80));
-  console.log(systemPrompt);
-  console.log('='.repeat(80));
-  console.log('📝 [Stage 1] USER MESSAGE:');
-  console.log('='.repeat(80));
-  console.log(userMessage);
-  console.log('='.repeat(80) + '\n');
+  // Prompt sizes only — prompts and user text are never logged verbatim
+  logger.debug(
+    { systemPromptLength: systemPrompt.length, userMessageLength: userMessage.length },
+    'Stage 1 prompt built'
+  );
 
   try {
-    console.log('🔄 [Stage 1] Calling Claude Sonnet 4 API...');
+    logger.debug('Calling Anthropic for Stage 1');
 
     // Get provider from factory for centralized token tracking
     const provider = ProviderFactory.getProvider(PROVIDERS.ANTHROPIC);
@@ -162,9 +160,9 @@ export async function designWorkflowStructure(
       setTimeout(() => reject(new Error('Stage 1 API timeout after 60 seconds')), 60000);
     });
 
-    // Call Claude Sonnet 4 with tool use via ProviderFactory
+    // Call Claude Sonnet 4.6 with tool use via ProviderFactory
     const responsePromise = provider.chatCompletionWithTools({
-      model: ANTHROPIC_MODELS.SONNET_4,
+      model: ANTHROPIC_MODELS.CLAUDE_46_SONNET,
       max_tokens: 4096,
       temperature: 0.3, // Low temperature for consistency
       messages: [
@@ -202,13 +200,12 @@ export async function designWorkflowStructure(
       output: response.usage?.completion_tokens || 0
     };
 
-    console.log('✅ [Stage 1] Workflow structure designed:', {
-      name: design.agent_name,
-      type: design.workflow_type,
+    logger.info({
+      workflowType: design.workflow_type,
       steps: design.workflow_steps?.length || 0,
       inputs: design.required_inputs?.length || 0,
       tokens: tokensUsed
-    });
+    }, 'Workflow structure designed');
 
     // Ensure required fields exist (defensive programming)
     return {
@@ -221,7 +218,7 @@ export async function designWorkflowStructure(
     };
 
   } catch (error: any) {
-    console.error('❌ [Stage 1] Workflow design failed:', error.message);
+    logger.error({ err: error }, 'Stage 1 workflow design failed');
     throw new Error(`Stage 1 workflow design failed: ${error.message}`);
   }
 }

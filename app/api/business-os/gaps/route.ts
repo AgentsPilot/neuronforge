@@ -46,8 +46,19 @@ import { findGaps, ownerGaps } from '@/lib/business-os/gaps/findGaps';
 import { crmActivityRepository } from '@/lib/repositories/CRMActivityRepository';
 import { INVOICE_CHASE_ACKNOWLEDGED } from '@/lib/business-os/activityText';
 import { OPERATIONAL_AUTOMATIONS, offerIsEarned } from '@/lib/business-os/gaps/automations';
+import { unmannedGapIds } from '@/lib/business-os/gaps/unmanned';
+import { overdueMilestones } from '@/lib/payments/overdueMilestones';
+import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
 import { applicableAutomations, automationEvidence } from '@/lib/business-os/gaps/automationApplies';
 import { leadResponseRepository } from '@/lib/repositories/LeadResponseRepository';
+import { loadHandlerFacts } from '@/lib/business-os/jobs/loadHandlerFacts';
+import { jobHandlers, whoHandles } from '@/lib/business-os/jobs/whoHandles';
+// Learning Loop Phase A slice 6 (A1): "Not now", the creating sender, and what was shown.
+import { ownerReactionRepository } from '@/lib/repositories/OwnerReactionRepository';
+import { userPreferencesRepository } from '@/lib/repositories/UserPreferencesRepository';
+import { exposureDayFor, hideKey } from '@/lib/business-os/reactions/notNow';
+import { createdBySenderFor } from '@/lib/business-os/gaps/reactionContext';
+import { heldRecommendationType, needsYouRecommendationType, rowActionFor } from '@/lib/business-os/gaps/actions';
 
 const logger = createLogger({ module: 'BusinessGapsAPI' });
 
@@ -264,6 +275,24 @@ async function operationalAutomations(
     log.warn({ err }, 'Owner alert switch unreadable; showing it as on');
   }
 
+  /*
+   * The invoice chaser's late-reminder days, so its card can state the
+   * schedule rather than describe it (OQ-13 b, Learning Loop Phase A slice 2).
+   *
+   * Its own read, like the two above: one unknown column takes a select down.
+   * Through the repository (CLAUDE.md rule 1), not the direct reads this
+   * function already holds. `overdueMilestones` owns the default when the
+   * column is empty. Unreadable means the card shows the hint alone, which
+   * describes the schedule in words and claims no days it cannot know.
+   */
+  let chaseOverdueDays: number[] | undefined;
+  const reminderDays = await businessProfileRepository.getOverdueReminderDays(userId);
+  if (reminderDays.error) {
+    log.warn({ err: reminderDays.error }, 'Invoice reminder days unreadable; the card shows the hint alone');
+  } else {
+    chaseOverdueDays = overdueMilestones(reminderDays.data);
+  }
+
   const waitingByGap = new Map(all.map(gap => [gap.id, gap.count]));
 
   /*
@@ -296,9 +325,15 @@ async function operationalAutomations(
     id: automation.id,
     enabled: Boolean(approvals[automation.column]),
     declined: declined.has(automation.id),
-    waiting: waitingByGap.get(automation.gapId) ?? 0,
+    /* A switch that clears no gap (`gapId: null`) has nothing waiting. */
+    waiting: automation.gapId === null ? 0 : waitingByGap.get(automation.gapId) ?? 0,
     labelKey: automation.labelKey,
     hintKey: automation.hintKey,
+    /* The owner's own late-reminder days, for the invoice chaser only. */
+    schedule:
+      automation.id === 'chase_invoices' && chaseOverdueDays && chaseOverdueDays.length > 0
+        ? { overdueDays: chaseOverdueDays }
+        : undefined,
     /*
      * Present only for the automation that has settings. The card renders its
      * extra controls off the presence of this object, so the other three keep
@@ -340,11 +375,25 @@ export async function GET(request: NextRequest) {
      * it is doing. See `hideWhatAgentsHandle`.
      * ───────────────────────────────────────────────────────────────────────
      */
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * WHO HANDLES EACH JOB, READ ONCE FOR THE WHOLE REQUEST (J-R4).
+     *
+     * The switches, the live agents and their stop rules, in one batched load.
+     * `findGaps` takes its coverage from it, each late invoice's handler is
+     * resolved from it below, and the advisor card receives every job's answer
+     * from it (`handlers` in the payload), so the three cannot disagree.
+     * Unreadable means `unknown`, and unknown means the owner sees the item.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    const handlerFacts = await loadHandlerFacts(user.id);
+
     const all = await findGaps(user.id, {
       named: NAMED_PER_GAP,
       /* Every late invoice is listed, not the first few. See `LATE_INVOICES_LISTED`. */
       namedFor: { invoice_unpaid: LATE_INVOICES_LISTED },
       hideWhatAgentsHandle: true,
+      handlerFacts,
     });
     const mine = ownerGaps(all);
 
@@ -444,7 +493,10 @@ export async function GET(request: NextRequest) {
      * newest and most tempting to act on.
      */
     const automations = await automationsPromise;
-    const autoReplyOn = automations.some(a => a.id === 'reply_to_enquiries' && a.enabled);
+    /* From the resolver (J-R4): the lead chaser is the one able to act on this
+       job. Unknown facts mean it is not, so the enquiry stays on the card. */
+    const autoReplyOn =
+      whoHandles('lead_enquiry', {}, handlerFacts).automatic.chaser === 'reply_to_enquiries';
 
     /*
      * ───────────────────────────────────────────────────────────────────────
@@ -473,11 +525,34 @@ export async function GET(request: NextRequest) {
      * is client-blocked for its own reasons and stays where it is.
      * ───────────────────────────────────────────────────────────────────────
      */
-    const unmanned = new Set(
-      OPERATIONAL_AUTOMATIONS.filter(
-        automation => !automations.some(a => a.id === automation.id && a.enabled)
-      ).map(automation => automation.gapId)
-    );
+    /* Computed in `unmannedGapIds` (moved there so it can be tested; it skips
+       the switch-only entries with no gap, SA ruling W-Q2 / SR-8). */
+    /*
+     * ONE ANSWER TO "IS THE CHASER ON" (SA carry C4-3, Learning Loop Phase A 5a).
+     *
+     * `unmanned` and `autoReplyOn` now read the same facts the resolver and the
+     * send gate read (`getChaserSwitches`, the column). Applicability is decided
+     * once, by the list `operationalAutomations` already built: an automation
+     * this business is not offered is absent from it, so it counts as off here,
+     * exactly as before. A switch whose column is on for an automation not
+     * offered sends nothing anyway: every sender re-asks `automationApplies` at
+     * dispatch. `operationalAutomations` keeps its own read only for the team
+     * card's payload (its declined state and per-column retry).
+     */
+    const automationAnswers =
+      handlerFacts.readState === 'ok'
+        ? automations.map(automation => ({
+            id: automation.id,
+            enabled: (handlerFacts.chasersOn as readonly string[]).includes(automation.id),
+          }))
+        : automations;
+    const unmanned = unmannedGapIds(OPERATIONAL_AUTOMATIONS, automationAnswers);
+    /* When the resolver could not read who handles what, no chaser is assumed
+       to be on, so every chaser-owned gap comes back to the owner (J-R5:
+       display fails open). Otherwise the owner's own answers, as before. */
+    if (handlerFacts.readState !== 'ok') {
+      for (const gapId of unmannedGapIds(OPERATIONAL_AUTOMATIONS, [])) unmanned.add(gapId);
+    }
 
     /*
      * AND THE ONES THE CHASER HAS FINISHED WITH.
@@ -551,10 +626,25 @@ export async function GET(request: NextRequest) {
      * ───────────────────────────────────────────────────────────────────────
      */
     const invoiceGap = all.find(gap => gap.id === 'invoice_unpaid');
-    const chaserOff = unmanned.has('invoice_unpaid');
-    const invoiceItems = (invoiceGap?.items ?? []).map(item =>
-      chaserOff && item.handledBy === 'chaser' ? { ...item, handledBy: undefined } : item
-    );
+    /*
+     * EACH ROW'S HANDLER FROM THE RESOLVER (J-R4, Learning Loop Phase A
+     * slice 4). The gap's own `handledBy` is the input: it says which sender
+     * still has work on this invoice (queued reminders, the milestone
+     * schedule, the agent's window). The resolver says whether that sender
+     * can act: a chaser switched off cannot (as before), and an agent installed
+     * while `chase_invoices` is off cannot either, because `sendInvoiceChase`
+     * refuses (SA carry S2-D9). Either way the row reads as the owner's.
+     */
+    const invoiceItems = (invoiceGap?.items ?? []).map(item => {
+      /* `entityId`: an invoice whose chase is held for the owner's OK is hers (slice 7). */
+      const who = whoHandles(
+        'invoice_chase',
+        { claim: item.handledBy ?? null, ...(item.entityId ? { entityId: item.entityId } : {}) },
+        handlerFacts
+      );
+      const handledBy = who.handler === 'chaser' || who.handler === 'agent' ? who.handler : undefined;
+      return handledBy === item.handledBy ? item : { ...item, handledBy };
+    });
 
     /*
      * "UNDERSTOOD", READ BACK — AND ONLY WHILE SOMEONE IS STILL CHASING.
@@ -595,7 +685,7 @@ export async function GET(request: NextRequest) {
         ]
       : [];
 
-    const visible = [...mine, ...abandoned, ...spent, ...lateInvoices].map(gap => {
+    const listed = [...mine, ...abandoned, ...spent, ...lateInvoices].map(gap => {
       if (gap.id !== 'enquiry_unanswered') return gap;
 
       /*
@@ -612,6 +702,13 @@ export async function GET(request: NextRequest) {
       const items = gap.items.filter(item => {
         if (pendingByContact.has(item.contactId)) return false;
         if (!autoReplyOn) return true;
+        /* A row with its own job asks the resolver about THAT job. An email
+           enquiry (`email_enquiry`, OQ-14) has no automatic sender, so it is
+           never hidden behind the lead chaser's grace window: nobody but the
+           owner will answer it (Learning Loop Phase A 5a-X). */
+        if (item.jobId && item.jobId !== 'lead_enquiry' && whoHandles(item.jobId, {}, handlerFacts).handler === 'owner') {
+          return true;
+        }
 
         const age = now - new Date(item.since).getTime();
         return !(Number.isFinite(age) && age >= 0 && age < GRACE_MS);
@@ -636,6 +733,40 @@ export async function GET(request: NextRequest) {
        * nothing to say.
        */
       .filter(gap => gap.items.length > 0);
+
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * "NOT NOW" (Learning Loop Phase A slice 6, A1-R7, SA ruling R-6).
+     *
+     * A row the owner put away is left out until the start of her next
+     * business day (24 hours when no timezone was set), then comes back on its
+     * own. This is the ONLY way reactions touch this list: Needs-you is never
+     * re-ranked or hidden by reaction stats (R-6 scope; `coverage.ts`, never
+     * hide work). The count follows the rows, as for queued enquiries above.
+     *
+     * Fails OPEN: an unreadable hide list shows every row (one error line),
+     * because a lost "Not now" costs a glance and a lost row costs work.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    const shownAt = new Date();
+    const [hides, ownerZone] = await Promise.all([
+      ownerReactionRepository.listActiveHides(user.id, shownAt),
+      userPreferencesRepository.findTimezone(user.id),
+    ]);
+    if (hides.error) {
+      requestLogger.error({ err: hides.error, userId: user.id }, 'Could not read Not now answers; showing every row');
+    }
+    const hiddenKeys = new Set((hides.data ?? []).map(row => hideKey(row.gap_id, row.contact_id, row.entity_id)));
+    const visible =
+      hiddenKeys.size === 0
+        ? listed
+        : listed
+            .map(gap => {
+              const items = gap.items.filter(item => !hiddenKeys.has(hideKey(gap.id, item.contactId, item.entityId)));
+              const removed = gap.items.length - items.length;
+              return removed === 0 ? gap : { ...gap, items, count: Math.max(items.length, gap.count - removed) };
+            })
+            .filter(gap => gap.items.length > 0);
 
     /*
      * ───────────────────────────────────────────────────────────────────────
@@ -719,6 +850,22 @@ export async function GET(request: NextRequest) {
       action: gap.action,
       count: gap.count,
       items: gap.items.map(item => {
+        /*
+         * An OLD booking-keyed completion answers only the booking's earliest
+         * started unanswered meeting (`legacyCompletionTarget`), so its closing
+         * time belongs on that one row, not on every session row of the
+         * booking (SA nit, ClickUp 1gaepaw0wjg). Rows without a meeting are
+         * the booking itself and keep it.
+         */
+        const earliestOfBooking =
+          !item.meetingId ||
+          !gap.items.some(
+            other =>
+              other !== item &&
+              other.entityId === item.entityId &&
+              Boolean(other.meetingId) &&
+              Date.parse(other.since) < Date.parse(item.since)
+          );
         const pending = pendingByContact.get(item.contactId);
         const recommendation = (pending?.recommendation ?? null) as
           | { label?: string; reason?: string; source?: string }
@@ -835,12 +982,21 @@ export async function GET(request: NextRequest) {
           raisedAt: item.raisedAt ?? null,
           paymentTerms: item.paymentTerms ?? null,
           remindersSent: item.remindersSent ?? null,
+          ownerReminders: item.ownerReminders ?? null,
+          lastOwnerReminderAt: item.lastOwnerReminderAt ?? null,
           reminderDates: item.reminderDates ?? null,
           nextReminderAt: item.nextReminderAt ?? null,
           chaseDays: item.chaseDays ?? null,
           offerAgent: item.offerAgent ?? null,
           since: item.since,
           entityId: item.entityId ?? null,
+          /* Who put this row on the list (A1-R6), echoed back on a press so the
+             reaction carries it. A label, never an authorisation input. */
+          createdBy: createdBySenderFor(gap.id, item),
+          /* A held send (slice 7): the decision's own facts, so the card can
+             offer Send, Edit and send, Don't send, or show it expired. Named
+             here for the reason below: this list is field by field. */
+          held: item.held ?? null,
           /*
            * The booking the row's button opens, where that is not `entityId`.
            *
@@ -851,6 +1007,13 @@ export async function GET(request: NextRequest) {
            * a payment stage, and the card was passing that to `&booking=`.
            */
           bookingId: item.bookingId ?? null,
+          /* The one meeting a row is about, where one booking is several rows:
+             the card's row key and its "Open the booking" read it. Named here
+             for the reason above: this list is field by field. */
+          meetingId: item.meetingId ?? null,
+          /* Whether the card may host the booking-level meeting buttons on
+             this row (SA B1). Named for the same reason as the rest. */
+          answersThroughBooking: item.answersThroughBooking ?? null,
           /*
            * Which session of a package, so two rows about one job can be told
            * apart. Named here for the reason the comment above gives: this list
@@ -896,9 +1059,13 @@ export async function GET(request: NextRequest) {
            * not. A time and nothing else: no label, no buttons, nothing to
            * press. See the note where `closingByBooking` is built.
            */
-          closingAt: item.entityId
-            ? closingByBooking.get(item.entityId)?.next_attempt_at ?? null
-            : null,
+          /* Keyed by MEETING for completions queued since they became
+             per-meeting, by booking for older rows (ClickUp 1gaepaw0wjg). */
+          closingAt:
+            (item.meetingId ? closingByBooking.get(item.meetingId)?.next_attempt_at : undefined) ??
+            (item.entityId && earliestOfBooking
+              ? closingByBooking.get(item.entityId)?.next_attempt_at ?? null
+              : null),
           /*
            * When THIS one's moment is: a quote's `valid_until`, an
            * appointment's start.
@@ -968,7 +1135,59 @@ export async function GET(request: NextRequest) {
       }),
     }));
 
-    return NextResponse.json({ success: true, gaps, automations });
+    /*
+     * WHAT WAS SHOWN TODAY (SA ruling W-Q10): the denominator of every Needs-you
+     * rate Phase B will read. One batched insert, one row per (gap, item,
+     * business-local day), duplicates skipped by the database, so a reload
+     * writes nothing new. Rows hidden by "Not now" are already out of `gaps`.
+     * Awaited (SR-4) after the payload is built; its failure is one error line
+     * from the repository and never fails this read.
+     */
+    /*
+     * Built inside a try (SA CR6-1): the shown-rows record is a learning write,
+     * and a fault in building it must never cost the owner her list. One error
+     * line, then the payload goes out as it would have.
+     */
+    try {
+      await ownerReactionRepository.recordExposures(
+        user.id,
+        exposureDayFor(shownAt, ownerZone.data ?? null),
+        gaps.flatMap(gap =>
+          gap.items.map(item => {
+            /*
+             * The row's OWN action, by the same rule the card presses with
+             * (`rowActionFor`), so this exposure and every reaction to the row
+             * carry one type (A1-R2): a cancelled booking holding no money is
+             * `send_booking_link`, not the gap's `refund`.
+             */
+            const rowAction = rowActionFor(gap.id, gap.action, { value: item.value, planLive: item.planLive });
+            const typed = needsYouRecommendationType(gap.id, rowAction ?? undefined);
+            /* A held send is typed `<job>:<sender>` (A1-R2), the same as the
+               owner's answer to it and its expiry (slice 7). */
+            const held = item.held;
+            return {
+              gapId: gap.id,
+              recommendationType: held ? heldRecommendationType(held.jobId, held.sender) : typed.recommendationType,
+              jobId: held ? held.jobId : typed.jobId === 'none' ? null : typed.jobId,
+              actionId: rowAction ?? null,
+              entityType: item.entityId ? 'needs_you_item' : 'contact',
+              entityId: item.entityId ?? item.contactId,
+              contactId: item.contactId,
+              createdBySender: item.createdBy,
+            };
+          })
+        )
+      );
+    } catch (err) {
+      requestLogger.error({ err, userId: user.id }, 'Could not record which Needs-you rows were shown');
+    }
+
+    /*
+     * Every job's answer, for the advisor card (J-R6): it offers no send where
+     * a chaser or an agent owns the job, and names who does. From the same
+     * facts as the rows above, so the two cards cannot disagree.
+     */
+    return NextResponse.json({ success: true, gaps, automations, handlers: jobHandlers(handlerFacts) });
   } catch (error) {
     requestLogger.error({ err: error }, 'Failed to read business gaps');
     return NextResponse.json(

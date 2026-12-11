@@ -1,4 +1,5 @@
 import type { AgentCoverage } from './coverage';
+import type { JobId } from '@/lib/business-os/jobs/jobs';
 /**
  * Work that started and stopped.
  *
@@ -195,7 +196,20 @@ export type GapId =
    * from doing it — `transactions.refund` is `movesMoney`, which no automated
    * path may reach.
    */
-  | 'refund_requested';
+  | 'refund_requested'
+  /**
+   * A message to a client the pre-send gate HELD for the owner's OK
+   * (Learning Loop Phase A slice 7, A2-R4, D-3).
+   *
+   * Every row is one `client_send_decisions` decision with `decision = 'hold'`:
+   * a chaser, an agent or the advisor was about to send, and a check said the
+   * owner should look first (slice 8's A3 checks). Approvals happen only here,
+   * in the app (D-2): Send, Edit and send, or Don't send. Nothing is sent by
+   * silence: after three days the item expires (D-4) and the row says "Not
+   * sent: you didn't get to it" until the briefing has named it once, at most
+   * a day (OQ-8). `blocksOn: 'owner'` without qualification.
+   */
+  | 'held_for_approval';
 
 /**
  * What the owner can do about a gap, if anything.
@@ -313,6 +327,8 @@ export interface GapItem {
    * card labels it as the agent's draft for exactly that reason.
    */
   draftBody?: string;
+  /** True on a `reply_drafted` row: the agent answered rather than handing the message over. */
+  agentDrafted?: boolean;
   /** The provider's draft object, so sending can delete it. */
   draftId?: string;
   /**
@@ -416,6 +432,38 @@ export interface GapItem {
    * ───────────────────────────────────────────────────────────────────────────
    */
   bookingId?: string;
+  /**
+   * The MEETING (`scheduling_meetings.id`) this row is about, where it is about
+   * one appointment rather than the whole job.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * `entityId` stays the booking, because that is what the actions post to.
+   * But one booking can now be several rows (two unmarked sessions of one
+   * package, a make-up session after a missed one), and those rows would
+   * otherwise be indistinguishable: one React key, one queue row, one link.
+   *
+   * Three readers, all additive: the card's row key, "Open the booking" (the
+   * drawer's focus already matches a meeting id, `holdsFocus`), and the
+   * automation sweep, which queues `meeting_reminder` and `meeting_complete`
+   * per meeting (`meetingQueue.ts`). Absent on a legacy booking with no meeting
+   * rows, where the booking's own time is the appointment (ClickUp 1gaepaw0wjg).
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  meetingId?: string;
+  /**
+   * Whether answering this row's meeting through the BOOKING is the same act
+   * (`meetingFacts.answersThroughBooking`). Set on per-meeting rows of the
+   * two meeting-outcome gaps only.
+   *
+   * The card's "It went ahead", confirm and "No-show" post to the BOOKING
+   * routes. On a package session that closes the package or takes every later
+   * session out of every chase, and on a make-up off the booking's hour it
+   * moves the meeting back to that hour (SA B1, ClickUp 1gaepaw0wjg). So the
+   * card hosts those buttons only when this is true or the row names no
+   * meeting; otherwise it opens the drawer on the meeting, where a session is
+   * answered on its own route.
+   */
+  answersThroughBooking?: boolean;
   /**
    * What this one is worth, where money is involved.
    *
@@ -697,6 +745,10 @@ export interface GapItem {
   paymentTerms?: string;
   /** How many overdue reminders have actually GONE, not how many are queued. */
   remindersSent?: number;
+  /** Of `remindersSent`, how many the owner sent by pressing "send a reminder". */
+  ownerReminders?: number;
+  /** When the owner last sent one by hand. The card reads it as "you reminded them". */
+  lastOwnerReminderAt?: string;
   /** When each of those went, oldest first, so the card can show the trail. */
   reminderDates?: string[];
   /**
@@ -757,6 +809,20 @@ export interface GapItem {
    * recorded has the channel and not the account it came from.
    */
   viaProvider?: string;
+  /**
+   * The job THIS row does, where it is not the job its gap's chaser does.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * Learning Loop Phase A slice 5a (owner fix 5a-X, OQ-14). `enquiry_unanswered`
+   * holds two kinds of enquiry: a form lead, which the `reply_to_enquiries`
+   * chaser may answer (`lead_enquiry`), and a stranger who emailed in, which
+   * only the owner may answer (`email_enquiry`). Absent means the gap's own
+   * job. The sweep skips a row whose job is not its chaser's, and the gaps
+   * route asks the resolver about the row's job, so an email enquiry is never
+   * hidden behind a chaser that will not answer it.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  jobId?: JobId;
   /**
    * A payment plan that is STILL CHARGING this client.
    *
@@ -869,6 +935,45 @@ export interface GapItem {
   lastCancellationAt?: string;
   clientUpcoming?: number;
   upcomingDates?: string[];
+  /**
+   * The held send this row is (only `held_for_approval`, slice 7). Read from
+   * the decision row, never from a press (SA condition on S6-D7): the sender
+   * here is the one the gate recorded.
+   */
+  held?: HeldItemFacts;
+}
+
+/**
+ * One held send as the card shows it (A2-R4): who would have sent what, why
+ * it waits, and what the owner may do. Every field comes from the decision row
+ * (`client_send_decisions`), read user-scoped.
+ */
+export interface HeldItemFacts {
+  /** The decision row: what the release route is posted to. */
+  decisionId: string;
+  jobId: JobId;
+  /** Who was about to send it (`chaser:chase_invoices`, `agent:...`). */
+  sender: string;
+  /** Why it waits, as codes the card translates (`held.reason.<code>`). */
+  reasons: string[];
+  heldAt: string;
+  expiresAt: string;
+  /** `expired`: the three days ran out and nothing was sent (D-4). */
+  state: 'held' | 'expired';
+  /** Send is offered: the job has a release path (invoice chase, quote follow-up). */
+  releasable: boolean;
+  /** Edit and send is offered: the release path takes an owner note for this message (section 2.3). */
+  editable: boolean;
+  /** The channel a payment reminder would have gone by, where it has one. */
+  channel?: string;
+  /** What the message was about, as stored on the hold: its subject, an invoice number, a quote title. */
+  subject?: string;
+  /**
+   * The usual amount the check compared with (the median of paid invoices in
+   * the same currency, slice 8), when it held for `amount_over_normal`. In the
+   * row's own currency: the check never compares across currencies.
+   */
+  usual?: number;
 }
 
 export interface GapDefinition {

@@ -43,7 +43,7 @@ const logger = createLogger({ module: 'BizQLResolveTarget' });
  * say how many there were and ask them to narrow it, which is more useful than
  * twenty rows they have to scroll.
  */
-const MAX_CANDIDATES = 5;
+export const MAX_CANDIDATES = 5;
 
 export type TargetResolution =
   | { status: 'resolved'; id: string; row: QueryRow }

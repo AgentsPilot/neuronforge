@@ -750,9 +750,9 @@ export class SemanticPlanGenerator {
     }
 
     if (this.config.model_provider === 'anthropic') {
-      // Use Opus 4.5 as default for best workflow understanding
+      // Use Opus 4.6 as default for best workflow understanding
       // (Complex reasoning, better assumptions, worth the cost for Semantic Plan)
-      return 'claude-opus-4-5-20251101'
+      return ANTHROPIC_MODELS.CLAUDE_46_OPUS
     }
 
     return 'unknown'

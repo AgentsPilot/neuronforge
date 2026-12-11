@@ -92,7 +92,10 @@ describe('one switch governs every word sent about an invoice', () => {
      * `sendInvoiceChase` read no consent whatsoever, and the scheduled chaser
      * checking for itself is what made the gap invisible from the other side.
      */
-    expect(dispatch).toContain("select('chase_invoices_enabled')");
+    /* The same read also takes the business's overdue days for the statement
+       window (meeting chases workplan, invoice items: agent statement window),
+       so match the column first in the list, not the whole select. */
+    expect(dispatch).toMatch(/select\('chase_invoices_enabled[,']/);
 
     const send = dispatch.slice(dispatch.indexOf('export async function sendInvoiceChase'));
     const consentAt = send.indexOf('chase_invoices_enabled');
@@ -113,18 +116,24 @@ describe('one switch governs every word sent about an invoice', () => {
 });
 
 describe('one email per client, not one per invoice', () => {
+  /* The history read moved to `findRecentOverdueForClient` (invoice reminders
+     workplan, SA re-review A-R1 / D15): one user-scoped method that keys on the
+     contact and falls back to the invoice. Same rule, new home. */
   it('the cooldown is keyed on the contact', () => {
-    expect(dispatch).toContain('findRecentByContact(');
+    expect(dispatch).toContain('findRecentOverdueForClient(');
+    expect(dispatch).toMatch(/contactId:\s*invoice\.contact_id/);
     expect(read('lib/repositories/PaymentReminderRepository.ts')).toContain(
-      'async findRecentByContact('
+      'async findRecentOverdueForClient('
     );
   });
 
   it('with the invoice as the fallback only where there is no contact', () => {
     /* An ad-hoc invoice carrying an address and no CRM row is still chaseable;
        keying it on a null would suppress every other such invoice. */
-    expect(dispatch).toMatch(/invoice\.contact_id\s*\n?\s*\?\s*await paymentReminderRepository\.findRecentByContact/);
-    expect(dispatch).toContain('findRecentByInvoice(');
+    expect(read('lib/repositories/PaymentReminderRepository.ts')).toMatch(
+      /params\.contactId\s*\?\s*query\.eq\('contact_id', params\.contactId\)\s*:\s*query\.eq\('invoice_id'/
+    );
+    expect(dispatch).toMatch(/findRecentOverdueForClient\(\{[\s\S]{0,200}invoiceId,/);
   });
 
   it('the statement is built from everything past the chaser, read at send time', () => {

@@ -60,6 +60,31 @@ export const DATE_ANCHORS = [
   'start_of_month',
   'end_of_month',
   /*
+   * The two units that were missing, and the cost of their absence.
+   *
+   * An owner asks about every unit there is — a day, a week, a month, a
+   * quarter, a year, a named date, a range. Day, week and month were
+   * expressible and quarter and year simply were not, so a question about one
+   * of them had no legal form and the model did the arithmetic itself: it wrote
+   * an absolute YYYY-MM-DD, the date check correctly objected that no number in
+   * the request could have produced it, and the owner was asked which day they
+   * meant. A 300-probe sweep on 2026-12-10 counted 15 false asks from that one
+   * cause — the most frequent defect in the product — against questions as
+   * plain as "how many invoices did I have last month?".
+   *
+   * `end_of_*` is the EXCLUSIVE upper bound, matching end_of_week and
+   * end_of_month: a period is `gte` its start and `lt` the start of the next
+   * one, which is the only form that cannot double-count a boundary row.
+   *
+   * "Last quarter" composes as start_of_quarter with {offset:{months:-3}} and
+   * "two years ago" as start_of_year with {offset:{years:-2}}, so no backwards
+   * form of either is needed.
+   */
+  'start_of_quarter',
+  'end_of_quarter',
+  'start_of_year',
+  'end_of_year',
+  /*
    * A weekday the user named. Resolves to the next one — today if today is it.
    *
    * "כמה פגישות יש לי ביום רביעי?" had no way to be expressed, so the model did
@@ -127,9 +152,66 @@ export function isIsoCalendarDate(value: unknown): value is IsoCalendarDate {
   );
 }
 
+/**
+ * A time of day on the business's own clock, `HH:MM` (seconds optional).
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE UNIT THAT WAS MISSING, AND WHY IT IS A WALL CLOCK RATHER THAN AN OFFSET
+ *
+ * An anchor is a DAY and `IsoCalendarDate` is a DAY, so until this existed
+ * nothing in the grammar carried an hour. "move my 10am booking tomorrow to
+ * 2pm", "ביום חמישי ב-10", "a las 14:00" therefore had no legal form, and the
+ * model did what it does when the right answer is unexpressible: it wrote a
+ * full ISO datetime, `{"$date":"2026-12-11T14:00:00"}`, which the date check
+ * correctly refuses. Measured 2026-12-10, 3 runs of 3: every reschedule and
+ * every "book Thursday at ten" died in "I didn't quite follow that".
+ *
+ * `offset: { hours: 14 }` was the other candidate and is the bug this module
+ * has already fixed twice. An offset is arithmetic on an INSTANT; `addDays` and
+ * `startOfDayUtc` both carry notes about a civil day being 23 or 25 hours long
+ * across a daylight-saving transition, so "local midnight + 14h" is 13:00 or
+ * 15:00 on exactly the days nobody tests. A wall clock asks the zone what 14:00
+ * IS on that day, which is what a person means by "2pm".
+ *
+ * It is also the only form a human can check at a glance — a plan that reads
+ * back as what was asked — and writing `14:00` from "2pm" is transcription,
+ * where `{hours: 14}` would be the model doing arithmetic on an anchor's base.
+ * Anchors exist so it never has to.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+const TIME_OF_DAY_RE = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/;
+
+export function isTimeOfDay(value: unknown): value is string {
+  return typeof value === 'string' && TIME_OF_DAY_RE.test(value);
+}
+
+/** The hours, minutes and seconds of a well-formed time of day. */
+export function timeOfDayParts(value: string): { h: number; mi: number; s: number } | undefined {
+  const match = TIME_OF_DAY_RE.exec(value);
+  if (!match) return undefined;
+
+  return { h: Number(match[1]), mi: Number(match[2]), s: Number(match[3] ?? '0') };
+}
+
 export interface DateExpr {
   $date: DateAnchor | IsoCalendarDate;
-  offset?: { days?: number; weeks?: number; months?: number };
+  /**
+   * Every unit the anchors themselves name, so any window is expressible.
+   *
+   * `years` is here rather than left to `{months: 12}` because a question says
+   * "last year", and a plan that reads back as what was asked is one a human
+   * can check. It is applied as 12 months in the SAME pass as `months` — see
+   * `finishDate` — so the day-of-month clamp happens once.
+   */
+  offset?: { days?: number; weeks?: number; months?: number; years?: number };
+  /**
+   * The hour the user named, on the business's own clock. See `isTimeOfDay`.
+   *
+   * Applied AFTER the offset, so `{$date:'thursday', offset:{weeks:-1},
+   * time:'10:00'}` is last Thursday at ten. Absent means the day's first
+   * moment, which is every query this grammar could already express.
+   */
+  time?: string;
 }
 
 /**
@@ -743,6 +825,16 @@ export interface QueryContext {
   language?: string;
   /** Identifies the caller for logging: which of the three consumers ran this. */
   consumer?: 'chat' | 'detector' | 'kernel' | 'test';
+
+  /**
+   * The agent row running this, when `consumer` is `kernel` (Learning Loop
+   * Phase A slice 5a). Handed down from the run itself (`StepExecutor` →
+   * `PluginExecuterV2` → the business-os executor), never from a plan's
+   * parameters. The send verbs turn it into the gate's `sender`
+   * (`agent:<catalogue id>`), so the gate can tell the job's own agent from any
+   * other. Absent outside an agent run.
+   */
+  agentId?: string;
 
   /**
    * Internal, populated by the compiler's pre-pass. Maps

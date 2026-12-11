@@ -38,6 +38,35 @@ export { ExecutionLogRepository, executionLogRepository } from './ExecutionLogRe
 export { CalibrationSessionRepository } from './CalibrationSessionRepository';
 export { CalibrationHistoryRepository } from './CalibrationHistoryRepository';
 export { InsightRepository } from './InsightRepository';
+// The one selector and writer of `owner_insight_history` (learning loop Phase A,
+// slice 1, R-5). Server-only. `learn/attention.ts` is the one interpreter.
+export { OwnerReactionRepository, ownerReactionRepository } from './OwnerReactionRepository';
+export type { OwnerReactionRow, OwnerInsightAction, LogInsightActionInput } from './types';
+// Slice 6 (A1, 20261147): the reaction write methods and the "Not now" read.
+export type {
+  OwnerReaction,
+  OwnerReactionSurface,
+  OwnerReactionDraftOutcome,
+  RecordReactionInput,
+  NeedsYouExposureInput,
+  ActiveHideRow,
+  AgedOutInput,
+} from './types';
+// Learning loop Phase B, B-4 (20261152): whether the advisor keeps quiet about a type. Server-only.
+// `learn/attention.ts` is its one reader (`listForUser`); the press and undo routes only write.
+export { AdvisorQuietStateRepository, advisorQuietStateRepository } from './AdvisorQuietStateRepository';
+export type { AdvisorQuietState, AdvisorQuietAnswer, AdvisorQuietStateRow } from './types';
+export { ClientSendDecisionRepository, clientSendDecisionRepository } from './ClientSendDecisionRepository';
+export type {
+  ClientSendDecisionRow,
+  HeldSendRow,
+  LiveHoldKey,
+  ExpiredHeldSend,
+  ClientSendDecisionKind,
+  ClientSendHoldStatus,
+  ClaimClientSendInput,
+  ClaimClientSendResult,
+} from './types';
 export { UserProfileRepository, userProfileRepository } from './UserProfileRepository';
 export type { UserProfile } from './UserProfileRepository';
 
@@ -407,6 +436,7 @@ export type {
   // User subscription (free-tier grant) types
   UserSubscriptionGrantState,
   UserSubscriptionBillingSummary,
+  UserSubscriptionStripeBillingRefs,
   FreeTierNewRowValues,
   FreeTierNewRow,
   FreeTierGrantPatch,

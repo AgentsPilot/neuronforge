@@ -2,10 +2,24 @@
 
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { Loader2, Check, Clock, Bot, AlertTriangle, UserRound } from 'lucide-react';
-import { useLanguage, type CurrencyCode } from '@/lib/business-os/LanguageContext';
+import { useLanguage, useBusinessTimezone, type CurrencyCode } from '@/lib/business-os/LanguageContext';
+/* The business clock for the "counted at" line (Advisor Freshness F-1). */
+import {
+  safeTimezone,
+  businessDateKey,
+  businessClock,
+  businessHhmm,
+  shiftBusinessDateKey,
+} from '@/lib/scheduling/businessTime';
 /* The registry, for the one field that joins an insight to the standing
    automation doing the same work — see `nextStep` below. */
 import { OPERATIONAL_AUTOMATIONS } from '@/lib/business-os/gaps/automations';
+/* The job this card's process does, and the one "who handles this" answer for
+   it (Learning Loop Phase A slice 4, J-R4 / J-R6). Both pure, browser-safe. */
+import { jobForProcess } from '@/lib/business-os/insight/kernel/TriggerableProcesses';
+import { senderLabelKey, type JobHandlers } from '@/lib/business-os/jobs/whoHandles';
+import { standingRulesMayRun } from '@/lib/business-os/insight/act/actionCeilings';
+import { toast } from 'sonner';
 import { automationForInsight } from '@/lib/business-os/automations/catalog';
 import type { ScheduleInterval } from '@/lib/business-os/schedule/interval';
 import {
@@ -17,6 +31,9 @@ import { IntervalPicker } from '@/components/business-os/schedule/IntervalPicker
 import { BeforeAfterPanel, type ProjectionColumn } from './BeforeAfterPanel';
 import { openAgentOnTeam, openChaserOnTeam } from './staffEvents';
 import type { InsightData, InsightProjection } from './InsightDetailModal';
+import { QuietQuestion } from './QuietQuestion';
+import { QuietHiddenList } from './QuietHiddenList';
+import type { QuietAnswer, QuietPrompt, QuietTypeInfo } from '@/hooks/useInsights';
 
 // ===========================
 // Types
@@ -72,6 +89,14 @@ export interface OperationalItem {
    * settings needs no change here.
    */
   settings?: OperationalSettings;
+  /**
+   * The automation's real schedule, where the gaps route can read it.
+   *
+   * Only the invoice chaser sends one: the owner's own late-reminder days, so
+   * the team card can name them beside the hint (OQ-13 b, Learning Loop
+   * Phase A). Absent everywhere else, and absent when unreadable.
+   */
+  schedule?: { overdueDays: number[] };
   /**
    * Notifications to the OWNER that ride along on this card without being part
    * of the automation.
@@ -250,7 +275,58 @@ interface InsightAdvisorCardProps {
    * asked twice to solve a problem already being handled is not.
    */
   installedAutomationIds?: string[];
+
+  /**
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHO HANDLES EACH JOB, FROM THE ONE RESOLVER (J-R4, J-R6).
+   *
+   * Sent by `/api/business-os/gaps` (`handlers`), computed from the same facts
+   * that decide the Needs-you rows, so this card and that one cannot disagree.
+   * The card does not work it out itself: it reads the answer for its job.
+   *
+   * Optional, and absent means "we do not know", which is the owner: the card
+   * then behaves exactly as it did before jobs existed (J-R5, display fails
+   * open). An unreadable answer from the server says `owner` too.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  handlers?: JobHandlers;
+
+  /**
+   * The one-time question after the press that started a quiet spell
+   * (learning loop Phase B, B-5). Set only when the server answered that press
+   * with `askQuiet`; absent, the card is exactly as before.
+   */
+  quietPrompt?: QuietPrompt | null;
+  onQuietAnswer?: (insightId: string, answer: QuietAnswer) => Promise<boolean>;
+  onQuietClose?: () => void;
+
+  /**
+   * The hidden advice footer and list (learning loop Phase B, B-6). The quiet
+   * types the GET reported (empty while the flag is off, so nothing renders)
+   * and Show again. Absent, the card is exactly as before.
+   */
+  quietTypes?: QuietTypeInfo[];
+  onShowAgain?: (recommendationType: string) => Promise<boolean>;
 }
+
+/**
+ * How long "Not now" hides a card: a week, the SA's default (OQ-3). The route
+ * accepts up to 30 days ahead and nothing in the past.
+ */
+const NOT_NOW_DAYS = 7;
+
+/**
+ * The cash detectors whose card names a trend and never chases an invoice
+ * itself (A0-R22, SA ruling W-Q11). Each concludes `chase_overdue_invoices`;
+ * the per-invoice chase belongs to Needs-you, the schedule to the invoice
+ * chaser, the tail to the collection agent. See `runWouldChaseAnInvoice`.
+ */
+const ADVISOR_DOES_NOT_CHASE: ReadonlySet<string> = new Set([
+  'cash_ar_overdue',
+  'cash_ar_aging',
+  'cash_booking_unpaid',
+  'cash_revenue_at_risk',
+]);
 
 // ===========================
 // Category badge colors
@@ -279,6 +355,129 @@ const RUNNING_STEP_KEYS: Record<string, string[]> = {
 
 
 // ===========================
+// "Counted at" (Advisor Freshness F-1)
+// ===========================
+
+/**
+ * The four ways the line can read. `insight.counted.checking` is the fifth key
+ * in the dictionaries, but it belongs to the recount trigger (F-3), not here.
+ */
+export type CountedAtKey =
+  | 'insight.counted.today_morning'
+  | 'insight.counted.today'
+  | 'insight.counted.yesterday'
+  | 'insight.counted.date';
+
+export interface CountedAtLabel {
+  key: CountedAtKey;
+  /** `HH:mm`, 24-hour, on the business clock, in every language. */
+  time: string;
+  /** Day and short month in the owner's language; only for the `date` key. */
+  date?: string;
+}
+
+/**
+ * How far ahead of the reader's clock a stamp may be and still count as "now".
+ *
+ * `detected_at` is written on the server's clock and compared here with the
+ * browser's. A laptop a minute behind would otherwise drop the line right
+ * after a count, which is exactly when the owner is looking for it. Anything
+ * further ahead is not a clock difference, and is not shown.
+ */
+const COUNTED_AT_FUTURE_SKEW_MS = 2 * 60 * 1000;
+
+/** The workplan's "this morning": a count before 12:00 on the business clock. */
+const COUNTED_AT_MORNING_ENDS_HOUR = 12;
+
+const COUNTED_AT_LOCALE: Record<string, string> = { en: 'en-GB', he: 'he-IL', es: 'es-ES' };
+
+/**
+ * When the card's figure was counted, as a dictionary key and its parameters.
+ *
+ * Pure, so the day boundaries are tested without rendering the card. Days and
+ * hours are read on the BUSINESS clock (`businessDateKey`), never the
+ * browser's: an owner in Tel Aviv reading at 00:30 must see a 23:50 count as
+ * yesterday, whatever zone the laptop is set to.
+ *
+ * The zone comes from `user_preferences.timezone`. When that is NULL the
+ * language context falls back to the browser's zone, so the hour shown is a
+ * guess in that one case. Acceptable for a display line, and it is the same
+ * guess every other clock on the page makes.
+ *
+ * Returns null for a missing, unparseable or future stamp: the line is
+ * omitted, never invented.
+ */
+export function countedAtLabel(
+  detectedAtIso: string | null | undefined,
+  now: Date,
+  timezone: string,
+  language: string
+): CountedAtLabel | null {
+  if (!detectedAtIso) return null;
+  const at = new Date(detectedAtIso);
+  if (Number.isNaN(at.getTime())) return null;
+  if (at.getTime() - now.getTime() > COUNTED_AT_FUTURE_SKEW_MS) return null;
+
+  const zone = safeTimezone(timezone);
+  const time = businessHhmm(at, zone);
+  /* Within the skew allowance a stamp may sit just past midnight while the
+     reader's clock is just before it; "today" is then the stamp's day. */
+  const reference = at.getTime() > now.getTime() ? at : now;
+  const today = businessDateKey(reference, zone);
+  const day = businessDateKey(at, zone);
+
+  if (day === today) {
+    return {
+      key:
+        businessClock(at, zone).hour < COUNTED_AT_MORNING_ENDS_HOUR
+          ? 'insight.counted.today_morning'
+          : 'insight.counted.today',
+      time,
+    };
+  }
+  if (day === shiftBusinessDateKey(today, -1)) {
+    return { key: 'insight.counted.yesterday', time };
+  }
+
+  const date = new Intl.DateTimeFormat(COUNTED_AT_LOCALE[language] ?? 'en-GB', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: zone,
+  }).format(at);
+  return { key: 'insight.counted.date', time, date };
+}
+
+/**
+ * The muted line under the title.
+ *
+ * Its own component so the timezone hook runs only when there is a stamp to
+ * show, and the line is one element the card can drop without touching
+ * anything around it.
+ */
+function CountedAtLine({ detectedAt }: { detectedAt: string }) {
+  const { t, isRTL, language } = useLanguage();
+  const { timezone } = useBusinessTimezone();
+  const label = countedAtLabel(detectedAt, new Date(), timezone, language);
+  if (!label) return null;
+
+  return (
+    <div
+      data-testid="insight-counted-at"
+      style={{
+        fontSize: '11.5px',
+        fontWeight: 400,
+        color: 'var(--v2-text-secondary)',
+        marginTop: '-3px',
+        marginBottom: '8px',
+        fontFamily: isRTL ? '"Heebo", system-ui, sans-serif' : '"Inter", system-ui, sans-serif',
+      }}
+    >
+      {t(label.key, label.date ? { time: label.time, date: label.date } : { time: label.time })}
+    </div>
+  );
+}
+
+// ===========================
 // Component (matching mockup .adv)
 // ===========================
 
@@ -297,6 +496,12 @@ export function InsightAdvisorCard({
   onAgentInstalled,
   installedAutomationIds,
   installedAgents,
+  handlers,
+  quietPrompt,
+  onQuietAnswer,
+  onQuietClose,
+  quietTypes,
+  onShowAgain,
 }: InsightAdvisorCardProps) {
   const { t, isRTL, formatCurrency } = useLanguage();
   const [cardState, setCardState] = useState<InsightCardState>('default');
@@ -341,6 +546,9 @@ export function InsightAdvisorCard({
 
   /** In flight, so a double press cannot become two agents. See `handleAutomate`. */
   const installing = useRef(false);
+
+  /** A one-off run was accepted on THIS card. See `handleDeclineAutomate`. */
+  const ranThisCard = useRef(false);
 
   const [autoValue, setAutoValue] = useState(
     (automationConfig?.suggestedParams?.days_threshold as number) || 14
@@ -390,6 +598,7 @@ export function InsightAdvisorCard({
     setCardState('default');
     setRunningStep(0);
     setInstallRefusal(null);
+    ranThisCard.current = false;
     /* Both answers, so a new card opens on ITS automation's defaults rather
        than on the last one's. Only the stop rule was cleared before, which
        left a cadence chosen for a different agent in place. */
@@ -505,10 +714,21 @@ export function InsightAdvisorCard({
    * automation and `operational` carries the owner's answer to it.
    * ───────────────────────────────────────────────────────────────────────────
    */
-  const coveringOperational = insight?.paired_process_id
-    ? OPERATIONAL_AUTOMATIONS.find(
-        automation => automation.coversProcess === insight.paired_process_id
-      )
+  /*
+   * JOINED ON THE JOB, NOT THE PROCESS (Learning Loop Phase A slice 4).
+   *
+   * This read `automation.coversProcess === insight.paired_process_id`. The
+   * process is too coarse: `send_followup_nudge` carries four jobs, so the
+   * lead chaser was named on cards about lapsed clients it never writes to.
+   * The process now names its job per detector (`jobForProcess`), and the
+   * chaser carries its own `jobId`; same job, same work.
+   */
+  const insightJob = insight
+    ? jobForProcess(insight.paired_process_id, insight.detector_id)
+    : null;
+
+  const coveringOperational = insightJob
+    ? OPERATIONAL_AUTOMATIONS.find(automation => automation.jobId === insightJob)
     : undefined;
 
   const chaserOn = Boolean(
@@ -531,9 +751,33 @@ export function InsightAdvisorCard({
    * exactly one sender fails closed on its column. See the field's own note.
    * ───────────────────────────────────────────────────────────────────────────
    */
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * INSTALLED IS NOT HANDLING: THE RESOLVER DECIDES (SA CR4-1, S2-D10).
+   *
+   * `recover_abandoned_checkouts` installed with `abandoned_recovery` off finds
+   * nothing (its find takes only attempts the sweep stamped), so the resolver
+   * says the owner handles this job. The card said the agent was handling it
+   * and offered "I got it". So when the resolver's answer is readable and the
+   * offered, installed agent does this job but is NOT the agent the resolver
+   * says can act, it is treated as not handling: blocked where its chaser is
+   * off (the "installed, but … is off" copy names that chaser), and excluded
+   * from `isBeingHandled` and the badge's `who` either way. With `handlers`
+   * absent or unknown, nothing here changes. Display only.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const resolverAnswer = insightJob ? handlers?.[insightJob] : undefined;
+  const agentIdleByResolver = Boolean(
+    agentAlreadyWorking &&
+      offeredAgent &&
+      resolverAnswer?.readState === 'ok' &&
+      offeredAgent.jobId === insightJob &&
+      resolverAnswer.automatic.agent !== offeredAgent.id
+  );
+
   const sendingBlocked = Boolean(
     agentAlreadyWorking && coveringOperational?.pairedAgentRelation === 'gates' && !chaserOn
-  );
+  ) || (agentIdleByResolver && Boolean(coveringOperational) && !chaserOn);
 
   /*
    * And the chaser only joins the chain where it IS the chain.
@@ -690,9 +934,8 @@ export function InsightAdvisorCard({
   const nextStep = (() => {
     if (!insight?.paired_process_id || !operational?.length) return null;
 
-    const covering = OPERATIONAL_AUTOMATIONS.find(
-      automation => automation.coversProcess === insight.paired_process_id
-    );
+    /* The same job join as `coveringOperational` above. */
+    const covering = coveringOperational;
     if (!covering) return null;
 
     const answer = operational.find(item => item.id === covering.id);
@@ -757,7 +1000,19 @@ export function InsightAdvisorCard({
   const categoryColor = CATEGORY_COLORS[displayCategory] || '#F97316';
   const stepKeys = insight ? (RUNNING_STEP_KEYS[insight.detector_id] || RUNNING_STEP_KEYS.default) : RUNNING_STEP_KEYS.default;
   const steps = stepKeys.map(key => t(key));
-  const canAutomate = insight?.eligible_for_automation && automationConfig;
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE OLD "AUTOMATE" PATH, ONLY WHERE THE RUNG WOULD RUN IT (A0-R7).
+   *
+   * This path writes an `insight_automations` standing rule. Every such rule is
+   * skipped by rung while the act stage is paused (`standingRulesMayRun`), so
+   * offering it made a promise nothing keeps: the card said "I'll keep an eye
+   * on this" over a row that never ran. At the paused rung it is not offered at
+   * all. An AGENT install (`offeredAgent`) is a different path, accepted by the
+   * scheduler, and is unaffected.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const canAutomate = insight?.eligible_for_automation && automationConfig && standingRulesMayRun();
 
   /*
    * Whether "handle it for me" can do anything.
@@ -766,8 +1021,58 @@ export function InsightAdvisorCard({
    * implements, and offering to run one was how the card came to report success
    * for work that never started.
    */
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * NO PER-INVOICE CHASE FROM THE ADVISOR (A0-R22, SA ruling W-Q11).
+   *
+   * Without an agent to offer, "Handle it for me" falls to `handleRun`, which
+   * queues a chase for THESE invoices. On the four cash detectors that is a
+   * second surface chasing the same invoice the Needs-you card already offers
+   * to chase, and a fourth sender beside the chaser and the collection agent.
+   * The server now refuses that enqueue too (`InsightActionEnqueuer`), so the
+   * button would only fail. The card names the trend; Needs-you owns the
+   * action. The agent install stays: it hands the job to one sender, it does
+   * not chase an invoice itself.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const runWouldChaseAnInvoice =
+    !offeredAgent && ADVISOR_DOES_NOT_CHASE.has(insight?.detector_id ?? '');
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * NO SEND WHERE A CHASER OR AN AGENT OWNS THE JOB (J-R6).
+   *
+   * Without an agent to offer, "Handle it for me" is `handleRun`, which queues
+   * one more message for these people. Where the resolver says a chaser or an
+   * agent already handles this job, that would be a second sender doing the
+   * owner's own automation's work: the follow-up nudge on top of the rebook
+   * agent, a booking reminder on top of the meeting reminder. So the button is
+   * not drawn, and the card names who has it (`ownedByLine`). The detector is
+   * untouched and still reports the trend.
+   *
+   * The agent INSTALL offer is not a send and stays (SA ruling S2-D11). An
+   * unknown answer is the owner's, so the card offers what it always did.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const jobHandler = insightJob ? handlers?.[insightJob] : undefined;
+  const automaticOwner =
+    jobHandler && (jobHandler.handler === 'chaser' || jobHandler.handler === 'agent')
+      ? jobHandler
+      : null;
+  const runWouldSendWhatIsOwned = !offeredAgent && automaticOwner !== null;
+
+  const ownedByLine = (() => {
+    if (!runWouldSendWhatIsOwned || !automaticOwner) return null;
+    const nameKey = senderLabelKey(automaticOwner.sender);
+    if (!nameKey) return null;
+    const lineKey = `jobs.handledBy.${automaticOwner.handler}`;
+    const template = t(lineKey);
+    return template === lineKey ? null : template.replace('{name}', t(nameKey));
+  })();
+
   const canRun =
-    !isResolved && (!!insight?.paired_process_id || !!offeredAgent);
+    !isResolved && !runWouldChaseAnInvoice && !runWouldSendWhatIsOwned &&
+    (!!insight?.paired_process_id || !!offeredAgent);
 
   // Get eyebrow text based on stage
   const getEyebrowText = () => {
@@ -940,6 +1245,9 @@ export function InsightAdvisorCard({
 
     const ran = await onAction('run', insight.id);
 
+    /* Remembered for `handleDeclineAutomate`: a "Done" is only true after this. */
+    if (ran !== false) ranThisCard.current = true;
+
     if (ran === false) {
       refused = true;
       clearInterval(interval);
@@ -1086,9 +1394,34 @@ export function InsightAdvisorCard({
      * rule, and the insight was still `new` the next morning.
      * ───────────────────────────────────────────────────────────────────────
      */
+      /*
+       * ─────────────────────────────────────────────────────────────────────
+       * AND IT SAYS SO IN WORDS (A0-R7).
+       *
+       * The refusal above stopped the false "Done", and then said nothing: the
+       * press did nothing visible. While the act stage is paused the server
+       * refuses every standing rule (409, nothing written), so this path is not
+       * offered then (`canAutomate`) and is checked again here in case a stale
+       * page still shows it. Either way the owner reads why nothing happened.
+       * ─────────────────────────────────────────────────────────────────────
+       */
+      const pausedRefusal =
+        t('insights.automate.refusedPaused') ||
+        'Automatic handling is paused for now, so nothing was set up.';
+
+      if (!standingRulesMayRun()) {
+        setInstallRefusal(pausedRefusal);
+        return;
+      }
+
       const done = await onAutomate(insight.id, { days_threshold: autoValue });
 
-      if (done === false) return;
+      if (done === false) {
+        setInstallRefusal(
+          t('automation.install_failed') || 'I could not switch that on. Try again in a moment.'
+        );
+        return;
+      }
 
       setCardState('automated');
     } finally {
@@ -1139,15 +1472,54 @@ export function InsightAdvisorCard({
 
   // Handle decline automate
   const handleDeclineAutomate = useCallback(() => {
-    setCardState('completed');
+    /*
+     * "Keep asking me" after a one-off actually ran ends on that run's result.
+     * From an agent offer, nothing ran at all (the primary opens the offer
+     * without queuing anything), so the card goes back to its question instead
+     * of showing a "Done" for work that never happened (A0-R6).
+     */
+    setCardState(ranThisCard.current ? 'completed' : 'default');
     onDeclineAutomate();
   }, [onDeclineAutomate]);
 
   // Handle dismiss
+  /*
+   * A press the server did not save (500) leaves the card where it is, which
+   * is the true state. Without a word the button just seemed to do nothing,
+   * so a failure says so (OB-13; wording reused from approved copy).
+   */
   const handleDismiss = useCallback(async () => {
     if (!insight) return;
-    await onAction('dismiss', insight.id);
-  }, [insight, onAction]);
+    const ok = await onAction('dismiss', insight.id);
+    if (ok === false) toast.error(t('insights.action.failed') || 'That did not save. Please try again.');
+  }, [insight, onAction, t]);
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * "NOT NOW" MEANS NOT NOW (A0-R10, SA ruling OQ-3).
+   *
+   * The secondary button has always been labelled "Not now", and it called
+   * `handleDismiss`: status `dismissed`, gone for good, under a label that
+   * promised a deferral. Snooze existed only in a modal no screen renders.
+   *
+   * Now it posts the existing `snooze` action for a week, the SA's default.
+   * The card leaves the carousel until `snoozed_until` and comes back if the
+   * problem is still there. Nothing the learning loop reads is lost: the
+   * history row is `snoozed`, and `learnAttention` counts a snooze inside
+   * `dismissed` (one snooze rule, A0-R4). "Got it" on a card with nothing to
+   * do still dismisses, because there it is a genuine ending.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const handleSnooze = useCallback(async () => {
+    if (!insight) return;
+    const snoozeUntil = new Date(Date.now() + NOT_NOW_DAYS * 86_400_000).toISOString();
+    const ok = await onAction('snooze', insight.id, { snoozeUntil });
+    if (ok === false) {
+      toast.error(t('insights.action.failed') || 'That did not save. Please try again.');
+      return;
+    }
+    toast.success(t('insights.snoozed') || 'Hidden for a week.');
+  }, [insight, onAction, t]);
 
   // Step automation threshold
   const stepAutoValue = (delta: number) => {
@@ -1367,7 +1739,14 @@ export function InsightAdvisorCard({
    * same read that DEMOTES a covered card. A card ranked as covered must never
    * then tell the owner nobody is on it.
    */
-  const isBeingHandled = Boolean(agentAlreadyWorking || (handedOff?.agents?.length ?? 0) > 0);
+  /* The detection run's names, minus an agent the resolver says cannot act
+     (CR4-1): `handled_by` is written without the can-act rules until 5a. */
+  const idleAgentName = agentIdleByResolver && offeredAgent ? t(offeredAgent.nameKey) : null;
+  const handedOffAgents = (handedOff?.agents ?? []).filter(name => name !== idleAgentName);
+
+  const isBeingHandled = Boolean(
+    (agentAlreadyWorking && !agentIdleByResolver) || handedOffAgents.length > 0
+  );
 
   /*
    * What the agent will NOT reach: the items past its stop day. Null when the
@@ -2159,6 +2538,18 @@ export function InsightAdvisorCard({
     >
       {/* Main content area: .adv-in */}
       <div className="adv-in" style={{ padding: '20px 22px' }}>
+        {/*
+          The one-time quiet question (B-5), above the next card: the card the
+          press was about has already left the carousel.
+        */}
+        {quietPrompt && onQuietAnswer && onQuietClose && (
+          <QuietQuestion
+            key={quietPrompt.insightId}
+            insightId={quietPrompt.insightId}
+            onAnswer={onQuietAnswer}
+            onClose={onQuietClose}
+          />
+        )}
         {/* Top row: .adv-top */}
         <div
           className="adv-top"
@@ -2467,6 +2858,18 @@ export function InsightAdvisorCard({
         </div>
 
         {/*
+          WHEN THIS WAS COUNTED (Advisor Freshness F-1).
+
+          Every figure on the card is a snapshot of the last count, and the
+          owner moved a lead and watched "12" stay 12 with nothing saying the
+          12 was from 05:30. Open cards only: a closed card has its own line,
+          and a row without a stamp shows nothing rather than an invented time.
+        */}
+        {!isResolved && !wasHandled && typeof insight?.detected_at === 'string' && insight.detected_at && (
+          <CountedAtLine detectedAt={insight.detected_at} />
+        )}
+
+        {/*
           ─────────────────────────────────────────────────────────────────────
           IS THIS BEING HANDLED, OR IS IT MINE? ON EVERY CARD, BEFORE ANYTHING
           ELSE.
@@ -2504,7 +2907,8 @@ export function InsightAdvisorCard({
           const bands = insight?.process_parameters?.coverage as
             | { needs_you?: { count?: number }; being_chased?: { count?: number } }
             | undefined;
-          const agents = handedOff?.agents ?? [];
+          /* Without an agent the resolver says cannot act (CR4-1). */
+          const agents = handedOffAgents;
           /*
            * The name, with the installed agent as a fallback.
            *
@@ -2518,7 +2922,7 @@ export function InsightAdvisorCard({
           const who =
             agents.length > 0
               ? agents.join(' · ')
-              : agentAlreadyWorking && offeredAgent
+              : agentAlreadyWorking && offeredAgent && !agentIdleByResolver
                 ? t(offeredAgent.nameKey)
                 : '';
 
@@ -2830,6 +3234,27 @@ export function InsightAdvisorCard({
         )}
 
         {/*
+          WHO HAS THIS, where the card withdrew its send because a chaser or an
+          agent owns the job (J-R6). One plain line under the trend, from the
+          resolver's answer; nothing is claimed when the answer is unknown.
+        */}
+        {!isResolved && !wasHandled && ownedByLine && (
+          <div
+            className="adv-p"
+            style={{
+              fontSize: '13.5px',
+              color: 'var(--v2-text-secondary)',
+              maxWidth: '46rem',
+              marginTop: '6px',
+              fontFamily: isRTL ? '"Heebo", system-ui, sans-serif' : '"Inter", system-ui, sans-serif',
+              lineHeight: 1.5,
+            }}
+          >
+            {ownedByLine}
+          </div>
+        )}
+
+        {/*
           Before/After Projection (if available and in default state).
 
           NOT ON A CLOSED CARD. The panel poses a choice — "if you do nothing"
@@ -3002,7 +3427,8 @@ export function InsightAdvisorCard({
                * question only appeared after the one-off had already gone out.
                *
                * An insight means the deterministic chaser has run its course —
-               * 1, 3 and 7 days, then it stops — so what is left is not one
+               * days 3 and 7, then it stops (the agent takes over from day 8)
+               * — so what is left is not one
                * more manual send, it is somebody to take the job over. Opening
                * the offer asks how often first, which is the only question
                * that has to be answered before the platform writes to a client
@@ -3098,33 +3524,42 @@ export function InsightAdvisorCard({
 
               So the choice is removed rather than relabelled. An owner with
               an agent on the job has one thing to say, and the primary says
-              it. Everywhere else the secondary is unchanged — on an offer it
-              is a real decline.
+              it. Everywhere else the secondary stays: on an open card it is
+              "Not now", which since Learning Loop Phase A snoozes for a week
+              (`handleSnooze`) instead of dismissing; on a card with nothing to
+              do it is "Got it", which dismisses.
               ───────────────────────────────────────────────────────────────── */}
             {!agentAlreadyWorking && (
             <button
-              onClick={handleDismiss}
+              /* "Not now" snoozes for a week; "Got it" (a resolved card, or one
+                 with nothing to do) still dismisses. See `handleSnooze`. */
+              onClick={isResolved || !canRun ? handleDismiss : handleSnooze}
               /*
                * ─────────────────────────────────────────────────────────────
-               * THE SAME SECONDARY AS THE NEEDS-YOU CARD: TEXT, NOT A BOX.
+               * THE SAME SECONDARY AS THE NEEDS-YOU CARD: OUTLINED, NEVER FILLED.
                *
-               * This was a bordered box filled with `--v2-surface`. In dark
-               * mode that is the CARD'S OWN colour, so the button rendered as a
-               * faint outline around nothing and read as disabled — beside a
-               * solid indigo primary, which made the pair look like one live
-               * control and one dead one.
+               * It was once a bordered box filled with `--v2-surface`. In dark
+               * mode that is the CARD'S OWN colour, so it read as a faint dead
+               * outline beside the solid indigo primary. It then became muted
+               * text, which the owner found read as no button at all.
                *
-               * The Needs-you card's secondary has no border and no fill: it is
-               * muted text that darkens on hover. Matching it fixes dark mode
-               * and makes the two cards agree, which is the same reason the
-               * primary moved to `--v2-primary`.
+               * Now it is the Needs-you lead row's secondary: a `--v2-border`
+               * outline on a TRANSPARENT fill. Visible in both modes, still
+               * clearly second to the primary, and never the card's own colour.
                * ─────────────────────────────────────────────────────────────
                */
-              /* The Needs-you cancel, by class: muted text that darkens on
-                 hover, no border and no fill. The handlers it replaced were an
-                 inline approximation of `hover:text-[...]`. */
-              className="px-2.5 py-1.5 text-xs font-semibold rounded-lg text-[var(--v2-text-muted)] hover:text-[var(--v2-text-primary)] transition-colors"
-              style={{ border: 'none', background: 'transparent', cursor: 'pointer' }}
+              /* Owner request 2026-12-09: muted text read as no button at all.
+                 It now has the outline of the Needs-you card's secondary
+                 (the lead row's "open contact"): visible, still clearly second
+                 to the solid primary. */
+              /* The border colour is a class, not inline style, so the hover
+                 class can win (an inline `border` always beat it). */
+              className="inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors border border-[var(--v2-border)] hover:border-[var(--v2-text-muted)]"
+              style={{
+                background: 'transparent',
+                color: 'var(--v2-text-secondary)',
+                cursor: 'pointer',
+              }}
             >
               {isResolved
                 ? t('insight.action.acknowledge') || 'Got it'
@@ -3296,7 +3731,15 @@ export function InsightAdvisorCard({
                   margin: 0,
                 }}
               >
-                {t('insight.completed.subtitle') || 'I\'ll keep watching this for you.'}
+                {/*
+                  NOT "I'll keep watching this for you" (A0-R6). This state
+                  follows a one-off: these items were queued once, and nothing
+                  watches them afterwards. The detector raising the card again
+                  is what brings it back, so that is what the line says.
+                  `insight.completed.subtitle` is left in the dictionaries,
+                  unused, so no other reader breaks.
+                */}
+                {t('insights.completed.queued') || 'Queued to go out once. If it comes up again, I will ask you again.'}
               </p>
             </div>
           </div>
@@ -3642,6 +4085,9 @@ export function InsightAdvisorCard({
             </div>
           </div>
         )}
+
+        {/* The hidden advice footer and list (B-6): renders nothing when nothing is quiet. */}
+        {quietTypes && onShowAgain && <QuietHiddenList types={quietTypes} onShowAgain={onShowAgain} />}
       </div>
 
       {/* The vectors strip and "what I've handled" used to render here as well

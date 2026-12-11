@@ -45,6 +45,18 @@ import { resolveEmailBranding } from '@/lib/email/branding';
 import type { Locale } from '@/lib/i18n/config';
 import { isValidLocale, defaultLocale } from '@/lib/i18n/config';
 import { supabaseServer } from '@/lib/supabaseServer';
+import {
+  preSendGate,
+  mayProceed,
+  refusalReason,
+  recordSendFailed,
+  isDefiniteRejection,
+  supersedeAfterOwnerSend,
+  type GateDecision,
+  type SendOrigin,
+} from '@/lib/business-os/jobs/preSendGate';
+import type { SendFunctionSender } from '@/lib/business-os/jobs/jobs';
+import type { HandlerFacts } from '@/lib/business-os/jobs/whoHandles';
 import { packageSessionLines } from '@/lib/scheduling/packageSessionLines';
 // The payment half of a reschedule email. Each is the SAME rule used elsewhere:
 // the settled checks the reminder sender reads, and the card/bank resolver the
@@ -55,7 +67,8 @@ import { hasBeenRefunded } from '@/lib/payments/invoiceSettlement';
 import { resolveInvoicePaymentOptions } from '@/lib/payments/invoicePaymentOptions';
 import { invoicePayLink } from '@/lib/payments/invoicePayLink';
 import { resolvePaymentCollectionCapability } from '@/lib/payments/stripeAccountContext';
-import { safeTimezone } from '@/lib/scheduling/businessTime';
+/* `businessDateKey`: the intake reminder's wording follows the business calendar (SA audit M3). */
+import { businessDateKey, safeTimezone } from '@/lib/scheduling/businessTime';
 
 const logger = createLogger({ service: 'BookingEmailService' });
 
@@ -105,8 +118,39 @@ export { generateBookingToken, verifyBookingToken };
 interface EmailResult {
   sent: boolean;
   error?: string;
+  /**
+   * The pre-send gate stopped it (Learning Loop Phase A 5b): another sender
+   * works the job, or its interval holds. A decision, not a failure. `error`
+   * carries the gate's reason.
+   */
+  skipped?: boolean;
+  /** The gate could not tell who handles the job: not sent, ask again later (SR-11). */
+  deferred?: boolean;
 }
 
+
+/**
+ * Whole calendar days from `from` to `to`, each read as a date on the
+ * business's clock. Exported for the intake wording test (SA audit M3).
+ */
+export function calendarDaysOnBusinessClock(from: Date, to: Date, timezone: string): number {
+  const asUtc = (key: string) => {
+    const [y, m, d] = key.split('-').map(Number);
+    return Date.UTC(y, m - 1, d);
+  };
+  return Math.round((asUtc(businessDateKey(to, timezone)) - asUtc(businessDateKey(from, timezone))) / 86_400_000);
+}
+
+/**
+ * The reschedule URL for a manage token: on a named session where there is
+ * one (`?task=reschedule&session=<id>`, the shape the confirmation email
+ * uses), the plain path otherwise. Exported for the guard test (SA audit M4).
+ */
+export function rescheduleLink(token: string, meetingId?: string | null): string {
+  return meetingId
+    ? `${appUrl()}/book/manage/${token}?task=reschedule&session=${encodeURIComponent(meetingId)}`
+    : `${appUrl()}/book/manage/${token}/reschedule`;
+}
 
 /**
  * The reschedule link, or nothing at all.
@@ -118,12 +162,20 @@ interface EmailResult {
 function manageUrlFor(
   bookingId: string,
   clientEmail: string,
-  log: { warn: (ctx: Record<string, unknown>, msg: string) => void }
+  log: { warn: (ctx: Record<string, unknown>, msg: string) => void },
+  /**
+   * The SESSION the link should move, where the caller named one (SA audit
+   * M4, ClickUp 1gaepaw0wjg). The plain `/reschedule` path drops any query and
+   * lands on the newest occurrence, so a session-2 reminder opened the panel
+   * on the package's last session. With a meeting, the same shape the
+   * confirmation email uses: `?task=reschedule&session=<id>`.
+   */
+  meetingId?: string | null
 ): string | null {
   if (!appUrl()) return null;
 
   try {
-    return `${appUrl()}/book/manage/${generateBookingToken(bookingId, clientEmail)}/reschedule`;
+    return rescheduleLink(generateBookingToken(bookingId, clientEmail), meetingId);
   } catch (err) {
     log.warn({ err, bookingId }, 'Could not sign a manage link; sending the reminder without one');
     return null;
@@ -2621,7 +2673,20 @@ export class BookingEmailService {
   static async sendMeetingReminder(
     bookingId: string,
     userId: string,
-    options: { notifyClient: boolean; notifyOwner: boolean }
+    options: {
+      notifyClient: boolean;
+      notifyOwner: boolean;
+      /**
+       * The MEETING this reminder is for, where the caller resolved one.
+       *
+       * The booking's `start_time` is its FIRST hour; a make-up or a package
+       * session lives only in `scheduling_meetings`, so a reminder for it named
+       * the wrong day (ClickUp 1gaepaw0wjg). Given, its hour is the one the
+       * email names and its id files the mail on that attempt. Absent, the
+       * booking's own time, as before.
+       */
+      meeting?: { id: string; startTime: string; timezone?: string | null };
+    }
   ): Promise<{ sent: boolean; error?: string }> {
     const requestLogger = logger.child({ bookingId, userId, action: 'sendMeetingReminder' });
 
@@ -2634,7 +2699,11 @@ export class BookingEmailService {
       }
       const booking = bookingResult.data;
 
-      const startsAt = booking.start_time ? new Date(booking.start_time) : null;
+      const startsAt = options.meeting
+        ? new Date(options.meeting.startTime)
+        : booking.start_time
+          ? new Date(booking.start_time)
+          : null;
       if (!startsAt || Number.isNaN(startsAt.getTime())) {
         return { sent: false, error: 'Booking has no start time' };
       }
@@ -2650,7 +2719,10 @@ export class BookingEmailService {
       const businessName =
         (profile?.company_name as string) || (profile?.invoice_company_name as string) || 'your appointment';
       const serviceName = serviceResult.data?.service_name ?? 'appointment';
-      const timezone = (booking as { timezone?: string }).timezone ?? 'UTC';
+      /* The meeting's own zone where it has one (SA audit F1): a session can
+         be agreed in a different zone from the booking that sold it. */
+      const timezone =
+        options.meeting?.timezone || ((booking as { timezone?: string }).timezone ?? 'UTC');
 
       /*
        * Who this is about.
@@ -2738,7 +2810,7 @@ export class BookingEmailService {
              * does not point at one.
              */
             manageUrl: canStillChange
-              ? manageUrlFor(booking.id, clientEmail, requestLogger)
+              ? manageUrlFor(booking.id, clientEmail, requestLogger, options.meeting?.id ?? null)
               : null,
             branding,
             locale,
@@ -2799,6 +2871,8 @@ export class BookingEmailService {
              * that currently stands.
              */
             bookingId: booking.id,
+            /* The attempt it is for, when the caller named one. */
+            ...(options.meeting ? { meetingId: options.meeting.id } : {}),
             kind: 'meeting_reminder',
             result: outcome,
           }).catch(err => requestLogger.warn({ err }, 'Email logging failed (non-blocking)'));
@@ -2888,6 +2962,7 @@ export class BookingEmailService {
              * that currently stands.
              */
             bookingId: booking.id,
+            ...(options.meeting ? { meetingId: options.meeting.id } : {}),
             kind: 'meeting_reminder_owner',
             result: outcome,
           }).catch(err => requestLogger.warn({ err }, 'Email logging failed (non-blocking)'));
@@ -2913,7 +2988,19 @@ export class BookingEmailService {
   static async sendIntakeFormRequest(
     bookingId: string,
     userId: string,
-    options?: {
+    options: {
+      /**
+       * Who is sending (Learning Loop Phase A 5b, OQ-12). REQUIRED, no default:
+       * the intake chaser (`chaser:chase_intake`), the day-before reminder
+       * (`chaser:intake_reminder`), an agent, the owner, or the client's own
+       * booking on the website (`client:own_action`, which the gate is not
+       * asked about: it answers the client's act at that moment).
+       */
+      sender: SendFunctionSender;
+      /** Where the send came from, stored on the decision. Ids only. */
+      origin?: SendOrigin;
+      /** One facts load per run, from a caller with many bookings. */
+      facts?: HandlerFacts;
       /**
        * The owner pressed Send on this booking, rather than a client's own
        * booking triggering it.
@@ -2934,6 +3021,14 @@ export class BookingEmailService {
        * receive a message that reads as if it were the first one.
        */
       reminder?: boolean;
+      /**
+       * The hour the form prepares for, where the caller resolved the
+       * booking's next meeting (ClickUp 1gaepaw0wjg). A make-up or a package
+       * session is not the booking's `start_time`, and a package container
+       * has none, so the email named the wrong day or the day it was bought.
+       * Absent, the booking's own time, as before.
+       */
+      slot?: { start: string; end: string | null; meetingId?: string | null };
     }
   ): Promise<EmailResult> {
     const requestLogger = logger.child({ bookingId, userId, action: 'sendIntakeFormRequest' });
@@ -3031,7 +3126,7 @@ export class BookingEmailService {
          * was told the same thing as one that had never switched it on.
          */
         requestLogger.info(
-          { manual: !!options?.manual, blocked },
+          { manual: !!options.manual, blocked },
           'Intake not sendable for this business, skipping'
         );
         return {
@@ -3048,7 +3143,8 @@ export class BookingEmailService {
       // Generate booking management token and URLs
       const token = generateBookingToken(bookingId, clientEmail);
       const intakeFormUrl = `${appUrl()}/book/manage/${token}/intake`;
-      const rescheduleUrl = `${appUrl()}/book/manage/${token}/reschedule`;
+      /* On the named session where the caller resolved one (SA audit M4). */
+      const rescheduleUrl = rescheduleLink(token, options.slot?.meetingId ?? null);
       const cancelUrl = `${appUrl()}/book/manage/${token}/cancel`;
 
       /*
@@ -3062,10 +3158,18 @@ export class BookingEmailService {
        * Falls back to when the booking was made, which is a true date about
        * this booking rather than a fabricated one.
        */
-      const startTime = booking.start_time
-        ? new Date(booking.start_time)
-        : new Date(booking.created_at);
-      const endTime = booking.end_time ? new Date(booking.end_time) : null;
+      const startTime = options.slot
+        ? new Date(options.slot.start)
+        : booking.start_time
+          ? new Date(booking.start_time)
+          : new Date(booking.created_at);
+      const endTime = options.slot
+        ? options.slot.end
+          ? new Date(options.slot.end)
+          : null
+        : booking.end_time
+          ? new Date(booking.end_time)
+          : null;
       const durationMinutes = endTime
         ? Math.round((endTime.getTime() - startTime.getTime()) / 60000)
         : 0;
@@ -3076,9 +3180,20 @@ export class BookingEmailService {
       // The business's clock, resolved once and reused by the CRM entry below.
       const businessZone = await getBusinessTimezone(userId, booking.timezone);
 
+      /*
+       * Which day the meeting is, on the business calendar, so a reminder says
+       * "today", "tomorrow" or the date instead of always "tomorrow" (SA audit
+       * M3): the chase goes up to 7 days ahead, the day-before reminder can go
+       * the same day.
+       */
+      const meetingDays = calendarDaysOnBusinessClock(new Date(), startTime, businessZone);
+      const reminderWhen: 'today' | 'tomorrow' | 'later' =
+        meetingDays <= 0 ? 'today' : meetingDays === 1 ? 'tomorrow' : 'later';
+
       // Generate email
       const { subject, html } = generateIntakeRequestEmail({
-        isReminder: !!options?.reminder,
+        isReminder: !!options.reminder,
+        reminderWhen,
         clientName,
         clientEmail,
         serviceName: service.service_name,
@@ -3094,6 +3209,48 @@ export class BookingEmailService {
         locale
       });
 
+      /*
+       * ───────────────────────────────────────────────────────────────────────
+       * THE ONE GATE (Learning Loop Phase A 5b, S-22 to S-25, N-2, N-3, F-5).
+       *
+       * The shared function of the intake job, so every sender passes here,
+       * after this function's own refusals and before the transport. Two
+       * chasers do this job (`chase_intake`, `intake_reminder`): the claim keeps
+       * one request per booking per day across them, the agents and the owner.
+       * The claim row is written BEFORE the send, so two overlapping hourly
+       * reminder runs cannot both pass (F-5). The owner's press is recorded and
+       * never refused. The booking was read user-scoped above (SA SR-12).
+       *
+       * Not asked for `client:own_action`: the request a client's own website
+       * booking sets off is the bypass guard's "answers the client's own
+       * action" class, and claiming it would refuse the day-before reminder.
+       *
+       * ASKING IS NOT CHASING (SA CR5b-2). A booking whose request never went
+       * (no `intake_sent_at`, read user-scoped above) gets its FIRST request
+       * under `intake_first_request`, an `owner_only` job that is recorded
+       * and refuses nothing, and is never a claim on `intake_chase`. So a
+       * booking the owner makes for tomorrow still gets its day-before
+       * reminder, as today. Picked here from the fact, never by a caller flag.
+       * ───────────────────────────────────────────────────────────────────────
+       */
+      const intakeJob = booking.intake_sent_at ? 'intake_chase' : 'intake_first_request';
+      let gate: GateDecision | null = null;
+      if (options.sender !== 'client:own_action') {
+        gate = await preSendGate({
+          userId,
+          jobId: intakeJob,
+          entity: { type: 'booking', id: bookingId },
+          contactId: booking.contact_id ?? null,
+          sender: options.sender,
+          origin: options.origin ?? {},
+          ...(options.facts ? { facts: options.facts } : {}),
+        });
+        if (!mayProceed(gate)) {
+          requestLogger.info({ reasons: gate.reasons, defer: gate.defer }, 'Intake request not sent: the gate stopped it');
+          return { sent: false, skipped: true, deferred: gate.defer, error: refusalReason(gate) };
+        }
+      }
+
       // Send email
       const result = await sendEmail({
         kind: 'transactional',
@@ -3102,6 +3259,16 @@ export class BookingEmailService {
         html,
         ownerUserId: userId
       });
+
+      /* A definite rejection releases the claim (W-Q5); an unknown outcome keeps it. */
+      if (gate && !result.sent && isDefiniteRejection(result)) await recordSendFailed(gate, userId);
+
+      /* The owner's request went: close what the automatic senders had queued
+         for this booking, as `sent_by_owner` (J-R8, SA SR-6). After success
+         only, and only for a chase: a first request supersedes nothing (CR5b-2). */
+      if (gate && result.sent && options.sender === 'owner' && intakeJob === 'intake_chase') {
+        await supersedeAfterOwnerSend({ userId, jobId: 'intake_chase', entityId: bookingId, decisionId: gate.decisionId });
+      }
 
       if (result.sent) {
         /*
@@ -3157,7 +3324,8 @@ export class BookingEmailService {
           description: JSON.stringify({
             kind: 'intake_form_sent',
             service: service.service_name,
-            bookingDate: booking.start_time || undefined,
+            /* The hour the email named (see `slot`). */
+            bookingDate: options.slot?.start || booking.start_time || undefined,
             /* Same reasoning as the confirmation entry. */
             timeZone: businessZone,
           }),

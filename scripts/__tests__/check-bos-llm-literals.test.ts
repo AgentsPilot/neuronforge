@@ -339,13 +339,21 @@ describe('T4-1: the gate on this tree (AC-11)', () => {
     expect(files.filter((rel) => rel.startsWith('scripts/'))).toEqual([SETTINGS_SCRIPT]);
   });
 
-  it('leaves the two chat paths that choose their own model out of scope, as decided', () => {
-    // DEC-11 / F-13 / V-4: neither imports the catalog; both are stopped by the
-    // chat kill switch instead. If either is ever wired to settings it joins
-    // this scope automatically, and this expectation is what says so.
-    expect(files).not.toContain('lib/business-os/IntentParser.ts');
-    expect(files.filter((rel) => rel.endsWith('AIDataLayerService.ts'))).toEqual([]);
-  });
+  /*
+   * ── REMOVED 2026-12-09: "leaves the two chat paths that choose their own
+   *    model out of scope, as decided" ───────────────────────────────────────
+   *
+   * It asserted `files` held neither `lib/business-os/IntentParser.ts` (chat
+   * v1) nor any `AIDataLayerService.ts` (chat v2). Both stacks were deleted
+   * that day, so both expectations became true of every possible `files`, and
+   * the test reduced to `expect(true).toBe(true)` while reading as coverage of
+   * DEC-11 / F-13 / V-4 — exactly the rot the block below this one warns
+   * about ("an entry naming a file that no longer exists, which quietly
+   * becomes a no-op"). It is deleted rather than re-pointed because the
+   * decision it recorded no longer has a subject: the one chat path left,
+   * `bizql/planner/Planner.ts`, resolves its model from settings and is in the
+   * INCLUSION list above.
+   */
 });
 
 /**

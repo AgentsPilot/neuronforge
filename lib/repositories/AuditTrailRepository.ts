@@ -91,6 +91,18 @@
 // Live audit only: an archived entry is not read, so the page says "No sync on
 // record", never "Never".
 //
+// THE SEVENTH ADMIN EXCEPTION (learning loop Phase B, slice B-1, B2-R10, SA
+// ruling SB-4 and correction S-3): `listAdminLeadAlertNotSentForAccount` reads
+// the G-1 records (`BOS_LEAD_ALERT_NOT_SENT`) of ONE admin-selected account, for
+// the "lead alert reach" measure. It is `.eq('user_id', accountId)`-scoped,
+// selects only the id, the time, the contact id and `details->>reason` (the
+// reason only, no other `details` key), pages at 1,000 and returns an ERROR at
+// its ceiling rather than a partial list. Its only caller is
+// `app/api/admin/business-os/accounts/[accountId]/learning-loop/route.ts`,
+// behind `requireAdmin` (pinned by adminReadMethods.guard.test.ts). Live audit
+// only: the route reads the archive cutoff and shows the measure as not
+// measured for weeks before it (SB-6).
+//
 // THE SERVER-SIDE EXISTENCE CHECK (credits boost slice 4b.2, SA CR-1):
 // `hasFindingEntry` answers one yes / no: does this account already hold a
 // `BOS_BOOST_FLAGGED` entry with this reason on this purchase? It is scoped
@@ -106,7 +118,8 @@ import { AI_ACTION_ENTITY_TYPE, AI_ACTION_EVENT_PREFIX } from '@/lib/audit/reque
 import { OWNER_HIDDEN_ENTITY_TYPES, isOwnerHiddenFilter } from '@/lib/audit/ownerVisibility';
 import type { AuditSeverity } from '@/lib/audit/types';
 import { AUDIT_EVENTS } from '@/lib/audit/events';
-import type { AgentRepositoryResult as RepositoryResult } from './types';
+import type { AdminLeadAlertNotSentRow, AgentRepositoryResult as RepositoryResult } from './types';
+import { readAllPages } from './adminPagedRead';
 
 /**
  * The columns an owner may read: exactly the fields the /monitoring page uses,
@@ -203,6 +216,12 @@ export interface OwnerAuditRow {
 
 /** The only columns the admin AI-failures read selects. */
 export const ADMIN_AI_FAILURE_COLUMNS = 'id, created_at, entity_id, details';
+
+/**
+ * The only columns the G-1 read selects (learning loop Phase B): the reason is
+ * projected out of `details` in the query, so no other `details` key is read.
+ */
+export const ADMIN_LEAD_ALERT_NOT_SENT_COLUMNS = 'id, created_at, entity_id, reason:details->>reason';
 
 /** Upper bound on `listAdminAiFailures`'s limit. */
 export const ADMIN_AI_FAILURES_MAX_LIMIT = 50;
@@ -603,6 +622,35 @@ export class AuditTrailRepository {
       return { data: null, error: error as Error };
     }
   }
+  /**
+   * ADMIN ONLY, ONE ACCOUNT — see the header (the seventh exception). The G-1
+   * records of `accountId` created in `[since, until)`, oldest first.
+   */
+  async listAdminLeadAlertNotSentForAccount(
+    accountId: string,
+    window: { since: Date; until: Date }
+  ): Promise<RepositoryResult<AdminLeadAlertNotSentRow[]>> {
+    const result = await readAllPages<AdminLeadAlertNotSentRow>('listAdminLeadAlertNotSentForAccount', (from, to) =>
+      this.supabase
+        .from('audit_trail')
+        .select(ADMIN_LEAD_ALERT_NOT_SENT_COLUMNS)
+        .eq('user_id', accountId)
+        .eq('action', AUDIT_EVENTS.BOS_LEAD_ALERT_NOT_SENT)
+        .gte('created_at', window.since.toISOString())
+        .lt('created_at', window.until.toISOString())
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to)
+        .then(answer => ({ data: answer.data as unknown as AdminLeadAlertNotSentRow[] | null, error: answer.error }))
+    );
+    if (result.error || !result.data) {
+      this.logger.error({ err: result.error, accountId }, 'Failed to list the lead alert non-sends of an account for admin');
+      return { data: null, error: result.error };
+    }
+    this.logger.info({ accountId, rows: result.data.rows.length }, 'Admin read an account\'s lead alert non-sends');
+    return { data: result.data.rows, error: null };
+  }
+
   /**
    * ADMIN ONLY, ALL ACCOUNTS — see the header. The exact number of audit rows,
    * every account, in `[window.start, window.end]` (both inclusive, as the admin

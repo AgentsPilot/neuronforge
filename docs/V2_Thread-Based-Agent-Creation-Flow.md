@@ -1,6 +1,6 @@
 # Thread-Based Agent Creation Flow Diagram
 
-> **Last Updated**: 2026-06-01
+> **Last Updated**: 2026-12-06
 
 ## Overview
 This diagram shows the complete user journey through the V2 agent creation page (`app/v2/agents/new/page.tsx`).
@@ -287,10 +287,10 @@ This diagram shows the complete user journey through the V2 agent creation page 
 │  Agent Generation (createAgent)                                     │
 │  ─────────────────────────────────────────────────────────────────  │
 │                                                                     │
-│  Checks feature flag: useV6AgentGeneration()                        │
+│  Always V6 (NEXT_PUBLIC_USE_V6_AGENT_GENERATION retired 2026-12-06) │
 │                                                                     │
 │  ┌───────────────────────────────────────────────────────────────┐  │
-│  │  V6 FLOW (flag enabled) — IntentContract Pipeline (Pipeline A)│  │
+│  │  V6 FLOW — IntentContract Pipeline (Pipeline A)               │  │
 │  │  ─────────────────────────────────────────────────────────    │  │
 │  │                                                               │  │
 │  │  POST /api/v6/generate-ir-intent-contract                     │  │
@@ -327,10 +327,13 @@ This diagram shows the complete user journey through the V2 agent creation page 
 │  └───────────────────────────────────────────────────────────────┘  │
 │                                                                     │
 │  ┌───────────────────────────────────────────────────────────────┐  │
-│  │  V4 FLOW (flag disabled) — OpenAI 3-Stage Generation          │  │
+│  │  V4 FLOW — DEPRECATED, UNCALLED (flag retired 2026-12-06)     │  │
 │  │  ─────────────────────────────────────────────────────────    │  │
 │  │                                                               │  │
 │  │  POST /api/generate-agent-v4                                  │  │
+│  │  Kept as generateAgentDataViaLegacyV4() in                    │  │
+│  │  app/v2/agents/new/legacyV4AgentGeneration.ts; nothing        │  │
+│  │  calls it.                                                    │  │
 │  │  (The route is V4-only as of 2026-05-31; the                  │  │
 │  │   USE_AGENT_GENERATION_ENHANCED_TECHNICAL_WORKFLOW_REVIEW     │  │
 │  │   flag that picked V5 was retired — see docs/FEATURE_FLAGS.md │  │
@@ -342,7 +345,7 @@ This diagram shows the complete user journey through the V2 agent creation page 
 │  │                                                               │  │
 │  └───────────────────────────────────────────────────────────────┘  │
 │                                                                     │
-│  After either flow:                                                 │
+│  After generation:                                                  │
 │  1. Check for required input parameters (input_schema)              │
 │     • Pre-fills values from resolved_user_inputs if available       │
 │     • If unresolved required params exist, start input param flow   │
@@ -362,10 +365,8 @@ This diagram shows the complete user journey through the V2 agent creation page 
 │        edits from the agent edit page.)                             │
 │     • Links thread to agent (thread_id passed)                      │
 │     • Post-creation handoff:                                         │
-│       - Flag OFF (default): success message; 300 ms later           │
-│         router.push to /agents/{id}.  (legacy behavior)             │
-│       - Flag ON (NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_        │
-│         CREATION): show "Test it now? (runs on REAL data)" card     │
+│       - Always (flag retired 2026-12-06):                           │
+│         show "Test it now? (runs on REAL data)" card                │
 │         + a "Calibration Test Run" step on the left Setup Progress  │
 │         map. Accept → records decision + fires background           │
 │         calibration → /v2/agent-list. Decline → /v2/agent-list.     │
@@ -374,7 +375,7 @@ This diagram shows the complete user journey through the V2 agent creation page 
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-> **Note (post-creation calibration, 2026-06-27):** When `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION` is ON, `executeAgentCreation()` no longer auto-redirects to `/agents/{id}`. Instead it surfaces a calibration prompt (approve/decline) and routes to `/v2/agent-list`, where the new agent is gated by `agents.calibration_status` until calibration passes. Accepting fires a background calibration that emails the result. Full detail: [POST_CREATION_CALIBRATION_FLOW.md](/docs/Calibration/POST_CREATION_CALIBRATION_FLOW.md). Flag OFF = the legacy 300 ms redirect, unchanged.
+> **Note (post-creation calibration, 2026-06-27; flag retired 2026-12-06):** `executeAgentCreation()` no longer auto-redirects to `/agents/{id}`. Instead it surfaces a calibration prompt (approve/decline) and routes to `/v2/agent-list`, where the new agent is gated by `agents.calibration_status` until calibration passes. Accepting fires a background calibration that emails the result. Full detail: [POST_CREATION_CALIBRATION_FLOW.md](/docs/Calibration/POST_CREATION_CALIBRATION_FLOW.md). This used to be gated by `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION`; the flag was retired on 2026-12-06 and the prompt is unconditional. The legacy 300 ms redirect is kept only as a DEPRECATED comment in `executeAgentCreation()`.
 
 > **Note (R1 cleanup, 2026-05-24):** Phase 4 ("Technical Workflow Generation") has been removed from the agent-creation flow. The V2 frontend only ever orchestrates Phases 1-3 (Describe → Clarify → Enhance → Approve), after which agent generation runs via V6 or V4 directly. Phase 4 was never wired into the production frontend; the supporting backend branch, validation schema, and helper utility were removed in R1.
 
@@ -439,8 +440,8 @@ This diagram shows the complete user journey through the V2 agent creation page 
    ↓
 7. User clicks "Yes, perfect!" → createAgent() called
    ↓
-8a. V6 flag ON:  POST /api/v6/generate-ir-intent-contract (IntentContract pipeline)
-8b. V6 flag OFF: POST /api/generate-agent-v4 (V4-only since 2026-05-31)
+8. POST /api/v6/generate-ir-intent-contract (IntentContract pipeline; always,
+   since NEXT_PUBLIC_USE_V6_AGENT_GENERATION was retired 2026-12-06)
    ↓
 9. Input parameters collected (if required and not already resolved)
    ↓
@@ -449,10 +450,9 @@ This diagram shows the complete user journey through the V2 agent creation page 
 11. User selects schedule → executeAgentCreation()
    ↓
 12. POST /api/create-agent saves agent AND inline-saves input_values (E9),
-    then 300 ms later router.push('/agents/{id}')
+    then the post-creation calibration prompt (approve / decline)
 
 API Calls (V6):  init-thread + process-message × (N+1)  +  generate-ir-intent-contract + create-agent
-API Calls (V4):  init-thread + process-message × (N+1)  +  generate-agent-v4 + create-agent
   where N = number of Phase 2 questions actually asked (3–6 typical; ≤10 per session)
 ```
 
@@ -555,9 +555,9 @@ API Calls (V4):  init-thread + process-message × (N+1)  +  generate-agent-v4 + 
 | `processPhase3()` | Phase 3 enhancement (OAuth gate, mini-cycle, E2/F3 corrective retry handled server-side) |
 | `handleConnectPlugin()` | OAuth plugin connection — re-runs Phase 3 with updated `connected_services` |
 | `handleSkipPlugin()` | Decline plugin and re-run Phase 3 with `declined_services` |
-| `createAgent()` | Calls V6 (`/api/v6/generate-ir-intent-contract`) or V4 (`/api/generate-agent-v4`) per `useV6AgentGeneration()` |
-| `executeAgentCreation()` | Single POST to `/api/create-agent` (with `input_values` folded in — E9). Then, flag-gated: either the legacy redirect to `/agents/{id}`, or the post-creation calibration prompt → `/v2/agent-list`. |
-| `handleStartCalibration()` / `handleSkipCalibration()` | Post-creation calibration prompt handlers — record the decision, set `calibrationChoice` (drives the Setup Progress "Calibration Test Run" box), fire a background calibration on accept, navigate to `/v2/agent-list`. Gated by `useMoveToCalibrationAfterCreation()`. |
+| `createAgent()` | Calls V6 (`/api/v6/generate-ir-intent-contract`). The V4 branch was moved, uncalled and deprecated, to `legacyV4AgentGeneration.ts` when `NEXT_PUBLIC_USE_V6_AGENT_GENERATION` was retired (2026-12-06) |
+| `executeAgentCreation()` | Single POST to `/api/create-agent` (with `input_values` folded in — E9). Then the post-creation calibration prompt → `/v2/agent-list` (unconditional since 2026-12-06; the legacy redirect to `/agents/{id}` is a DEPRECATED comment). |
+| `handleStartCalibration()` / `handleSkipCalibration()` | Post-creation calibration prompt handlers — record the decision, set `calibrationChoice` (drives the Setup Progress "Calibration Test Run" box), fire a background calibration on accept, navigate to `/v2/agent-list`. Ungated since `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION` was retired (2026-12-06). |
 | `handleSend()` | Handles user input — answers, feedback, free-text |
 | `handleApprove()` | Approve plan → start the create flow |
 | `handleEdit()` | V10: Start edit flow with `user_feedback` |
@@ -574,8 +574,8 @@ API Calls (V4):  init-thread + process-message × (N+1)  +  generate-agent-v4 + 
 
 | Route | Pipeline | Called When |
 |-------|----------|------------|
-| `/api/v6/generate-ir-intent-contract` | **V6 IntentContract pipeline (Pipeline A)** — IntentContract → CapabilityBinderV2 → IntentToIRConverter → ExecutionGraphCompiler | `useV6AgentGeneration()` enabled |
-| `/api/generate-agent-v4` | V4 OpenAI 3-stage generation (V5 retired 2026-05-31) | `useV6AgentGeneration()` disabled |
+| `/api/v6/generate-ir-intent-contract` | **V6 IntentContract pipeline (Pipeline A)** — IntentContract → CapabilityBinderV2 → IntentToIRConverter → ExecutionGraphCompiler | Always (from `createAgent()`) |
+| `/api/generate-agent-v4` | V4 OpenAI 3-stage generation (V5 retired 2026-05-31) | Not called from this flow since 2026-12-06 (deprecated `legacyV4AgentGeneration.ts`, uncalled) |
 | `/api/create-agent` | Final atomic agent insert. **E9: also inline-saves `agent_configurations.input_values` when the request includes `input_values`.** | After scheduling step in `executeAgentCreation()` |
 | `/api/agent-configurations/save-inputs` | Canonical write path for **post-creation** input edits from the agent edit page. NOT called from the creation flow anymore (folded into `/api/create-agent` by E9). | From the agent edit page's input-config drawer |
 
@@ -633,15 +633,15 @@ To simulate the flow yourself:
    - `POST /api/agent-creation/process-message` (phase 1)
    - `POST /api/agent-creation/process-message` (phase 2) — ONE call per question; expect N+1 calls (the last one returns `phase2_done: true`)
    - `POST /api/agent-creation/process-message` (phase 3)
-   - `POST /api/v6/generate-ir-intent-contract` OR `POST /api/generate-agent-v4`
+   - `POST /api/v6/generate-ir-intent-contract`
    - `POST /api/create-agent` (ONE call — E9 folds input save in; no separate `/api/agent-configurations/save-inputs` should appear in the create flow)
 5. Check Supabase `agent_prompt_threads` table for new row
 6. Answer the questions one at a time — verify each response has `question.id` UNIQUE across the whole thread (E5; e.g. q1, q2, …, qN — never repeated)
 7. `grep "Phase 2 turn decision" dev.log` — verify the E6 `ai_reasoning` breadcrumb fires per turn with a sensible explanation
 8. Test "Need changes" button → Should trigger Phase 2 with `user_feedback` (mini-cycle)
 9. Test OAuth gate: Use prompt requiring unconnected plugin → Should show connect cards
-10. Test "Yes, perfect!" → Should call V6 or V4 generation, then create-agent
-11. Verify agent is created and redirects to `/agents/{id}` within ~300 ms of the success message
+10. Test "Yes, perfect!" → Should call V6 generation, then create-agent
+11. Verify agent is created and, after the success card, the calibration prompt appears (approve / decline both go to `/v2/agent-list`)
 
 ### V10 Mini-Cycle Testing:
 - Create prompt that requires user_inputs_required (e.g., specific email addresses)
@@ -684,6 +684,7 @@ Try-Catch Boundaries:
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-06 | Always-on flag retirement | `NEXT_PUBLIC_USE_V6_AGENT_GENERATION` and `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION` retired: `createAgent()` always uses V6, and the post-creation calibration prompt is unconditional. The V4 branch and the 300 ms redirect are kept as deprecated, uncalled legacy paths. See [the workplan](/docs/workplans/retire-always-on-feature-flags-workplan.md). |
 | 2026-06-27 | Post-creation calibration handoff | Documented the flag-gated post-creation calibration prompt: `executeAgentCreation()` now branches on `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION` — flag OFF keeps the legacy 300 ms redirect to `/agents/{id}`; flag ON shows an approve/decline calibration prompt (+ a "Calibration Test Run" step on the left Setup Progress map) and routes to `/v2/agent-list`, where the agent is gated by `agents.calibration_status`. Accept fires a background calibration that emails the result. See [POST_CREATION_CALIBRATION_FLOW.md](/docs/Calibration/POST_CREATION_CALIBRATION_FLOW.md). |
 | 2026-06-01 | Phase 2 single-question + v16 prompt + V6 Pipeline A + E9 + flag retirement | Major update reflecting the merged feature cycle. Phase 2 is now SINGLE-QUESTION per turn (FR4 strict contract: `{ question, phase2_done, ai_reasoning? }` validated by `lib/validation/phase2-schema.ts`). Prompt bumped to v16. V6 endpoint corrected from `/api/v6/generate-ir-semantic` to `/api/v6/generate-ir-intent-contract` (Pipeline A — IntentContract). `/api/create-agent` now folds the input-values save inline (E9 — no separate `/api/agent-configurations/save-inputs` in the create flow; that route remains for post-creation edits). `USE_AGENT_GENERATION_ENHANCED_TECHNICAL_WORKFLOW_REVIEW` flag retired; V5 generator no longer reachable from this route. Added: F1 (answer-keying race), F2 (per-session cap reset), F3 (Phase 3 normalizer + context-aware nudge), C1 (cap to 10 inclusive), E1 (mid-loop context omission), E2 (Phase 3 entrenchment retry), E3/E3.5 (client-side hints + opening message), E4 (running Question N), E5 (no re-ask + qID uniqueness), E6 (`ai_reasoning` telemetry), E7 (Phase 3 thread-context omission by signature), E8 (Agent Draft accordions). Dropped volatile per-line refs in favour of function-name anchors. |
 | 2026-05-24 | R1 Phase 4 cleanup | Removed Phase 4 documentation as part of R1 cleanup (Phase 4 was never wired in the production frontend). System prompt bumped to v15; `process-message` now handles Phases 1-3 only; `phase4-schema.ts` no longer exists at that path; `schema-services-generator.ts` deleted. |

@@ -27,6 +27,7 @@
 import { useState } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
+import type { NeedsYouReactionContext } from '@/lib/business-os/gaps/reactionContext';
 
 /** A fortnight, as a date key in the viewer's own reckoning. */
 function twoWeeksOut(): string {
@@ -59,6 +60,12 @@ export interface ExtendQuoteDialogProps {
   onSuccess: () => void;
   /** Required: this dialog renders no error of its own. */
   onError: (message: string) => void;
+  /**
+   * The Needs-you row that opened this dialog (Learning Loop Phase A slice 6).
+   * Sent with the extend so the route records the owner's reaction; absent
+   * when the drawer opens it, and then nothing is recorded (SA SR-9).
+   */
+  needsYou?: NeedsYouReactionContext;
   t: (key: string) => string;
 }
 
@@ -70,6 +77,7 @@ export function ExtendQuoteDialog({
   onClose,
   onSuccess,
   onError,
+  needsYou,
   t,
 }: ExtendQuoteDialogProps) {
   const [validUntil, setValidUntil] = useState(twoWeeksOut);
@@ -84,7 +92,7 @@ export function ExtendQuoteDialog({
       const response = await fetch(`/api/business-os/proposals/${proposalId}/extend`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ valid_until: validUntil, notify_client: notifyClient }),
+        body: JSON.stringify({ valid_until: validUntil, notify_client: notifyClient, ...(needsYou ? { needsYou } : {}) }),
       });
       const data = await response.json();
 

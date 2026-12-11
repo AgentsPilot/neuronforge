@@ -125,7 +125,27 @@ export function scheduleOf(item: MoneyItem, t: (key: string) => string): Schedul
   if (item.plan) {
     return item.plan.periods.map(period => ({
       key: period.id,
-      label: `${t('payments.period') || 'Payment'} ${period.installmentNumber}`,
+      /*
+       * "Payment 2 OF 2", not "Payment 2".
+       *
+       * A bare ordinal answers half the question. "Payment 2" beside an
+       * amount does not say whether the arrangement is finished or has four
+       * more periods to run, which is the first thing an owner wants to know
+       * about money that has not arrived — and the row above already prints
+       * "1/2 paid", so the page held the figure and the line did not use it.
+       *
+       * Falls back to the old wording while a dictionary lacks the key, like
+       * the rest of this page's newer copy: `t()` returns the key itself for a
+       * missing entry, so a miss must never be rendered.
+       */
+      label:
+        t('payments.period_of') !== 'payments.period_of'
+          ? t('payments.period_of')
+              .replace('{number}', String(period.installmentNumber))
+              .replace('{count}', String(item.plan?.installmentCount ?? 0))
+          : `${t('payments.period') || 'Payment'} ${period.installmentNumber}`,
+      /* The invoice that bills this period, where one does. See `reference`. */
+      reference: period.invoiceNumber ?? null,
       /* Paid: the day it arrived. Not yet: the day it is due. */
       date: period.paidAt ?? period.dueDate ?? null,
       dateKind: period.paidAt ? 'paid' : 'due',
@@ -332,6 +352,14 @@ export function refundNoteFor(
 export interface ScheduleRow {
   key: string;
   label: string;
+  /**
+   * The invoice this line was billed as, where it was billed as one.
+   *
+   * Drawn beside the label so a period and the invoice carrying it are
+   * visibly one piece of money. Absent on a card-billed period, which raises
+   * no invoice, and on an entry row, which IS the invoice.
+   */
+  reference?: string | null;
   date: string | null;
   dateKind: string;
   status: string;
@@ -743,8 +771,24 @@ export function MoneyOrderDrawer({
 
                   <div className={`min-w-0 flex-1 ${last ? '' : 'pb-5'}`}>
                     <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <span className="text-[14px] font-semibold text-[var(--v2-text-primary)]">
+                      {/* A flex gap rather than a margin, for the reason given
+                          at the card's copy of this line: a margin on an
+                          isolated inline element showed no space at all. */}
+                      <span className="flex flex-wrap items-baseline gap-x-2 text-[14px] font-semibold text-[var(--v2-text-primary)]">
                         {row.label}
+                        {/* The invoice this period was billed as, so the line
+                            and the invoice list name one piece of money. Set
+                            only on an invoice-backed period — see `reference`.
+
+                            `<bdi>` for the reason given at the card's copy of
+                            this line: the label ends in a digit, this is
+                            Latin, and without an isolate the two merge into
+                            "INV-000612" under RTL. */}
+                        {row.reference && (
+                          <bdi className="font-normal text-[12.5px] text-[var(--v2-text-muted)]">
+                            {row.reference}
+                          </bdi>
+                        )}
                       </span>
                       <span className="text-[14px] font-bold text-[var(--v2-text-primary)]">
                         {formatCurrency(row.amount, row.currency)}
@@ -797,12 +841,47 @@ export function MoneyOrderDrawer({
                       heading. The frame is drawn once here, and the entries
                       contribute their buttons into it.
                     */}
+                    {/*
+                      ─────────────────────────────────────────────────────
+                      A ROW WITH NOTHING TO PRESS SAYS WHY.
+
+                      Entries come from an invoice or a payment. A dated
+                      period that was never billed has neither, so this card
+                      rendered nothing at all: the owner saw "₪400, overdue"
+                      with no control and no reason, and could only conclude
+                      the screen was broken.
+
+                      Seen live on booking `dddce501` period 2 — due 19 Nov,
+                      still `pending`, no invoice, no transaction. There is
+                      genuinely nothing to send or mark paid until the
+                      invoice exists, and saying so is the honest face.
+                      ─────────────────────────────────────────────────────
+                    */}
+                    {(row.entries ?? []).length === 0 &&
+                      !['paid', 'refunded', 'partially_refunded', 'cancelled'].includes(
+                        row.status
+                      ) && (
+                        <p className="m-0 mt-2 text-[12px] leading-snug text-[var(--v2-text-muted)]">
+                          {t('payments.no_invoice_yet') !== 'payments.no_invoice_yet'
+                            ? t('payments.no_invoice_yet')
+                            : 'No invoice has been raised for this payment yet, so there is nothing to send or mark paid.'}
+                        </p>
+                      )}
+
                     {(row.entries ?? []).length > 0 && (
                       <div className="mt-2 rounded-xl border border-[var(--v2-border)] bg-[var(--v2-surface-hover)] p-3">
                         {(() => {
                           const number = (row.entries ?? []).find(e => e.invoiceNumber)
                             ?.invoiceNumber;
-                          return number ? (
+                          /*
+                            NOT WHEN THE ROW ABOVE ALREADY SAYS IT.
+                            The schedule line now carries the invoice number
+                            (see `ScheduleRow.reference`), so printing it again
+                            as this card's heading said "INV-00066" twice, two
+                            lines apart. Still drawn for the fallback section
+                            below, where there is no row above to name it.
+                          */
+                          return number && number !== row.reference ? (
                             <p className="m-0 mb-2 text-[12.5px] font-semibold text-[var(--v2-text-primary)]">
                               {number}
                             </p>

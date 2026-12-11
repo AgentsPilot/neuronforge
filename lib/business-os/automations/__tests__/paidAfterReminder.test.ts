@@ -20,6 +20,8 @@ jest.mock('@/lib/repositories/LeadResponseRepository', () => ({ leadResponseRepo
 jest.mock('@/lib/repositories/CRMActivityRepository', () => ({ crmActivityRepository: {} }));
 jest.mock('../install', () => ({ actedOnSince: jest.fn(), recentRuns: jest.fn() }));
 jest.mock('@/lib/repositories/CRMContactRepository', () => ({ crmContactRepository: {} }));
+/* teamWeek reads the decision store for the weekly skips (Phase A 5b); unused here. */
+jest.mock('@/lib/repositories/ClientSendDecisionRepository', () => ({ clientSendDecisionRepository: {} }));
 jest.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: jest.fn(), error: jest.fn(), info: jest.fn(), debug: jest.fn() }),
 }));

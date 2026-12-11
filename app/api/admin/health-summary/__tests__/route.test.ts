@@ -66,7 +66,35 @@ jest.mock('@/lib/repositories/AdminJobsQueuesRepository', () => ({
   },
 }));
 
+// Phase B B-3: tile 8 reads the gate's decisions across all accounts.
+const mockAllMessages = jest.fn();
+const mockEarlierMessages = jest.fn();
+jest.mock('@/lib/repositories/ClientSendDecisionRepository', () => ({
+  clientSendDecisionRepository: {
+    listAdminMessagesAllAccountsInWindow: (...a: unknown[]) => mockAllMessages(...a),
+    listAdminEarlierMessagesForEntities: (...a: unknown[]) => mockEarlierMessages(...a),
+  },
+}));
+/** The gate's intervals, fixed for the fixtures: one hours job, one once-per-entity job, the rest excluded. */
+const INVOICE_CHASE_HOURS = 72;
+jest.mock('@/lib/business-os/jobs/minInterval', () => ({
+  measuredIntervalFor: async (jobId: string) =>
+    jobId === 'invoice_chase'
+      ? { kind: 'hours', hours: 72 }
+      : jobId === 'booking_reminder'
+        ? { kind: 'once_per_entity' }
+        : { kind: 'excluded' },
+}));
+/* Counted-since is a date constant; null keeps these fixtures independent of today's date. */
+const mockCountedSince: { doubleContact: string | null } = { doubleContact: null };
+jest.mock('@/lib/business-os/learning-loop/countedSince', () => ({
+  get MEASURE_COUNTED_SINCE() {
+    return mockCountedSince;
+  },
+}));
+
 import { GET } from '../route';
+import { AdminReadCeilingError } from '@/lib/repositories/adminPagedRead';
 import { bosRowFilter } from '@/lib/business-os/llm/callCatalog';
 import { quietQueueFigures, quietSummaryRows } from '@/tests/helpers/jobs-queues-fixtures';
 
@@ -111,9 +139,14 @@ function quiet() {
   mockModeSetting.mockReturnValue({ effective: 'off', requested: 'off', refused: false });
   mockCronSummary.mockImplementation(async (_c: unknown, _jobs: unknown, now: Date) => ({ data: quietSummaryRows(now), error: null }));
   mockQueueFigures.mockResolvedValue({ data: quietQueueFigures(), error: null });
+  mockAllMessages.mockResolvedValue({ data: [], error: null });
+  mockEarlierMessages.mockResolvedValue({ data: [], error: null });
+  mockCountedSince.doubleContact = null;
 }
 
-const reads = () => [mockSettingsView, mockAuditCount, mockCount, mockCostPoints, mockCronSummary, mockQueueFigures];
+const reads = () => [
+  mockSettingsView, mockAuditCount, mockCount, mockCostPoints, mockCronSummary, mockQueueFigures, mockAllMessages, mockEarlierMessages,
+];
 
 async function json(res: Response) {
   return (await res.json()) as {
@@ -177,13 +210,16 @@ describe('Zod: the route takes no parameters', () => {
 });
 
 describe('happy path', () => {
-  it('seven tiles in order; quiet means green where eligible, entitlements for information (C-10R)', async () => {
+  it('eight tiles in order; quiet means green where eligible, entitlements for information (C-10R)', async () => {
     const res = await GET(req());
     expect(res.status).toBe(200);
     const body = await json(res);
     expect(body.data!.tiles.map((t) => t.id)).toEqual([
       'bos_ai_settings', 'bos_ai_failures', 'bos_ai_spend', 'critical_audit', 'entitlements_mode', 'scheduled_jobs', 'queues',
+      'learning_loop_double_contact',
     ]);
+    // Phase B B-3: every message read, none a double.
+    expect(tile(body, 'learning_loop_double_contact').status).toBe('green');
     for (const id of ['bos_ai_settings', 'bos_ai_failures', 'bos_ai_spend', 'critical_audit']) {
       expect(tile(body, id).status).toBe('green');
       expect(tile(body, id).headline).toBe('All clear');
@@ -408,5 +444,177 @@ describe('C-7: nothing leaks', () => {
     const served = mockLog.info.mock.calls.find(([, msg]) => msg === 'Health summary served');
     expect(served?.[0]).toMatchObject({ adminUserId: ADMIN.id, totalMs: expect.any(Number) });
     expect(Array.isArray(served?.[0].reads)).toBe(true);
+  });
+});
+
+// ── Tile 8: double contact across all businesses (Phase B slice B-3) ─────────
+
+describe('tile 8: double contact (B2-R3, OB-7, SA WR-5)', () => {
+  const A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const ID = 'learning_loop_double_contact';
+  let seq = 0;
+  const hoursAgo = (h: number) => new Date(Date.now() - h * 3600 * 1000).toISOString();
+  const msg = (
+    user: string,
+    job: string,
+    entity: string,
+    decision: 'pass' | 'owner' | 'refuse',
+    h: number,
+    over: Record<string, unknown> = {}
+  ) => ({
+    id: `d-${seq++}`,
+    user_id: user,
+    created_at: hoursAgo(h),
+    job_id: job,
+    entity_id: entity,
+    sender: decision === 'owner' ? 'owner' : 'invoice_chase_cron',
+    decision,
+    reasons: null,
+    send_failed_at: null,
+    ...over,
+  });
+  const messages = (rows: unknown[]) => mockAllMessages.mockResolvedValue({ data: rows, error: null });
+  const figures = (body: Awaited<ReturnType<typeof json>>) => tile(body, ID).figures.map((f) => f.value);
+
+  it('reads every account from 7 days plus the largest interval back, with a deadline signal', async () => {
+    const body = await json(await GET(req()));
+    expect(tile(body, ID).status).toBe('green');
+    const [window, opts] = mockAllMessages.mock.calls[0];
+    expect(Date.parse(window.until.toISOString()) - Date.parse(window.since.toISOString())).toBe(
+      (7 * 24 + INVOICE_CHASE_HOURS) * 3600 * 1000
+    );
+    expect(opts.signal).toBeInstanceOf(AbortSignal);
+    expect(mockEarlierMessages).not.toHaveBeenCalled(); // no once-per-entity message, no lookback
+  });
+
+  it('two automatic messages inside the interval → red, counted in 7 days and 24 h', async () => {
+    messages([msg(A, 'invoice_chase', 'inv-1', 'pass', 30), msg(A, 'invoice_chase', 'inv-1', 'pass', 2)]);
+    const body = await json(await GET(req()));
+    expect(tile(body, ID).status).toBe('red');
+    expect(tile(body, ID).matchedRuleId).toBe('doubleContact.any7d');
+    expect(figures(body).slice(0, 2)).toEqual(['1', '1']);
+  });
+
+  it('counts across two accounts: one double in each is 2', async () => {
+    messages([
+      msg(A, 'invoice_chase', 'inv-1', 'pass', 50),
+      msg(A, 'invoice_chase', 'inv-1', 'pass', 40),
+      msg(B, 'invoice_chase', 'inv-9', 'pass', 30),
+      msg(B, 'invoice_chase', 'inv-9', 'pass', 25),
+    ]);
+    const body = await json(await GET(req()));
+    expect(tile(body, ID).status).toBe('red');
+    expect(figures(body).slice(0, 2)).toEqual(['2', '0']);
+  });
+
+  it('WR-5: the same entity id and job under two accounts inside the interval counts 0', async () => {
+    messages([msg(A, 'invoice_chase', 'shared-entity', 'pass', 30), msg(B, 'invoice_chase', 'shared-entity', 'pass', 2)]);
+    const body = await json(await GET(req()));
+    expect(tile(body, ID).status).toBe('green');
+    expect(figures(body).slice(0, 2)).toEqual(['0', '0']);
+  });
+
+  it('WR-5 through the all-accounts lookback: another business\'s earlier message for the same entity counts 0', async () => {
+    messages([msg(A, 'booking_reminder', 'bk-1', 'pass', 5)]);
+    mockEarlierMessages.mockResolvedValue({ data: [msg(B, 'booking_reminder', 'bk-1', 'pass', 24 * 30)], error: null });
+    const body = await json(await GET(req()));
+    expect(tile(body, ID).status).toBe('green');
+    const [accountId, jobId, entityIds, before] = mockEarlierMessages.mock.calls[0];
+    expect(accountId).toBeNull(); // all accounts
+    expect(jobId).toBe('booking_reminder');
+    expect(entityIds).toEqual(['bk-1']);
+    expect(before).toEqual(mockAllMessages.mock.calls[0][0].since);
+  });
+
+  it('the same account\'s earlier once-per-entity message from the lookback is a double', async () => {
+    messages([msg(A, 'booking_reminder', 'bk-1', 'pass', 5)]);
+    mockEarlierMessages.mockResolvedValue({ data: [msg(A, 'booking_reminder', 'bk-1', 'pass', 24 * 30)], error: null });
+    const body = await json(await GET(req()));
+    expect(tile(body, ID).status).toBe('red');
+  });
+
+  it('a send_failed_at row does not count, and an owner repeat is shown apart, not red', async () => {
+    messages([
+      msg(A, 'invoice_chase', 'inv-1', 'pass', 30, { send_failed_at: hoursAgo(30) }),
+      msg(A, 'invoice_chase', 'inv-1', 'pass', 2),
+      msg(A, 'invoice_chase', 'inv-2', 'pass', 30),
+      msg(A, 'invoice_chase', 'inv-2', 'owner', 3),
+    ]);
+    const body = await json(await GET(req()));
+    expect(tile(body, ID).status).toBe('green');
+    expect(figures(body)).toEqual(['0', '0', '1', '0']);
+  });
+
+  it('a refusal "duplicate_within" is a prevented double, not red', async () => {
+    messages([msg(A, 'invoice_chase', 'inv-1', 'refuse', 3, { reasons: ['duplicate_within:invoice_chase'] })]);
+    const body = await json(await GET(req()));
+    expect(tile(body, ID).status).toBe('green');
+    expect(figures(body)[3]).toBe('1');
+  });
+
+  it('a pair whose later message is before counted-since is not counted', async () => {
+    mockCountedSince.doubleContact = new Date(Date.now() - 24 * 3600 * 1000).toISOString().slice(0, 10);
+    messages([msg(A, 'invoice_chase', 'inv-1', 'pass', 70), msg(A, 'invoice_chase', 'inv-1', 'pass', 60)]);
+    const body = await json(await GET(req()));
+    expect(tile(body, ID).status).toBe('green');
+  });
+
+  it('CR-B3-1: before counted-since, no client_send_decisions read and the tile is not measured', async () => {
+    mockCountedSince.doubleContact = new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+    // Would turn the tile amber if it were read.
+    mockAllMessages.mockResolvedValue({ data: null, error: new AdminReadCeilingError('listAdminMessagesAllAccountsInWindow', 20000) });
+    const body = await json(await GET(req()));
+    expect(tile(body, ID).status).toBe('not_measured');
+    expect(tile(body, ID).headline).toBe('Not measured yet');
+    expect(mockAllMessages).not.toHaveBeenCalled();
+    expect(mockEarlierMessages).not.toHaveBeenCalled();
+  });
+
+  it('the main read at its row ceiling → amber, not proven clear; other tiles unaffected', async () => {
+    mockAllMessages.mockResolvedValue({ data: null, error: new AdminReadCeilingError('listAdminMessagesAllAccountsInWindow', 20000) });
+    const body = await json(await GET(req()));
+    expect(tile(body, ID).status).toBe('amber');
+    expect(tile(body, ID).headline).toBe('Too many messages to check them all; not proven clear');
+    expect(tile(body, 'bos_ai_failures').status).toBe('green');
+  });
+
+  it('a lookback at its ceiling → amber', async () => {
+    messages([msg(A, 'booking_reminder', 'bk-1', 'pass', 5)]);
+    mockEarlierMessages.mockResolvedValue({ data: null, error: new AdminReadCeilingError('listAdminEarlierMessagesForEntities', 20000) });
+    expect(tile(await json(await GET(req())), ID).status).toBe('amber');
+  });
+
+  it('the store unreadable → unavailable; the error text never reaches the body or the log', async () => {
+    mockAllMessages.mockResolvedValue({ data: null, error: new Error('relation client_send_decisions secret detail') });
+    const body = await json(await GET(req()));
+    expect(tile(body, ID).status).toBe('unavailable');
+    expect(tile(body, 'bos_ai_settings').status).toBe('green');
+    const everything = JSON.stringify(body) + JSON.stringify([...mockLog.info.mock.calls, ...mockLog.warn.mock.calls, ...mockLog.error.mock.calls]);
+    expect(everything).not.toContain('secret detail');
+  });
+
+  it('a lookback failing (not a ceiling) → unavailable', async () => {
+    messages([msg(A, 'booking_reminder', 'bk-1', 'pass', 5)]);
+    mockEarlierMessages.mockResolvedValue({ data: null, error: new Error('boom') });
+    expect(tile(await json(await GET(req())), ID).status).toBe('unavailable');
+  });
+
+  it('the body carries counts only: no account id, entity id or row id', async () => {
+    messages([msg(A, 'invoice_chase', 'inv-secret', 'pass', 30), msg(A, 'invoice_chase', 'inv-secret', 'pass', 2)]);
+    const text = JSON.stringify(await json(await GET(req())));
+    expect(text).not.toContain(A);
+    expect(text).not.toContain('inv-secret');
+    expect(text).not.toMatch(/"d-\d+"/);
+  });
+
+  it('401 and 403 still read nothing from the decisions store', async () => {
+    mockGetUser.mockResolvedValue(null);
+    expect((await GET(req())).status).toBe(401);
+    mockGetUser.mockResolvedValue(ADMIN);
+    mockIsAdmin.mockResolvedValue(false);
+    expect((await GET(req())).status).toBe(403);
+    expect(mockAllMessages).not.toHaveBeenCalled();
+    expect(mockEarlierMessages).not.toHaveBeenCalled();
   });
 });

@@ -26,6 +26,7 @@ import {
   DATE_ANCHORS,
   isDateAnchor,
   isIsoCalendarDate,
+  timeOfDayParts,
   type DateExpr,
 } from './types';
 import type { FieldType } from '@/lib/business-os/catalog';
@@ -99,12 +100,38 @@ function zoneOffsetMinutes(date: Date, timezone: string): number {
  * the plan validator ask the same question of the same shape, for different
  * reasons.
  */
+/**
+ * A pinned day, written as a day OR as an instant on that day.
+ *
+ * `isIsoCalendarDate` is strict about `YYYY-MM-DD` and right to be, because it
+ * also parses. But the question here is only whether a specific calendar day was
+ * pinned, and a full timestamp pins one just as firmly — which is how an
+ * invented day got past the guard that exists to catch it: asked to "update it",
+ * with no day and no digit anywhere in the message, the planner wrote
+ * `{"$date":"2026-12-12T09:00:00Z"}` and `{"$date":"2026-12-12T17:00:00Z"}` — a
+ * Monday, nine to five, invented entirely — and nothing objected, because
+ * neither string is ten characters long.
+ *
+ * Both callers want the wider reading: the validator asks whether the day could
+ * have been read from the message, and the plan cache asks whether the plan is
+ * tied to today's clock. A timestamp is as tied as a date.
+ */
+function pinsACalendarDay(value: unknown): boolean {
+  if (isIsoCalendarDate(value)) return true;
+
+  return (
+    typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T/.test(value) &&
+    isIsoCalendarDate(value.slice(0, 10))
+  );
+}
+
 export function containsCalendarDate(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(containsCalendarDate);
 
   if (value !== null && typeof value === 'object') {
     const record = value as Record<string, unknown>;
-    if ('$date' in record && isIsoCalendarDate(record.$date)) return true;
+    if ('$date' in record && pinsACalendarDay(record.$date)) return true;
 
     return Object.values(record).some(containsCalendarDate);
   }
@@ -143,7 +170,31 @@ export function containsCalendarDate(value: unknown): boolean {
  * ─────────────────────────────────────────────────────────────────────────────
  */
 export function startOfDayUtc(y: number, m: number, d: number, timezone: string): Date {
-  const naive = Date.UTC(y, m - 1, d, 0, 0, 0, 0);
+  return wallClockUtc(y, m, d, 0, 0, 0, timezone);
+}
+
+/**
+ * Any wall-clock moment of a civil day, as a UTC instant.
+ *
+ * `startOfDayUtc` is this with the clock at midnight, and the two-pass argument
+ * above is the whole of it — generalised rather than copied so an hour the user
+ * named cannot resolve by different rules from the day it falls on.
+ *
+ * This is what makes `{ $date: 'tomorrow', time: '14:00' }` mean two o'clock
+ * where the business is, on both sides of a daylight-saving transition. Adding
+ * fourteen hours to local midnight would not: that is the arithmetic `addDays`
+ * exists to avoid, one unit down.
+ */
+export function wallClockUtc(
+  y: number,
+  m: number,
+  d: number,
+  h: number,
+  mi: number,
+  s: number,
+  timezone: string
+): Date {
+  const naive = Date.UTC(y, m - 1, d, h, mi, s, 0);
   const guess = new Date(naive - zoneOffsetMinutes(new Date(naive), timezone) * 60_000);
   return new Date(naive - zoneOffsetMinutes(guess, timezone) * 60_000);
 }
@@ -253,7 +304,13 @@ export function resolveDateExpr(
    */
   if (isIsoCalendarDate(expr.$date)) {
     const [year, month, day] = expr.$date.split('-').map(Number);
-    return finishDate(startOfDayUtc(year, month, day, zone), expr.offset, zone, fieldType);
+    return finishDate(
+      startOfDayUtc(year, month, day, zone),
+      expr.offset,
+      zone,
+      fieldType,
+      expr.time
+    );
   }
 
   if (!isDateAnchor(expr.$date)) {
@@ -261,7 +318,8 @@ export function resolveDateExpr(
       `'${String(expr.$date)}' is not a date anchor or a calendar date. Use one of: ` +
         `${DATE_ANCHORS.join(', ')} — with an offset for a window, ` +
         `e.g. { $date: 'today', offset: { days: -7 } } — or a specific day as ` +
-        `YYYY-MM-DD, e.g. { $date: '2026-10-30' }.`,
+        `YYYY-MM-DD, e.g. { $date: '2026-10-30' }. An hour goes in 'time', never ` +
+        `in the day: { $date: 'tomorrow', time: '14:00' }.`,
     ]);
   }
 
@@ -300,6 +358,31 @@ export function resolveDateExpr(
     case 'end_of_month':
       resolved = startOfDayUtc(m === 12 ? y + 1 : y, m === 12 ? 1 : m + 1, 1, zone);
       break;
+    /*
+     * Calendar quarters: Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec.
+     *
+     * The business's fiscal year is deliberately NOT consulted. Nothing in the
+     * product records one, and inventing an offset here would answer "last
+     * quarter" over three months the owner never meant — silently, since the
+     * figure returned is a real figure over the wrong rows.
+     *
+     * `startOfDayUtc` goes through `Date.UTC`, which normalises an overflowing
+     * month, so quarter 4 + 3 months lands in January of the next year with no
+     * special case — the same property `addDays` relies on for day 32.
+     */
+    case 'start_of_quarter':
+      resolved = startOfDayUtc(y, m - ((m - 1) % 3), 1, zone);
+      break;
+    case 'end_of_quarter':
+      // Exclusive upper bound: the first day of the quarter after this one.
+      resolved = startOfDayUtc(y, m - ((m - 1) % 3) + 3, 1, zone);
+      break;
+    case 'start_of_year':
+      resolved = startOfDayUtc(y, 1, 1, zone);
+      break;
+    case 'end_of_year':
+      resolved = startOfDayUtc(y + 1, 1, 1, zone); // exclusive upper bound
+      break;
     case 'sunday':
     case 'monday':
     case 'tuesday':
@@ -337,7 +420,7 @@ export function resolveDateExpr(
       ]);
   }
 
-  return finishDate(resolved, expr.offset, zone, fieldType);
+  return finishDate(resolved, expr.offset, zone, fieldType, expr.time);
 }
 
 /**
@@ -351,16 +434,26 @@ function finishDate(
   start: Date,
   offset: DateExpr['offset'],
   zone: string,
-  fieldType: FieldType
+  fieldType: FieldType,
+  time?: string
 ): string {
   let resolved = start;
 
   if (offset) {
-    const { days = 0, weeks = 0, months = 0 } = offset;
+    const { days = 0, weeks = 0, months = 0, years = 0 } = offset;
     if (days || weeks) resolved = addDays(resolved, days + weeks * 7, zone);
-    if (months) {
+    /*
+     * A year is twelve months, applied in the SAME pass.
+     *
+     * Not a second block after this one: two passes would run the
+     * day-of-month clamp twice, so 31 March with {months:-1, years:1} would
+     * clamp to the 28th before the year moved and carry that 28th into a leap
+     * February the calendar says has 29 days. One pass clamps once, against the
+     * month the result actually lands in.
+     */
+    if (months || years) {
       const p = partsInZone(resolved, zone);
-      const total = p.m - 1 + months;
+      const total = p.m - 1 + months + years * 12;
       const targetYear = p.y + Math.floor(total / 12);
       const targetMonth = ((total % 12) + 12) % 12;
       // Clamp the day so 31 Jan + 1 month lands on the last day of February.
@@ -369,7 +462,40 @@ function finishDate(
     }
   }
 
+  /*
+   * The hour the user named, LAST — after the offset has decided which day.
+   *
+   * Set on the day the arithmetic landed on rather than carried through it, so
+   * "last Thursday at ten" is ten o'clock on that Thursday and not ten o'clock
+   * minus a week of clock drift. `wallClockUtc` reads the zone at the candidate
+   * instant, which is what keeps 14:00 at 14:00 across a transition.
+   */
+  if (time !== undefined) {
+    const parts = timeOfDayParts(time);
+
+    /*
+     * A malformed time fails loudly. The alternative is resolving to midnight,
+     * and a booking silently moved to midnight because "2pm" was written in a
+     * shape nobody parsed is the kind of wrong an owner finds out about from
+     * the client who turned up.
+     */
+    if (!parts) {
+      throw new BizQLValidationError([
+        `'${time}' is not a time of day. Write it as HH:MM on a 24-hour clock, ` +
+          `e.g. { $date: 'tomorrow', time: '14:00' } for two in the afternoon.`,
+      ]);
+    }
+
+    const p = partsInZone(resolved, zone);
+    resolved = wallClockUtc(p.y, p.m, p.d, parts.h, parts.mi, parts.s, zone);
+  }
+
   if (fieldType === 'date') {
+    /*
+     * A `date` column has no hour, so a time on one is dropped rather than
+     * refused: the day is still exactly the day that was asked for, and
+     * rejecting the expression would lose a filter that is right about it.
+     */
     const p = partsInZone(resolved, zone);
     return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
   }
@@ -515,6 +641,18 @@ export const ANCHOR_WORDS: Record<string, Record<string, string>> = {
   end_of_week: { en: 'the end of this week', he: 'סוף השבוע', es: 'el fin de esta semana' },
   start_of_month: { en: 'the start of this month', he: 'תחילת החודש', es: 'el inicio de este mes' },
   end_of_month: { en: 'the end of this month', he: 'סוף החודש', es: 'el fin de este mes' },
+  start_of_quarter: {
+    en: 'the start of this quarter',
+    he: 'תחילת הרבעון',
+    es: 'el inicio de este trimestre',
+  },
+  end_of_quarter: {
+    en: 'the end of this quarter',
+    he: 'סוף הרבעון',
+    es: 'el fin de este trimestre',
+  },
+  start_of_year: { en: 'the start of this year', he: 'תחילת השנה', es: 'el inicio de este año' },
+  end_of_year: { en: 'the end of this year', he: 'סוף השנה', es: 'el fin de este año' },
   sunday: { en: 'Sunday', he: 'ראשון', es: 'domingo' },
   monday: { en: 'Monday', he: 'שני', es: 'lunes' },
   tuesday: { en: 'Tuesday', he: 'שלישי', es: 'martes' },

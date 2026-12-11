@@ -15,6 +15,9 @@ import { PluginManagerV2 } from '../server/plugin-manager-v2';
 import { ProviderFactory, PROVIDERS } from '@/lib/ai/providerFactory';
 import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 import type { CallContext } from '@/lib/ai/providers/baseProvider';
+import { createLogger } from '@/lib/logger';
+
+const logger = createLogger({ module: 'SelfHealingRepair' });
 
 const MAX_REPAIR_RETRIES = 3;
 
@@ -56,7 +59,7 @@ export async function repairInvalidStep(
   while (attempts < MAX_REPAIR_RETRIES) {
     attempts++;
 
-    console.log(`🔧 [Repair Loop] Attempt ${attempts}/${MAX_REPAIR_RETRIES} to fix step "${context.brokenStep.id}"`);
+    logger.info({ attempt: attempts, maxAttempts: MAX_REPAIR_RETRIES, stepId: context.brokenStep.id }, 'Repair attempt started');
 
     try {
       // Build focused correction prompt
@@ -73,9 +76,9 @@ export async function repairInvalidStep(
         activity_name: `repair_step_attempt_${attempts}`,
       };
 
-      // Ask Sonnet 4 to fix ONLY this step via ProviderFactory
+      // Ask Sonnet 4.6 to fix ONLY this step via ProviderFactory
       const response = await provider.chatCompletionWithTools({
-        model: ANTHROPIC_MODELS.SONNET_4,
+        model: ANTHROPIC_MODELS.CLAUDE_46_SONNET,
         max_tokens: 2000,
         temperature: 0.1, // Low temperature for precise fixes
         messages: [{
@@ -97,7 +100,7 @@ export async function repairInvalidStep(
       const toolCall = response.choices?.[0]?.message?.tool_calls?.[0];
 
       if (!toolCall || toolCall.function?.name !== 'fix_workflow_step') {
-        console.warn(`⚠️ [Repair Loop] No fix returned on attempt ${attempts}`);
+        logger.warn({ attempt: attempts }, 'No fix returned on repair attempt');
         lastError = 'LLM did not return a fixed step';
         continue;
       }
@@ -108,20 +111,20 @@ export async function repairInvalidStep(
       const validation = await validateSingleStep(repairedStep, context);
 
       if (validation.isValid) {
-        console.log(`✅ [Repair Loop] Successfully repaired step "${context.brokenStep.id}" after ${attempts} attempt(s)`);
+        logger.info({ stepId: context.brokenStep.id, attempts }, 'Step repaired');
         return { repaired: true, fixedStep: repairedStep, attempts };
       }
 
-      console.warn(`⚠️ [Repair Loop] Repaired step still invalid: ${validation.error}`);
+      logger.warn({ validationError: validation.error }, 'Repaired step still invalid');
       lastError = validation.error || 'Step still invalid after repair';
 
     } catch (error: any) {
-      console.error(`❌ [Repair Loop] Error during attempt ${attempts}:`, error.message);
+      logger.error({ err: error, attempt: attempts }, 'Error during repair attempt');
       lastError = error.message;
     }
   }
 
-  console.error(`❌ [Repair Loop] Failed to repair step "${context.brokenStep.id}" after ${MAX_REPAIR_RETRIES} attempts`);
+  logger.error({ stepId: context.brokenStep.id, attempts: MAX_REPAIR_RETRIES }, 'Failed to repair step after all attempts');
   return { repaired: false, attempts, finalError: lastError };
 }
 
@@ -373,14 +376,14 @@ export async function repairWorkflow(
   let failureCount = 0;
   const fixes: string[] = [];
 
-  console.log(`🔧 [Repair Workflow] Attempting to repair ${validationErrors.length} invalid step(s)`);
+  logger.info({ invalidStepCount: validationErrors.length }, 'Attempting to repair invalid steps');
 
   for (const error of validationErrors) {
     const stepIndex = error.stepIndex;
     const brokenStep = workflowSteps[stepIndex];
 
     if (!brokenStep) {
-      console.warn(`⚠️ [Repair Workflow] Step index ${stepIndex} not found`);
+      logger.warn({ stepIndex }, 'Step index not found');
       failureCount++;
       continue;
     }
@@ -418,14 +421,14 @@ export async function repairWorkflow(
       successCount++;
       const fixMsg = `Repaired step ${stepIndex + 1} ("${brokenStep.id}") after ${result.attempts} attempt(s)`;
       fixes.push(fixMsg);
-      console.log(`✅ [Repair Workflow] ${fixMsg}`);
+      logger.info({ stepIndex, stepId: brokenStep.id, attempts: result.attempts }, 'Workflow step repaired');
     } else {
       failureCount++;
-      console.error(`❌ [Repair Workflow] Failed to repair step ${stepIndex + 1} ("${brokenStep.id}"): ${result.finalError}`);
+      logger.error({ stepIndex, stepId: brokenStep.id, finalError: result.finalError }, 'Failed to repair workflow step');
     }
   }
 
-  console.log(`🎯 [Repair Workflow] Results: ${successCount} repaired, ${failureCount} failed`);
+  logger.info({ successCount, failureCount }, 'Workflow repair finished');
 
   return { repairedSteps, successCount, failureCount, fixes };
 }

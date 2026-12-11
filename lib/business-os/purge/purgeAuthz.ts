@@ -40,13 +40,12 @@ export interface PurgeActor {
    * Required whenever available (it always is, from `getUser()`).
    *
    * Deliberately NOT optional in practice: `AdminAccessService.isAdmin()` needs
-   * the email for two of its three resolution paths — the DB row seeded by
-   * email (which it then self-heals by binding the user_id) and the
-   * `ADMIN_EMAILS` env fallback. The `isAdminById()` convenience method checks
-   * only already-bound user_ids, so using it here would deny a legitimately
-   * seeded admin whose row has not been bound yet. That is a silent false
-   * negative, and on a fail-closed path a silent false negative looks exactly
-   * like correct behaviour.
+   * the email for its email resolution path — the DB row seeded by email
+   * (which it then self-heals by binding the user_id). The `isAdminById()`
+   * convenience method checks only already-bound user_ids, so using it here
+   * would deny a legitimately seeded admin whose row has not been bound yet.
+   * That is a silent false negative, and on a fail-closed path a silent false
+   * negative looks exactly like correct behaviour.
    */
   email: string | null;
 }

@@ -9,6 +9,7 @@ import { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
 import { activitySentence } from '@/lib/business-os/activityText';
 import { emailLikePattern } from '@/lib/utils/emailMatch';
+import { ADMIN_READ_ID_CHUNK, ADMIN_READ_MAX_PAGES, AdminReadCeilingError, chunkIds } from './adminPagedRead';
 
 const logger = createLogger({ service: 'CRMContactRepository' });
 
@@ -429,6 +430,89 @@ export class CRMContactRepository {
       return { data, error: null };
     } catch (error) {
       logger.error({ err: error, email, userId }, 'Failed to find CRM contact by email');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Every contact id this owner holds for one address, oldest first.
+   *
+   * `crm_contacts` has no unique constraint on (user_id, email), so one person
+   * can be several rows: a website lead and, later, the same person filed again
+   * by the mailbox agent. A question about the PERSON ("were they already
+   * alerted on?") has to ask about all of them, which `findByEmail` cannot,
+   * because it returns the oldest row only.
+   *
+   * Same case-insensitive, escaped match as `findByEmail`. The address is not
+   * logged (it is a client's personal data). `data: []` means none; an `error`
+   * means "could not tell", and the caller decides what that costs.
+   */
+  async findIdsByEmail(
+    email: string,
+    userId: string
+  ): Promise<CRMContactRepositoryResult<string[]>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('crm_contacts')
+        .select('id')
+        .ilike('email', emailLikePattern(email))
+        .eq('user_id', userId)
+        .order('created_at', { ascending: true })
+        .limit(50);
+
+      if (error) throw error;
+
+      return {
+        data: (data ?? []).map(row => String((row as { id: string }).id)),
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to list CRM contact ids by email');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * ⟨unscoped by design, admin only⟩ Which of these contacts of ONE
+   * admin-selected account carry `tag` (learning loop Phase B, measure 6, SA
+   * correction S-3: the `email-enquiry` tag lives on `crm_contacts.tags`).
+   *
+   * Reads the `id` only: never a name, an address or a phone. Ids go in
+   * `.in()` chunks of 100, so a chunk can never return more than 100 rows; at
+   * most 20 chunks (2,000 contacts), beyond which it returns an ERROR rather
+   * than an answer about some of them. Its only caller is the admin
+   * learning-loop measures route, behind `requireAdmin` (pinned by
+   * `adminReadMethods.guard.test.ts`). Logs carry the account id and counts.
+   */
+  async listAdminContactIdsWithTag(
+    accountId: string,
+    tag: string,
+    contactIds: readonly string[]
+  ): Promise<CRMContactRepositoryResult<string[]>> {
+    const chunks = chunkIds(contactIds);
+    if (chunks.length > ADMIN_READ_MAX_PAGES) {
+      const error = new AdminReadCeilingError('listAdminContactIdsWithTag', contactIds.length);
+      logger.error({ err: error, accountId, contacts: contactIds.length }, 'Admin tagged-contact read refused');
+      return { data: null, error };
+    }
+    try {
+      const ids: string[] = [];
+      for (const chunk of chunks) {
+        const { data, error } = await this.supabase
+          .from('crm_contacts')
+          .select('id')
+          .eq('user_id', accountId) // one admin-selected account (B2-R10)
+          .contains('tags', [tag])
+          .in('id', chunk)
+          .limit(ADMIN_READ_ID_CHUNK);
+
+        if (error) throw error;
+        for (const row of data ?? []) ids.push(String((row as { id: string }).id));
+      }
+      logger.info({ method: 'listAdminContactIdsWithTag', accountId, asked: contactIds.length, tagged: ids.length }, 'Admin read which contacts carry a tag');
+      return { data: ids, error: null };
+    } catch (error) {
+      logger.error({ err: error, method: 'listAdminContactIdsWithTag', accountId }, 'Admin tagged-contact read failed');
       return { data: null, error: error as Error };
     }
   }
@@ -1007,6 +1091,45 @@ export class CRMContactRepository {
    * Behavior-preserving replacement for the inline `crm_contacts` selects that previously
    * lived in ChatCommandExecutor (fuzzy matching, contact-by-ids, stage/search, name lookup).
    */
+  /**
+   * ⟨unscoped-by-design⟩ The enquiry contacts of EVERY business created between
+   * `from` and `to` (Learning Loop Phase A slice 7: the cron's age-out of
+   * `enquiry_unanswered`, SA ruling on S7-D10). Read-only, one bounded page,
+   * ascending so the oldest in the lookback are read first; each row carries
+   * its own `user_id`, and every later read and write is scoped to it
+   * (`tenant-isolation-guard`). `filter` is the gap's own enquiry filter
+   * (`ENQUIRY_CONTACT_FILTER`), passed in so it has one definition.
+   */
+  async listEnquiriesCreatedBetween(
+    filter: string,
+    from: Date,
+    to: Date,
+    limit: number
+  ): Promise<CRMContactRepositoryResult<Array<{ id: string; user_id: string; created_at: string; stage: string | null }>>> {
+    try {
+      /* `stage` so the age-out can skip a person the owner already moved to a
+         client, lost or archived stage (OD-10): they never left the card
+         unanswered, they left it decided. */
+      const { data, error } = await this.supabase
+        .from('crm_contacts')
+        .select('id, user_id, created_at, stage')
+        .or(filter)
+        .gte('created_at', from.toISOString())
+        .lt('created_at', to.toISOString())
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .limit(Math.min(Math.max(limit, 1), 1000));
+      if (error) throw error;
+      return {
+        data: (data ?? []) as Array<{ id: string; user_id: string; created_at: string; stage: string | null }>,
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to read the enquiries leaving the card');
+      return { data: null, error: error as Error };
+    }
+  }
+
   async listBasic(
     userId: string,
     options: { ids?: string[]; emails?: string[]; stage?: string; search?: string; limit?: number } = {}

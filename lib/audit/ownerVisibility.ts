@@ -52,6 +52,8 @@ export const AUDIT_ENTITY_OWNER_VISIBILITY = {
   payment_plan_installment: 'owner',
   proposal: 'owner',
   crm_contact: 'owner',
+  // The owner's own tasks, written by the task routes: theirs to read, like contacts.
+  crm_task: 'owner',
   business_profile: 'owner',
   website_page: 'owner',
   intake_form: 'owner',

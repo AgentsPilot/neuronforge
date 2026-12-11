@@ -1,18 +1,18 @@
 # Post-Creation Calibration Flow
 
-> **Last Updated**: 2026-06-27
+> **Last Updated**: 2026-12-06
 
 ## Overview
 
 This doc describes the **post-creation calibration** feature: after an agent is created in the V2 thread-based flow (`/v2/agents/new`), the user is offered a one-click calibration that runs **in the background on real data**, emails them the result, and **gates the agent** until it passes. It also covers how the agent's own outbound messages are **marked and redirected** while a calibration is running.
 
-It's gated behind the feature flag **`NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION`** (default **OFF** → legacy behavior, nothing changes). Full design history: [`docs/workplans/v2-post-creation-calibration-prompt-workplan.md`](../workplans/v2-post-creation-calibration-prompt-workplan.md).
+It is **always on**. It was gated behind **`NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION`**, which was on in every environment and was retired on 2026-12-06 ([workplan](/docs/workplans/retire-always-on-feature-flags-workplan.md)); the flag-off behaviour (auto-redirect, no gating) is kept only as deprecated legacy code. Full design history: [`docs/workplans/v2-post-creation-calibration-prompt-workplan.md`](../workplans/v2-post-creation-calibration-prompt-workplan.md).
 
 ## Flow
 
 ```
 Agent created (/api/create-agent)
-        │  flag ON
+        │
         ▼
 Post-creation prompt: "Test it now?" (runs on REAL data — make sure data is ready)
    ├─ Accept → calibration_status='running' → fire POST /api/v2/calibrate/batch {background:true}
@@ -26,18 +26,18 @@ Post-creation prompt: "Test it now?" (runs on REAL data — make sure data is re
 
 ## Access gate — `agents.calibration_status`
 
-New enum column: `running | passed | failed | skipped` (**NULL = legacy/pre-existing, read-time deferred**). Drives the agent-list badge, hover tooltip, click-routing, and run guard. All gating is **behind the flag** (OFF ⇒ nothing gated; legacy agents open normally).
+New enum column: `running | passed | failed | skipped` (**NULL = legacy/pre-existing, read-time deferred**). Drives the agent-list badge, hover tooltip, click-routing, and run guard. Gating is unconditional since the flag was retired (2026-12-06). The former flag-off behaviour — nothing gated — is kept as the deprecated `gateOn` parameter of `getCalibrationGate()` in `app/v2/agent-list/page.tsx`, which no caller passes.
 
 | Status | Dashboard/agent-list | Click → | Runnable |
 |---|---|---|---|
 | `running` | "Calibrating…" | "still running, please wait" toast | no |
 | `failed` | "Needs attention" | sandbox (`?gated=1`) to review & fix | no |
-| `skipped` / `NULL` (flag ON) | "Not calibrated" | sandbox to run calibration | no |
+| `skipped` / `NULL` | "Not calibrated" | sandbox to run calibration | no |
 | `passed` | — | agent page | yes |
 
 **Unlock rule:** an agent opens normally only once `calibration_status='passed'` (a clean run). `setCalibrationStatus` is written by the batch route tail; `recordCalibrationPromptDecision` seeds `running`/`skipped` from the prompt. Both on `AgentRepository`.
 
-> ⚠️ **Rollout:** the flag is a global `NEXT_PUBLIC_` build-time flag — enabling it in production gates *every* existing agent (NULL = deferred) until calibrated. Decide full-fleet vs a cutoff before a production enable. Rollback is instant (flag OFF).
+> ⚠️ **Rollout (historical):** the flag was a global `NEXT_PUBLIC_` build-time flag, so enabling it gated *every* existing agent (NULL = deferred) until calibrated. It was on everywhere and was retired on 2026-12-06; there is no longer a flag to roll back with.
 
 ## Email transport (provider-agnostic)
 
@@ -119,5 +119,6 @@ flowchart TD
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-06 | Flag retired | `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION` retired: the prompt and the `calibration_status` gate are unconditional. The flag-off paths are kept as deprecated legacy code. See [the workplan](/docs/workplans/retire-always-on-feature-flags-workplan.md). |
 | 2026-07-05 | Automated RCA augmentation | Added the **Admin failure alert + automated RCA** section: the best-effort, flag-gated (`CALIBRATION_AUTO_RCA_ENABLED`) LLM RCA that augments the internal admin failure alert, its persisted markers (`correlation_id`, `auto_rca_status`/`auto_rca_attempted_at`, `auto_rca`), a both-branches Mermaid flow diagram (flag ON vs OFF, dedup skip, budget skip, never-throws envelope), and the RCA-service code anchors. |
 | 2026-06-27 | Created | Documents Phases 1–5 of the post-creation calibration feature: prompt, background run, `calibration_status` gate, provider-agnostic email, outbound marking + recipient redirect. |

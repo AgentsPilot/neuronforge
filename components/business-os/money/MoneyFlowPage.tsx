@@ -482,6 +482,33 @@ export function MoneyFlowPage({
     })();
   }, [openInvoice?.invoiceId, openInvoice?.contactId]);
 
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * KEEP THE OPEN DRAWER IN STEP WITH THE LIST IT CAME FROM.
+   *
+   * `detail` was set once, when the row was opened, and never again. Every
+   * drawer action refreshes the LIST (`buildEntryActions` is built with
+   * `refresh: () => loadRef.current()`), so `items` moved and the open drawer
+   * went on rendering the snapshot it had captured.
+   *
+   * Reported as "הלקוח שילם בדרך אחרת is not functioning": the press worked,
+   * the invoice really was marked paid, the list behind the drawer updated —
+   * and the drawer showed the old state, so the only visible result was the
+   * brief tick. Every action here had the same fault; mark-as-paid is simply
+   * the one whose whole point is that the row changes.
+   *
+   * Matched on `key`, which is what the list itself keys rows by. A row that
+   * has left the list — voided out of the current filter, say — keeps the copy
+   * it had rather than vanishing under the reader mid-interaction.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  useEffect(() => {
+    setDetail(current => {
+      if (!current) return current;
+      return items.find(candidate => candidate.key === current.key) ?? current;
+    });
+  }, [items]);
+
   /* A pick made under one filter cannot be exported from another: carrying it
      across silently is how a reader exports rows they can no longer see. */
   useEffect(() => {
@@ -979,17 +1006,23 @@ export function MoneyFlowPage({
                 onPick={() => pickState('paid')}
                 picked={filter === 'paid'}
               />
+              {/*
+                Outstanding is NOT YET DUE, and Overdue sits beside it rather
+                than inside it: two groups that do not overlap, so each figure
+                is exactly the rows its filter lists. The owner's choice, after
+                QA read "Outstanding" as excluding what is late.
+              */}
               <Key
                 tone={TONE.wait}
-                label={t('payments.outstanding') || 'Still owed'}
-                value={asMoney(outstanding)}
+                label={t('payments.outstanding') || 'Outstanding'}
+                value={asMoney(notYetDue)}
                 onPick={() => pickState('unpaid')}
                 picked={filter === 'unpaid'}
               />
               {overdue > 0 && (
                 <Key
                   tone={TONE.late}
-                  label={t('money.of_which_late') || 'of which late'}
+                  label={t('payments.overdue_total') || 'Overdue'}
                   value={asMoney(overdue)}
                   onPick={() => pickState('overdue')}
                   picked={filter === 'overdue'}
@@ -1017,7 +1050,7 @@ export function MoneyFlowPage({
 
             <p className="mt-3 border-t border-[var(--v2-border)] pt-3 text-[13px] leading-relaxed text-[var(--v2-text-muted)]">
               {t('money.whole_book_note') ||
-                'Every amount you were ever owed is in one of these four, and in only one of them. The red sits inside the yellow because money that is late is money you are owed, counted once.'}
+                'Every amount you were ever owed is in exactly one of these. Outstanding is money whose date is still ahead; Overdue is money past its date.'}
             </p>
           </>
         )}
@@ -1075,7 +1108,7 @@ export function MoneyFlowPage({
             {asMoney(overdue)}
           </p>
           <p className="m-0 mt-2 text-[13px] leading-relaxed text-[var(--v2-text-muted)]">
-            {t('money.late_note') || 'Past its due date. Already counted in what you are owed, above.'}
+            {t('money.late_note') || 'Past its due date. Not part of Outstanding above.'}
           </p>
         </section>
 
@@ -2014,7 +2047,30 @@ function OrderCard({
                   {index + 1}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[var(--v2-text-primary)]">{row.label}</span>
+                  {/* A FLEX GAP, not a margin on the reference.
+                      `ms-1.5` on an isolated inline element gave no visible
+                      space at all: the line read "תשלום 1 מתוך 2INV-00060".
+                      A gap between flex items cannot be collapsed or
+                      reordered by the bidi algorithm. */}
+                  <span className="flex flex-wrap items-baseline gap-x-2 text-[var(--v2-text-primary)]">
+                    {row.label}
+                    {/* See `ScheduleRow.reference`: the invoice number for a
+                        period that was billed as one, so this line and the
+                        invoice list are visibly the same money.
+
+                        `<bdi>`, NOT a span. The label ends in a digit
+                        ("תשלום 1 מתוך 2") and this is Latin text. Without an
+                        isolate the bidi algorithm pulls that trailing digit
+                        into the Latin run, and the line renders as
+                        "תשלום 1 מתוך INV-000612": the invoice number gains a
+                        digit it does not have, and the "of 2" disappears.
+                        Seen live on the money page, 2026-12-08. */}
+                    {row.reference && (
+                      <bdi className="text-[12px] text-[var(--v2-text-muted)]">
+                        {row.reference}
+                      </bdi>
+                    )}
+                  </span>
                   {/* `dateKind` says WHICH date this is — an unlabelled one is worse than none. */}
                   <em className="mt-px block text-[12px] not-italic text-[var(--v2-text-muted)]">
                     {t(`payments.date_${row.dateKind}`) || row.dateKind} ·{' '}

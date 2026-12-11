@@ -7,6 +7,7 @@ import { marketingLoginUrl } from '@/lib/utils/marketingUrl';
 import { createLogger } from '@/lib/logger';
 import { notifyCreditUsageChanged } from '@/lib/business-os/client/creditUsageSignal';
 import { LiveDashboard, GapView, OperationalItem, SetupItem, FunnelStats, WeeklyStats, MilestoneData, PipelineStage, ChannelPerformance } from '@/components/business-os/insight';
+import type { JobHandlers } from '@/lib/business-os/jobs/whoHandles';
 import { usePluginRepair } from '@/hooks/usePluginRepair';
 import { connectionsInUse } from '@/lib/business-os/plugins/connectionsInUse';
 import { shapeFromProfile, UNKNOWN_SHAPE, type BusinessShape } from '@/lib/business-os/setup/setupGraph';
@@ -354,6 +355,9 @@ function BusinessOSContent() {
 
   /** Work the platform is offering to take on, with its live counts. */
   const [automations, setAutomations] = useState<OperationalItem[]>([]);
+  /* Who handles each client job (J-R4), from the same gaps response. Undefined
+     until read, which the advisor card treats as "the owner". */
+  const [jobHandlers, setJobHandlers] = useState<JobHandlers | undefined>(undefined);
 
   const [myDay, setMyDay] = useState<MyDayData>(() => ({
     userName: '', // Empty until loaded from API
@@ -591,10 +595,16 @@ function BusinessOSContent() {
               ? ((data.automations ?? []) as OperationalItem[])
               : []
           );
+          setJobHandlers(
+            data?.success && data.handlers && typeof data.handlers === 'object'
+              ? (data.handlers as JobHandlers)
+              : undefined
+          );
         })
         .catch(() => {
           setGaps([]);
           setAutomations([]);
+          setJobHandlers(undefined);
         });
 
       // Where clients came from. Failing here must degrade only that section,
@@ -1827,6 +1837,7 @@ function BusinessOSContent() {
             userName={myDay.userName}
             gaps={gaps}
             automations={automations}
+            handlers={jobHandlers}
             onGapsChanged={fetchDashboardData}
             greeting={myDay.greeting}
             briefing={myDay.briefing}

@@ -34,6 +34,7 @@ import { useRef, useState } from 'react';
 import { Send, Check, PenLine, Trash2, Link2, Loader2 } from 'lucide-react';
 import { MailReplyEditor, serializeEditor } from './MailReplyEditor';
 import { isEmpty as blocksAreEmpty, renderText } from '@/lib/business-os/mail/replyBody';
+import type { NeedsYouReactionContext } from '@/lib/business-os/gaps/reactionContext';
 
 /** One thing the owner can link to: a service, or the booking page itself. */
 export interface ReplyLink {
@@ -48,6 +49,15 @@ export interface MailReplyBoxProps {
   contactId: string;
   /** The conversation to answer. Without it only "handled" is offered. */
   threadId?: string | null;
+  /**
+   * WRITE MODE: the invoice this new message is about.
+   *
+   * An unpaid invoice the chaser has finished with has no thread to answer,
+   * so the owner writes a new message instead. The server reads the
+   * recipient from the invoice (`gaps/reply`, action `write`); this box only
+   * names which invoice. Present means write mode: no thread, no draft.
+   */
+  writeAbout?: string | null;
   /** The agent's draft object, where it made one. */
   draftId?: string | null;
   /** The agent's proposed text, which seeds the box. */
@@ -104,6 +114,13 @@ export interface MailReplyBoxProps {
   label?: React.ReactNode;
   /** Replaces the note under it, or removes it when null is passed. */
   note?: string | null;
+  /**
+   * The Needs-you row this box answers (Learning Loop Phase A slice 6). Sent
+   * with every press so `gaps/reply` records the owner's reaction: send as
+   * drafted or edited (A1-R9), discard (A1-R8), handled. Absent anywhere
+   * else, and then nothing is recorded (SA SR-9).
+   */
+  needsYou?: NeedsYouReactionContext;
   t: (key: string) => string;
 }
 
@@ -128,6 +145,40 @@ function relativeWhen(iso: string, language?: string): string {
   return format.format(Math.round(hours / 24), 'day');
 }
 
+/**
+ * Put the caret at the END of the reply when the owner never placed one.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHERE A STRAY SERVICE NAME CAME FROM. Seen live on 2026-12-08: a suggested
+ * reply showed "ייעוץ אישי תודה שפנית אלינו…", the service name rendered as a
+ * link, before the first word. The stored `draft_body` carried no such text
+ * (the agent is forbidden from writing links), so it was inserted HERE, by the
+ * "Add a link" menu: `insertLink` writes at the caret, and a seeded editor the
+ * owner has not clicked into has no caret inside it. `focus()` on a
+ * contentEditable with no selection of its own puts the caret at the very
+ * START, so the link landed ahead of the agent's first sentence.
+ *
+ * A selection the owner made inside the editor is respected as it was. Only
+ * when there is none does this choose one, and the end of the last block is
+ * where a link added to a finished sentence belongs.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function placeCaretIfOutside(node: HTMLElement): void {
+  const selection = window.getSelection();
+  if (!selection) return;
+  if (selection.rangeCount > 0 && node.contains(selection.getRangeAt(0).commonAncestorContainer)) {
+    return;
+  }
+  /* Inside the last paragraph rather than after it, so the link joins that
+     sentence instead of opening a block of its own outside every paragraph. */
+  const target = node.lastElementChild ?? node;
+  const range = document.createRange();
+  range.selectNodeContents(target);
+  range.collapse(false);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
 type Phase =
   | { kind: 'idle' }
   | { kind: 'confirming' }
@@ -141,6 +192,7 @@ type Phase =
 export function MailReplyBox({
   contactId,
   threadId,
+  writeAbout,
   draftId,
   draftBody,
   subject,
@@ -153,6 +205,7 @@ export function MailReplyBox({
   seedKey,
   label,
   note,
+  needsYou,
   t,
 }: MailReplyBoxProps) {
   /*
@@ -243,6 +296,7 @@ export function MailReplyBox({
     const node = editorRef.current;
     if (!node) return;
     node.focus();
+    placeCaretIfOutside(node);
 
     const safeLabel = label
       .replace(/&/g, '&amp;')
@@ -287,9 +341,11 @@ export function MailReplyBox({
    * reading the draft is useful on its own — and the owner is pointed at the
    * mailbox instead.
    */
-  const canSend = Boolean(threadId) && provider !== 'outlook';
+  const canSend = writeAbout ? true : Boolean(threadId) && provider !== 'outlook';
 
-  const post = async (action: 'send' | 'discard' | 'handled') => {
+  const post = async (requested: 'send' | 'discard' | 'handled') => {
+    /* In write mode "send" is a new message about the invoice. */
+    const action = writeAbout && requested === 'send' ? 'write' : requested;
     setPhase({ kind: 'working' });
     try {
       const response = await fetch('/api/business-os/gaps/reply', {
@@ -298,16 +354,18 @@ export function MailReplyBox({
         body: JSON.stringify({
           action,
           contactId,
+          ...(writeAbout ? { entityId: writeAbout } : {}),
           threadId: threadId ?? undefined,
           draftId: draftId ?? undefined,
           subject: subject ?? undefined,
           provider: provider === 'outlook' ? 'outlook' : 'google-mail',
+          ...(needsYou ? { needsYou } : {}),
           /*
            * BLOCKS, not HTML. The server renders the markup itself from this
            * structure — see `lib/business-os/mail/replyBody`. `body` rides
            * along as the plain-text half of the same message.
            */
-          ...(action === 'send'
+          ...(action === 'send' || action === 'write'
             ? { blocks: readEditor(), body: renderText(readEditor()) }
             : {}),
         }),
@@ -515,7 +573,10 @@ export function MailReplyBox({
       >
         <Check className="w-3.5 h-3.5" aria-hidden="true" />
         {answeredAt
-          ? t('gaps.reply.answered').replace('{when}', relativeWhen(answeredAt, language))
+          ? t(writeAbout ? 'gaps.write.wrote' : 'gaps.reply.answered').replace(
+              '{when}',
+              relativeWhen(answeredAt, language)
+            )
           : t('gaps.reply.sent')}
       </p>
     );
@@ -537,7 +598,9 @@ export function MailReplyBox({
         >
           <PenLine className="w-3 h-3" aria-hidden="true" />
           {label
-            ?? (isSuggestion
+            ?? (writeAbout
+              ? t('gaps.write.label')
+              : isSuggestion
               ? t('gaps.reply.suggested_label')
               : hasDraft
                 ? t('gaps.reply.draft_label')
@@ -594,7 +657,9 @@ export function MailReplyBox({
             <Send className="w-3.5 h-3.5" aria-hidden="true" />
             {phase.kind === 'confirming'
               ? t('gaps.reply.confirm')
-              : hasDraft && !isSuggestion
+              : writeAbout
+                ? t('gaps.write.send')
+                : hasDraft && !isSuggestion
                 ? t('gaps.reply.send_draft')
                 : t('gaps.reply.send')}
           </button>

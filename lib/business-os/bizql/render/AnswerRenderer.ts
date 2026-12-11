@@ -996,6 +996,41 @@ function fallbackText(
   const compute = results.find((r): r is ComputeResult => r.op === 'compute');
 
   /*
+   * A GROUPED aggregate says its groups, because it has them.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * MEASURED 2026-12-10, and reproducible with no model call. A grouped compute
+   * always carries `value: null` — the numbers live in `groups` — so every one
+   * of them fell into the branch below, which was written for "nothing to
+   * reduce" and renders the AGGREGATE FIELD'S label against a dash:
+   *
+   *   which contact has the most invoices?            ->  "ID: —"
+   *   which service has the most abandoned checkouts?  ->  "ID: —"
+   *
+   * Both plans were right. `count(id) group_by 'contact'` had run, the groups
+   * were in hand, and "ID" is the label of `invoices.id` — the field the count
+   * was over. The reader was shown the name of a column and a dash standing for
+   * a value that was never absent.
+   *
+   * `${key}: ${value}` is the form the `{sN.groups}` placeholder already uses,
+   * so this adds no new shape and no translation table: the keys are the
+   * target's own labels, resolved by `resolveGroupLabels` in the user's scope.
+   * Capped, because a long tail read aloud is not an answer — the leading
+   * groups are what a grouped question is about, and `groups` arrives sorted
+   * biggest-first for everything except a time series, which is already in
+   * chronological order.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  if (compute && compute.value === null && compute.groups?.length) {
+    const FALLBACK_GROUPS = 3;
+
+    return compute.groups
+      .slice(0, FALLBACK_GROUPS)
+      .map((group) => `${group.key}: ${group.value}`)
+      .join(', ');
+  }
+
+  /*
    * An aggregate with nothing to reduce, said plainly.
    *
    * Without this the null fell past every branch to '' — a blank reply, which

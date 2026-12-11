@@ -82,10 +82,10 @@ const ANIMATION_STEPS: AnimationStep[] = [
     id: 4,
     title: 'Semantic Plan Generation',
     subsystem: 'understanding',
-    description: 'SemanticPlanGenerator uses Claude Opus 4.5 to deeply understand user intent WITHOUT being forced to produce precise executable code. This "understanding phase" focuses on: (1) Identifying what the user really wants, (2) Making assumptions explicit (e.g., "I assume emails means Gmail inbox"), (3) Expressing uncertainty about ambiguous requirements, (4) Reasoning about the workflow structure. Output is a SemanticPlan with assumptions, ambiguities, inferences, and reasoning chains.',
+    description: 'SemanticPlanGenerator uses Claude Opus 4.6 to deeply understand user intent WITHOUT being forced to produce precise executable code. This "understanding phase" focuses on: (1) Identifying what the user really wants, (2) Making assumptions explicit (e.g., "I assume emails means Gmail inbox"), (3) Expressing uncertainty about ambiguous requirements, (4) Reasoning about the workflow structure. Output is a SemanticPlan with assumptions, ambiguities, inferences, and reasoning chains.',
     connections: [5],
     data: {
-      model: 'claude-opus-4-5-20251101',
+      model: 'claude-opus-4-6',
       temperature: 0.3,
       output_format: 'SemanticPlan JSON',
       key_sections: ['assumptions', 'ambiguities', 'inferences', 'data_understanding', 'workflow_structure'],
@@ -216,7 +216,7 @@ const ANIMATION_STEPS: AnimationStep[] = [
     connections: [12],
     data: {
       ir_version: '4.0',
-      model: 'gpt-5.2 or claude-opus-4-5',
+      model: 'gpt-5.2 or claude-opus-4-6',
       temperature: 0.1,
       system_prompt: 'formalization-system-v4.md',
       inputs: ['Enhanced Prompt', 'Grounded Semantic Plan', 'Plugin Schemas', 'Hard Requirements']
@@ -434,11 +434,13 @@ const ANIMATION_STEPS: AnimationStep[] = [
     id: 23,
     title: 'DSL Reviewer (Optional)',
     subsystem: 'validation',
-    description: 'DSLReviewer (if V6_REVIEW_MODE enabled) performs a final AI-powered review of the generated workflow: (1) Checks for logical errors the validators might miss, (2) Verifies workflow achieves stated goal, (3) Identifies potential improvements, (4) Flags any security concerns (data exposure, excessive permissions). Review results are shown to user in Review UI before agent activation.',
+    description: 'DSLReviewer (not wired; the review-mode switch that gated it was retired on 2026-12-07) performs a final AI-powered review of the generated workflow: (1) Checks for logical errors the validators might miss, (2) Verifies workflow achieves stated goal, (3) Identifies potential improvements, (4) Flags any security concerns (data exposure, excessive permissions). Because it is not wired, no review runs and nothing is shown to the user before activation; the sample data below illustrates what the step would carry.',
     connections: [24],
     data: {
-      review_enabled: true,
-      review_model: 'claude-sonnet-4',
+      // Illustrative only: this page renders `data` as sample key/value pairs and
+      // nothing reads it. false matches "not wired" (review-mode switch retired 2026-12-07).
+      review_enabled: false,
+      review_model: 'claude-sonnet-4-6',
       review_checks: ['goal_achievement', 'logical_errors', 'security_concerns'],
       review_result: 'APPROVED',
       suggestions: []
@@ -595,7 +597,7 @@ const ANIMATION_STEPS: AnimationStep[] = [
     description: 'For llm_decision steps, StepExecutor calls AI provider: (1) Build prompt from template + context + memory, (2) Call Anthropic/OpenAI API with selected model (from routing), (3) Parse structured output using output_schema, (4) Track token usage (input_tokens, output_tokens) and cost, (5) Handle tool_use if step requires plugin calls.',
     connections: [35],
     data: {
-      model: 'claude-3-5-haiku-20241022 (from routing)',
+      model: 'claude-haiku-4-5-20251001 (from routing)',
       prompt: 'Built from template + context + memory',
       output_schema: { summary: 'string', key_points: 'array' },
       token_tracking: { input: 1200, output: 450, cost_usd: 0.0018 }
@@ -708,7 +710,7 @@ const ANIMATION_STEPS: AnimationStep[] = [
       function: 'aggregate_execution_model_usage(execution_id)',
       output: {
         total_cost_usd: 0.0185,
-        primary_model: 'claude-3-5-haiku-20241022',
+        primary_model: 'claude-haiku-4-5-20251001',
         models_used: [{ model: 'haiku', tokens: 12000, cost: 0.012 }, { model: 'sonnet', tokens: 3000, cost: 0.0065 }]
       }
     }

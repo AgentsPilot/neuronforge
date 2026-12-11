@@ -46,6 +46,9 @@ import assessRefundRequestsSteps from './agents/assessRefundRequests.steps.json'
 export const AUTOMATION_AGENTS: AutomationAgent[] = [
   {
     id: 'assess_refund_requests',
+    /* Writes an opinion for the owner and sends nothing to a client, so it
+       does no client job. */
+    jobId: null,
     /*
      * It takes the Needs-you row off the owner while it is working — and puts
      * it back, with a recommendation on it, the moment it is done. That is the
@@ -137,6 +140,8 @@ export const AUTOMATION_AGENTS: AutomationAgent[] = [
   },
   {
     id: 'chase_overdue_invoices',
+    /* The tail of the same job the invoice chaser starts (J-R1). */
+    jobId: 'invoice_chase',
     /* Takes the Needs-you row that asks the owner to chase payment off them while it is working. No window here on
        purpose: the owner's own "stops after" decides it — see `coversGap`. */
     coversGap: 'invoice_unpaid',
@@ -155,7 +160,8 @@ export const AUTOMATION_AGENTS: AutomationAgent[] = [
     /*
      * ALONGSIDE the deterministic chaser, never instead of it.
      *
-     * `chase_invoices` fires on days 1, 3 and 7 past due and then stops. This
+     * `chase_invoices` fires on days 3 and 7 past due and then stops; this
+     * agent starts on day 8 (owner decision 2026-12-09). This
      * agent works the tail it leaves behind — which is why the plan's filter
      * excludes anything still inside those milestones. Four real invoices
      * reached 13 to 31 days overdue in exactly that gap, with the chaser
@@ -184,6 +190,7 @@ export const AUTOMATION_AGENTS: AutomationAgent[] = [
   },
   {
     id: 'follow_up_new_enquiries',
+    jobId: 'lead_enquiry',
     nameKey: 'automation.follow_up_new_enquiries.name',
     descriptionKey: 'automation.follow_up_new_enquiries.description',
     watchesKey: 'automation.follow_up_new_enquiries.watches',
@@ -281,6 +288,7 @@ export const AUTOMATION_AGENTS: AutomationAgent[] = [
   },
   {
     id: 'follow_up_stalled_deals',
+    jobId: 'quote_follow_up',
     /* Takes the Needs-you row that asks the owner to chase a quote off them while it is working. No window here on
        purpose: the owner's own "stops after" decides it — see `coversGap`. */
     coversGap: 'quote_awaiting_client',
@@ -329,6 +337,7 @@ export const AUTOMATION_AGENTS: AutomationAgent[] = [
   },
   {
     id: 'rebook_quiet_clients',
+    jobId: 'client_rebook',
     nameKey: 'automation.rebook_quiet_clients.name',
     descriptionKey: 'automation.rebook_quiet_clients.description',
     watchesKey: 'automation.rebook_quiet_clients.watches',
@@ -371,6 +380,7 @@ export const AUTOMATION_AGENTS: AutomationAgent[] = [
   },
   {
     id: 'recover_abandoned_checkouts',
+    jobId: 'abandoned_checkout',
     nameKey: 'automation.recover_abandoned_checkouts.name',
     descriptionKey: 'automation.recover_abandoned_checkouts.description',
     watchesKey: 'automation.recover_abandoned_checkouts.watches',
@@ -384,6 +394,10 @@ export const AUTOMATION_AGENTS: AutomationAgent[] = [
      * attempts the sweep has finished with.
      */
     worksAlongside: 'abandoned_recovery',
+    /* So with `abandoned_recovery` switched off nothing is stamped and this
+       agent finds nothing: the resolver must not report it as handling the job
+       (SA carry S2-D10). */
+    startsAfterAlongside: true,
     pluginsRequired: ['business-os'],
     /*
      * Weekly, and no faster. Somebody who left at the payment step made a
@@ -400,6 +414,7 @@ export const AUTOMATION_AGENTS: AutomationAgent[] = [
   },
   {
     id: 'win_back_quiet_clients',
+    jobId: 'client_win_back',
     nameKey: 'automation.win_back_quiet_clients.name',
     descriptionKey: 'automation.win_back_quiet_clients.description',
     watchesKey: 'automation.win_back_quiet_clients.watches',
@@ -451,6 +466,9 @@ export const AUTOMATION_AGENTS: AutomationAgent[] = [
   },
   {
     id: 'draft_client_replies',
+    /* Drafts are the owner's to send; the portal doors it sends itself
+       (`send_portal_door_contacts`) are this job. */
+    jobId: 'client_reply',
     nameKey: 'automation.draft_client_replies.name',
     descriptionKey: 'automation.draft_client_replies.description',
     watchesKey: 'automation.draft_client_replies.watches',
@@ -570,6 +588,7 @@ export const AUTOMATION_AGENTS: AutomationAgent[] = [
      * ─────────────────────────────────────────────────────────────────────────
      */
     id: 'draft_client_replies_outlook',
+    jobId: 'client_reply',
     nameKey: 'automation.draft_client_replies.name',
     descriptionKey: 'automation.draft_client_replies.description',
     watchesKey: 'automation.draft_client_replies.watches',
@@ -598,6 +617,8 @@ export const AUTOMATION_AGENTS: AutomationAgent[] = [
   },
   {
     id: 'import_leads_from_sheet',
+    /* Files rows into the CRM and writes to nobody, so it does no client job. */
+    jobId: null,
     nameKey: 'automation.import_leads_from_sheet.name',
     descriptionKey: 'automation.import_leads_from_sheet.description',
     watchesKey: 'automation.import_leads_from_sheet.watches',

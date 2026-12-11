@@ -13,6 +13,8 @@ import {
   formatEmailDate,
   type BrandingData,
 } from './base-template';
+/* The appointment's calendar date in its own timezone (SA audit M2). */
+import { businessDateKey } from '@/lib/scheduling/businessTime';
 
 /**
  * How near the appointment is, in the words a person would use.
@@ -23,7 +25,7 @@ import {
  * the details, because "tomorrow" alone is no use to somebody who opens the
  * mail a day late.
  */
-function proximity(startsAt: Date, now: number, locale: Locale): string {
+function proximity(startsAt: Date, now: number, locale: Locale, timezone: string): string {
   const hours = (startsAt.getTime() - now) / 3_600_000;
 
   const words: Record<Locale, { soon: (h: number) => string; today: string; tomorrow: string; days: (d: number) => string }> = {
@@ -49,10 +51,30 @@ function proximity(startsAt: Date, now: number, locale: Locale): string {
 
   const w = words[locale] ?? words.en;
 
-  if (hours <= 12) return hours <= 1 ? w.soon(1) : w.soon(Math.round(hours));
-  if (hours <= 24) return w.today;
-  if (hours <= 48) return w.tomorrow;
-  return w.days(Math.round(hours / 24));
+  /*
+   * BY THE CALENDAR, in the appointment's own timezone (SA audit M2). This
+   * chose "later today" for anything within 24 hours, and the reminder's
+   * default lead time is 24 hours, so a meeting at 10:00 tomorrow was
+   * announced as "later today" in the subject and the body. Now: same date,
+   * "in about N hours" up to 12 hours, else "later today"; next date,
+   * "tomorrow"; otherwise "in N days" counted in calendar days.
+   */
+  const days = calendarDaysApart(new Date(now), startsAt, timezone);
+  if (days <= 0) {
+    if (hours <= 12) return hours <= 1 ? w.soon(1) : w.soon(Math.round(hours));
+    return w.today;
+  }
+  if (days === 1) return w.tomorrow;
+  return w.days(days);
+}
+
+/** Whole calendar days from `from` to `to`, each read as a date in `timezone`. */
+function calendarDaysApart(from: Date, to: Date, timezone: string): number {
+  const asUtc = (key: string) => {
+    const [y, m, d] = key.split('-').map(Number);
+    return Date.UTC(y, m - 1, d);
+  };
+  return Math.round((asUtc(businessDateKey(to, timezone)) - asUtc(businessDateKey(from, timezone))) / 86_400_000);
 }
 
 export interface MeetingReminderData {
@@ -98,7 +120,7 @@ export function generateMeetingReminderEmail(
   const locale = data.locale ?? 'en';
   const palette = emailPalette(branding);
   const when = formatEmailDate(startsAt, timezone, { locale });
-  const near = proximity(startsAt, data.now ?? Date.now(), locale);
+  const near = proximity(startsAt, data.now ?? Date.now(), locale, timezone);
 
   const copy = {
     en: {
@@ -114,7 +136,7 @@ export function generateMeetingReminderEmail(
        * This names the button, so it is rendered ONLY when there is one — see
        * where it is used below.
        */
-      footnote: `If something has come up, you can move it using the link above — no need to write.`,
+      footnote: `If something has come up, you can move it using the link above. No need to write.`,
     },
     es: {
       greeting: `Hola ${clientName}:`,
@@ -144,7 +166,7 @@ export function generateMeetingReminderEmail(
     when: 'When', where: 'Where', what: 'What',
     manage: 'Change the time',
     closing: 'Looking forward to seeing you.',
-    footnote: 'If something has come up, you can move it using the link above — no need to write.',
+    footnote: 'If something has come up, you can move it using the link above. No need to write.',
   };
 
   const details = emailDetailsTable(
@@ -190,7 +212,7 @@ export function generateMeetingReminderEmail(
     { ...branding, locale }
   );
 
-  return { subject: `${serviceName} ${near} — ${when}`, html };
+  return { subject: `${serviceName} ${near}: ${when}`, html };
 }
 
 export interface OwnerMeetingReminderData extends Omit<MeetingReminderData, 'clientName'> {
@@ -224,7 +246,7 @@ export function generateOwnerMeetingReminderEmail(
   const locale = data.locale ?? 'en';
   const palette = emailPalette(branding);
   const when = formatEmailDate(startsAt, timezone, { locale });
-  const near = proximity(startsAt, data.now ?? Date.now(), locale);
+  const near = proximity(startsAt, data.now ?? Date.now(), locale, timezone);
 
   const copy = {
     en: {
@@ -232,7 +254,7 @@ export function generateOwnerMeetingReminderEmail(
       what: 'What', when: 'When', where: 'Where', contact: 'Contact',
       intake: 'Their intake form has not come back yet.',
       payment: (amount: string) => `${amount} is still outstanding on this booking.`,
-      nothing: 'Nothing outstanding — all set.',
+      nothing: 'Nothing outstanding: all set.',
     },
     es: {
       lede: `<strong>${clientName}</strong> tiene cita ${near}.`,
@@ -255,7 +277,7 @@ export function generateOwnerMeetingReminderEmail(
     what: 'What', when: 'When', where: 'Where', contact: 'Contact',
     intake: 'Their intake form has not come back yet.',
     payment: (amount: string) => `${amount} is still outstanding on this booking.`,
-    nothing: 'Nothing outstanding — all set.',
+    nothing: 'Nothing outstanding: all set.',
   };
 
   const reach = [clientEmail, clientPhone].filter(Boolean).join(' · ');
@@ -293,5 +315,5 @@ export function generateOwnerMeetingReminderEmail(
     { ...branding, locale }
   );
 
-  return { subject: `${clientName} — ${serviceName} ${near}`, html };
+  return { subject: `${clientName}: ${serviceName} ${near}`, html };
 }

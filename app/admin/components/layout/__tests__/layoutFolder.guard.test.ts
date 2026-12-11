@@ -603,6 +603,8 @@ const MIGRATED_PAGES = [
       'app/admin/users/components/AllProductsUsage.tsx',
       // Follow-ups LF-4d: the section and part boxes (BD-16); reads nothing.
       'app/admin/users/components/DrawerBox.tsx',
+      // Learning loop B-2: the measures section; reads through readAdminResponse.
+      'app/admin/users/components/LearningLoopMeasuresSection.tsx',
     ],
   },
   {

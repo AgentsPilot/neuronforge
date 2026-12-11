@@ -48,6 +48,8 @@ import { INBOX_CHANNEL_TAG } from '@/lib/business-os/leads/inboxProviders';
 
 import { verifyCardText } from '@/lib/business-os/insight/verify/verifyCardText';
 import { correlatedDetectorId } from '../correlation/correlatedDetectorId';
+// The one writer and selector of `owner_insight_history` (learning loop slice 1).
+import { OwnerReactionRepository } from '@/lib/repositories/OwnerReactionRepository';
 
 /**
  * How long one viewing counts as the same viewing, for `surface_count`.
@@ -1717,6 +1719,40 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
     }
   }
 
+  /**
+   * The titles of some of this owner's insights, by id, in one read
+   * (learning loop Phase B, B-6: the hidden list's fallback label).
+   *
+   * User-scoped on purpose (tenant-isolation-guard): the ids come from the
+   * owner's quiet-state rows, whose `insight_id` foreign key proves only that
+   * an insight exists, not whose it is. An id that is not hers simply returns
+   * nothing, so another business's title can never reach this owner.
+   *
+   * `id, title` only. An empty id list reads nothing.
+   */
+  async findTitlesByIds(
+    userId: string,
+    ids: string[]
+  ): Promise<RepositoryResult<Array<{ id: string; title: string | null }>>> {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (unique.length === 0) return { data: [], error: null };
+
+    try {
+      const { data, error } = await this.supabase
+        .from('insights')
+        .select('id, title')
+        .eq('user_id', userId) // mandatory: CLAUDE.md rule 4
+        .in('id', unique)
+        .limit(unique.length);
+
+      if (error) throw error;
+      return { data: (data ?? []) as Array<{ id: string; title: string | null }>, error: null };
+    } catch (error) {
+      logger.error({ err: error, userId, idCount: unique.length }, 'Failed to read insight titles');
+      return { data: null, error: error as Error };
+    }
+  }
+
 /**
  * Get active insights for a user, plus the ones that have just resolved.
  *
@@ -2361,6 +2397,68 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
   }
 
   /**
+   * Open insights that name this record among the ones they are about.
+   *
+   * For `recheckInsightsForEntity`: when a task is completed (or any record a
+   * card names changes), the cards about it are the ones worth asking again.
+   * A live snooze is left out, for the reason `resolveStaleInsights` gives.
+   */
+  async openInsightsNaming(
+    userId: string,
+    entityId: string
+  ): Promise<RepositoryResult<Array<{ id: string; detector_id: string }>>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('insights')
+        .select('id, detector_id, status, snoozed_until')
+        .eq('user_id', userId)
+        .in('status', OPEN_STATUSES)
+        .contains('affected_entity_ids', [entityId]);
+
+      if (error) throw error;
+
+      const now = Date.now();
+      const rows = (data ?? []).filter(row => {
+        if (row.status !== 'snoozed') return true;
+        if (!row.snoozed_until) return false;
+        const until = new Date(row.snoozed_until).getTime();
+        return !Number.isNaN(until) && until <= now;
+      });
+      return {
+        data: rows.map(row => ({ id: String(row.id), detector_id: String(row.detector_id) })),
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to read insights naming a record');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Close these insights: their detector, asked again just now, no longer
+   * finds anything. The same write `resolveStaleInsights` makes, for a known
+   * set of ids rather than a whole run.
+   */
+  async resolveByIds(userId: string, ids: string[]): Promise<RepositoryResult<number>> {
+    if (ids.length === 0) return { data: 0, error: null };
+    try {
+      const at = new Date().toISOString();
+      const { error } = await this.supabase
+        .from('insights')
+        .update({ status: 'resolved', resolved_at: at, updated_at: at })
+        .in('id', ids)
+        .eq('user_id', userId)
+        .in('status', OPEN_STATUSES);
+
+      if (error) throw error;
+      return { data: ids.length, error: null };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to resolve insights by id');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
    * Mark an insight as handed to a standing automation.
    */
   async markAutomated(id: string, userId: string): Promise<RepositoryResult<Insight>> {
@@ -2423,34 +2521,46 @@ Generate in ${langName} language. Respond with ONLY a JSON object (no markdown, 
   }
 
   /**
-   * Log insight interaction to history
+   * Log insight interaction to history.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * DELEGATES TO THE ONE WRITER (learning loop Phase A, slice 1, A0-R9).
+   *
+   * This inserted into `owner_insight_history` itself, inside a try/catch that
+   * could never fire for a database error: supabase-js returns `{ error }`
+   * rather than throwing, so a rejected insert vanished and the learning signal
+   * had holes nobody could see. `OwnerReactionRepository.logInsightAction` now
+   * checks the error, logs it once with `{ err }` and returns it here.
+   *
+   * Still awaited by `updateStatus`, and still unable to throw: the owner's
+   * click must never fail because history did not record (SA, SR-4), and an
+   * un-awaited write can be dropped when the serverless function freezes after
+   * the response. No second log line here on failure: the repository's is the
+   * one (the A0-R9 acceptance test counts them).
+   * ───────────────────────────────────────────────────────────────────────────
    */
   private async logHistory(
     userId: string,
     insightId: string,
     action: InsightHistoryEntry['action'],
     insight: Insight
-  ): Promise<void> {
-    try {
-      // Calculate time to action if applicable
-      let timeToAction: number | undefined;
-      if (insight.last_surfaced_at && (action === 'acted' || action === 'dismissed')) {
-        const surfacedAt = new Date(insight.last_surfaced_at);
-        timeToAction = Math.round((Date.now() - surfacedAt.getTime()) / 1000);
-      }
-
-      await this.supabase.from('owner_insight_history').insert({
-        user_id: userId,
-        insight_id: insightId,
-        action,
-        detector_id: insight.detector_id,
-        category: insight.category,
-        severity: insight.severity,
-        time_to_action_seconds: timeToAction,
-      });
-    } catch (error) {
-      logger.error({ err: error }, 'Failed to log insight history');
+  ): Promise<RepositoryResult<true>> {
+    // Calculate time to action if applicable
+    let timeToAction: number | undefined;
+    if (insight.last_surfaced_at && (action === 'acted' || action === 'dismissed')) {
+      const surfacedAt = new Date(insight.last_surfaced_at);
+      timeToAction = Math.round((Date.now() - surfacedAt.getTime()) / 1000);
     }
+
+    return new OwnerReactionRepository(this.supabase).logInsightAction({
+      userId,
+      insightId,
+      action,
+      detectorId: insight.detector_id,
+      category: insight.category,
+      severity: insight.severity,
+      timeToActionSeconds: timeToAction,
+    });
   }
 
   /**

@@ -41,6 +41,17 @@ import { resolveTermsDays } from '@/lib/payments/paymentTerms';
 import type { Locale } from '@/lib/i18n/config';
 import { recordEmailSend } from '@/lib/notifications/recordEmailSend';
 import { crmActivityRepository } from '@/lib/repositories/CRMActivityRepository';
+import {
+  preSendGate,
+  mayProceed,
+  refusalReason,
+  recordSendFailed,
+  isDefiniteRejection,
+  supersedeAfterOwnerSend,
+  type SendOrigin,
+} from '@/lib/business-os/jobs/preSendGate';
+import type { GateSender } from '@/lib/business-os/jobs/jobs';
+import type { HandlerFacts } from '@/lib/business-os/jobs/whoHandles';
 
 const logger = createLogger({ service: 'ProposalSendService' });
 
@@ -52,13 +63,23 @@ const logger = createLogger({ service: 'ProposalSendService' });
  * owner picks is how often the AGENT looks; this is how often one client can
  * hear about one quote, and the narrower of the two wins.
  */
-const QUOTE_REMINDER_COOLDOWN_DAYS = 7;
+export const QUOTE_REMINDER_COOLDOWN_DAYS = 7;
 
 /** Its own verb on the timeline. `proposal_sent` is the quote itself. */
 const QUOTE_REMINDER_ACTIVITY = 'proposal_reminder';
 
 export type SendProposalOutcome =
-  | { ok: true; proposal: Proposal; alreadySent: boolean }
+  | {
+      ok: true;
+      proposal: Proposal;
+      alreadySent: boolean;
+      /**
+       * The pre-send gate stopped it, with its reason (Phase A 5b, SA S5a-D15).
+       * Nothing was sent and the quote was not marked sent. Its own outcome,
+       * never `alreadySent`, so nobody is told a quote went that did not.
+       */
+      skipped?: string;
+    }
   /** The quote exists but cannot be sent — say which, so the caller can explain. */
   | { ok: false; reason: 'not_found' | 'no_client_email'; proposal?: Proposal };
 
@@ -73,7 +94,14 @@ export type SendProposalOutcome =
  */
 export async function sendProposal(
   proposalId: string,
-  userId: string
+  userId: string,
+  /*
+   * Who is sending, for the one pre-send gate (Learning Loop Phase A 5a, S-11,
+   * S-12, SA OQ-12). Required, no default. `quote_first_send` is `owner_only`:
+   * the gate records the decision and refuses nobody, so an agent's or the
+   * chat's send goes exactly as it does today.
+   */
+  options: { sender: GateSender; origin?: SendOrigin }
 ): Promise<SendProposalOutcome> {
   const log = logger.child({ proposalId, userId });
 
@@ -89,6 +117,30 @@ export async function sendProposal(
 
   if (!contact?.email) {
     return { ok: false, reason: 'no_client_email', proposal: existing.data };
+  }
+
+  /*
+   * THE ONE PRE-SEND GATE, before the status claim below, so a refusal can never
+   * leave a quote marked `sent` that nobody received. `owner_only` job: record
+   * only, nothing is refused, and a lost record does not stop the send.
+   * The quote was read user-scoped above (SR-12).
+   */
+  const gate = await preSendGate({
+    userId,
+    jobId: 'quote_first_send',
+    entity: { type: 'proposal', id: proposalId },
+    contactId: existing.data.contact_id ?? null,
+    sender: options.sender,
+    origin: options.origin ?? {},
+    amount: Number(existing.data.total ?? 0),
+    currency: existing.data.currency ?? null,
+  });
+  if (!mayProceed(gate)) {
+    /* Unreachable for an `owner_only` job today; kept so a future rule on this
+       job cannot send past a refusal. Its own outcome (SA S5a-D15, 5b): not
+       sent, not marked sent, and never reported as already sent. */
+    log.info({ reasons: gate.reasons }, 'Quote send stopped by the pre-send gate');
+    return { ok: true, proposal: existing.data, alreadySent: false, skipped: refusalReason(gate) };
   }
 
   /*
@@ -120,6 +172,10 @@ export async function sendProposal(
   });
 
   log.info('Proposal sent');
+
+  if (options.sender === 'owner') {
+    await supersedeAfterOwnerSend({ userId, jobId: 'quote_first_send', entityId: proposalId, decisionId: gate.decisionId });
+  }
 
   return { ok: true, proposal, alreadySent: false };
 }
@@ -157,7 +213,16 @@ export type ResendProposalOutcome =
   | { ok: true; proposal: Proposal }
   | {
       ok: false;
-      reason: 'not_found' | 'no_client_email' | 'not_sent_yet' | 'already_opened' | 'already_answered';
+      reason:
+        | 'not_found'
+        | 'no_client_email'
+        | 'not_sent_yet'
+        | 'already_opened'
+        | 'already_answered'
+        /* The pre-send gate stopped it (Phase A 5b). Unreachable for the
+           owner, who is recorded and never refused; named so no other sender
+           is ever told it went. */
+        | 'gate_refused';
     };
 
 /**
@@ -180,7 +245,10 @@ const RESENDABLE = ['sent'];
 
 export async function resendProposal(
   proposalId: string,
-  userId: string
+  userId: string,
+  /* Who is sending (Learning Loop Phase A 5b, S-43, SA ruling on S5a-D13):
+     the owner pressing Resend. Required, no default (OQ-12). */
+  sender: GateSender
 ): Promise<ResendProposalOutcome> {
   const log = logger.child({ proposalId, userId, action: 'resend' });
 
@@ -213,6 +281,22 @@ export async function resendProposal(
 
   if (!contact?.email) return { ok: false, reason: 'no_client_email' };
 
+  /*
+   * THE ONE GATE (Learning Loop Phase A 5b, S-43). `quote_first_send` is
+   * `owner_only`: the owner's resend is recorded as an `owner` row and never
+   * refused. After this function's own refusals, before the transport. The
+   * quote and contact were read user-scoped above (SA SR-12).
+   */
+  const gate = await preSendGate({
+    userId,
+    jobId: 'quote_first_send',
+    entity: { type: 'proposal', id: proposalId },
+    contactId: (proposal.contact_id as string | null) ?? null,
+    sender,
+    origin: { action: 'proposals.resend' },
+  });
+  if (!mayProceed(gate)) return { ok: false, reason: 'gate_refused' };
+
   await deliverProposalEmail(proposal, contact, userId, log, {
     /* The chain was settled by the first send. Re-running it would retire a
        row that may since have been superseded by something else entirely. */
@@ -221,6 +305,11 @@ export async function resendProposal(
        quotes where there was one. */
     activityType: 'proposal_resent',
   });
+
+  /* After the owner's resend went: close live holds for the quote (SR-6). */
+  if (sender === 'owner') {
+    await supersedeAfterOwnerSend({ userId, jobId: 'quote_first_send', entityId: proposalId, decisionId: gate.decisionId });
+  }
 
   log.info('Proposal resent');
   return { ok: true, proposal };
@@ -1007,8 +1096,42 @@ export async function sendQuoteReminder(
    * not hold it back; it is still logged as a reminder, which is what keeps
    * the automations quiet for the week after.
    */
-  options: { automated?: boolean; variant?: 'reminder' | 'extended' } = {}
-): Promise<{ ok: boolean; reason?: string }> {
+  options: {
+    automated?: boolean;
+    variant?: 'reminder' | 'extended' | 'last_call';
+    /*
+     * Who is sending, for the one pre-send gate (Learning Loop Phase A 5a, S-8,
+     * S-9, S-10, N-1; SA OQ-12). Required, no default: `owner` for the remind
+     * and extend buttons and the chat, `chaser:chase_quotes` for the queue,
+     * `agent:<id>` for an agent run.
+     */
+    sender: GateSender;
+    origin?: SendOrigin;
+    facts?: HandlerFacts;
+    /**
+     * The owner's note above the reminder's fixed copy (slice 7, "Edit and
+     * send" on a held reminder, section 2.3). Only the held-sends release
+     * passes it; the template escapes it and never lets it replace the total,
+     * the date or the link.
+     */
+    ownerNote?: string;
+  }
+): Promise<{
+  ok: boolean;
+  reason?: string;
+  /** Stopped by the gate: another sender owns it, or it already went (data, never an error, A2-R3). */
+  skipped?: true;
+  /** The gate could not tell who handles it: wait and try again, no attempt spent (SR-11). */
+  deferred?: true;
+  /** Held for the owner's OK (slice 7, A2-R3): always with `skipped`, so a run that held one succeeds. */
+  held?: true;
+  /**
+   * The transport was asked and gave no definite answer (a timeout, a 5xx):
+   * the reminder may have gone. The held-sends release never re-offers it
+   * (slice 7, SA CR7-1).
+   */
+  unconfirmed?: true;
+}> {
   const isExtendedNotice = options.variant === 'extended';
   const log = logger.child({ proposalId, userId, kind: 'quote_reminder' });
 
@@ -1121,6 +1244,48 @@ export async function sendQuoteReminder(
   }).language as Locale;
   const branding = await resolveEmailBranding(userId, locale);
 
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE ONE PRE-SEND GATE (Learning Loop Phase A slice 5a).
+   *
+   * After every refusal above (extension quiet week, already answered, the
+   * weekly limit, no address) and immediately before the message is built and
+   * sent. The chaser's queued row and the agent's find are each that sender's
+   * claim on the quote; the resolver decides whether that sender can act, and
+   * the claim's interval (the weekly limit, read from this module) keeps one
+   * nudge per quote per week across the chaser, the agent and the owner. The
+   * owner is recorded, never refused. The quote was read user-scoped above.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const gate = await preSendGate({
+    userId,
+    jobId: 'quote_follow_up',
+    entity: { type: 'proposal', id: proposalId },
+    contactId: proposal.contact_id ?? null,
+    sender: options.sender,
+    origin: options.origin ?? {},
+    amount: Number(proposal.total ?? 0),
+    currency: proposal.currency ?? null,
+    /* Stored only if the gate holds it (A2-R1): what the held card shows. */
+    message: {
+      kind: 'quote_reminder',
+      variant: options.variant ?? 'reminder',
+      title: proposal.title ?? null,
+      validUntil: proposal.valid_until ?? null,
+    },
+    ...(options.facts ? { facts: options.facts } : {}),
+  });
+  if (!mayProceed(gate)) {
+    log.info({ reasons: gate.reasons }, 'Quote reminder stopped by the pre-send gate');
+    return {
+      ok: false,
+      reason: refusalReason(gate),
+      skipped: true,
+      ...(gate.defer ? { deferred: true as const } : {}),
+      ...(gate.verdict === 'hold' ? { held: true as const } : {}),
+    };
+  }
+
   /* The SAME token and the same page: the client follows the link they
      already have rather than being given a second one to choose between. */
   const token = generateProposalToken(proposal.id, contact.email);
@@ -1135,7 +1300,10 @@ export async function sendQuoteReminder(
     clientFirstName: contact.first_name,
     branding,
     locale,
-    variant: isExtendedNotice ? 'extended' : 'reminder',
+    /* `last_call` is the chaser's "runs out tomorrow". It is still a reminder
+       for the weekly limit above: only `extended` is exempt. */
+    variant: options.variant ?? 'reminder',
+    ownerNote: options.ownerNote ?? null,
   });
 
   const result = await sendEmail({
@@ -1159,7 +1327,20 @@ export async function sendQuoteReminder(
 
   if (!result.sent) {
     log.error({ error: result.error }, 'Quote reminder not sent');
-    return { ok: false, reason: result.error || 'send_failed' };
+    /* A definite rejection releases the claim (W-Q5); an owner send that failed
+       supersedes nothing, so the chaser still owns the quote (SR-6). */
+    if (isDefiniteRejection(result)) await recordSendFailed(gate, userId);
+    return {
+      ok: false,
+      reason: result.error || 'send_failed',
+      ...(isDefiniteRejection(result) ? {} : { unconfirmed: true as const }),
+    };
+  }
+
+  /* The owner's nudge went: close the chaser's queued chase and last call for
+     this quote as `sent_by_owner`. Only now (SR-6, J-R8, N-1 for the extend note). */
+  if (options.sender === 'owner') {
+    await supersedeAfterOwnerSend({ userId, jobId: 'quote_follow_up', entityId: proposalId, decisionId: gate.decisionId });
   }
 
   /*

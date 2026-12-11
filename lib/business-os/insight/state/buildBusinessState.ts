@@ -40,7 +40,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
 import { findGaps, ownerGaps } from '@/lib/business-os/gaps/findGaps';
-import { agentCoverage, NO_COVERAGE } from '@/lib/business-os/gaps/coverage';
+import { NO_COVERAGE, type AgentCoverage } from '@/lib/business-os/gaps/coverage';
+import { loadHandlerFacts } from '@/lib/business-os/jobs/loadHandlerFacts';
+import { unknownHandlerFacts } from '@/lib/business-os/jobs/whoHandles';
 import { OPERATIONAL_AUTOMATIONS } from '@/lib/business-os/gaps/automations';
 import { installedAutomations, availableAutomations } from '@/lib/business-os/automations/install';
 import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
@@ -206,7 +208,7 @@ export async function buildBusinessState(
   userId: string,
   now: Date = new Date()
 ): Promise<BusinessState> {
-  const [gaps, invoices, coverage, installed, available, profile, health, tempo] = await Promise.all([
+  const [gaps, invoices, handlerFacts, installed, available, profile, health, tempo] = await Promise.all([
     settle('gaps', userId, () => findGaps(userId, { now })),
     /*
      * `status` is a COMMA-SEPARATED string here, not an array — the repository
@@ -223,7 +225,14 @@ export async function buildBusinessState(
         limit: INVOICE_CEILING,
       })
     ),
-    settle('coverage', userId, () => agentCoverage(userId)),
+    /*
+     * WHO HANDLES EACH JOB, loaded once per snapshot (Learning Loop Phase A
+     * slice 4, SA ruling R-3). It carries the same `coverageByBoth` pass this
+     * read used to make on its own (`agentCoverage`), plus the chaser switches,
+     * so the automation face below and anything that asks the resolver from
+     * this state share one read.
+     */
+    settle('handlerFacts', userId, () => loadHandlerFacts(userId)),
     /*
      * `ensureEssentials: false`, because ASSEMBLING STATE MUST NOT WRITE.
      *
@@ -258,6 +267,14 @@ export async function buildBusinessState(
    */
   const learned = await buildLearned(supabase, userId, profile?.data ?? null, now);
 
+  /*
+   * Coverage as the automation face has always taken it: the gap view, or null
+   * when it could not be read (the face then says so and covers nothing).
+   * Unknown facts count as unread, the open direction.
+   */
+  const coverage: AgentCoverage | null =
+    handlerFacts && handlerFacts.readState === 'ok' ? handlerFacts.coverageByGap : null;
+
   return {
     userId,
     at: now.toISOString(),
@@ -267,6 +284,10 @@ export async function buildBusinessState(
     health: healthFace(health),
     tempo,
     learned,
+    /* The resolver's facts, for any reader of this state that asks who
+       handles a job (`lib/business-os/jobs/whoHandles`). Unknown when unread,
+       which every answer turns into "the owner". */
+    handlers: handlerFacts ?? unknownHandlerFacts(),
 
     /*
      * Declared, not built. `not_built` rather than `unreadable`, because "no
@@ -402,7 +423,7 @@ function moneyFace(invoices: PaymentInvoice[] | null, now: Date): MoneyFace {
 }
 
 function automationFace(
-  coverage: Awaited<ReturnType<typeof agentCoverage>> | null,
+  coverage: AgentCoverage | null,
   installed: Awaited<ReturnType<typeof installedAutomations>> | null,
   available: Awaited<ReturnType<typeof availableAutomations>> | null,
   profile: BusinessProfile | null

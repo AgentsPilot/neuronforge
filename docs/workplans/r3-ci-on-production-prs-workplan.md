@@ -1,6 +1,6 @@
 # Workplan: R3 — CI runs on PRs into `production` (Part 1: workflow triggers)
 
-> **Last Updated**: 2026-12-06
+> **Last Updated**: 2026-12-07
 
 ## Overview
 
@@ -12,7 +12,7 @@ No `production` branch exists on origin yet (R2 / S7.2 creates it). This slice i
 
 **Developer:** Dev
 **Branch:** `fix/r3-ci-on-production-prs` (cut from `origin/main` 41bdbf96)
-**Status:** Committed, PR #742 open — awaiting Barak's review (do not merge without his approval)
+**Status:** ✅ Part 1 merged (PR #742, merge commit a570e63f, 2026-12-06). Part 2 (the `production` ruleset and a test PR) waits for R2
 
 ---
 
@@ -350,7 +350,7 @@ workplan: 262 lines scanned, 3 hits (check names at lines 116, 177, 191; see Bug
 | Commit | `ccbc9c9f` — `ci: run the checks on PRs into production too (R3)` (11 files, this workplan included per SA R-2) |
 | Follow-up commit | `docs(workplans): record the R3 commit and PR` — fills `PR #742` in the DEVELOPMENT_LIFECYCLE R3 row (SA R-1) and this section |
 | PR | #742, into `main`. Not on auto-merge, no reviewers requested: Barak reviews before any merge |
-| Merge commit | _pending_ |
+| Merge commit | `a570e63f`, 2026-12-06, through the merge queue |
 
 ---
 
@@ -363,3 +363,4 @@ workplan: 262 lines scanned, 3 hits (check names at lines 116, 177, 191; see Bug
 | 2026-12-06 | C1–C8 applied, Part 1 implemented (Dev) | 8 workflow triggers plus comments, the `tests.yml` G3 comment, the DEVELOPMENT_LIFECYCLE R3 row, §5 sentence and Change History, and the `github-ops` rule 3 clause. Self-checks pass; see the Dev implementation notes under Task List |
 | 2026-12-06 | QA report (QA) | PASS WITH NOTES: steps 1–7 pass statically (YAML triggers, diff, scope scripts, line endings, guard 162/162, failure path). One Low finding: three check-name mentions in this workplan. `production` live check owed (Part 2) |
 | 2026-12-06 | Committed, PR opened (RM) | Commit `ccbc9c9f` on `fix/r3-ci-on-production-prs`, rebased onto `main`; PR #742 opened without auto-merge. R3 row placeholder filled with PR #742 (SA R-1) |
+| 2026-12-07 | Merge recorded | Part 1 merged as `a570e63f` on 2026-12-06; status and merge-commit line updated. Part 2 still waits for R2 |

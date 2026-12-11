@@ -37,7 +37,7 @@ exports[`T3-S: the request each Step 3 call site puts on the wire (AC-2) chat/pl
       "max_tokens": 1500,
       "messages": [
         {
-          "content": "sha256:f999aa8ae0f584d5de0a91631e99e10b116e3e33f83bad568938e3afaf3ad75d (len 36341)",
+          "content": "sha256:dfbf105d040dad1e5454ddb56fcda12bf14407fb21ad762873a644bc7e21f1fe (len 43857)",
           "role": "system",
         },
         {
@@ -49,7 +49,7 @@ Request: show my contacts",
         },
       ],
       "model": "gpt-4o-mini",
-      "prompt_cache_key": "bizchat-planner-ef7cc3e45c59",
+      "prompt_cache_key": "bizchat-planner-81987632eca2",
       "temperature": 0,
       "tool_choice": "required",
       "tools": [
@@ -88,6 +88,7 @@ Request: show my contacts",
                         "description": "Required for op=mutate. One of the actions listed for the entity (a:) — this list spans all offered entities, so pick one shown for YOUR entity.",
                         "enum": [
                           "add",
+                          "alert_owner_of_enquiry",
                           "cancel",
                           "capture_enquiry",
                           "clear_availability",
@@ -150,7 +151,7 @@ Request: show my contacts",
                         "type": "object",
                       },
                       "data": {
-                        "description": "sha256:a32622390c4bd54a44980a5b01767a0e1a93cf02a277683ed9ed8abc39f9d165 (len 1054)",
+                        "description": "sha256:a55fd8accdc527d93702106aeadd35d2618dd28c344f1217c09d80db96308a3d (len 1319)",
                         "type": "object",
                       },
                       "entity": {
@@ -305,7 +306,7 @@ Request: show my contacts",
                                       "type": "string",
                                     },
                                     "value": {
-                                      "description": "sha256:45e73a7c3d3bd2b521d8d8233d9b34ce218cfda60a759afbbe0a4dd6ee34a0be (len 822)",
+                                      "description": "sha256:491c8a5a887237927b9cb9c50cdbfc6dafe3f11084e365484d802c937734ae13 (len 1139)",
                                     },
                                     "where": {
                                       "description": "Nested filters.",
@@ -365,7 +366,7 @@ Request: show my contacts",
                               "type": "string",
                             },
                             "value": {
-                              "description": "sha256:45e73a7c3d3bd2b521d8d8233d9b34ce218cfda60a759afbbe0a4dd6ee34a0be (len 822)",
+                              "description": "sha256:491c8a5a887237927b9cb9c50cdbfc6dafe3f11084e365484d802c937734ae13 (len 1139)",
                             },
                             "where": {
                               "description": "Nested filters.",

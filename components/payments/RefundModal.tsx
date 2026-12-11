@@ -24,6 +24,8 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { STOP_REASONS, cancelReasonKey, type StopReason } from '@/lib/business-os/cancellationReasons';
+/* Type only: the Needs-you row a refund answers (Learning Loop Phase A, C6-1). */
+import type { NeedsYouReactionContext } from '@/lib/business-os/gaps/reactionContext';
 
 /**
  * One refundable charge, as the DIALOG holds it.
@@ -48,6 +50,14 @@ type ModalPayment = {
   method: string | null;
   paid_at: string | null;
   invoice_number: string | null;
+  /**
+   * Which period of a payment plan this charge is, where it is one.
+   *
+   * Both or neither — the endpoint sends them together or not at all, because
+   * "payment 1 of nothing" says less than the date alone.
+   */
+  installment_number?: number;
+  installment_count?: number;
 };
 
 interface RefundModalProps {
@@ -143,6 +153,13 @@ interface RefundModalProps {
   prefillReasonKey?: string;
   /** The sentence the key cannot carry — usually the client's own words. */
   prefillReasonNote?: string;
+  /**
+   * The Needs-you row this refund answers, when the dialog was opened from one
+   * (Learning Loop Phase A, SA carry C6-1). Forwarded in the POST body, so the
+   * refunds route records the owner's reaction after the refund succeeds
+   * (SR-9). Absent from every other surface, which records nothing.
+   */
+  needsYou?: NeedsYouReactionContext;
   isRTL?: boolean;
 }
 
@@ -209,6 +226,7 @@ export function RefundModal({
   prefillPaymentId,
   prefillReasonKey,
   prefillReasonNote,
+  needsYou,
 }: RefundModalProps) {
   const { t, language } = useLanguage();
   /**
@@ -774,7 +792,39 @@ export function RefundModal({
    */
   const describePayment = (payment: ModalPayment): string =>
     [
-      payment.invoice_number,
+      /*
+       * "Payment 1 of 2", FIRST, because on a plan-paid booking it is the only
+       * part that explains why there is more than one row at all.
+       *
+       * Seen live on a cancelled booking holding ₪500: two card payments of
+       * ₪250 a week apart, no invoice number on either, and nothing on the
+       * screen saying they were the two periods of one plan. They read as two
+       * unrelated invoices against one booking.
+       *
+       * Rendered only when the key resolves, like the rest of this dialog's
+       * newer copy — a missing entry must not print a key into the row.
+       */
+      payment.installment_number && payment.installment_count
+        ? t('payments.refund.installment_of') !== 'payments.refund.installment_of'
+          ? t('payments.refund.installment_of')
+              .replace('{number}', String(payment.installment_number))
+              .replace('{count}', String(payment.installment_count))
+          : null
+        : null,
+      /*
+       * ISOLATED, because the segment before it ends in a digit.
+       *
+       * This row joins "תשלום 1 מתוך 2" to a Latin invoice number. Under RTL
+       * the bidi algorithm pulls that trailing "2" into the Latin run, and the
+       * row reads "מתוך INV-000612": the invoice gains a digit it does not
+       * have and the count is lost. Seen live on the money page the day the
+       * instalment label was added.
+       *
+       * `\u2068`/`\u2069` (first-strong isolate) rather than `<bdi>`, because
+       * this builds a plain string — the same pair `LiveDashboard` and the CRM
+       * contact drawer already use for exactly this.
+       */
+      payment.invoice_number ? `\u2068${payment.invoice_number}\u2069` : null,
       /* `payments.payment_method.*` is the existing key family —
          `payments.method.*` does not exist, and `t()` on a missing key would
          print the key itself into the row. */
@@ -991,7 +1041,8 @@ export function RefundModal({
           // still checks the payment really had no processor before it believes
           // this — the flag alone cannot close an invoice on a live card charge.
           manual: recordable || undefined,
-          client_request_id: requestId.current
+          client_request_id: requestId.current,
+          ...(needsYou ? { needsYou } : {})
         })
       });
 
@@ -1787,13 +1838,32 @@ export function RefundModal({
             {[
               {
                 k: t('payments.refund.amount_label'),
-                v: `${formatCurrency(refundAmount)}${
-                  effectiveType === 'partial' ? ` of ${formatCurrency(maxRefundable)}` : ''
-                }`,
+                /*
+                 * " of " WAS HARDCODED ENGLISH, in the read-back, on the
+                 * question whose whole job is to be read before the money
+                 * moves. On a Hebrew dialog it rendered "₪250.00 of ₪500.00".
+                 */
+                v:
+                  effectiveType === 'partial'
+                    ? t('payments.refund.amount_of_max') !== 'payments.refund.amount_of_max'
+                      ? t('payments.refund.amount_of_max')
+                          .replace('{amount}', formatCurrency(refundAmount))
+                          .replace('{max}', formatCurrency(maxRefundable))
+                      : `${formatCurrency(refundAmount)} of ${formatCurrency(maxRefundable)}`
+                    : formatCurrency(refundAmount),
               },
               ...(chosenPayment
-                ? [{ k: t('payments.refund.their_payment') !== 'payments.refund.their_payment'
-                      ? t('payments.refund.their_payment')
+                /*
+                 * `the_payment`, NOT `their_payment`.
+                 *
+                 * This row shows for any chosen payment, including one the
+                 * OWNER picked out of the list themselves — so the label must
+                 * not say the client asked about it. Step 1 keeps
+                 * `their_payment`, where it is only rendered behind
+                 * `clientChosePayment`.
+                 */
+                ? [{ k: t('payments.refund.the_payment') !== 'payments.refund.the_payment'
+                      ? t('payments.refund.the_payment')
                       : 'The payment',
                     v: describePayment(chosenPayment) }]
                 : []),

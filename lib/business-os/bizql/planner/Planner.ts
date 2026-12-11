@@ -41,7 +41,23 @@ import { supabaseServer } from '@/lib/supabaseServer';
 import { CATALOG, CATALOG_VERSION } from '@/lib/business-os/catalog';
 import { anchorizeInventedDates } from '../dates';
 import type { ComputeQuery, FindQuery, Query } from '../types';
-import { isSoftProblem, normalizePlan, shouldAskInstead, validatePlan } from './validatePlan';
+import {
+  groundMoneyTotalsInDeclaredTerms,
+  isSoftProblem,
+  normalizePlan,
+  shouldAskInstead,
+  validatePlanWithAsks,
+  type GroundingRequest,
+} from './validatePlan';
+import {
+  NO_REPAIR_ASK_CLASSES,
+  askClassFor,
+  askKey,
+  chooseAsk,
+  type AskDescriptor,
+  type PlanAsk,
+  type UserEnumLabels,
+} from './askDescriptor';
 import { resolveSameRows } from './resolveSameRows';
 import {
   getVerifiedQuestions,
@@ -50,6 +66,7 @@ import {
 import { buildPlanTool, plannerSystemPrompt, plannerVersion } from './planTool';
 import {
   guessRelevantEntities,
+  loadUserEnumLabels,
   renderCatalogForPrompt,
   renderUserVocabulary,
 } from './catalogPrompt';
@@ -125,6 +142,25 @@ export interface PlanOutcome {
   plan?: Plan;
   /** Set when the model asked for clarification instead of planning. */
   clarification?: string;
+  /**
+   * The cap key for a model-authored question, so decision 8 covers it too.
+   *
+   * Derived from the sentence, because the model gives us nothing else to key
+   * on. Weaker than the deterministic path's class key — a reworded question
+   * reads as new — and better than the nothing that was there.
+   */
+  modelAskKey?: string;
+  /** True when that same model question was already asked this turn-chain. */
+  modelAskRepeated?: boolean;
+  /**
+   * Set when a deterministic check found a guess and the turn should ask.
+   *
+   * Distinct from `clarification`, which is the MODEL's own sentence in the
+   * owner's language. This one is a typed descriptor, and the sentence for it is
+   * built in the render layer from catalog labels — the raw problem string must
+   * never reach the owner, and until this existed it did.
+   */
+  ask?: PlanAsk;
   error?: string;
   diagnostics: {
     model: string;
@@ -227,19 +263,52 @@ function coerceSteps(raw: unknown): {
  * `salvagedAnswer` above makes — a misplacement we can see and undo, where
  * rejecting the plan costs the owner the work and teaches the model nothing.
  *
- * Only `$find` objects move, and only into a slot that is empty. A key the
+ * Only a DESCRIBED VALUE moves, and only into a slot that is empty. A key the
  * model deliberately put in `data` is never overwritten by one found nested.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * AND A `$date` IS ONE OF THOSE, WHICH COST AN HOUR NOBODY NOTICED.
+ *
+ * This moved `$find` values only. Measured 2026-12-10, on the first run of
+ * "book Tal Omer a deep tissue massage on Thursday at 10am" once an hour was
+ * expressible at all:
+ *
+ *   "data": { "contact_id": { "$find": {…},
+ *                             "start_time": { "$date": "2026-12-15",
+ *                                             "time": "10:00" } },
+ *             "service_id": { "$find": {…} } }
+ *
+ * The same brace closed one place early, with a date inside it instead of a
+ * reference. `data.start_time` therefore did not exist, `bookings.create` found
+ * no hour, and the handler picked one from the diary and emailed the client
+ * about it — so an appointment the owner asked for at ten could be confirmed for
+ * another hour entirely, silently. A dropped reference asks a question; a
+ * dropped hour does not.
+ *
+ * `{$date}` and `{$find}` are the two shapes `resolveWriteValue` understands, so
+ * both are lifted and the "empty slot only" rule is unchanged. A lifted key that
+ * is not a writable field is refused by `mapWritableData` as it would have been
+ * had the model placed it correctly, which is a repair round rather than a
+ * booking at the wrong time.
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * Exported for the test: the shape is a measured artefact of a model call, so
+ * asserting the undo must not need one.
  */
-function liftNestedReferences(step: Record<string, unknown>): void {
+const isDescribedValue = (value: unknown): boolean =>
+  Boolean(value) && typeof value === 'object' && ('$find' in value! || '$date' in value!);
+
+export function liftNestedReferences(step: Record<string, unknown>): void {
   const data = step.data as Record<string, unknown> | undefined;
   if (!data || typeof data !== 'object') return;
 
   for (const [key, value] of Object.entries(data)) {
+    // Only a `$find` NESTS things: it is the member with a brace of its own.
     if (!value || typeof value !== 'object' || !('$find' in value)) continue;
 
     for (const [inner, nested] of Object.entries(value as Record<string, unknown>)) {
       if (inner === '$find') continue;
-      if (!nested || typeof nested !== 'object' || !('$find' in nested)) continue;
+      if (!isDescribedValue(nested)) continue;
       if (data[inner] !== undefined) continue;
 
       data[inner] = nested;
@@ -248,6 +317,72 @@ function liftNestedReferences(step: Record<string, unknown>): void {
 
     void key;
   }
+}
+
+/**
+ * A REPAIR IS A WHOLE PLAN, NOT A PATCH — AND NOBODY HAD SAID SO.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE FAILURE. "how much does Tal Omer owe me in total?" answered correctly in
+ * English on 2026-12-10 and died in Hebrew and Spanish with "I didn't quite
+ * follow that". The plan that came back after the repairs had ONE step where
+ * the first attempt's objection had asked for a second — a money total
+ * covering one of the two routes the catalog declares — so the turn failed on
+ * the problem it had been told how to fix, in two languages out of three.
+ *
+ * THE REPRODUCTION, AND WHAT IT SHOWED. The repair round is replayable: the
+ * real prompt, the first attempt's plan, the problem strings recorded verbatim.
+ * Replayed with the SINGLE route objection, the repair lands 17 times out of 18
+ * — every language, both frames. Replayed with the TWO objections the measured
+ * plan actually drew (its filter was `status neq "paid"`, which trips the
+ * declared-set check as well), the old frame drops the second step in 8 runs of
+ * 9, in English as readily as in Hebrew:
+ *
+ *                     old frame          new frame
+ *     en            1 step × 3         2 steps × 3
+ *     he            1 step × 2         2 steps × 3
+ *     es            1 step × 3         2 steps × 3
+ *
+ * So this is not a language defect and the sweep's English pass was luck. It is
+ * what a model does with TWO objections at once: it fixes the one it can edit
+ * in place and quietly drops the step the other was about. The frame invited
+ * exactly that — "Fix these problems and call emit_plan again" never says that
+ * `emit_plan` REPLACES the plan.
+ *
+ * NOT EVERYTHING IS EXPLAINED. The measured he and es failures ALSO arrived
+ * with no `answer.text`; every run above kept its sentence. The dropped step is
+ * reproduced and fixed, the missing sentence is not, so that half stays an open
+ * question rather than a claim.
+ *
+ * Both frames carry it. A soft repair is the missing-sentence class, and a
+ * "patch" there is a sentence with the steps it cites deleted.
+ *
+ * Exported so the sentence can be asserted without a model call: this is a
+ * prompt, and a prompt's only testable surface is its text.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export const REPAIR_WANTS_THE_WHOLE_PLAN =
+  `emit_plan REPLACES the plan — it is not a patch. Send the COMPLETE plan: every step ` +
+  `you already emitted that was not objected to, unchanged and with its id, plus the ` +
+  `change, plus answer.text as one sentence in the user's own language citing every ` +
+  `step. Dropping a step or the sentence while fixing something else is a new defect, ` +
+  `not a repair.`;
+
+/**
+ * The repair turn's user message.
+ *
+ * `soft` distinguishes a plan that CANNOT RUN from one that may not be what was
+ * asked: asserting invalidity about a correct plan teaches the loop to change a
+ * plan that was right.
+ */
+export function repairInstruction(problems: string[], soft: boolean): string {
+  return soft
+    ? `That plan may not be what was asked:\n- ${problems.join('\n- ')}\n\n` +
+        `Address these and call emit_plan again, or use \`clarification\` to ask the ` +
+        `user what they meant. Use only catalog names.\n\n${REPAIR_WANTS_THE_WHOLE_PLAN}`
+    : `That plan is invalid:\n- ${problems.join('\n- ')}\n\n` +
+        `Fix these problems and call emit_plan again. Use only catalog ` +
+        `names.\n\n${REPAIR_WANTS_THE_WHOLE_PLAN}`;
 }
 
 export class BizQLPlanner {
@@ -309,7 +444,12 @@ export class BizQLPlanner {
       // A cached plan is still validated: the catalog may have changed in ways
       // the version hash did not capture, and serving a stale plan unchecked is
       // how a cache turns a saving into a wrong answer.
-      const problems = validatePlan(cached.plan, request.message);
+      //
+      // Validated through the grounding checks too, so a plan cached for one
+      // wording cannot be served for another that does not say the same things.
+      // Any problem here means re-plan, so the asks are deliberately discarded:
+      // the fresh plan below raises its own.
+      const { problems } = validatePlanWithAsks(cached.plan, groundingRequestFor(request));
 
       if (problems.length === 0) {
         logger.debug({ layer: cached.layer }, 'Served plan from cache');
@@ -446,11 +586,28 @@ export class BizQLPlanner {
 
     // Read this user's own configured values for any data-driven field, so the
     // planner never has to guess them and we never have to enumerate synonyms.
-    const [settings, vocabulary] = await Promise.all([
+    const [settings, vocabulary, userEnumLabels] = await Promise.all([
       resolveBosLlmSettings('chat', 'planner'),
       renderUserVocabulary(request.userId, supabaseServer, entities).catch((err) => {
         logger.warn({ err }, 'Could not load user vocabulary; planning without it');
         return '';
+      }),
+      /*
+       * The same per-user values, as a MAP, for the grounding checks.
+       *
+       * `renderUserVocabulary` above reads this table already and renders it into
+       * prompt text, so the structured form is thrown away; the checks need it to
+       * tell a filter the owner asked for from one nobody did, in the owner's own
+       * words for their own pipeline. Concurrent with the two reads beside it, on
+       * a table one of them already queries, so the latency ceiling is untouched.
+       *
+       * An empty map is read as "no vocabulary for that field", which means SKIP
+       * the field rather than ask about it — a failed read must not turn into an
+       * interrogation about the owner's own stages.
+       */
+      loadUserEnumLabels(request.userId, supabaseServer, entities).catch((err) => {
+        logger.warn({ err }, 'Could not load user enum labels; grounding without them');
+        return {} as UserEnumLabels;
       }),
     ]);
 
@@ -562,6 +719,15 @@ export class BizQLPlanner {
     let repairAttempted = false;
     let promptTokens: number | undefined;
     let completionTokens: number | undefined;
+    /**
+     * The questions the previous attempt would have asked.
+     *
+     * Turn-scoped, which is the whole point: a repair that leaves the identical
+     * question outstanding has not moved it, and a second round spent on it buys
+     * 1.9 s of nothing. Keyed, not stringly compared, so a reworded problem is
+     * still the same question.
+     */
+    let askedLastAttempt = new Set<string>();
 
     /*
      * Three attempts: the first plan, then up to two repairs.
@@ -743,9 +909,41 @@ export class BizQLPlanner {
 
       // The model may legitimately decline to guess.
       if (typeof raw.clarification === 'string' && raw.clarification.trim()) {
+        /*
+         * THE SECOND QUESTION CHANNEL, now counted like the first.
+         *
+         * Several of the new checks' repair messages name `clarification` as a
+         * legal move, so this path — which predates the cycle and is the model's
+         * own sentence in the owner's language — becomes a likely outcome of
+         * them. It had no class, no key and no measurement, which left two
+         * holes: the false-ask figure could not see the channel the cycle pushes
+         * volume into, and decision 8's "never the same question twice" did not
+         * apply, so the model could ask the same thing on every turn.
+         *
+         * The sentence is NOT re-rendered — it is already owner-facing prose and
+         * ours to leave alone. What is added is a key, so the cap covers it, and
+         * a class name, so the counts have a line for it. The key is derived from
+         * the sentence because the model gives us nothing else to key on; a
+         * reworded question therefore reads as new, which is weaker than the
+         * class key the deterministic path uses and is the best available here.
+         */
+        const sentence = raw.clarification.trim();
+        const key = modelAskKey(sentence);
+
+        const repeated = (request.context?.asked ?? []).includes(key);
+
+        if (repeated) {
+          logger.warn(
+            { userId: request.userId },
+            'The model asked a question it already asked this turn-chain; the route names the page instead'
+          );
+        }
+
         return {
           ok: true,
-          clarification: raw.clarification.trim(),
+          clarification: sentence,
+          modelAskKey: key,
+          modelAskRepeated: repeated,
           diagnostics: this.diagnostics({
             model,
             entities,
@@ -808,7 +1006,33 @@ export class BizQLPlanner {
         logger.info({ anchored, userId: request.userId }, 'Restored date anchors in a plan');
       }
 
-      const problems = validatePlan(plan, request.message);
+      /*
+       * Put the declared term behind a money total built from the wrong rows.
+       *
+       * The same judgement as the line above, for the same reason: the problem
+       * string this replaces names the one legal predicate outright, so asking
+       * the model to retype it is a round trip that can fail — and on
+       * "כמה כסף חייבים לי בסך הכל?" it failed 3 runs of 3, after the repair had
+       * already got the hard half right. See
+       * `groundMoneyTotalsInDeclaredTerms` for the gate, which is the hard
+       * check's own.
+       *
+       * Inside the attempt loop, not before it: the measured failure was a
+       * REPAIR writing a stored value where the term belonged, so a pass that
+       * ran once on the first attempt would have missed it.
+       */
+      const groundedTotals = groundMoneyTotalsInDeclaredTerms(plan, request.message);
+      if (groundedTotals > 0) {
+        logger.info(
+          { groundedTotals, attempt, userId: request.userId },
+          'Grounded a money total in the term the catalog declares'
+        );
+      }
+
+      const { problems, asks } = validatePlanWithAsks(
+        plan,
+        groundingRequestFor(request, userEnumLabels)
+      );
 
       if (problems.length === 0) {
         logger.info(
@@ -855,6 +1079,70 @@ export class BizQLPlanner {
         };
       }
 
+      const askable = asks.filter((descriptor) => shouldAskInstead(descriptor.problem));
+
+      /*
+       * SOME QUESTIONS CANNOT BE REPAIRED, SO THEY ARE ASKED AT ONCE.
+       *
+       * A plan call is ~1,687 ms at p50 and a repair ~1,882 ms, so a question
+       * that waits for both repair rounds costs the owner about 5.3 s of
+       * nothing, and latency is this cycle's ceiling. Spending it is right when
+       * the model can act on what it is told; for the two classes in
+       * `NO_REPAIR_ASK_CLASSES` it cannot — there is no value to repair TO, and
+       * every measured repair shape for them was an evasion that produced a
+       * worse answer than the question would have.
+       *
+       * Every other class still gets both rounds, which is what keeps the two
+       * scenarios that want a correct PLAN reachable: the problem is named, the
+       * model fixes it, and the question is only the fallback.
+       */
+      const unrepairable = askable.filter((descriptor) =>
+        NO_REPAIR_ASK_CLASSES.has(descriptor.askClass)
+      );
+
+      if (unrepairable.length > 0) {
+        return this.askInstead({
+          askable: unrepairable,
+          plan,
+          request,
+          userEnumLabels,
+          why: 'a question no repair could answer',
+          model,
+          entities,
+          repairAttempted,
+          started,
+          promptTokens,
+          completionTokens,
+        });
+      }
+
+      /*
+       * THE SAME QUESTION TWICE IN A ROW MEANS THE REPAIR DID NOT MOVE IT.
+       *
+       * The first repair is worth paying for even on a class that often cannot
+       * be fixed, because when it works the owner gets an answer instead of a
+       * question. The SECOND one, spent on a problem the first round left
+       * identical, buys nothing but 1.9 s.
+       */
+      const repeatedAsk =
+        attempt > 0 && askable.some((descriptor) => askedLastAttempt.has(askKey(descriptor)));
+
+      if (repeatedAsk) {
+        return this.askInstead({
+          askable,
+          plan,
+          request,
+          userEnumLabels,
+          why: 'the repair left the same question outstanding',
+          model,
+          entities,
+          repairAttempted,
+          started,
+          promptTokens,
+          completionTokens,
+        });
+      }
+
       // Not `attempt === 0`: with a third iteration available, stopping the
       // repair after the first one would leave the extra attempt unused.
       if (attempt < 2) {
@@ -863,15 +1151,29 @@ export class BizQLPlanner {
         repairAttempted = true;
         logger.warn({ problems, attempt }, 'Plan failed validation; attempting a repair');
 
+        askedLastAttempt = new Set(askable.map((descriptor) => askKey(descriptor)));
+
         messages.push({
           role: 'assistant',
           content: `emit_plan(${JSON.stringify(raw)})`,
         });
+        /*
+         * "INVALID" IS FOR A PLAN THAT CANNOT RUN, not for one that may not be
+         * what was asked.
+         *
+         * Every problem used to arrive under "That plan is invalid", including
+         * the soft ones, which are comparisons between a plan and a sentence
+         * rather than defects — and asserting invalidity about a correct plan
+         * teaches the loop to change a plan that was right. The problems
+         * themselves are unchanged; only the frame around them distinguishes the
+         * two kinds now.
+         *
+         * Both frames live in `repairInstruction`, which also asks for the
+         * whole plan back — see its own note for the measurement.
+         */
         messages.push({
           role: 'user',
-          content:
-            `That plan is invalid:\n- ${problems.join('\n- ')}\n\n` +
-            `Fix these problems and call emit_plan again. Use only catalog names.`,
+          content: repairInstruction(problems, problems.every(isSoftProblem)),
         });
         continue;
       }
@@ -907,28 +1209,52 @@ export class BizQLPlanner {
         const askInstead = problems.filter(shouldAskInstead);
 
         if (askInstead.length > 0) {
-          logger.warn(
-            { problems: askInstead },
-            'Repairs spent on an unasked-for filter; asking the user instead of shipping it'
-          );
+          /*
+           * An askable problem with no descriptor to phrase it: ASK ANYWAY.
+           *
+           * It should be unreachable — every prefix in the ask table is pushed by
+           * a check that also pushes a descriptor, and a guard asserts it — but
+           * the failure mode decided what to do here. This branch used to log and
+           * fall through, which SHIPS the plan, and since these five classes
+           * became soft that meant an invented date, a fabricated threshold or an
+           * unauthorised fan-out would reach the owner on a descriptor bug: the
+           * exact inversion of the rule this cycle is built on. The renderer
+           * already has a class-independent question for a sentence it cannot
+           * compose, so the worst outcome is a vague question rather than a
+           * confident wrong answer.
+           *
+           * It must still never return the problem string as the question: that
+           * is what put "a declared grouping was bypassed." in front of an owner
+           * and into the next prompt.
+           */
+          const synthesised: AskDescriptor[] = askable.length
+            ? askable
+            : askInstead.map((problem) => ({
+                askClass: askClassFor(problem) ?? 'ungrounded_filter_value',
+                entity: '',
+                problem,
+              }));
 
-          return {
-            ok: true,
-            // Deliberately no plan. The route treats a clarification as the
-            // whole turn, and a plan beside it would be a second answer to a
-            // question that has not been answered yet.
-            clarification: askInstead[0],
-            // `diagnostics` reports cache: 'miss' itself, which is what a turn
-            // that reached the planner is.
-            diagnostics: this.diagnostics({
-              model,
-              entities,
-              repairAttempted,
-              started,
-              promptTokens,
-              completionTokens,
-            }),
-          };
+          if (askable.length === 0) {
+            logger.error(
+              { problems: askInstead },
+              'Askable problem carried no ask descriptor; asking generically rather than shipping'
+            );
+          }
+
+          return this.askInstead({
+            askable: synthesised,
+            plan,
+            request,
+            userEnumLabels,
+            why: 'repairs spent on a value the user never said',
+            model,
+            entities,
+            repairAttempted,
+            started,
+            promptTokens,
+            completionTokens,
+          });
         }
 
         if (problems.some((p) => p.startsWith('answer.text cites no step.')) && plan.answer) {
@@ -975,6 +1301,91 @@ export class BizQLPlanner {
     });
   }
 
+  /**
+   * End the turn with a question instead of an answer.
+   *
+   * One place, because three paths reach it and they must behave identically: a
+   * class no repair could help (asked at once), a repair that left the same
+   * question outstanding, and repairs exhausted. Each of them must return NO
+   * PLAN — the route treats a question as the whole turn, and a plan beside it
+   * would be a second answer to a question nobody has answered yet. That is also
+   * what stops a write the owner never authorised from shipping: these classes
+   * are soft, so the accept-soft-problems branch would ship the plan if this
+   * returned anything else.
+   */
+  private askInstead(args: {
+    askable: AskDescriptor[];
+    plan: Plan;
+    request: PlanRequest;
+    userEnumLabels?: UserEnumLabels;
+    why: string;
+    model: string;
+    entities?: string[];
+    repairAttempted: boolean;
+    started: number;
+    promptTokens?: number;
+    completionTokens?: number;
+  }): PlanOutcome {
+    /*
+     * NEVER THE SAME QUESTION TWICE.
+     *
+     * The chat may ask as often as it needs to, with no cap — the failure to
+     * prevent is repetition, not length. So the most constraining ask whose
+     * CLASS has not already been asked this turn-chain wins; if every candidate
+     * has been asked, the turn stops and names the page, which is a dead end the
+     * owner can act on rather than a loop.
+     */
+    const chosen = chooseAsk(args.askable, args.request.context?.asked);
+
+    if (!chosen) {
+      // Unreachable: every caller filters a non-empty list. Fail rather than
+      // ship, for the reason the generic-question branch exists.
+      return this.fail('Planner asked with nothing to ask about.', args);
+    }
+
+    const { descriptor, exhausted } = chosen;
+
+    logger.warn(
+      {
+        userId: args.request.userId,
+        askClass: descriptor.askClass,
+        askKey: askKey(descriptor),
+        exhausted,
+        why: args.why,
+        problem: descriptor.problem,
+      },
+      exhausted
+        ? 'Every question this turn could ask has already been asked; naming the page instead'
+        : 'Asking the user instead of answering on a value they never said'
+    );
+
+    const ask: PlanAsk = {
+      descriptor,
+      exhausted,
+      /*
+       * The plan we are NOT running, for the false-ask measurement only.
+       *
+       * It rides on the ask rather than on `plan`, which stays empty on this
+       * path on purpose, and the route puts it in the development-only
+       * `debug.suppressedPlan` — never in `debug.plan`, which the eval harness
+       * reads as the plan that shipped.
+       */
+      suppressedSteps: args.plan.steps,
+      // Loaded once for this turn, for the prompt. The renderer needs the same
+      // map to say a per-user value in the owner's own word, and the route would
+      // otherwise read the same table again on every ask.
+      userEnumLabels: args.userEnumLabels,
+    };
+
+    return {
+      ok: true,
+      ask,
+      // `diagnostics` reports cache: 'miss' itself, which is what a turn that
+      // reached the planner is.
+      diagnostics: this.diagnostics(args),
+    };
+  }
+
   private diagnostics(args: {
     model: string;
     entities?: string[];
@@ -1008,6 +1419,76 @@ export class BizQLPlanner {
   ): PlanOutcome {
     return { ok: false, error, diagnostics: this.diagnostics(args) };
   }
+}
+
+/**
+ * A cap key for a question the model wrote itself.
+ *
+ * Normalised and truncated: the same sentence twice must produce the same key,
+ * and the key is only ever compared with itself. Prefixed so it can never
+ * collide with a deterministic class key, which is `class:entity.field`.
+ */
+function modelAskKey(sentence: string): string {
+  const normalised = sentence
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60);
+
+  return `model:${normalised}`;
+}
+
+/**
+ * What the grounding checks may read about this turn.
+ *
+ * Assembled here rather than in the validator because only the planner holds the
+ * conversation. The boundary is the interesting part and it is deliberate: this
+ * message, the question we are awaiting an answer to, and the IMMEDIATELY
+ * previous utterance. Two turns back is excluded, which is what lets an
+ * inherited filter nobody restated be noticed.
+ *
+ * `context.turns` holds previous turns only — the route appends the current one
+ * after planning — so the last element is the turn before this one.
+ *
+ * NOTE, so nobody reads it as a bug: a question we asked re-enters the haystack
+ * through `pendingQuestion`, so any value word IN THAT SENTENCE counts as said
+ * on the next turn. For most classes the sentence carries only a field label, so
+ * nothing is widened; the one that does embed value labels is the dropped
+ * grouping, whose question resolves a term into the values it stands for. The
+ * values OFFERED as chips are not in the sentence — they ride in
+ * `clarificationOptions` — but a tapped chip sends its label as the owner's own
+ * next message, which is the point: their reply is then theirs.
+ */
+function groundingRequestFor(
+  request: PlanRequest,
+  userEnumLabels?: UserEnumLabels
+): GroundingRequest {
+  const context = request.context;
+  const turns = context?.turns ?? [];
+
+  /*
+   * `lastAnswer` ONLY when the plan behind it aggregated something.
+   *
+   * It is used to REFUSE grounding — a figure we worked out is not a value any
+   * row holds — and that reasoning only applies to a total. The figures in an
+   * answer about rows are the rows' own values, and refusing those would be
+   * refusing the user their own data.
+   */
+  const aggregated = (context?.lastPlan?.steps ?? []).some((step) => {
+    const read = step as { op?: string; agg?: { fn?: string } };
+    return read.op === 'compute' && Boolean(read.agg?.fn) && read.agg?.fn !== 'count';
+  });
+
+  return {
+    message: request.message,
+    pendingQuestion: context?.pendingQuestion,
+    previousUtterance: turns.length > 0 ? turns[turns.length - 1]?.utterance : undefined,
+    lastAnswer: aggregated ? context?.lastAnswer : undefined,
+    userEnumLabels,
+    // Read only to tell a filter this turn inherited from one it asked for.
+    lastPlanSteps: context?.lastPlan?.steps,
+  };
 }
 
 let singleton: BizQLPlanner | null = null;

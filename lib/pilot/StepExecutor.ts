@@ -1049,7 +1049,11 @@ export class StepExecutor {
       context.userId,
       step.plugin,
       step.action,
-      transformedParams
+      transformedParams,
+      /* The run's own identity, the same for every plugin and read only by an
+         executor that needs it (the business-os send gate, Learning Loop Phase A
+         5a). Execution phase, not compilation: nothing about the plan changes. */
+      { agentId: context.agentId, executionId: context.executionId }
     );
 
     const actionDuration = Date.now() - actionStartTime;

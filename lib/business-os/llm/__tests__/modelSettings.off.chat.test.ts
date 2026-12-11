@@ -116,20 +116,9 @@ jest.mock('@/lib/business-os/bizql/analyse/AnalysisService', () => ({
   analyse: (...a: unknown[]) => mockAnalyse(...(a as [])),
 }));
 
-const mockAiDataLayer = jest.fn(() => {
-  throw new Error('the AI data layer must not run with chat off');
-});
-jest.mock('@/lib/business-os/ai-data-layer/AIDataLayerService', () => ({
-  createAIDataLayerService: () => ({ processMessage: mockAiDataLayer }),
-}));
-
-const mockParseIntent = jest.fn(() => {
-  throw new Error('the intent parser must not run with chat off');
-});
-jest.mock('@/lib/business-os/IntentParser', () => ({ parseIntent: (...a: unknown[]) => mockParseIntent(...(a as [])) }));
-jest.mock('@/lib/business-os/ChatCommandExecutor', () => ({
-  executeIntent: async () => ({ response: 'done', suggestions: [] }),
-}));
+/* The AI data layer (chat v2) and the intent parser (chat v1) were mocked here
+   so the off-switch could be proved on all three routes. Both went with their
+   routes on 2026-12-09; only the BizQL planner is left to mock. */
 jest.mock('@/lib/repositories/SchedulingRepository', () => ({
   schedulingServiceRepository: { listAll: async () => ({ data: [], error: null }) },
 }));
@@ -251,8 +240,6 @@ import { NextRequest } from 'next/server';
 import { ProviderFactory } from '@/lib/ai/providerFactory';
 import type { BaseAIProvider } from '@/lib/ai/providers/baseProvider';
 import { POST as chatV4 } from '@/app/api/business-os/chat-v4/route';
-import { POST as chatV2 } from '@/app/api/business-os/chat-v2/route';
-import { POST as chatV1 } from '@/app/api/business-os/chat/route';
 import { generateImage } from '@/lib/services/GeneratedImageService';
 import { executeMutate } from '@/lib/business-os/bizql/mutate/MutateExecutor';
 
@@ -310,8 +297,9 @@ function expectNoSpendAndNoAudit(): void {
   expect(chatCompletion).not.toHaveBeenCalled();
   expect(mockPlan).not.toHaveBeenCalled();
   expect(mockAnalyse).not.toHaveBeenCalled();
-  expect(mockAiDataLayer).not.toHaveBeenCalled();
-  expect(mockParseIntent).not.toHaveBeenCalled();
+  /* `mockAiDataLayer` and `mockParseIntent` stood here, for chat v2 and v1.
+     Both routes were deleted on 2026-12-09, so there is nothing left for them
+     to prove: the planner and the analysis call below are the whole surface. */
   expect(mockAuditLog).not.toHaveBeenCalled();
 }
 
@@ -329,7 +317,8 @@ beforeEach(() => {
   mockDbResult.data = [];
   mockDbResult.count = 0;
   process.env.OPENAI_API_KEY = 'test-key';
-  process.env.NEXT_PUBLIC_USE_AI_DATA_LAYER = 'true';
+  // NEXT_PUBLIC_USE_AI_DATA_LAYER is no longer set: the flag was retired
+  // 2026-12-06 and chat-v2 must serve without it.
 
   jest.spyOn(ProviderFactory, 'getProvider').mockReturnValue({ chatCompletion } as unknown as BaseAIProvider);
   jest.spyOn(ProviderFactory, 'isProviderAvailable').mockReturnValue(true);
@@ -342,7 +331,7 @@ afterEach(() => jest.restoreAllMocks());
 
 /* ------------------------------------------------------------------- T3-G */
 
-describe('T3-G: chat off stops all three chat routes, in all three languages', () => {
+describe('T3-G: chat off stops the chat route, in all three languages', () => {
   beforeEach(() => {
     mockGetByKeys.mockResolvedValue(rows({ chat: false }));
   });
@@ -362,31 +351,13 @@ describe('T3-G: chat off stops all three chat routes, in all three languages', (
     expectNoSpendAndNoAudit();
   });
 
-  it.each(['en', 'he', 'es'] as const)('chat-v2 answers the sentence in %s', async (language) => {
-    mockProfile.language = language;
-    __resetBosLlmSettingsForTests();
-
-    const response = await chatV2(post('http://localhost/api/business-os/chat-v2', { message: 'how many contacts' }));
-    const body = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(body.success).toBe(true);
-    expect(body.data.message).toBe(AI_UNAVAILABLE_CHAT[language]);
-    expectNoSpendAndNoAudit();
-  });
-
-  it.each(['en', 'he', 'es'] as const)('chat v1 answers the sentence in %s', async (language) => {
-    mockProfile.language = language;
-    __resetBosLlmSettingsForTests();
-
-    const response = await chatV1(post('http://localhost/api/business-os/chat', { message: 'how many contacts' }));
-    const body = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(body.success).toBe(true);
-    expect(body.data.response).toBe(AI_UNAVAILABLE_CHAT[language]);
-    expectNoSpendAndNoAudit();
-  });
+  /*
+   * The chat-v2 and chat-v1 cases stood here. Both routes were deleted on
+   * 2026-12-09 with the rest of the dead stacks, so the kill switch now has
+   * exactly one door to cover rather than three. The regression they guarded
+   * — the switch is off and a route answers anyway — is still covered above,
+   * on the only route that can.
+   */
 
   /*
    * RC-W2 / Q-10, the placement decision.
@@ -512,17 +483,17 @@ describe('T3-G: chat off stops all three chat routes, in all three languages', (
     mockGetUser.mockResolvedValue(null);
 
     const v4 = await chatV4(post('http://localhost/api/business-os/chat-v4', { message: 'hello' }));
-    const v2 = await chatV2(post('http://localhost/api/business-os/chat-v2', { message: 'hello' }));
-    const v1 = await chatV1(post('http://localhost/api/business-os/chat', { message: 'hello' }));
 
-    expect([v4.status, v2.status, v1.status]).toEqual([401, 401, 401]);
+    expect(v4.status).toBe(401);
   });
 
   it('a malformed body still gets 400, not a sentence', async () => {
-    const v2 = await chatV2(post('http://localhost/api/business-os/chat-v2', { message: '' }));
-    const v1 = await chatV1(post('http://localhost/api/business-os/chat', { message: '' }));
+    /* Was asserted on v1 and v2, the two routes that no longer exist. The rule
+       is the same and belongs on the one that does: a bad request is a 400,
+       never the off-switch sentence dressed up as a successful turn. */
+    const v4 = await chatV4(post('http://localhost/api/business-os/chat-v4', { message: '' }));
 
-    expect([v2.status, v1.status]).toEqual([400, 400]);
+    expect(v4.status).toBe(400);
   });
 });
 

@@ -1,9 +1,10 @@
 {
   "generated": "2026-10-04",
-  "count": 169,
+  "count": 171,
   "levels": {
     "abandoned_bookings": "reset",
     "admin_users": "never",
+    "advisor_quiet_state": "reset",
     "advisor_reports": "never",
     "agent_configurations": "never",
     "agent_execution_logs": "never",
@@ -68,6 +69,7 @@
     "capability_building_blocks": "never",
     "channel_connections": "purge",
     "channel_metrics_daily": "reset",
+    "client_send_decisions": "reset",
     "command_sessions": "reset",
     "contact_documents": "reset",
     "credit_transactions": "never",
@@ -174,6 +176,7 @@
   },
   "reviewNotes": {
     "abandoned_bookings": "2026-10-16: new table. Somebody who gave their details on a booking page and did not finish — the record that replaces the `pending` booking which used to hold the slot for ever. user_id scoped, LEAF (service_id and booking_id are both ON DELETE SET NULL). Reset: the prospects belong to the business, like the bookings they nearly became.",
+    "advisor_quiet_state": "2026-12-08 Learning Loop Phase B slice B-4: new table (migration 20261152_advisor_quiet_state.sql). user_id NOT NULL -> auth.users CASCADE plus advisor_quiet_state_business_fk -> business_profiles(user_id) CASCADE (also named in the 20260916 array). Outbound insight_id -> insights SET NULL. No inbound FK, no trigger, so LEAF. Whether the advisor keeps quiet about one recommendation type, until when, and from when the next run counts: platform state about advisor cards, reset with the insights. Removed by step A of the test-account cleanup in both modes through its descriptor (20261153); excluded from the export as activity.",
     "ais_scoring_weights": "2026-10-04 AD-1a SC-8: no tenancy column; updated_by -> auth.users SET NULL. Actor reference on platform data: never.",
     "ais_system_config": "2026-10-04 AD-1a SC-8: no tenancy column; updated_by -> auth.users SET NULL. Actor reference on platform data: never.",
     "auth_handoff_codes": "2026-10-04 AD-1a SC-8: live user_id column, user_id -> auth.users CASCADE, no inbound FK. Ephemeral identity-level sign-in handoff, not business data: never.",
@@ -185,6 +188,7 @@
     "business_os_export_requests": "2026-10-27 MX-1a: new table (migration 20261095_business_os_export_requests.sql). user_id -> auth.users CASCADE, admin_actor_id has no FK, one inbound FK (business_os_export_module_jobs.request_id CASCADE), no trigger. One row per export click: never on purpose, the daily limit counts these rows (SA MX1A-2). Removed by step B of the test-account cleanup in both modes; excluded from export as the export history itself.",
     "business_os_finance_snapshots": "2026-10-17 8.1: new table (migration 20261078_business_os_finance_snapshots.sql). No user_id, no FK in or out, no trigger. Platform aggregates (plan mix, credit positions), counts and credits only, no money: never, excluded from export as platform data.",
     "business_subscribers": "2026-10-07: measured live (purge_schema_introspect): FK business_profiles CASCADE (business_subscribers_business_fk), promoted_contact_id -> crm_contacts SET NULL, no inbound FK, no trigger. The newsletter audience is business data a rebuilt business must earn again: reset/LEAF. Added late; it predates the freeze but was never entered (c1a427e6).",
+    "client_send_decisions": "2026-12-08 Learning Loop Phase A slice 5a (M-1): new table (migration 20261145_client_send_decisions.sql). user_id NOT NULL -> auth.users CASCADE plus client_send_decisions_business_fk -> business_profiles(user_id) CASCADE (also named in the 20260916 array). No inbound FK in 5a, no trigger, so LEAF. 2026-12-08 slice 6 (20261147): one inbound FK, owner_insight_history.send_decision_id ON DELETE SET NULL, nullable and non-blocking, so still LEAF; reviewed for G-18 by 20261148. The pre-send gate record of each send to a client (pass, hold, refuse, owner) with its reasons: business activity, reset with the queues it decides for. Removed by step A of the test-account cleanup in both modes through its descriptor (20261146); excluded from the export as activity.",
     "exchange_rate_history": "2026-10-04 AD-1a SC-8: no tenancy column; changed_by -> auth.users NO ACTION. Actor reference on platform data: never. FU-9 must handle the NO ACTION FK.",
     "exchange_rates": "2026-10-04 AD-1a SC-8: no tenancy column; updated_by -> auth.users NO ACTION. Actor reference on platform data: never. FU-9 must handle the NO ACTION FK.",
     "insight_actions": "2026-10-04 AD-1a SC-8: live user_id column; FK business_profiles CASCADE; no inbound FK (measured by scripts/purge-schema-reconcile.ts). Business data, reset/LEAF (SA-1(a)).",

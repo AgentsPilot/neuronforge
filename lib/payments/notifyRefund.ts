@@ -25,6 +25,8 @@
  * @module lib/payments/notifyRefund
  */
 
+import { preSendGate, mayProceed } from '@/lib/business-os/jobs/preSendGate';
+import type { GateSender } from '@/lib/business-os/jobs/jobs';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { createLogger } from '@/lib/logger';
 import { BookingEmailService } from '@/lib/services/BookingEmailService';
@@ -66,6 +68,12 @@ export interface NotifyRefundInput {
    * webhooks and a client should not get one email per redelivery.
    */
   refundId?: string | null;
+  /**
+   * Who is telling the client (Learning Loop Phase A 5b, S-33). Required, no
+   * default (OQ-12). Every caller today is the owner (the refund dialog, the
+   * resend button).
+   */
+  sender: GateSender;
 }
 
 /**
@@ -102,6 +110,25 @@ export async function notifyRefund(input: NotifyRefundInput): Promise<boolean> {
 
     if (!transaction) {
       logger.warn({ transactionId: input.transactionId }, 'No transaction to notify a refund against');
+      return false;
+    }
+
+    /*
+     * THE ONE GATE (Learning Loop Phase A 5b, S-33). `refund` is `owner_only`:
+     * no automatic sender is registered for it, so the gate records who told
+     * the client and refuses nothing (S5a-D2). The transaction was read
+     * user-scoped just above (SA SR-12). Before both notices below.
+     */
+    const gate = await preSendGate({
+      userId: input.userId,
+      jobId: 'refund',
+      entity: { type: 'payment', id: transaction.id as string },
+      contactId: null,
+      sender: input.sender,
+      origin: { action: 'refund_notice' },
+    });
+    if (!mayProceed(gate)) {
+      logger.warn({ transactionId: transaction.id, reasons: gate.reasons }, 'Refund notice stopped by the gate');
       return false;
     }
 

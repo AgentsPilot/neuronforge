@@ -66,11 +66,17 @@ describe('QA — who can write user_subscriptions at all', () => {
     // route is no longer a writer. `routerPlacement.guard` pins that the route
     // has no `.from(` at all, and the test below that each moved query keeps
     // its `.eq('user_id', userId)`.
+    // Legacy Stripe slice 2 moved the cancel and reactivate routes' writes into
+    // UserSubscriptionRepository (markCancelAtPeriodEnd / clearCancelAtPeriodEnd),
+    // so those routes left this list. A file-level scan cannot see a write
+    // behind a method call (the W-4 shape), so the caller test below pins who
+    // calls the two methods, on which client, with which id (SA-1).
     expect(writers).toEqual([
-      'app/api/stripe/cancel-subscription/route.ts', // supabaseAdmin
-      'app/api/stripe/reactivate-subscription/route.ts', // supabaseAdmin
       'lib/credits/rewardService.ts', // injected; browser client on purpose (W-3 / D-3)
-      'lib/repositories/UserSubscriptionRepository.ts', // supabaseServer by default (S-6; the webhook's legacy writes, CF-5 PR 5)
+      // supabaseServer by default: the S-6 grant; the legacy billing routes'
+      // cancel-flag writes (markCancelAtPeriodEnd, clearCancelAtPeriodEnd; legacy
+      // Stripe slice 2); the webhook's legacy writes (CF-5 PR 5).
+      'lib/repositories/UserSubscriptionRepository.ts',
       'lib/services/CreditService.ts', // injected; only built with supabaseServer (W-1)
       'lib/services/ExecutionService.ts', // injected; quota writers must not run on a cookie client
       'lib/services/StorageService.ts', // injected; only built from QuotaAllocationService (admin)
@@ -176,6 +182,64 @@ describe('QA — the service-role swaps keep user scoping (tenant-isolation-guar
     expect(queries).toHaveLength(6);
     expect(section.match(/\.eq\('user_id', userId\)/g)).toHaveLength(6);
     expect(section).not.toMatch(/\.upsert\(|\.insert\(|\.delete\(|\.rpc\(/);
+  });
+
+  // Legacy Stripe slice 2 (SA-1 b): the legacy billing routes' section, bounded
+  // by its own header and the CF-5 header, so neither section's count can
+  // absorb a query added to the other.
+  it('the legacy billing routes section of UserSubscriptionRepository is user-scoped on every query', () => {
+    const src = read('lib/repositories/UserSubscriptionRepository.ts');
+    const header = '// Legacy billing routes: owner-scoped (legacy Stripe slice 2)';
+    const next = '// Stripe webhook, agent-platform legacy: owner-scoped (CF-5 PR 5)';
+    const start = src.indexOf(header);
+    const end = src.indexOf(next);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const section = src
+      .slice(start, end)
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+    expect(section.match(/\.from\('user_subscriptions'\)/g) ?? []).toHaveLength(3);
+    expect(section.match(/\.eq\('user_id', userId\)/g) ?? []).toHaveLength(3);
+    expect(section).not.toMatch(/\.upsert\(|\.insert\(|\.delete\(|\.rpc\(/);
+  });
+
+  // Legacy Stripe slice 2 (SA-1 a): the two cancel-flag writes run on the
+  // service role, so the session id is the only control. Exactly the two
+  // routes call them, each on the service-role singleton, each with `user.id`.
+  it('the cancel-flag writes are called only by the cancel and reactivate routes, on the singleton, with user.id', () => {
+    const METHODS = /\b(markCancelAtPeriodEnd|clearCancelAtPeriodEnd)\b/;
+    const named = sourceFiles.filter((f) => METHODS.test(readFileSync(f, 'utf8'))).map(rel).sort();
+    expect(named).toEqual([
+      'app/api/stripe/cancel-subscription/route.ts',
+      'app/api/stripe/reactivate-subscription/route.ts',
+      'lib/repositories/UserSubscriptionRepository.ts',
+    ]);
+
+    const calls = sourceFiles
+      .flatMap((f) =>
+        [...readFileSync(f, 'utf8').matchAll(/([\w.]+)\.(markCancelAtPeriodEnd|clearCancelAtPeriodEnd)\(\s*([^)]*?)\s*\)/g)].map(
+          (m) => `${rel(f)}::${m[1]}.${m[2]}(${m[3]})`
+        )
+      )
+      .sort();
+    expect(calls).toEqual([
+      'app/api/stripe/cancel-subscription/route.ts::userSubscriptionRepository.markCancelAtPeriodEnd(user.id)',
+      'app/api/stripe/reactivate-subscription/route.ts::userSubscriptionRepository.clearCancelAtPeriodEnd(user.id)',
+    ]);
+
+    // `userSubscriptionRepository` is the repository module's service-role
+    // singleton, imported, never a local of the same name.
+    for (const route of ['app/api/stripe/cancel-subscription/route.ts', 'app/api/stripe/reactivate-subscription/route.ts']) {
+      const src = read(route);
+      expect(src).toMatch(
+        /import\s*\{[^}]*\buserSubscriptionRepository\b[^}]*\}\s*from\s*'@\/lib\/repositories\/UserSubscriptionRepository'/
+      );
+      expect(src).not.toMatch(/(const|let|var)\s+userSubscriptionRepository\b/);
+    }
+    expect(read('lib/repositories/UserSubscriptionRepository.ts')).toContain(
+      'export const userSubscriptionRepository = new UserSubscriptionRepository();'
+    );
   });
 
   it('run-agent never lets a body-supplied user id reach CreditService', () => {

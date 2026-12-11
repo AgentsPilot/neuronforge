@@ -11,8 +11,10 @@
 
 import { GAP_DEFINITIONS } from './definitions';
 import type { GapId, GapResult } from './types';
-import { agentCoverage, NO_COVERAGE } from './coverage';
+import { NO_COVERAGE, type AgentCoverage } from './coverage';
 import { createLogger } from '@/lib/logger';
+import { loadHandlerFacts } from '@/lib/business-os/jobs/loadHandlerFacts';
+import { agentHandlingGap, type HandlerFacts } from '@/lib/business-os/jobs/whoHandles';
 
 const logger = createLogger({ module: 'BusinessOS', service: 'findGaps' });
 
@@ -57,6 +59,16 @@ export interface FindGapsOptions {
    * ───────────────────────────────────────────────────────────────────────────
    */
   hideWhatAgentsHandle?: boolean;
+
+  /**
+   * The "who handles this" facts, when the caller already loaded them.
+   *
+   * Only read with `hideWhatAgentsHandle`. The gaps route loads them once for
+   * the whole request (it also resolves each row's handler and the advisor's
+   * job answers from them), so passing them here saves a second read. Absent,
+   * this function loads them itself (the briefing).
+   */
+  handlerFacts?: HandlerFacts;
 }
 
 /**
@@ -92,10 +104,19 @@ export async function findGaps(
    * agree about `now`.
    *
    * Fails open twice over: not asked for, nothing is covered; asked for and
-   * unreadable, `agentCoverage` returns an empty map, which also covers
-   * nothing. Both ways the cards appear.
+   * unreadable, the facts read `unknown`, which covers nothing. Both ways the
+   * cards appear.
+   *
+   * READ THROUGH THE RESOLVER'S FACTS (Learning Loop Phase A slice 4, J-R4).
+   * The coverage map is the same `coverageByBoth` pass it always was, now
+   * carried inside the "who handles this" facts, so the gaps, the Needs-you
+   * rows and the advisor's job answers in one request come from one read.
    */
-  const coverage = options.hideWhatAgentsHandle ? await agentCoverage(userId) : NO_COVERAGE;
+  const facts = options.hideWhatAgentsHandle
+    ? options.handlerFacts ?? (await loadHandlerFacts(userId))
+    : null;
+  const coverage: AgentCoverage =
+    facts && facts.readState === 'ok' ? facts.coverageByGap : NO_COVERAGE;
 
   const results = await Promise.all(
     wanted.map(async definition => {
@@ -146,7 +167,9 @@ export async function findGaps(
        * ───────────────────────────────────────────────────────────────────────
        */
       const definitionReadsCoverage = definition.find.length >= 3;
-      const agentHasThisGap = coverage.has(definition.id as never);
+      /* The resolver's agent half: a live agent that declares this gap and can
+         act (not gated, not starved). Unknown facts withhold nothing. */
+      const agentHasThisGap = facts ? agentHandlingGap(definition.id, facts) !== null : false;
 
       if (agentHasThisGap && !definitionReadsCoverage) {
         logger.debug(

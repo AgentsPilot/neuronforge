@@ -64,6 +64,7 @@ import { getPluginAPIClient } from '@/lib/client/plugin-api-client';
 import { localeFor } from '@/components/business-os/settings/planUpgradeCopy';
 import { Switch } from '@/components/ui/switch';
 import { automationById } from '@/lib/business-os/automations/catalog';
+import { automationById as chaserById } from '@/lib/business-os/gaps/automations';
 import type { AgentOutcome, AutomationCadence, FailureCategory } from '@/lib/business-os/automations/types';
 import type { IntervalRange, ScheduleInterval } from '@/lib/business-os/schedule/interval';
 import type { OperationalItem, OperationalNotifications, OperationalSettings } from './InsightAdvisorCard';
@@ -107,6 +108,10 @@ interface StaffAgent {
   lastRun?: string | null;
   cadence?: AutomationCadence | null;
   blocked: boolean;
+  /** Live, but its chaser is off, so it sends nothing (C4-1, Learning Loop Phase A 5a). The chaser's id. */
+  idleBecauseChaserOff?: string | null;
+  /** Sends refused this week because someone else handles the job (Phase A 5b, 5.11). */
+  skippedThisWeek?: number;
   requires?: string | null;
   missingPlugins: string[];
   stopped: {
@@ -158,7 +163,38 @@ const CHASER_ROLE: Record<string, RoleId> = {
   chase_intake: 'scheduler',
   auto_complete_meetings: 'scheduler',
   chase_invoices: 'bookkeeper',
+  /* The two senders that had no switch until OQ-15 (Learning Loop Phase A).
+     Both are about a booking, so the scheduler holds them. */
+  abandoned_recovery: 'scheduler',
+  intake_reminder: 'scheduler',
 };
+
+/**
+ * The hint for a chaser, plus its real schedule where the gaps route sent one.
+ *
+ * Only the invoice chaser has one today: its late-reminder days are the
+ * owner's own (`payment_overdue_reminder_days`), so the hint names them rather
+ * than describing them (OQ-13 b). The hint itself never lists days, because it
+ * cannot know them; this line can, because the route read them.
+ */
+function chaserHint(
+  c: OperationalItem,
+  t: (key: string) => string,
+  locale: string
+): string {
+  const hint = t(c.hintKey);
+  const days = c.schedule?.overdueDays;
+  if (!days || days.length === 0) return hint;
+
+  let list: string;
+  try {
+    list = new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' }).format(days.map(String));
+  } catch {
+    list = days.join(', ');
+  }
+  const line = t('automation.chase_invoices_schedule').replace('{milestones}', list);
+  return line && line !== 'automation.chase_invoices_schedule' ? `${hint} ${line}` : hint;
+}
 
 /** The agents whose "did" line has its own wording. Others use `generic`. */
 const DID_KEYS = new Set([
@@ -197,8 +233,16 @@ const ACTIONABLE: ReadonlySet<FailureCategory> = new Set(['reconnect', 'data']);
 const roleOfAgent = (a: { family?: string; automationId: string }): RoleId | undefined =>
   a.family === 'mailbox' ? 'receptionist' : AGENT_ROLE[a.automationId];
 
+/*
+ * `idleBecauseChaserOff` too (C4-1, Learning Loop Phase A 5a): an agent that is
+ * live while the chaser it works beside is off sends nothing, and the owner is
+ * the one who can switch the chaser on. Shown as needing them, never as working,
+ * so this card agrees with the advisor card and the resolver.
+ */
 const agentNeedsOwner = (a: StaffAgent) =>
-  a.blocked || Boolean(a.stopped?.category && ACTIONABLE.has(a.stopped.category));
+  a.blocked ||
+  Boolean(a.idleBecauseChaserOff) ||
+  Boolean(a.stopped?.category && ACTIONABLE.has(a.stopped.category));
 
 /*
  * Stopped for a reason that is ours. Not the owner's to fix, but not working
@@ -500,7 +544,14 @@ export function YourStaffCard({
       } else if (state === 'paused') {
         line = t('staff.say.paused');
       } else if (needing) {
-        line = needing.blocked ? t('staff.say.blocked') : t('staff.say.reconnect');
+        line = needing.idleBecauseChaserOff
+          ? /* The advisor card's own sentence, so the two cards say one thing. */
+            t('insight.status.blocked')
+              .replace('{who}', needing.name)
+              .replace('{chaser}', t(chaserById(needing.idleBecauseChaserOff)?.labelKey ?? needing.idleBecauseChaserOff))
+          : needing.blocked
+            ? t('staff.say.blocked')
+            : t('staff.say.reconnect');
       } else if (stoppedAgent) {
         line = t('staff.say.stopped_ours').replace('{name}', stoppedAgent.name);
       } else {
@@ -527,6 +578,14 @@ export function YourStaffCard({
             .sort()[0];
           line = next && when(next) ? t('staff.say.next').replace('{when}', when(next)!) : t('staff.say.caught_up');
         }
+
+        /*
+         * WHAT THE TEAM LEFT TO SOMEONE ELSE (Learning Loop Phase A 5b, 5.11,
+         * A2-R3). A send the gate refused is a run that behaved, not a failure;
+         * saying how many keeps a quiet agent from reading as a broken one.
+         */
+        const skipped = live.reduce((sum, a) => sum + (a.skippedThisWeek ?? 0), 0);
+        if (skipped > 0) line = `${line} · ${count('staff.skipped', skipped)}`;
       }
 
       /* Duties: chasers first (they act the moment something happens), then
@@ -782,7 +841,7 @@ export function YourStaffCard({
       key: `chaser:${c.id}`,
       kind: 'rule',
       name: t(c.labelKey),
-      reason: t(c.hintKey),
+      reason: chaserHint(c, t, locale),
       note: c.declined ? t('staff.turned_off') : undefined,
       busy: installing === `chaser:${c.id}`,
       label: t('staff.switch_on'),
@@ -1004,7 +1063,11 @@ export function YourStaffCard({
               >
                 <div className="flex flex-col gap-0.5 min-w-0" style={{ flex: '1 1 260px' }}>
                   <span className="text-[15px] font-semibold text-[var(--v2-text-primary)]">
-                    {s.needing.stopped?.title || t(s.needing.blocked ? 'staff.say.blocked' : 'staff.say.reconnect')}
+                    {s.needing.stopped?.title ||
+                      /* Idle beside a switched-off chaser (C4-1): the role's own line already says so. */
+                      (s.needing.idleBecauseChaserOff
+                        ? s.line
+                        : t(s.needing.blocked ? 'staff.say.blocked' : 'staff.say.reconnect'))}
                   </span>
                   {s.needing.stopped?.message && (
                     <span className="text-[13px]" style={{ color: 'var(--v2-warning)' }}>
@@ -1128,7 +1191,10 @@ export function YourStaffCard({
                     s.duties.map(d => {
                       const sub =
                         d.target?.kind === 'chaser'
-                          ? t((automations ?? []).find(c => c.id === (d.target as { id: string }).id)?.hintKey ?? '')
+                          ? (() => {
+                              const chaser = (automations ?? []).find(c => c.id === (d.target as { id: string }).id);
+                              return chaser ? chaserHint(chaser, t, locale) : '';
+                            })()
                           : agents.find(a => a.agentId === (d.target as { agentId: string }).agentId)?.description ?? '';
                       return (
                         <button
@@ -1271,10 +1337,12 @@ export function YourStaffCard({
                   </span>
                   <span className="text-[15px] font-semibold leading-snug text-[var(--v2-text-primary)]">
                     {first
-                      ? t(first.needing?.blocked ? 'staff.tile.needs_blocked' : 'staff.tile.needs_reconnect').replace(
-                          '{role}',
-                          t(`staff.role.${first.id}`)
-                        )
+                      ? first.needing?.idleBecauseChaserOff
+                        ? first.line
+                        : t(first.needing?.blocked ? 'staff.tile.needs_blocked' : 'staff.tile.needs_reconnect').replace(
+                            '{role}',
+                            t(`staff.role.${first.id}`)
+                          )
                       : t('staff.tile.needs_none')}
                   </span>
                   {needsYou > 1 && (

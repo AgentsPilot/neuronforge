@@ -41,6 +41,17 @@ const bookingEmails: Array<{ bookingId: string; refundType: string }> = [];
 /* And the invoice-only fallback, which a smart-link sale has no invoice for. */
 const invoiceEmailAttempts: number[] = [];
 
+/* Learning Loop Phase A 5b: the send now passes the one pre-send gate. This
+   file is about what the send does once it may send; the gate's decisions are
+   proven in lib/business-os/jobs/__tests__. */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
+jest.mock('@/lib/business-os/jobs/loadHandlerFacts', () => ({
+  createHandlerFactsCache: () => async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+  loadHandlerFacts: async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+}));
+
 jest.mock('@/lib/supabaseServer', () => {
   const builder = (table: string) => {
     const filters: Record<string, unknown> = {};
@@ -234,7 +245,7 @@ describe('the email the client should have had', () => {
     transactions = refundedPayment(false);
 
     const { notifyRefund } = await import('../notifyRefund');
-    await notifyRefund({
+    await notifyRefund({ sender: 'owner',
       transactionId: 'tx-1',
       userId: OWNER,
       refundId: 'refund-1',
@@ -258,7 +269,7 @@ describe('the email the client should have had', () => {
     transactions = refundedPayment(true);
 
     const { notifyRefund } = await import('../notifyRefund');
-    await notifyRefund({
+    await notifyRefund({ sender: 'owner',
       transactionId: 'tx-1',
       userId: OWNER,
       refundId: 'refund-1',
@@ -288,7 +299,7 @@ describe('the email the client should have had', () => {
     transactions = refundedPayment(true);
 
     const { notifyRefund } = await import('../notifyRefund');
-    const sent = await notifyRefund({
+    const sent = await notifyRefund({ sender: 'owner',
       transactionId: 'tx-1',
       userId: OWNER,
       refundId: 'refund-1',
@@ -307,7 +318,7 @@ describe('the email the client should have had', () => {
     transactions[0].refunded_amount = 20;
 
     const { notifyRefund } = await import('../notifyRefund');
-    await notifyRefund({
+    await notifyRefund({ sender: 'owner',
       transactionId: 'tx-1',
       userId: OWNER,
       refundId: 'refund-1',

@@ -1,11 +1,11 @@
 # Business OS — Insights Module (as-merged into `main`)
 
-> **Last Updated**: 2026-12-05
+> **Last Updated**: 2026-12-10
 > **Verified against**: `main` @ `d3312431` (local == `origin/main`, 0 ahead / 0 behind)
 
 ## Overview
 
-The Insights module is the advisory intelligence layer of Business OS. On a cron cadence it computes metrics, runs a catalog of **40 detectors** over the owner's business data, correlates the signals that fire into higher-order stories, prioritizes them, persists them as `insights` rows with LLM-localized prose, and renders them on the `/business-os` dashboard.
+The Insights module is the advisory intelligence layer of Business OS. On a cron cadence it computes metrics, runs a catalog of **50 detectors** (counted from `new *Detector(` in `DetectorEngine.ts` on 2026-12-07; that census is the only one that counts, see H3) over the owner's business data, correlates the signals that fire into higher-order stories, prioritizes them, persists them as `insights` rows with LLM-localized prose, and renders them on the `/business-os` dashboard.
 
 This document is the **as-built map**, written from the code rather than from the design docs, because the design docs drifted: the last insight-specific doc was written 2026-08-12 and the module was substantially rebuilt between 2026-08-26 and 2026-09-07. It exists so a developer (human or agent) can start work on Insights without reading the subsystem cold and without walking into the [known hazards](#11-known-state--hazards).
 
@@ -57,9 +57,9 @@ Two unrelated subsystems in this repo are called "insights". Nearly every stale 
 | Path | Lines | Responsibility |
 |---|---|---|
 | `repository/InsightRepository.ts` | 2,583 | Persistence for `insights`, `owner_insight_history`, `business_health_summaries`, correlation results **plus** the three LLM calls that localize prose, and `getVectorMaturity()`. Those three calls record usage against the business analysed (`feature = business-os-insights`, `component` = `insight_content` / `correlated_insight` / `health_summary`, `session_id` = the detection `runId`, now required on the public methods), via `lib/business-os/llm/callCatalog.ts` |
-| `detectors/DetectorEngine.ts` | 366 | Registers and runs all 40 detectors for one user; invokes the correlation engine |
+| `detectors/DetectorEngine.ts` | 366 | Registers and runs all 50 detectors for one user (counted 2026-12-07); invokes the correlation engine |
 | `detectors/types.ts` | — | `DetectorDefinition`, `DetectionResult`, `Detector`, severity, guardrails, consent tiers |
-| `detectors/catalog/*.ts` | 40 files | One detector each; all extend `BaseDetector` |
+| `detectors/catalog/*.ts` | one per detector | One detector each; all extend `BaseDetector` |
 | `prioritizer/InsightPrioritizer.ts` | 384 | Weighted scoring (severity, money, recency, actionability, prefs), dedup, cooldowns |
 | `metrics/MetricsComputeService.ts` | 467 | Computes `derived_metrics` from `business_events` + module tables |
 | `metrics/BaselineCalculator.ts` | 287 | Historical baselines with minimum-sample guards and std-dev |
@@ -80,6 +80,19 @@ Two unrelated subsystems in this repo are called "insights". Nearly every stale 
 | `vertical-config.ts` | — | Per-vertical terminology maps + LLM tone guidelines |
 | `journeyTimeline.ts` | — | Pure. Event-anchored onboarding timeline |
 | `funnelGap.ts` | — | Pure. What a funnel connector may claim |
+| `learn/` | — | The LEARN face. `attention.ts` (`learnAttention`) is the **only** reader of `owner_insight_history`, through `OwnerReactionRepository`, over a 90-day window; a failed read is `unreadable`, never "no history" (Learning Loop Phase A slice 1). `buildLearned.ts` assembles it with `normals.ts`, `cycleTimes.ts`, `serviceEconomics.ts` |
+| `state/` | — | `buildBusinessState` (`BusinessState.ts`): one assembled read of the business, built once per user in the detect cron and handed to the detectors and the prioritizer (`state.learned`) |
+| `teach/` | — | `teachingFacts.ts`: what a card may teach the owner, from facts the state already holds |
+| `dedupe/` | — | `overlappingInsights.ts`: detectors that report one problem at two altitudes, kept as separate cards on purpose |
+| `coverage/` | — | `coveredDetectors.ts`, `coverageBands.ts`, `splitByCoverage.ts`: which findings an agent or chaser is already handling, and the split shown on the card |
+| `visible/` | — | `entityPartition.ts`, `rollUp.ts`: which entities a card may name, and how they roll up |
+| `lifecycle/` | — | `mayRaiseAgain.ts`: when a closed card may be raised again |
+| `verify/` | — | `verifyClaim.ts`, `verifyCardText.ts`: a card's text checked against the facts it rests on |
+| `act/` | — | `actionCeilings.ts` (`AUTONOMY_IN_FORCE`, `standingRulesMayRun`) and `advisorAction.ts`: how far each advisor action may go without a person |
+
+**Who handles each job (the J matrix).** Which sender owns each client-facing job, chaser, agent, advisor or owner, is the job matrix in [BUSINESS_OS_LEARNING_LOOP_PHASE_A_REQUIREMENT.md](/docs/requirements/BUSINESS_OS_LEARNING_LOOP_PHASE_A_REQUIREMENT.md) (section J) and the sender list in its workplan ([§2.1](/docs/workplans/BUSINESS_OS_LEARNING_LOOP_PHASE_A_WORKPLAN.md)). It is not copied here. The advisor owns no per-invoice chase (A0-R22, SA ruling W-Q11): the enqueuer refuses `chase_overdue_invoices`, and the card on the four cash detectors names the trend only.
+
+**Unreachable, retained (SA ruling OQ-3, review at pilot week 6).** `InsightDetailModal.tsx`, `useInsights.selectInsight` and GET `/api/business-os/insights/[id]` have no caller on any screen. They are left in place, untouched. Snooze is reached from the advisor card's "Not now" instead (a week, through POST `snooze`).
 
 ### Channel insights — `lib/business-os/channel-insights/`
 
@@ -97,15 +110,18 @@ Added 2026-08-26 → 2026-09-01. Marketing-channel attribution and performance; 
 
 | Route | Method | Notes |
 |---|---|---|
-| `/api/business-os/insights` | GET, POST | Canonical pattern: `getUser` → Zod → repository. GET flags: `includeProjection`, `includeCorrelated`, `includeHealthSummary`, `includeVectorMaturity`. POST actions: `run`, `automate`, `snooze`, `dismiss`, `view` |
-| `/api/business-os/insights/[id]` | GET | Marks surfaced as a side effect |
+| `/api/business-os/insights` | GET, POST | Canonical pattern: `getUser` → Zod → repository. GET flags: `includeProjection`, `includeCorrelated`, `includeHealthSummary`, `includeVectorMaturity`. POST actions: `run`, `automate`, `snooze`, `dismiss`, `view`. `automate` answers **409** and writes no `insight_automations` row while the rung refuses standing rules (`standingRulesMayRun`, A0-R8). `snoozeUntil` must be in the future and at most 30 days ahead (OQ-3). `run` on a cash detector queues nothing (W-Q11) |
+| `/api/business-os/insights/[id]` | GET | Marks surfaced as a side effect. **Unreachable, retained** (no screen calls it; see above) |
 | `/api/business-os/channel-insights{,/connect,/connections,/sync}` | — | Channel provider connect + sync |
-| `/api/cron/insight-metrics` | GET | Daily `0 3 * * *` |
-| `/api/cron/insight-detect` | GET | Every 15 min `*/15 * * * *` |
-| `/api/cron/insight-automations` | GET | Every 5 min `*/5 * * * *` |
+| `/api/cron/insight-metrics` | GET | Daily `0 3 * * *` (03:00 UTC) |
+| `/api/cron/insight-detect` | GET | Daily `30 3 * * *` (03:30 UTC) |
+| `/api/cron/insight-automations` | GET | Every 5 min `*/5 * * * *` (every standing rule is skipped by rung while act is paused) |
+| `/api/cron/insight-actions` | GET | Every 15 min `*/15 * * * *` (drains `insight_actions`) |
+| `/api/cron/insight-measure` | GET | Daily `55 4 * * *` (outcome verdicts at 30 and 90 days) |
+| `/api/cron/insight-hypotheses` | GET | Weekly `30 4 * * 0` (Sundays 04:30 UTC) |
 | `/api/cron/channel-metrics-sync` | GET | Hourly `30 * * * *` |
 
-Schedules are in `vercel.json`.
+Schedules are in `vercel.json`, read from it on 2026-12-07. If they differ, `vercel.json` wins.
 
 ### UI
 
@@ -123,6 +139,60 @@ Schedules are in `vercel.json`.
 | plus `FooterReplay`, `VectorsStrip`, `ChannelsOverviewCard`, `TipsStepper`, `FirstLightMilestones`, `BeforeAfterPanel`, `HandledSection`, `VerdictCard` | — |
 
 ---
+
+### Who handles a client job — `lib/business-os/jobs/` (Learning Loop Phase A)
+
+Not part of the insight subsystem, but the advisor reads it, so it is mapped here.
+
+| Piece | What it is |
+|---|---|
+| `jobs.ts` | The job vocabulary (`JobId`), the entity each job is counted on and its least interval (`JOB_KEYS`). Pure data |
+| `senderOrder.ts` | A job's senders, derived from the registries by `jobId` (chasers, agents, advisor processes), and the invoice timeline |
+| `whoHandles.ts` | The one answer to "who handles this job for this entity now", read by Needs-you, the advisor card, the briefing and the send gate |
+| `preSendGate.ts` | The one gate, called inside every job's shared send function with a required `sender` |
+
+**Two meanings of "cannot tell" (SA R-3).** For display, unknown facts mean the owner: the item shows. For a send, unknown means no automatic send and the queue row is deferred without spending an attempt (SR-11).
+
+**J-R2 as read in Phase A (SA ruling S5a-D1).** Only the invoice job has a derived timeline, so only there is "exactly one active sender" literal. For every other job, any sender that can act may send, at most one message per job per entity per interval: the claim in `client_send_decisions` is keyed on (user, job, entity) whoever sends. The advisor never claims an entity; it is refused wherever a chaser or an agent can act, and in 5b it stands in for the owner where nobody automatic works a non-timeline job, so nothing it sends today stops.
+
+**Ranking is not ownership (S4-D6).** The advisor's ranking damp joins on the agent's covered gap, not on `jobId`. Do not "fix" it onto the job: that would move which cards are demoted.
+
+**The known exceptions to "one dedupe per job" (W-Q9, S5b-D3).** Two older floors stay beside the gate's interval claim, because removing either would send messages that are not sent today. (1) `sendBookingLink` keeps its per-contact `booking_link_chase` ever-claim. (2) The advisor's `followupNudge` keeps its 30-day `lead_responses` quiet period, which is wider than any job interval and spans every kind the lead queue sends. Both are the owner's call after the pilot.
+
+### Advisor quieting (Learning Loop Phase B)
+
+An advisor type the owner turns down three times in a row goes quiet: the app asks once whether it is not relevant or just not now, and the owner can see every quiet type and bring it back. Requirement B1-R1 to B1-R12; [workplan](/docs/workplans/BUSINESS_OS_LEARNING_LOOP_PHASE_B_WORKPLAN.md) slices B-4 to B-6.
+
+**Display-only.** Quiet changes what the owner is SHOWN, never what the module knows. A quiet type keeps being detected, stored, correlated and measured. The detect run, chat and the daily briefing **never read quiet state**: `buildLearned.ts` calls `learnAttention` without the quiet reader, and the state builder, `DetectorEngine`, the detect cron and the briefing files import none of `AdvisorQuietStateRepository`, `learnQuiet` or `quietFilter` (pinned by `learn/__tests__/quietIsDisplayOnly.guard.test.ts`). If the detect run read it, `resolveStaleInsights` could close a quiet type's findings and the outcome sweep would stop measuring them. Needs-you items and held sends never quiet (`quietNeverTouchesNeedsYou.guard`).
+
+| Piece | What it is |
+|---|---|
+| `advisor_quiet_state` (20261152) | One row per user and advisor type (`recommendation_type`, UNIQUE with `user_id`): `state` (`shown`, `quiet_unanswered`, `quiet_not_now`, `quiet_not_relevant`), `hidden_until` (NULL for not relevant: until the owner brings it back), `run_from` (presses at or before it do not count again), `insight_id` (the card that started the spell). RLS: the owner may SELECT her rows; no write grant to `authenticated`. Written only by `AdvisorQuietStateRepository` under the service role, every statement `.eq('user_id', userId)`. No delete method; rows go with the account (cleanup 20261153) |
+| `learn/attention.ts` `learnQuiet` | The one interpreter: the active quiet types, and per type the run of consecutive advisor turn-downs (`dismissed` and `snoozed`) after `run_from`, over the owner's 90-day history. `approved` breaks the run; exposures neither count nor break it |
+| The press (`POST /api/business-os/insights`, `dismiss` / `snooze`) | After the status write succeeded, and only with the flag on: when this press brings the run to 3 (`QUIET_RUN_THRESHOLD`), start a spell stored as `quiet_unanswered` for 30 days (`QUIET_SPELL_DAYS`) and answer `askQuiet`. A failed status write answers 500 and starts nothing. `quiet_answer` saves Not relevant or Not now |
+| `visible/quietFilter.ts` `withoutQuiet` | Pure. The dashboard GET leaves quiet types off the carousel and the correlated stories; My Day leaves them out in memory. A quiet line inside a visible parent card stays |
+| `visible/quietType.ts` | The type shape the undo route accepts (`QUIET_TYPE_PATTERN`, 1 to 200) and the hidden list's label: the static `insight.detector.<id>` key, then her card's title, then the type id. Every catalogued detector and story has a static key (WR-12) |
+| `POST /api/business-os/insights/quiet` | Show again: back to `shown`, `run_from` = now, so three NEW turn-downs are needed. Never reads the flag (it can only un-hide) |
+| UI | `QuietQuestion.tsx` (in the advisor card, or above the idle card when the press emptied the carousel), `QuietHiddenList.tsx` (in the card's footer, or under the idle card), `hooks/useInsights.ts` (`quietPrompt`, `answerQuiet`, `showAgain`) |
+
+**The flag.** `ADVISOR_QUIETING_ENABLED` (server-only, platform-wide, code default off; reader `isAdvisorQuietingEnabled()`). Off: no press reads or writes quiet state, the GET filters nothing and answers `quiet: { enabled: false, types: [] }`, nothing renders. No per-account switch (`quietIsPlatformWide.guard`). Current production state: [feature_flags.md](/docs/feature_flags.md).
+
+### Held sends (Learning Loop Phase A, slices 7 and 8)
+
+Not part of the insight subsystem; it shares the Needs-you card and the reaction store, so it is mapped here. Owed since Phase A slice 7.
+
+A held send is an automatic client message the pre-send gate stopped for the owner's OK. It is the `hold` row of `client_send_decisions` (20261145), with the message it would have sent (stored only on a hold) and a `hold_status`.
+
+| Piece | What it is |
+|---|---|
+| Where a hold comes from | `jobs/preSendGate.ts` runs the A3 checks (`jobs/holdChecks.ts`, from slice 8: the money jobs `invoice_chase` and `quote_follow_up`). A check that trips, or cannot read its facts, turns the claim into a `hold` for `HOLD_DAYS` |
+| Lifecycle (`hold_status`) | `held` → `released` / `released_edited` (the owner pressed Send / Edit and send), `rejected` (Don't send), `expired` (nobody answered in three days: **silence never means yes**), `superseded` (the invoice was paid or the quote answered before the release) |
+| Needs-you | `held/heldItem.ts` builds the `held_for_approval` row. `canRelease` (only `invoice_chase` and `quote_follow_up`) and `canEdit` (an owner note above the fixed copy, email only) are shared by the card and the route, so a button shown is a button accepted |
+| Release | `POST /api/business-os/held-sends/[id]` (`send`, `edit_and_send`, `dont_send`) → `held/releaseHeldSend.ts`: conditional `held → released`, the still-open check, then the job's **own** send function with `sender: 'owner'`, the message rebuilt from live records. A definite failure puts it back on hold if its three days are not over. One reaction per decision in `owner_insight_history` |
+| Expiry | `held/expireHeldSends.ts`, a step of the existing `*/5` lead-response cron (no `vercel.json` entry). The `expire_held_sends` RPC (20261149) claims due holds with `FOR UPDATE SKIP LOCKED` and records exactly one `ignored` reaction each (`durable-queue-drain`) |
+| No re-asking (20261150) | A hold rejected or expired inside the job's interval also claims the entity, so the next automatic run is refused `duplicate_within:<job>` instead of asking the owner again |
+| Briefing and audit | Expired items are named once in the email briefing (`heldExpired`). Audit events `BOS_HELD_SEND_*`, entity = the decision's own entity |
+| Admin reads | The Double contact tile (B-3) reads `pass`, `owner` and `refuse` rows across accounts; migration 20261154 adds two indexes for those reads: `(created_at, id)` with no predicate, and `(job_id, entity_id, created_at) WHERE send_failed_at IS NULL`. Neither predicate names `decision`, which is filtered on the heap, because PostgREST's prepared statements can run on a cached generic plan that cannot prove a parameter-valued `decision` filter implies a partial predicate (SA Code Review: Finalize, ruling 1) |
 
 ## 3. Data model
 
@@ -169,7 +239,21 @@ These six tables are **absent from [BUSINESS_OS_DATA_MODEL.md](/docs/architectur
 |---|---|---|
 | `insight_automations` | `20260801_create_insight_automations.sql` | Standing automations. Also the source for the "first automation handed over" journey anchor |
 | `owner_insight_history` | `20260801_create_insights.sql` | `action`, `detector_id`, `time_to_action_seconds`, `was_helpful` — the learning signal |
+| `owner_insight_history` (widened) | `20261147_owner_reactions_widen_history.sql` | Learning Loop Phase A slice 6: the ONE reaction store (SA R-1). Advisor actions as before, plus every owner reaction to a Needs-you item or a held send in the D-1 vocabulary (`reaction`, `recommendation_type`, `gap_id`, `send_decision_id`, `created_by_sender`, `draft_outcome`, `hidden_until`), and one `viewed` row per Needs-you item per business-local day (`exposure_day`, W-Q10). See *Reactions (slice 6)* below |
 | `business_health_summaries` | `20260805_add_correlated_insights.sql` | LLM narrative rollup written at the end of each detect run |
+
+#### Reactions (Learning Loop Phase A slice 6)
+
+| Question | Answer |
+|---|---|
+| Who writes | `OwnerReactionRepository` only: `logInsightAction` (advisor cards, unchanged), `recordReaction` (one Needs-you press, through `lib/business-os/reactions/recordNeedsYouReaction.ts`, or "Not now" through `POST /api/business-os/gaps/hide`), `recordExposures` (the gaps GET, one batched insert, duplicates skipped) |
+| When a press records | Only when the request names a Needs-you row (`needsYou: { surface, gapId, action?, createdBy? }`, SA SR-9). The same route pressed from the drawer, the invoice page or the chat records nothing. Recorded after the action succeeded, awaited, never failing it (SR-4, A1-R10) |
+| What a press records | The one action map, `lib/business-os/gaps/actions.ts` (SR-13): `reaction` per `GapAction`, and `NEEDS_YOU_HANDLER_REACTIONS` for the handlers outside `endpointFor`. Navigation-only actions record nothing |
+| Recommendation type | Advisor: the detector id. Needs-you: `<jobId>:<action>`, using the row's own recommended action. Held send (slice 7): job plus sender |
+| Who reads | `learnAttention` only (`listSince`), which maps legacy advisor rows at read time (OQ-4, no backfill) and returns `byType`: counts, exposures, the recent reactions, the current negative run and clean-approval run. `listActiveHides` only filters "Not now" rows out of Needs-you |
+| What ranks on it | Advisor cards only, through the existing preference term (R-6). New-vocabulary reactions count once a detector has at least 3 (`MIN_REACTIONS_FOR_A_TYPE`); the legacy disposition term is not floored (slice 1 D-3 as ruled). Needs-you is never re-ranked or hidden by reaction stats |
+| "Not now" | Hidden until the start of the next business-local day (`user_preferences.timezone`), 24 hours when it is NULL |
+| Exposure denominators (W-Q10) | Needs-you: the `viewed` rows with `exposure_day`. Advisor: no new write; exposure is the existing `insights.last_surfaced_at` plus the advisor's own `viewed` rows |
 
 ### Foreign tables the subsystem reads
 
@@ -191,7 +275,7 @@ Three of these were routed through repositories by the G2 slice. **~42 self-read
    └──────────────────────────────────────────────────┘
         │
    ┌────┴─────────────────────────────────────────────┐
-   │ /api/cron/insight-detect    (every 15 min)       │
+   │ /api/cron/insight-detect    (daily 03:30)        │
    │                                                  │
    │  1. user discovery — direct .from() scan over    │
    │     payment_invoices, scheduling_bookings,       │
@@ -199,7 +283,7 @@ Three of these were routed through repositories by the G2 slice. **~42 self-read
    │                                                  │
    │  2. FOR EACH user, SERIALLY:            ← H5     │
    │     getUserLocale()                              │
-   │     DetectorEngine.runForUser()  → 40 detectors  │
+   │     DetectorEngine.runForUser()  → 50 detectors  │
    │     InsightPrioritizer.getTopInsights(…, 10)     │
    │     repository.createBatch()     → LLM prose     │
    │     repository.saveCorrelationResults()          │
@@ -257,7 +341,7 @@ A detector is **not** one file. It is one file plus up to eight registries, and 
 | 5 | `kernel/TriggerableProcesses.ts` | Paired process | No "run it for me" action |
 | 6 | `projection/ImpactProjector.ts` | Projection rule | No before/after panel |
 | 7 | `correlation/patterns.ts` | Add the id to `requiredDetectors`/`optionalDetectors` | Never participates in a story |
-| 8 | `lib/business-os/LanguageContext.tsx` | `insight.*` translation keys | Untranslated English for Hebrew/Spanish users |
+| 8 | `lib/business-os/translations/{en,he,es}.ts` (not `LanguageContext.tsx`, which only reads them) | `insight.*` translation keys, in all three files | Untranslated English for Hebrew/Spanish users |
 | 9 | `components/business-os/insight/InsightAdvisorCard.tsx` | Display mapping, if bespoke | Falls back to generic rendering |
 
 Before writing the query, use the `business-os-schema-check` skill and run `npm run schema:check`. Four detectors are silently dead today because nobody did ([hazard H2](#11-known-state--hazards)).
@@ -416,6 +500,11 @@ They remain accurate about the **agent** insight system and are still the right 
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-10 | Handled is not counted (Advisor Freshness F-2a, owner rule OD-6) | **Nightly counts change platform-wide.** `conv_no_next_step` excludes client-stage contacts (OD-1); `crm_cold_leads` and `conv_pipeline_stuck` exclude anyone with a next step (future non-cancelled booking or open task), through one helper `detectors/nextStep.ts`; `conv_followup_overdue` drops tasks on lost / archived contacts (OD-8); `sales_stalled`, the Needs-you gap `enquiry_unanswered` and `ageOutEnquiries` share one "answered" (an email, call, meeting or quote after arrival, never an arrival row), drop client / lost / archived contacts and stop at 14 days (`leads/enquiryAnswered.ts`, OD-9 to OD-11). The `pipeline_stall` story fires less often (both required members narrowed). Outcome loop: `definition_version` stamped on findings (`detectors/definitionVersions.ts`, all five at 2); a stored version different from the current one is `unmeasurable` in both fallbacks. Workplan: [BUSINESS_OS_ADVISOR_FRESHNESS_WORKPLAN.md](/docs/workplans/BUSINESS_OS_ADVISOR_FRESHNESS_WORKPLAN.md) §8.2 |
+| 2026-12-09 | Advisor quieting and held sends mapped (Learning Loop Phase B finalize) | Two sections under §2: **Advisor quieting** (display-only, never read by detect, chat or the briefing; `advisor_quiet_state`; `learnQuiet`; the press, the filter, the label order, Show again; the `ADVISOR_QUIETING_ENABLED` flag) and **Held sends**, owed since Phase A slice 7 (where a hold comes from, the `hold_status` lifecycle, Needs-you, release, expiry, 20261150, and the 20261154 admin read indexes, neither partial on `decision`) |
+| 2026-12-08 | Learning Loop Phase A slice 6: reactions | `owner_insight_history` widened as the one reaction store (20261147); who writes, when a press records (SR-9), the recommendation types, the one reader, what ranks (advisor only, 3-reaction floor on new reactions), "Not now", and the exposure denominators (W-Q10) |
+| 2026-12-08 | Learning Loop Phase A slice 5b: who handles a client job | New §2 subsection on `lib/business-os/jobs/`: the two meanings of unknown, J-R2 as read in Phase A (S5a-D1), ranking is not ownership (S4-D6), and the two known exceptions to one dedupe per job: the `booking_link_chase` ever-claim (W-Q9) and the nudge's 30-day quiet period (S5b-D3, SA) |
+| 2026-12-07 | Learning Loop Phase A slice 2: the doc says what the code does, and the card says only what will happen | A0-R17. Detector count taken from code: **50** (`new *Detector(` in `DetectorEngine.ts`), was 40. Schedules taken from `vercel.json`: detect is **daily at 03:30 UTC**, not every 15 minutes; `insight-actions`, `insight-measure` and `insight-hypotheses` added. Translation keys live in `lib/business-os/translations/{en,he,es}.ts`, not `LanguageContext.tsx`. Module map gains `learn/`, `state/`, `teach/`, `dedupe/`, `coverage/`, `visible/`, `lifecycle/`, `verify/`, `act/`. A pointer to the J job matrix. The modal, `selectInsight` and GET `[id]` recorded as **unreachable, retained** (OQ-3). Behaviour recorded: POST `automate` answers 409 and writes nothing while the rung refuses standing rules; `snoozeUntil` bounded to the future and 30 days; the advisor no longer queues `chase_overdue_invoices` (W-Q11); "Not now" on the card snoozes for a week. See [the workplan](/docs/workplans/BUSINESS_OS_LEARNING_LOOP_PHASE_A_WORKPLAN.md) §7 |
 | 2026-12-05 | The cards stop quoting benchmarks the platform does not have, and a guard that had gone blind starts seeing again | **79 owner-facing strings rewritten.** The plan named five violations in `InsightRepository`; the same four detectors broke the same rules in HEBREW too, and again in the ACTION map, and the payment-issue and fallback paths after that. What she read: "below the 2.1% **benchmark**" (her own baseline, called a benchmark, in a file whose prompt rules say four times over that this platform holds no industry data), "**Target is** 40%+" (a target invented as `100 - baseline`), "**Review reasons** to identify patterns" and "בדוק את הסיבות לזהות דפוסים" (the banned verb, handing the thinking back), "Staying on top of follow-ups **improves conversion rates**" (an unevidenced general claim, in a banned concept), "מתחת ל**יעד** של" (worse than the English: it says *target* outright), plus "may signal service issues", "could mean fewer leads coming in", "may be at risk of **churning**", "can hurt credibility", and `cash_refund_pattern` calling her own baseline a **threshold**. Each is now her own past or nothing: "1.4% of the people who visited your website got in touch, against 2.1% before"; "4 appointments were cancelled this week, 60% more than your usual week"; "3 follow-up tasks are past the date you set for them". The recommendation fallback said "Review this insight and take action to address the issue", which names no thing and no step; it now says there is no step written for it yet, because that is true. The `basis` line stated no basis at all ("Advisory insight: consider promotional activities") and now names the thing it rests on. **A forecast of help that was never offered.** `InsightDetailModal` rendered the green, sparkled "If I handle it" half of the comparison unconditionally, while the Automate button beneath it is gated on `eligible_for_automation` — which is **false on 42 of the 50 detectors**. `ops_utilization_low` is the plainest case: `pairedProcessId: undefined`, nothing can act on it, and she was shown what would happen if the system did. Gated rather than reworded: the heading is "If I handle it", and there is no honest wording for that sentence where nothing will. Seven strings in that modal were English in every language ("Affected Items", "What happens next?", "Snooze", "Dismiss", "recovered"), an INV-4 violation on a file that already imported `t`; four new keys, three reused. ⚠️ **THE GUARD THAT HAD GONE BLIND.** Preparing to commit, `rangeCap.source.guard.test.ts` (FF1-R1, no single read above 1,000 rows) reported **zero offences in `bizql/compiler.ts` while its own baseline still listed four** — the only reason anybody noticed. Root cause is in `tests/helpers/source-scan.ts`, shared by **18 guard suites** including the admin authorization surface: `stripComments` learned the regex-literal state after SA showed `/[/*]/` opening a phantom block comment, and `blankStringLiterals` never got it. This session's uncommitted `compiler.ts` work added `.replace(/"/g, '\\"')`, whose quote opened a string that never closed, so **every line after it was blanked** and every scan over that scaffold went blind to the rest of the file. The decision rule is now one exported function both scanners share, and the regex body is BLANKED rather than copied, because this scaffold is what callers match braces and parens on — a brace in a regex would send `findBodyBrace` to the wrong closing brace and make a route read as gated when it is not. **With the guard seeing again it immediately caught a real defect:** two `.limit(2000)` reads added to `PaymentReminderRepository`. PostgREST returns at most 1,000 rows per call whatever the limit asks, so the second thousand was never coming — and both reads are AGGREGATIONS, so truncation moved them in the dangerous direction. `countAutomaticEmailsSince` is how the platform knows how many chases it has already sent on its own, and an undercount is permission to send more: a count silently flooring at a thousand is the shape of a double-send, the one failure the reminder system exists to prevent. Both now page in 1,000s ordered by `id`, with the ceiling an ERROR rather than a partial answer, as `BusinessOsFinanceSnapshotReadRepository` decided for the same reason. Four unit tests pin the scanner fix, including that division is still division. 18 dependent guard suites: 987 of 988 tests pass, the one failure (`envConfigHardening` failing CLOSED on an unparseable test-wrapper route) verified pre-existing at HEAD with both files unmodified and no regex literal in the file at all. Remaining plan work is recorded in [MY_ADVISOR_REMAINING_WORK.md](/docs/workplans/MY_ADVISOR_REMAINING_WORK.md) |
 | 2026-12-05 | The briefing cache stops serving prose the facts have outgrown, and a money figure stops asserting a currency nobody gave it | **`hashFacts` listed fields by hand and the list was always stale.** Its own comment recorded the pattern three times over and restated the rule each time: "a fact the narrator may read is a fact this function must hash. Adding one without the other is silent — no error, just yesterday's sentence." A rule that must be remembered on every change is not a rule. **TEN fields were missing**, one more than the survey found: `noShows`, `syncFailures`, `instalmentsDue`, `retrying`, `unanswered`, `repliesWaiting`, `quotesAccepted`, `quotesDeclined`, `refunded` and `connections.broken` — the last of which LEADS the briefing, ahead of the day itself, because a dead lead channel is the product not working. Each was verified to reach the prose and to leave the fingerprint still, so each was a line a reader could never see. The key is now `buildStatements(facts, language)`, which IS the narration input: `buildPrompt` joins its output under "TODAY:" and the model is told nothing else about the business. Correct by construction in both directions — a new fact that reaches the prose moves the key automatically, and a field the narrator never mentions no longer busts the cache and pays for a model call that could say nothing new. `composeFallback` needs no term of its own: it is two of the three sources `buildStatements` composes. `isQuiet` is hashed separately because it decides which path writes the text at all. **One clock read lives inside `buildStatements`** (the seven-day pressing horizon on owed money), so the key can move without a fact moving — once per invoice, when it crosses that boundary, which is a real change in what the model sees. **The existing guard had to be rewritten, not just extended:** "mutate any field and the hash must move" was right for a field list and is wrong for an input-derived key, because a field mutated where the prose cannot reflect it SHOULD leave the key still. It now asserts the implication that matters — statements changed implies hash changed — plus a named case per missing field and one case in the other direction. **Duplication map #2 was MEASURED AND NOT IMPLEMENTED AS PLANNED.** The plan said to stop the briefing narrating what the Needs-You card shows. All six of the briefing's outlook gap reads are in that overlap, so the filter would empty the outlook and `isQuiet` would flip to quiet on a day two people wrote in — the exact failure `BriefingFacts.isQuiet` names as the thing the feature exists to prevent ("a silent day when two clients wrote in is the business losing both"). The briefing reaches someone who is NOT looking at the dashboard; saying one true thing on both surfaces was never the defect, disagreeing about it was, and this morning's coverage fix closed that. Verified live on the reporting account: all six agree, `stage_awaiting_completion` at 2 on each. `theBriefingAndTheCardAgree.test.ts` pins the shared filter and the decision not to empty the briefing. **A money defect fixed in a route with no caller.** `app/api/business-os/story/route.ts` took `revenue_30d` as a bare `z.number()` with no currency anywhere in its schema and formatted it with a dollar sign in both the prompt and the deterministic fallback, so an Israeli business was told its shekels were dollars. `currency` is now optional on the request, the figure carries it where given and NO SYMBOL where not — a bare number is honest about what is known, and defaulting to USD is the bug rather than the fallback — and the prompt is told the string is final. Nothing in `app/`, `components/`, `lib/` or the marketing repo fetches this route; it was guarded rather than deleted because deleting it is a product decision and an unreachable route is one import away from being reachable. 29 new tests. The full suite shows the same 14 failing suites as the pre-work baseline plus one load-induced flake (`qa-slice5-pr2.recorder`, 45 of 45 passing alone in under a second, 9.08s under parallel load against Jest's 5s default); scoped typecheck clean for every touched file, with `story/route.ts`'s pre-existing `provider.complete` error present at HEAD and untouched |
 | 2026-12-05 | The deck is ordered by what she actually did, and a mislabelled field is removed (step 3 of the advisor plan) | **The preference term read 8 of 71 rows.** `owner_insight_history` records five actions and `loadOwnerHistory` counted three, dropping the two that matter most: `automated` is the STRONGEST act she can take — she handed the work to an agent and it is still running — and scored as nothing, so `conv_pipeline_stuck` with **6 automated** ranked exactly as if she had never seen the card; and `viewed` is the ONLY signal for a card she reads and leaves, without which that was indistinguishable from a card never shown. Live, that is 53 `viewed` across 24 detectors and 10 `automated` across 4 going uncounted against 5 `acted` and 3 `dismissed` that were. **Floored at 0.2, because the signal feeds itself:** a detector she leaves ranks lower, is shown less, and is therefore left more — a demotion that makes itself true, the same shape as hiding work from the sweep that was meant to do it. Leaving a card weighs less than dismissing one (0.15 against 0.3): a dismissal is a decision, while reading and moving on may mean she dealt with it elsewhere. `automated` lifting here while `COVERED_SCORE_MULTIPLIER` demotes is recorded as intended, not a conflict: they answer "does she engage with this subject" and "is anything already doing the work", and ×0.4 against a 10-point term means coverage wins by a wide margin, which is the right order of priority. **The concern lift (`whatSheCaresAbout.ts`) can only ever LIFT**, keyed on detector category rather than id so 50 detectors do not become 50 map entries that go stale silently. Eight of nine live accounts have no recorded concerns at all, so a penalty for non-mention would demote nearly every finding on nearly every account and, on the one account that does carry them, bury every real finding outside three subjects. ×1.15, or ×1.25 when both lists point at a category — deliberately smaller than one severity band (7.5 of 100 points), because a subject she once mentioned must not outrank money going missing. Unknown values are ignored rather than defaulted, since these come from a model and not an enum. Verified live: on `5f63adbd` `sys_automation_unadopted` takes ×1.25 (`operations` matches the pain point `manual_reminders` and the goal `save_time`) and three cash cards take ×1.15 from `payment_collection`. **A FALSE LABEL I HAD SHIPPED AN HOUR EARLIER, REMOVED.** The LEARN face called these fields `stated`, implying she said them. She did not: the audit in `OnboardingConversationManager` records that of eleven facts one extraction produced, "FOUR had no question feeding them and no consumer deciding anything — `pain_points`, `goals` and `tools` came back `[]` on every real account measured", under an instruction to "Be GENEROUS in inference" since narrowed. The part is now `onboarding`, and **`clients_per_week` is gone from it entirely**: the same audit says it "was guessed from an adjective ('busy' = 15) or defaulted to 5", and live every non-null value on the platform is one of those two — two accounts read 5 and one reads 15. The column records no provenance, so nothing can tell a real answer from the default. ⚠️ **Still open, and not fixed here:** `BusinessProfileSection` renders that number to her in settings as a plain fact, in a `<p>`, so she cannot correct a figure about her own business that a model guessed. 19 new tests; the full suite's 14 failing suites are byte-identical to the pre-work baseline and none is in this module; scoped typecheck clean for every touched file |

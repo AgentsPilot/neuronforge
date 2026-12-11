@@ -28,6 +28,18 @@
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
+/*
+ * Learning Loop Phase A 5a: the one pre-send gate now sits between this guard
+ * and the transport, and `dispatchReminderRow` takes a required sender. This
+ * file is about the settled guard, which answers BEFORE the gate, so the gate
+ * is the pass-through test double (SA Code Review 5a, S5a-D14 / CR5a-1: it
+ * passes a chaser exactly as the real gate does on the chaser's milestones).
+ * The gate's own decisions are proven in `jobs/__tests__/preSendGate.test.ts`.
+ */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
+
 jest.mock('@/lib/services/PaymentEventService', () => ({
   emitPaymentEvent: jest.fn().mockResolvedValue({ data: null, error: null }),
 }));
@@ -99,7 +111,8 @@ describe("the sender's settled guard reads the money, not the projection", () =>
     // The email sender is never reached on a skip. Spying on it proves that,
     // rather than taking the return value's word for it.
     const send = jest.spyOn(service as any, 'sendEmailReminder').mockResolvedValue(true);
-    const result = await (service as any).dispatchReminderRow(reminderFor('inv-11', type));
+    // The cron drain's sender (required since 5a).
+    const result = await (service as any).dispatchReminderRow(reminderFor('inv-11', type), 'chaser:chase_invoices');
     return { result, send };
   }
 
@@ -197,8 +210,23 @@ describe("the sender's settled guard reads the money, not the projection", () =>
 
   it('a genuinely outstanding invoice is NOT skipped — the guard stays narrow', async () => {
     // Without this, a guard that skipped everything would pass every test above.
-    const { result } = await dispatch(OUTSTANDING);
+    /*
+     * The clock is pinned to the morning of the due date. A `due_today` row now
+     * sends only ON the due day (the never-early check, `reminderTiming`), and
+     * this file's real clock is months past 2026-09-30. Only `Date` is faked.
+     */
+    jest.useFakeTimers({
+      now: new Date('2026-09-30T09:00:00.000Z'),
+      doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout',
+        'setInterval', 'clearInterval', 'queueMicrotask', 'performance'],
+    });
+    try {
+      const { result, send } = await dispatch(OUTSTANDING);
 
-    expect(result.skipped).toBeFalsy();
+      expect(result.skipped).toBeFalsy();
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

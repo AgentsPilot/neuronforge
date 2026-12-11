@@ -1,6 +1,6 @@
 # Admin Identification & Access
 
-> **Last Updated**: 2026-11-29
+> **Last Updated**: 2026-12-08
 
 ## Overview
 
@@ -71,7 +71,7 @@ the work mostly done, as it was when the work had barely started.
 |---|---|
 | ~~"There is one way to validate that a caller is a platform admin"~~ | **Still not literally true in use.** One way exists, is canonical and is CI-enforced for new code — but **6 handlers still hand-roll their own `AdminAccessService` check** (7 until `audit-trail` was converted on 2026-09-25). They are *correct*; they are not *the one way*. Slice 4 (de-duplication) is **PARKED**. Until it lands, "one way" describes the standard, not the codebase. |
 | ~~"The admin surface is fully hardened"~~ | Every handler is gated, but most still construct a **service-role client inline**, bypassing RLS and the repository layer. **Gated, not isolated** — see Open Item 9. And **26 of 44 files** still return a raw error `.message` to the client with no `NODE_ENV` guard (Open Item 7). |
-| ~~"The admin Settings screen has been retired"~~ | **Still false, differently since 2026-10-02.** The screen is **not retired**: `app/admin/settings/page.tsx` ("Admin users" in the sidebar) is now a **truthful, read-only list** of who can open admin: the active rows of `admin_users`, plus addresses granted only by `ADMIN_EMAILS`, with a marker on a table admin who is also in `ADMIN_EMAILS` (removing the row alone does not revoke them). Its only request is `GET /api/admin/admins`. The two management routes (`settings/admin-users`, `settings/platform-users`) are **deleted** (ADMIN_BOS_CLEANUP slice 1, folding in admin-authz slice 7). There is **no add, remove or role control** anywhere: adding or removing an admin is the seed script or SQL, see [Bootstrapping Admins](#bootstrapping-admins). The old `system_settings_config.admin_users` key still holds rows that nothing reads or writes. |
+| ~~"The admin Settings screen has been retired"~~ | **Still false, differently since 2026-10-02.** The screen is **not retired**: `app/admin/settings/page.tsx` ("Admin users" in the sidebar) is now a **truthful, read-only list** of who can open admin: the active rows of `admin_users`, the only source of access since 2026-12-06 (the `ADMIN_EMAILS` grant was removed). Its only request is `GET /api/admin/admins`. The two management routes (`settings/admin-users`, `settings/platform-users`) are **deleted** (ADMIN_BOS_CLEANUP slice 1, folding in admin-authz slice 7). There is **no add, remove or role control** anywhere: adding or removing an admin is SQL, see [Bootstrapping Admins](#bootstrapping-admins). The old `system_settings_config.admin_users` key still holds rows that nothing reads or writes. |
 | ~~"The page guard makes the admin pages secure"~~ | The page guard is **defence-in-depth**; the **API gate is the security boundary**. Three escapes remain, by construction rather than oversight: **E1** a `route.ts` under `app/admin/` is not wrapped by layouts (zero exist; CI rule R3 keeps it so); **E2** layouts do not re-render on client-side soft navigation, so the guard runs on entry to the subtree and on full loads; **E3** admin content served from a URL outside `/admin` is outside the boundary. |
 | ~~"The guard proves every gate actually runs"~~ | R1 proves a gate is **present**, not that it runs **first** or runs at all. The handlers gated by 2026-09-21 were verified by hand and by the oracle; those added since only by their own route tests — measured, not enforced. See [Known gaps in the guard itself](#known-gaps-in-the-guard-itself) and Open Item 8. |
 | ~~"A refused admin access is recorded"~~ | **Only on three surfaces.** Since 2026-10-01 the shared gates write one `audit_trail` row with `action = SECURITY_UNAUTHORIZED_ACCESS` when they answer "no": `requireAdmin` (`lib/admin/requireAdminRoute.ts`), `requireAdminPage` (`lib/admin/requireAdminPage.ts`) and the refused act-as (`lib/server/route-identity.ts`). The **6 hand-rolled handlers above record NOTHING on refusal** — `agents`, `business-os/llm-usage`, `business-os/llm-usage/businesses`, `chat-usage`, `users/[id]/audit-logs`, `users/[id]/login-stats`. So filtering `/admin/audit-trail` by that action shows refusals on the counted surfaces only; an empty result means "nothing was refused on those three", never "nobody probed". Anonymous callers are also not recorded (401, no identity to refuse), and a refusal caused by the admin check **throwing** is deliberately not recorded either. Closing this is part of the **parked slice 4** conversion, which is also the only thing that can shorten the list of six. |
@@ -174,7 +174,7 @@ Rows 1–72 keep their original numbering so older references still resolve; lat
 | 84 | `jobs-queues` | `GET` | ✅ gated | `requireAdmin` first statement, new in admin reorganisation slice 5 (the Scheduled jobs & queues page: the cron run record and the six queue tables, read-only, counts and timestamps only). 401/403 before 400 pinned by its route test |
 | 85 | `business-os/credits/report` | `GET` | ✅ gated | `requireAdmin` first statement, new in credit deduction slice 4a (the operator cost report on the Charge checks page (`/admin/finance/charges`; until Money M-5 the "Costs & credits" tab of `/admin/business-os-llm`)). A deliberate cross-account, read-only read of the credit ledger; 401/403 before 400/409, with no read on any of them, pinned by its route test |
 | 86 | `business-os/credits/leak-check` | `GET` | ✅ gated | `requireAdmin` first statement, new in credit deduction slice 4b (the on-demand leak check: the "Run leak check" button on the Charge checks page (`/admin/finance/charges`; until Money M-5 the "Costs & credits" tab of `/admin/business-os-llm`)). A deliberate cross-account, read-only comparison of `token_usage` with the credit ledger, window at most 7 days; 401/403 before 400/409, with no read on any of them, pinned by its route test. Its nightly twin is the cron `/api/cron/credit-leak-check` (fail-closed `CRON_SECRET`, not an admin route) |
-| 87 | `admins` | `GET` | ✅ gated | `requireAdmin` first statement, new in ADMIN_BOS_CLEANUP slice 1 (the read-only "Admin users" page). Read-only list of the active `admin_users` rows plus `ADMIN_EMAILS`-only addresses, with an `alsoInEnv` marker. Reads `AdminUserRepository.listActive()`, not the access service (guard R2, and the service's list returns an empty list on a database error). A failed read is a 500, never an empty list. Response built by explicit field picking (no `id`, `user_id`, `granted_by`); logs counts only. Position pinned by its route test R-9 and by `adminGate.writes`. An address granted **only** by `ADMIN_EMAILS` passes the app gates but **not** the database predicate `is_platform_admin()`, which reads the table only |
+| 87 | `admins` | `GET` | ✅ gated | `requireAdmin` first statement, new in ADMIN_BOS_CLEANUP slice 1 (the read-only "Admin users" page). Read-only list of the active `admin_users` rows (since 2026-12-06 the whole list: the `ADMIN_EMAILS` fields were removed with the grant). Reads `AdminUserRepository.listActive()`, not the access service (guard R2, and the service's list returns an empty list on a database error). A failed read is a 500, never an empty list. Response built by explicit field picking (no `id`, `user_id`, `granted_by`); logs counts only. Position pinned by its route test R-9 and by `adminGate.writes`. The app gates and the database predicate `is_platform_admin()` read the same table and always agree |
 | 88 | `business-os/invites` | `GET` | ✅ gated | `requireAdmin` first statement (`invites/route.ts:79`). Gated from birth by the Business OS invite signup work; registered 2026-10-02 (doc only) so the register matches the measured census |
 | 89 | `business-os/invites` | `POST` | ✅ gated | `requireAdmin` first statement (`invites/route.ts:136`). Idem |
 | 90 | `business-os/invites/[inviteId]/revoke` | `POST` | ✅ gated | `requireAdmin` first statement (`revoke/route.ts:34`). Idem |
@@ -215,6 +215,7 @@ Rows 1–72 keep their original numbering so older references still resolve; lat
 | 125 | `exchange-rates/sync` | `POST` | ✅ gated | `requireAdmin` first statement. Gated from birth by Admin Exchange Rates slice 1e (`63fbcffb`, "Sync rates"): reads the ECB daily feed and answers a suggestion per enabled currency. Writes no rate (audited `EXCHANGE_RATE_SYNC_RUN`). Registered 2026-10-27 (doc only), idem |
 | 126 | `users/[id]/export-sends` | `GET` | ✅ gated | `requireAdmin` first statement. Gated from birth by export redesign MX-5 ("Send export to owner"): what the send dialog shows when the admin opens it (never on drawer open). The owner only from the path (Zod uuid, lower-cased); no query accepted; read-only, `no-store`, no audit. Answers a state (`self`, `not_found`, `closed`, `no_login_email`, `ready`), the switched-on modules, the last 10 support-sent requests (origin `admin`) and the admin limit hint. Never returns the owner's email |
 | 127 | `users/[id]/export-sends` | `POST` | ✅ gated | `requireAdmin` first statement. Gated from birth by export redesign MX-5: sends ONE owner their own module export, by email to the owner's login address (the admin never receives the files). Owner only from the path; strict `{ modules }` body; refuses the admin's own account (409 `admin_self_send`) and a closed login (409 `account_closed`, `isClosedAccountEmail`) before anything is written; the database start function holds the admin's own 2 per owner per 24 hours. Audited `DATA_EXPORT_REQUESTED` on the owner's account with the admin as actor. In `adminGate.writes` |
+| 128 | `business-os/accounts/[accountId]/learning-loop` | `GET` | ✅ gated | `requireAdmin` first statement. Gated from birth by learning loop Phase B slice B-1 (the six learning-loop measures of one business, per week, for the Businesses drawer). Order: `requireAdmin` (401/403), Zod on the account id and on `weeks` / `from` (400 `invalid_account_id` / `invalid_range`), platform account (409), `isBusinessOsTenant` (500 / 404), then read-only reads of one admin-selected account through admin-only repository methods (pinned by `adminReadMethods.guard`). Counts and static ids only: no money, no `insights.title`, no client name, email or message text. No audit row (a plain read; one `info` log with the account id and counts) |
 
 ### CI enforcement
 
@@ -266,7 +267,7 @@ Current caps, after slices 2, 3 and 5:
 
 On every deployment (production, Vercel previews, `next dev`, a local `next start`, Jest), the test harnesses `/test-business-os` and `/test-plugins-v2`, and the routes only they use, refuse anyone who is not an admin. Until F-2 this held in production only. The gate has no environment branch and reads no environment variable, so no deployment setting can open it. **The routes answer a real HTTP 404.** **The pages show a non-admin the not-found screen, with a `noindex` tag and no harness content, but at HTTP 200, not 404.** `PlatformShell` is loaded through `next/dynamic` (`components/PlatformChrome.tsx`), and its Suspense boundary catches the `notFound()` before the status is set (F-10; SA accepted this as B-3 option (c), to revisit at PROD-3).
 
-A developer therefore needs to be an admin in the database their deployment uses (an `admin_users` row, or their address in that deployment's `ADMIN_EMAILS`) to use the harness, including in `next dev`. A signed-in non-admin refused on a preview or a local run is recorded as `admin_api` / `admin_page` like any other refusal. Where a preview shares a database with production, those refusals add to the refused-access tile on the admin Health landing; that is accepted.
+A developer therefore needs to be an admin in the database their deployment uses (an active `admin_users` row there) to use the harness, including in `next dev`. A signed-in non-admin refused on a preview or a local run is recorded as `admin_api` / `admin_page` like any other refusal. Where a preview shares a database with production, those refusals add to the refused-access tile on the admin Health landing; that is accepted.
 
 | Surface | How it is gated | Refusal audit |
 |---|---|---|
@@ -307,11 +308,11 @@ Therefore admin identity lives in a **dedicated, service-role-only table** (`adm
 | Decision | Choice |
 |----------|--------|
 | Source of truth | A standalone **`admin_users` table** (not `profiles.role`, not an env-only list). |
-| Bootstrap | Seeded from the **`ADMIN_EMAILS`** env allow-list (and/or a bootstrap SQL migration). |
+| Bootstrap | An `admin_users` row inserted by email with SQL — see [Bootstrapping Admins](#bootstrapping-admins). |
 | Key | **`email`** (stable; known before/independent of the auth account). `user_id` is bound once the admin has an account. |
 | Write access | **Service role only** (RLS blocks anon/authenticated). |
 | Consumption | Via **`AdminAccessService`** — the single surface for gates and recipient lists. |
-| Runtime safety net | An email in `ADMIN_EMAILS` is treated as admin even before the DB seed runs, so the first operator is never locked out. |
+| No deployment setting grants admin | **Reversed 2026-12-06** ([requirement](/docs/requirements/ADMIN_EMAILS_ENV_REMOVAL_REQUIREMENT.md), SA R-7). The old "runtime safety net" (an address in `ADMIN_EMAILS` treated as admin) is gone: it made an env-only admin half an admin, passing the app gates but not `is_platform_admin()`. `ADMIN_EMAILS` is **retired** and must not be set on any environment; the admin Environment page reports a leftover value with a `should-not-be-set` warning. |
 | Failure behavior | The gate **fails closed** — any error denies admin access. |
 | Self-promotion fix | 🟡 **Partly closed 2026-09-20.** The app-code side is done and CI-enforced (rule R4; a repo-wide sweep returns zero access decisions on `profiles.role`). The **write** on the customer profile route and the live-database `pg_policies` re-measurement remain — see [Open Items](#open-items--follow-ups) #1. |
 
@@ -326,8 +327,8 @@ One authoritative allow-list (`admin_users`), reached only through one service (
 ```
   Bootstrap (by email)             Runtime (identity check)              Consumers
  ┌───────────────────┐         ┌──────────────────────────┐        ┌──────────────────┐
- │ ADMIN_EMAILS env  │──seed──▶│                          │◀──ask──│ /api/admin/* gate│
- │ seed SQL migration│───────▶ │   AdminAccessService     │        │ failure-email    │
+ │ bootstrap SQL     │──row──▶ │                          │◀──ask──│ /api/admin/* gate│
+ │ (insert by email) │         │   AdminAccessService     │        │ failure-email    │
  └───────────────────┘         │  (60s cache, fail-closed)│        │   recipients     │
                                │            │             │        │ future admin UI  │
                                │            ▼             │        └──────────────────┘
@@ -366,12 +367,11 @@ One authoritative allow-list (`admin_users`), reached only through one service (
 | Migration (schema) | `supabase/migrations/20260701_create_admin_users.sql` | Creates the table, indexes, RLS, `updated_at` trigger. |
 | Migration (data) | `supabase/migrations/20260701_seed_admin_users.sql` | Bootstrap the initial admin(s) by email. Edit before running. |
 | Repository | `lib/repositories/AdminUserRepository.ts` | Data access: `findByUserId`, `findByEmail`, `listActive`, `upsertByEmail`, `bindUserId`, `deactivateByEmail`. |
-| Service | `lib/services/AdminAccessService.ts` | **The consumption surface:** `isAdmin`, `isAdminById`, `listAdmins`, `listAdminEmails`, `invalidateCache`. 60s cache, fails closed, env fallback, self-heal. |
-| Env parser | `lib/admin/adminEmailsEnv.ts` | The one `ADMIN_EMAILS` parser for app code: `parseAdminEmails(raw)` and `readEnvAdminEmails()` (reads at call time). Used by the service and by `GET /api/admin/admins`. Added 2026-10-02. |
-| Admin list route | `app/api/admin/admins/route.ts` (+ types `lib/admin/adminList-types.ts`) | `GET` only, `requireAdmin` first. Active table rows plus `ADMIN_EMAILS`-only addresses, with the overlap marker; 500 on a read error. Backs the read-only `/admin/settings` "Admin users" page. Added 2026-10-02. |
-| Seed script | `scripts/seed-admin-users.ts` | Populates `admin_users` from `ADMIN_EMAILS` (resolves emails → user ids via `auth.admin.listUsers`). |
-| Env | `.env.example` → `ADMIN_EMAILS` | Comma/semicolon-separated admin emails. |
-| Tests | `lib/repositories/__tests__/AdminUserRepository.test.ts`, `lib/services/__tests__/AdminAccessService.test.ts` | Unit coverage: query shape/normalization/errors (repo); 3-step resolution, self-heal, fail-closed, union, caching (service). |
+| Service | `lib/services/AdminAccessService.ts` | **The consumption surface:** `isAdmin`, `isAdminById`, `listAdmins`, `listAdminEmails`, `invalidateCache`. 60s cache, fails closed, self-heal. Reads no environment setting. |
+| Admin list route | `app/api/admin/admins/route.ts` (+ types `lib/admin/adminList-types.ts`) | `GET` only, `requireAdmin` first. The active table rows; 500 on a read error. Backs the read-only `/admin/settings` "Admin users" page. Added 2026-10-02. |
+| Tests | `lib/repositories/__tests__/AdminUserRepository.test.ts`, `lib/services/__tests__/AdminAccessService.test.ts` | Unit coverage: query shape/normalization/errors (repo); 2-step resolution, case-normalised membership (lowercase, no trim), self-heal, fail-closed, the retired `ADMIN_EMAILS` granting nothing, caching (service). |
+
+The env parser (`lib/admin/adminEmailsEnv.ts`) and the seed script (`scripts/seed-admin-users.ts`) were deleted on 2026-12-06 with the `ADMIN_EMAILS` grant.
 
 ---
 
@@ -379,7 +379,7 @@ One authoritative allow-list (`admin_users`), reached only through one service (
 
 ### The admin check — `isAdmin({ id, email })`
 
-The gate resolves in a deliberate 3-step order and **fails closed** on any error:
+The gate resolves in a deliberate 2-step order and **fails closed** on any error:
 
 ```
 isAdmin({ id, email })
@@ -388,8 +388,6 @@ isAdmin({ id, email })
   │
   ├─2─ email in cached admin set?            → YES → admin ✅
   │        └─ if that row's user_id ≠ this id → bind user_id, invalidate cache  (self-heal)
-  │
-  ├─3─ email in ADMIN_EMAILS env?            → YES → admin ✅   (pre-seed safety net, logs a warn)
   │
   └─ none → not admin ❌
   (any error anywhere → ❌ fail closed)
@@ -401,14 +399,17 @@ Why each step exists:
 |------|---------|
 | 1 — bound `user_id` | Steady state; cheap set membership against the 60s cache. |
 | 2 — email match + **self-heal** | Handles *invited-before-signup*: the row was seeded with `user_id = NULL`; on the admin's first authenticated request we bind their real `user_id` so future checks hit step 1. No manual backfill needed. |
-| 3 — `ADMIN_EMAILS` fallback | Guarantees the first operator is never locked out if the DB seed hasn't run yet (fresh env). Logs a warning so you know the seed is pending. |
+
+**Email comparison matches the database exactly.** The cached email set is the stored values **lowercased, never trimmed**, the same comparison `is_platform_admin()` makes, so the app gate and the database predicate always give the same answer. A mixed-case row passes by email but is never bound (the self-heal compares the stored value); a whitespace-padded row passes neither. The bootstrap SQL below lowercases and trims, so new rows are always clean.
+
+There is no third step: since 2026-12-06 no environment setting grants admin.
 
 ### Listing admins — `listAdminEmails()`
 
-Returns the **union of active `admin_users` rows and `ADMIN_EMAILS`**. On a DB error it still returns the env admins, so failure-alert recipients are never fully lost.
+Returns the **active `admin_users` emails** (lowercased), from the table only. On a read failure it serves the last good set this server instance holds (the stale cache); only a first-ever failed read returns `[]`, with an error log. Both callers handle an empty list: the blocked-email alert skips with a warning, the calibration alert reports not-sent so a later run retries.
 
 ```
-listAdminEmails() → { active admin_users emails } ∪ { ADMIN_EMAILS }
+listAdminEmails() → { active admin_users emails }
 ```
 
 ### Caching
@@ -421,7 +422,7 @@ The active-admin set is cached in memory for **60s** (the gate runs on every adm
 
 | # | Scenario | What happens |
 |---|----------|--------------|
-| 1 | **New operator, already a user** | Add email to seed/env → run it → `user_id` bound immediately → admin routes pass at step 1. |
+| 1 | **New operator, already a user** | Run the bootstrap SQL with their email → `user_id` bound immediately → admin routes pass at step 1. |
 | 2 | **New operator, not yet signed up** | Seed by email (`user_id = NULL`) → they sign up and open an admin page → step 2 matches by email, binds `user_id`, grants → next request is step 1. |
 | 3 | **Revoke an admin** | `deactivateByEmail(...)` (or `is_active = false`) → within ≤60s (or immediately after `invalidateCache()`) the gate denies. |
 | 4 | **A user self-sets `profiles.role = 'admin'`** | **Can no longer happen, and would be irrelevant anyway** — since 2026-09-20 a database trigger drops the value on any non-service-role write, and no code reads `profiles.role` for access. They never appear in `admin_users`. |
@@ -506,22 +507,24 @@ satisfied by the guard merely being *present*.
 
 ## Bootstrapping Admins
 
-You do **not** need to hand over user IDs — email is the key, and `user_id` binds automatically. Pick either path:
+You do **not** need to hand over user IDs — email is the key, and `user_id` binds automatically. There is **one** path: in the SQL editor of the target environment, as the service role, run this with the person's address in place of the placeholder:
 
-**Option A — env + seed script (repeatable):**
-
-```bash
-# .env.local
-ADMIN_EMAILS=meiribarak@gmail.com
-
-npx tsx scripts/seed-admin-users.ts
+```sql
+insert into public.admin_users (user_id, email, notes)
+select
+  (select u.id from auth.users u where lower(u.email) = d.email limit 1),
+  d.email,
+  'Bootstrap admin'
+from (values (lower(trim('admin@example.com')))) as d(email)
+on conflict (email) do update set
+  is_active  = true,
+  user_id    = coalesce(excluded.user_id, admin_users.user_id),
+  updated_at = now();
 ```
 
-**Option B — bootstrap SQL data migration (runs with your migrations):**
+It stores the address lowercased and trimmed, binds `user_id` straight away when the account already exists (otherwise the email match binds it on their first admin request), keeps an already-bound id, and re-activates a soft-revoked row. It is idempotent on `email` — but only against a row stored in lowercase: an older row for the same person stored in mixed case or with spaces is not matched, and a second row is inserted (if both would bind the same login the insert fails, so it never grants wrongly). Run the read-only pre-check first; it counts such rows. Keep the statement free of comments, and keep the word "into" out of any string or comment: the Supabase SQL editor misparses it there. No redeploy and no environment setting is involved; `ADMIN_EMAILS` is retired and must not be set anywhere.
 
-Edit the email list in `supabase/migrations/20260701_seed_admin_users.sql`, then run it. It inserts the row by email and binds `user_id` via an `auth.users` subquery if the account already exists (otherwise it binds on first login).
-
-Either path is idempotent (keyed on `email`) and re-activates a soft-revoked row.
+The applied migration `supabase/migrations/20260701_seed_admin_users.sql` did the same for the first admins. It is history: do not edit or re-run it.
 
 There is no button for this. The `/admin/settings` "Admin users" page is read-only by decision (ADMIN_BOS_CLEANUP OQ-1 = B) and only shows who has access.
 
@@ -530,17 +533,16 @@ There is no button for this. The `/admin/settings` "Admin users" page is read-on
 1. Deactivate the row (soft revoke; the row is kept):
 
    ```sql
-   UPDATE public.admin_users SET is_active = false WHERE lower(trim(email)) = lower(trim('person@x.com'));
+   UPDATE public.admin_users SET is_active = false WHERE lower(trim(email)) = lower(trim('person@example.com'));
    ```
 
    Check that the `UPDATE` reports **1 row**, then refresh the Admin users page. A row inserted by hand can be stored in mixed case, so matching on the stored value alone could revoke nothing without any error.
 
-2. If the address is also in `ADMIN_EMAILS` (Vercel, and any `.env.local`), remove it there and **redeploy**. Until then the person **still has access**: the access check grants an `ADMIN_EMAILS` address on its own, even with the row deactivated. The Admin users page marks such admins ("Also in the environment setting: removing the row alone does not revoke access") and lists a deactivated-but-still-in-env address under "Admins set in the server configuration".
-3. **Remove the address from both add paths, or it comes back.** The seed script and `supabase/migrations/20260701_seed_admin_users.sql` both upsert `is_active = true` (`ON CONFLICT … SET is_active = true`). Re-running either with the address still in `.env.local`'s `ADMIN_EMAILS` or in the migration's `VALUES` list silently re-activates the row. Delete it from the migration's `VALUES` list and from every `ADMIN_EMAILS`.
+2. Do not re-run the bootstrap SQL or the applied seed migration for that address afterwards: both re-activate the row (`ON CONFLICT … SET is_active = true`).
 
-**Timing:** a table change reaches every server within about 60 seconds in the app (the access service's cache) and immediately in the database predicate. An `ADMIN_EMAILS` change takes effect only on redeploy, because the variable is read when the service is constructed.
+**Timing:** a table change reaches every server within about 60 seconds in the app (the access service's cache) and immediately in the database predicate.
 
-**One asymmetry to know:** an address granted **only** by `ADMIN_EMAILS` passes the app gates (`requireAdmin`, `requireAdminPage`) but **not** the database predicate `is_platform_admin()`, which reads the `admin_users` table only. That matters little while admin reads use the service role, but it is why the table, not the env setting, is the source of truth.
+**No asymmetry any more:** the app gates (`requireAdmin`, `requireAdminPage`) and the database predicate `is_platform_admin()` read the same table with the same email comparison (lowercased, not trimmed), so they always agree. Until 2026-12-06 an address granted only by `ADMIN_EMAILS` passed the app gates but not the predicate; that grant is gone.
 
 ---
 
@@ -551,9 +553,9 @@ There is no button for this. The `/admin/settings` "Admin users" page is read-on
 | 1 | **Close the self-promotion hole** in `app/api/user/profile/route.ts` (stop accepting `role='admin'` from the body; drop "Administrator" from `ProfileTabV2` options). | 🟡 **Partly closed 2026-09-20** | The **app-code** side is done and enforced: a repo-wide sweep for an access decision on `profiles.role` returns **zero** hits, and CI rule **R4** fails the build on a new one. What remains: **(a)** the write itself still exists on the customer profile route, so a user can still set the column even though nothing reads it for access; **(b)** whether a policy living **only in the live database** still trusts the column is a `pg_policies` read nobody has run. Tracked as its own P0. |
 | 2 | **Wire the gate into `/api/admin/*` routes.** | ✅ **Done 2026-09-21 — 0 open** | 65 of 72 handlers use `requireAdmin`; the other 7 perform a correct but hand-rolled check. Slice 1 gated the writes (PR #67), PR #69 gated `user-emails`, and slices 2 + 3 gated the remaining 27 reads. **See [As-Built State](#as-built-state--read-this-first).** Slice 4 (de-duplicate the 7) is PARKED — it is hygiene, not risk. |
 | 2a | **Server-side guard for the 21 `/admin` pages.** | ✅ **Done 2026-09-21 (slice 5)** | `app/admin/layout.tsx` is an async Server Component awaiting `requireAdminPage()`, rendering the chrome (moved verbatim to `app/admin/components/AdminChrome.tsx`) only for an admin. **None of the 21 `page.tsx` files was edited** — protection is inherited, so page 22 is guarded before it is written. A non-admin is silently redirected to `/business-os`, and anonymous vs signed-in-non-admin are asserted **indistinguishable** (BQ-3). CI rule R6 holds it. |
-| 2b | **~~Retire~~ Make truthful the non-functional admin Settings screen.** | ✅ **Done 2026-10-02, in a new form** (ADMIN_BOS_CLEANUP slice 1) | Not retired: the page was **kept and rewritten read-only** ("Admin users": active `admin_users` rows plus `ADMIN_EMAILS`-only addresses, with the overlap marker), and the two management routes were **deleted** (admin-authz slice 7 folded in). Nothing reads or writes `system_settings_config.admin_users` any more; its rows are left in place (authz workplan OI-7). |
+| 2b | **~~Retire~~ Make truthful the non-functional admin Settings screen.** | ✅ **Done 2026-10-02, in a new form** (ADMIN_BOS_CLEANUP slice 1) | Not retired: the page was **kept and rewritten read-only** ("Admin users": the active `admin_users` rows; its `ADMIN_EMAILS` section and overlap marker were removed 2026-12-06 with the grant), and the two management routes were **deleted** (admin-authz slice 7 folded in). Nothing reads or writes `system_settings_config.admin_users` any more; its rows are left in place (authz workplan OI-7). |
 | 3 | **`GET /api/admin/admins` route** to list admins over HTTP. | ✅ **Done 2026-10-02** (ADMIN_BOS_CLEANUP slice 1) | Built with one correction to the original idea: it is gated by **`requireAdmin`** (not a hand-rolled service call, which guard R2 forbids in a route) and reads **`AdminUserRepository.listActive()`**, not `listAdmins()`, because `listAdmins()` returns an empty list on a database error and the page would then say "no admins". Register row 87. |
-| 4 | **Admin management UI/API** (grant/revoke) instead of env/SQL only. | ⬜ Future | `AdminUserRepository` already supports `upsertByEmail` / `deactivateByEmail`. |
+| 4 | **Admin management UI/API** (grant/revoke) instead of SQL only. | ⬜ Future | `AdminUserRepository` already supports `upsertByEmail` / `deactivateByEmail`. |
 | 5 | **Audit-log admin grants/revocations** via `AuditTrailService`. | ⬜ Future | — |
 | 6 | Decide whether to **retire `admin`/`viewer` from the `profiles.role` constraint** once nothing reads them for access. | ⬜ Future | Keep persona values; drop access-level values. Blocked on item 1's remaining halves. |
 | 7 | **Error-response conformance across the admin surface.** | ⬜ Todo | **26 of 44** admin route files put a raw error `.message` into a response body with **no `NODE_ENV` guard** — two shapes: `details: <err>.message` (4 files) and `message: error instanceof Error ? … ` (16 files). Only 4 use the guarded form. Contradicts the Security Rule *"never expose internal error details to client in production"*. Severity is reduced on gated routes (admin-only now) but not closed. |
@@ -561,7 +563,9 @@ There is no button for this. The `/admin/settings` "Admin users" page is read-on
 | 9 | **Admin routes repository-pattern migration.** | ⬜ Todo — **template agreed 2026-09-25** | **38 of 44** admin route files do direct DB access (25 construct their own service-role client at module scope), violating CLAUDE.md mandatory rule 1. They are **gated, not isolated**. 14 tables already have an owning repository to reuse; 6 table groups would need a new one. ⚠️ Blocked on a design decision: these are cross-user admin reads **by design**, so they need methods that are *not* the `.eq('user_id', userId)` shape the repository layer exists to enforce. Full write-up in [admin-authz-unification.md](/docs/workplans/admin-authz-unification.md).<br><br>📌 **The design decision is now made, and there is a template (2026-09-25, admin reorganisation slice 2a, SA C-3).** `lib/repositories/AdminTokenUsageAnalyticsRepository.ts` is the first admin-only, cross-account repository: service role with the reason in the header, "all accounts" in the method **name**, no `lib/business-os/**` import (filters arrive as data), allow-listed columns, `{ data, error }` and never throws, `info` log per read, singleton + barrel, and a source guard that fails if anything outside `app/api/admin/**` imports it. Admin reads on owner repositories follow the same discipline with "Admin" in the method name and their own source guard (`lib/repositories/__tests__/adminReadMethods.guard.test.ts`). **Counts (26 of 44, 38 of 44) above and in OI-7 are from 2026-09-20 and predate the 51-file tree; re-measure before quoting them.** Still inline after slice 2: the `audit-trail` read and the drill-down route's label lookups and execution-detail path. |
 | 11 | **Assert what makes the `/admin` page-guard bypass harmless (OI-21).** A crafted `Next-Router-State-Tree` header skips the layout render, so `requireAdminPage()` never runs — demonstrated unauthenticated. It is contained **only** because every `/admin` page is `'use client'` with no server props **and** every admin API is gated; the first of those is a hand-verified property that a future Server Component page would break with no test failing. | ✅ **Done 2026-09-24** — rule **R8**, in the required check | Built on the `isClient` the scanner already computed (now read from *stripped* source, so a comment mentioning the directive cannot fake it). Covers every render entry point, not only `page.tsx`; accepts a self-guarding server page and rejects a lookalike; nothing exempted. **The header bypass itself remains open** — what is closed is that the property containing it can no longer break silently. See [Known gaps in the guard itself](#known-gaps-in-the-guard-itself). Found by QA of the Business OS AI admin screen, 2026-09-24. |
 | 10 | **`app/admin/learning-system/page.tsx:233` still uses `console.error`.** | ⬜ Todo | Rule-3 cleanup around the `user-emails` feature is incomplete. |
-| 12 | **A second `ADMIN_EMAILS` parser survives in `scripts/seed-admin-users.ts`** (`:38-46`, same regex, returns an array). | ⬜ Debt, low | App code has one parser since 2026-10-02 (`lib/admin/adminEmailsEnv.ts`). The CLI script was left alone on purpose (SA ruling O-3): it is outside rule 3's scope, and converting it would pull in its 11 `console.*` calls and inline client for a two-line gain. Its regex is identical today; if either changes, make the script import the shared parser. |
+| 12 | ~~**A second `ADMIN_EMAILS` parser survives in `scripts/seed-admin-users.ts`**~~ | ✅ **Closed 2026-12-06 by deletion** | The seed script and the app parser (`lib/admin/adminEmailsEnv.ts`) were both deleted with the `ADMIN_EMAILS` grant ([requirement](/docs/requirements/ADMIN_EMAILS_ENV_REMOVAL_REQUIREMENT.md), SA R-1). Bootstrap is the one SQL statement in [Bootstrapping Admins](#bootstrapping-admins). |
+| 13 | **The stale admin cache has no age limit.** | ⬜ Follow-up | When a read of `admin_users` fails, `AdminAccessService` serves the last good set for as long as that server instance keeps failing, so a row revoked just before an outage keeps its access there. Existed before 2026-12-06 and was not widened by it (requirement F-1). Candidate fix: a maximum stale age, after which the gate fails closed. |
+| 14 | **The `admin_users` table comment still says it is seeded from `ADMIN_EMAILS`.** | ⬜ Follow-up | Changing it needs a migration; fold it in the next migration that touches the table (requirement F-2). |
 
 ---
 
@@ -648,3 +652,5 @@ npx eslint app lib components hooks --rule '{"no-console":"error"}'
 | 2026-11-27 | PROD-1c F-2: the test and debug surface refuses non-admins on every deployment | § The test and debug surface: the gate no longer has a production-only branch (`isTestSurfaceClosed()` deleted), so previews, `next dev`, a local `next start` and Jest refuse a non-admin exactly as production does; production is unchanged. The "fails closed on an unrecognised `VERCEL_ENV`" sentence went with it: nothing reads one. New paragraph: a developer must be an admin in the database their deployment uses; refusals off production are recorded too, and on a preview that shares production's database they add to the Health refused-access tile (accepted). `app/api/v6/test-direct-generation` also runs its own `requireAdmin` after the gate (as `execute-test`). [F-2 workplan](/docs/workplans/prod-1c-f2-admin-only-test-surfaces-workplan.md) |
 | 2026-11-27 | Contact inbox standard: row 38 struck | `messages/[id]/replay#POST` deleted (D-4); `adminGate.writes` 68 → 67. `app/api/admin` now holds 89 `route.ts` files (counted from disk). The three remaining Messages handlers keep `requireAdmin` as their first statement and now reach the database through `ContactMessagesRepository`. No guard cap moved |
 | 2026-11-29 | PROD-1c F-2 FU-1: an unused test route is removed | § The test and debug surface: `app/api/v6/test-direct-generation` is deleted (it had no caller), so it leaves the gated-surface row. No other surface, gate or admin route changed. [FU-1 workplan](/docs/workplans/prod-1c-fu1-delete-t9-direct-generation-workplan.md) |
+| 2026-12-06 | `ADMIN_EMAILS` grant removed: the table is the only source | Agreed Design: the "Runtime safety net" row is reversed (SA R-7) and Bootstrap is one SQL statement. `isAdmin` resolves in 2 steps; the email set is lowercased, not trimmed, matching `is_platform_admin()` exactly. `listAdminEmails` is table-only. The env parser and the seed script are deleted, so Open Item 12 is closed, and `GET /api/admin/admins` and the Admin users page show table rows only. § Bootstrapping Admins is rewritten to the one SQL path, removing a personal address from this doc. § Removing an admin drops the env steps, and the asymmetry note now reads "always agree". New Open Items 13 (stale cache age) and 14 (table comment). [Requirement](/docs/requirements/ADMIN_EMAILS_ENV_REMOVAL_REQUIREMENT.md), [workplan](/docs/workplans/ADMIN_EMAILS_ENV_REMOVAL_WORKPLAN.md) |
+| 2026-12-08 | Learning loop Phase B slice B-1: register row 128, census 117 = 111 + 6 + 0, 91 files | Row **128** `business-os/accounts/[accountId]/learning-loop#GET` (the per-business learning-loop measures), gated from birth with `requireAdmin` as its first statement. Census re-counted from disk on `3c21177e` plus the slice: 91 `route.ts` files under `app/api/admin/`, 117 exported handlers, 6 files without `requireAdmin` (the 6 inline rows). No guard cap moved, no exemption |

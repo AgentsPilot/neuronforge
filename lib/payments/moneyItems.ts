@@ -207,6 +207,18 @@ export interface MoneyPeriod {
   /** The invoice raised for this period, once one has been. */
   invoiceId?: string | null;
   /**
+   * That invoice's NUMBER, so the schedule can name the money the way the
+   * owner and the client both already do.
+   *
+   * An invoice-backed period is one piece of money with two names — "Payment
+   * 2" here, `INV-00032` everywhere else — and until the row carried this,
+   * nothing on the page connected them. Joined on `invoiceId` from invoices
+   * the caller has already read, exactly like `refundedAmount`. Optional so a
+   * caller that has not been updated still type-checks; absent reads as a
+   * period with no invoice to name.
+   */
+  invoiceNumber?: string | null;
+  /**
    * The day the schedule was written, which is when this money was agreed.
    *
    * The counterpart of `MoneyEntry.raisedAt`, and carried for the same reason:
@@ -945,7 +957,12 @@ export function buildMoneyItems(input: BuildMoneyItemsInput): MoneyItem[] {
       date: booking.startTime ?? '',
       bookingId,
       contactId: booking.contactId ?? null,
-      contactName: null,
+      /* The booking's own client name, as the entry-built twin above falls back
+         to. It was null here, so a plan-only order led with its service name
+         while every other order led with the client: "why do only some rows
+         show Tal Omer" (ClickUp 1gaepaw0qzw). `||`, as above: an empty string
+         is a booking that does not know the name either. */
+      contactName: booking.clientName || null,
       /* No entries, and that is the point: there is no paper for this money yet. */
       entries: [],
       plan,

@@ -25,7 +25,7 @@
  * @module lib/business-os/__tests__/moneyNeverAssertsACurrency
  */
 
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { stripComments } from '@/tests/helpers/source-scan';
 import { moneySaid } from '../moneySaid';
@@ -78,22 +78,43 @@ describe('moneySaid', () => {
 });
 
 describe('no owner-facing money string hardcodes a currency', () => {
-  const FILES = ['lib/business-os/IntentParser.ts', 'lib/business-os/chat/EntityResolver.ts'];
+  /**
+   * THE TWO OFFENDERS WERE DELETED RATHER THAN FIXED.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * `IntentParser` and `chat/EntityResolver` were the chat v1 and the un-landed
+   * redesign. Both were dead code still reachable from `app/api/business-os/
+   * chat/route.ts`, and both are gone with the rest of the dead chat stacks
+   * (2026-12-09): only chat v4 / BizQL remains.
+   *
+   * So the audit becomes a REGRESSION GUARD. It no longer reads those files for
+   * a bad shape — there is no file to read — it asserts they have not come
+   * back. Deleting this block instead would lose the only record that these two
+   * sites ever disagreed about the same figure, which is the whole finding.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const DELETED = [
+    'lib/business-os/IntentParser.ts',
+    'lib/business-os/chat/EntityResolver.ts',
+    'lib/business-os/ChatCommandExecutor.ts',
+    'app/api/business-os/chat/route.ts',
+  ];
 
-  it.each(FILES)('%s interpolates no bare currency symbol', file => {
-    const code = stripComments(readFileSync(join(process.cwd(), file), 'utf8'));
-
-    /*
-     * The shape, not the character: a symbol immediately followed by an
-     * interpolation is the claim. Comments are stripped first, so the notes
-     * explaining this defect cannot satisfy the test about it.
-     */
-    expect(code).not.toMatch(/[$₪€£]\$\{/);
+  it.each(DELETED)('%s stays deleted', file => {
+    expect(existsSync(join(process.cwd(), file))).toBe(false);
   });
 
-  it.each(FILES)('%s goes through the one shared rule', file => {
-    const code = stripComments(readFileSync(join(process.cwd(), file), 'utf8'));
-    expect(code).toContain('moneySaid');
+  it('the live chat renderer is the one that must stay honest', () => {
+    /*
+     * `AnswerRenderer` is where a v4 answer gets its symbol. It still carries a
+     * `|| 'USD'` default at two sites, which contradicts the rule below — that
+     * is a known, separate piece of work, so this asserts only the shape the
+     * deleted files failed: a symbol glued to an interpolation.
+     */
+    const code = stripComments(
+      readFileSync(join(process.cwd(), 'lib/business-os/bizql/render/AnswerRenderer.ts'), 'utf8')
+    );
+    expect(code).not.toMatch(/[$₪€£]\$\{/);
   });
 
   it('the shared rule takes no default currency, so a caller cannot pass one', () => {

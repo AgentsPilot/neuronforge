@@ -189,3 +189,64 @@ describe('PaymentReminderRepository — ⟨unscoped-by-design⟩ cron methods', 
     expect(eqCols(calls[1])).toContain('installment_id');
   });
 });
+
+describe('PaymentReminderRepository.findRecentOverdueForClient (SA re-review A-R1)', () => {
+  const SINCE = '2026-12-02T00:00:00.000Z';
+  const STATUSES = ['pending', 'processing', 'sent'] as const;
+
+  it('reads overdue rows for this user and contact, newest first before the limit, with their metadata', async () => {
+    const rows = [{ id: 'r2', metadata: { via: 'invoice_chase' } }, { id: 'r1', metadata: null }];
+    const { client, calls } = mockSupabase({ data: rows, error: null });
+    const repo = new PaymentReminderRepository(client);
+
+    const result = await repo.findRecentOverdueForClient({ userId: 'u1', contactId: 'c1', invoiceId: 'inv-1', since: SINCE, statuses: STATUSES });
+
+    expect(result).toEqual({ data: rows, error: null });
+    expect(calls[0].table).toBe('payment_reminders');
+    expect(calls[0].eqs).toEqual(
+      expect.arrayContaining([['user_id', 'u1'], ['reminder_type', 'overdue'], ['contact_id', 'c1']])
+    );
+    /* The contact wins over the invoice when both are known. */
+    expect(eqCols(calls[0])).not.toContain('invoice_id');
+
+    const builder = (client.from as jest.Mock).mock.results[0].value;
+    expect(builder.select).toHaveBeenCalledWith('id, metadata');
+    expect(builder.gte).toHaveBeenCalledWith('created_at', SINCE);
+    expect(builder.in).toHaveBeenCalledWith('status', ['pending', 'processing', 'sent']);
+    expect(builder.order).toHaveBeenCalledWith('created_at', { ascending: false });
+    expect(builder.limit).toHaveBeenCalledWith(50);
+    /* Ordered before limited. */
+    expect(builder.order.mock.invocationCallOrder[0]).toBeLessThan(builder.limit.mock.invocationCallOrder[0]);
+  });
+
+  it('keys on the invoice when there is no contact', async () => {
+    const { client, calls } = mockSupabase({ data: [], error: null });
+    const repo = new PaymentReminderRepository(client);
+
+    await repo.findRecentOverdueForClient({ userId: 'u1', contactId: null, invoiceId: 'inv-1', since: SINCE, statuses: STATUSES });
+
+    expect(calls[0].eqs).toEqual(expect.arrayContaining([['user_id', 'u1'], ['invoice_id', 'inv-1']]));
+    expect(eqCols(calls[0])).not.toContain('contact_id');
+  });
+
+  it('returns the error rather than an empty list when the read fails', async () => {
+    const { client } = mockSupabase({ data: null, error: { message: 'boom' } });
+    const repo = new PaymentReminderRepository(client);
+
+    const result = await repo.findRecentOverdueForClient({ userId: 'u1', contactId: 'c1', since: SINCE, statuses: STATUSES });
+
+    expect(result.data).toBeNull();
+    expect(result.error).toBeTruthy();
+  });
+
+  it('refuses to read without a contact or an invoice (never an account-wide scan)', async () => {
+    const { client, calls } = mockSupabase({ data: [], error: null });
+    const repo = new PaymentReminderRepository(client);
+
+    const result = await repo.findRecentOverdueForClient({ userId: 'u1', since: SINCE, statuses: STATUSES });
+
+    expect(result.data).toBeNull();
+    expect(result.error).toBeTruthy();
+    expect(calls).toHaveLength(0);
+  });
+});

@@ -26,6 +26,17 @@ const mockDeleteBooking = jest.fn();
 const mockDeleteInvoice = jest.fn();
 const mockDeleteContact = jest.fn();
 
+/* Learning Loop Phase A 5b: the send now passes the one pre-send gate. This
+   file is about what the send does once it may send; the gate's decisions are
+   proven in lib/business-os/jobs/__tests__. */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
+jest.mock('@/lib/business-os/jobs/loadHandlerFacts', () => ({
+  createHandlerFactsCache: () => async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+  loadHandlerFacts: async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+}));
+
 jest.mock('@/lib/repositories/SchedulingRepository', () => ({
   schedulingBookingRepository: {
     list: (...args: unknown[]) => mockListBookings(...args),
@@ -82,7 +93,7 @@ describe('a client with nothing owed', () => {
   it('goes, and takes their unscheduled and past bookings with them', async () => {
     mockListBookings.mockResolvedValue({ data: [UNSCHEDULED, PAST], error: null });
 
-    const result = await deleteContact({ contactId: CONTACT, userId: USER });
+    const result = await deleteContact({ sender: 'owner', contactId: CONTACT, userId: USER });
 
     expect(result.error).toBeNull();
     expect(result.data?.deletedBookings).toBe(2);
@@ -105,7 +116,7 @@ describe('a client with nothing owed', () => {
       error: null,
     });
 
-    const result = await deleteContact({ contactId: CONTACT, userId: USER });
+    const result = await deleteContact({ sender: 'owner', contactId: CONTACT, userId: USER });
 
     expect(result.error).toBeNull();
     expect(mockDeleteInvoice).toHaveBeenCalledWith(
@@ -121,7 +132,7 @@ describe('a client with nothing owed', () => {
       error: null,
     });
 
-    await deleteContact({ contactId: CONTACT, userId: USER });
+    await deleteContact({ sender: 'owner', contactId: CONTACT, userId: USER });
 
     expect(mockDeleteInvoice).not.toHaveBeenCalled();
   });
@@ -138,7 +149,7 @@ describe('a client who has paid', () => {
       )
     );
 
-    const result = await deleteContact({ contactId: CONTACT, userId: USER });
+    const result = await deleteContact({ sender: 'owner', contactId: CONTACT, userId: USER });
 
     expect(result.error).toBeInstanceOf(ContactHoldsMoneyError);
     expect((result.error as ContactHoldsMoneyError).heldAmount).toBe(150);
@@ -161,7 +172,7 @@ describe('a client who has paid', () => {
       error: null,
     });
 
-    const result = await deleteContact({ contactId: CONTACT, userId: USER });
+    const result = await deleteContact({ sender: 'owner', contactId: CONTACT, userId: USER });
 
     expect(result.error).toBeInstanceOf(ContactHoldsMoneyError);
     expect((result.error as ContactHoldsMoneyError).invoiceNumbers).toEqual(['INV-3']);
@@ -179,7 +190,7 @@ describe('a client who has paid', () => {
       error: null,
     });
 
-    const result = await deleteContact({ contactId: CONTACT, userId: USER });
+    const result = await deleteContact({ sender: 'owner', contactId: CONTACT, userId: USER });
 
     expect(result.error).toBeNull();
     expect(mockDeleteContact).toHaveBeenCalledWith(CONTACT, USER);
@@ -193,7 +204,7 @@ describe('the limits of what it will do unseen', () => {
       error: null,
     });
 
-    const result = await deleteContact({ contactId: CONTACT, userId: USER });
+    const result = await deleteContact({ sender: 'owner', contactId: CONTACT, userId: USER });
 
     expect(result.error?.message).toMatch(/more than 200 bookings/i);
     expect(mockDeleteBooking).not.toHaveBeenCalled();
@@ -204,7 +215,7 @@ describe('the limits of what it will do unseen', () => {
     mockListBookings.mockResolvedValue({ data: [UNSCHEDULED], error: null });
     mockDeleteBooking.mockResolvedValue({ data: null, error: new Error('booking delete blew up') });
 
-    const result = await deleteContact({ contactId: CONTACT, userId: USER });
+    const result = await deleteContact({ sender: 'owner', contactId: CONTACT, userId: USER });
 
     expect(result.error?.message).toBe('booking delete blew up');
     expect(mockDeleteContact).not.toHaveBeenCalled();

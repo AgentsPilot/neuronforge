@@ -1,0 +1,34 @@
+# Groups GitHub's generated release notes by PR label.
+# The release flow and the label scheme: docs/DEVELOPMENT_LIFECYCLE.md §5.2 and §8.3.
+#
+# GitHub puts a PR in the FIRST category whose labels it matches, so Security
+# comes first: a security fix that also carries `bug` is listed under Security.
+# The `*` category catches every PR with none of the labels above; a PR is
+# never dropped from the notes for want of a label.
+#
+# `release` marks release PRs and merge-back PRs, which would otherwise list
+# themselves in the notes. `hotfix` is NOT excluded: a hotfix Release lists
+# its own fix.
+#
+# tests/release-notes-config.guard.test.ts pins every non-comment line of this
+# file and checks it against §5.2 and §8.3. Change all three together.
+changelog:
+  exclude:
+    labels:
+      - release
+  categories:
+    - title: Security
+      labels:
+        - security
+    - title: Features
+      labels:
+        - feature
+    - title: Fixes
+      labels:
+        - bug
+    - title: Internal
+      labels:
+        - internal
+    - title: Other changes
+      labels:
+        - "*"

@@ -10,114 +10,44 @@ import { clientLogger } from '@/lib/logger/client';
 // the same rules without importing this module's dependency graph.
 import { parseBooleanFlag } from '@/lib/utils/parseBooleanFlag';
 
-/**
- * Check if thread-based agent creation flow is enabled
- *
- * @returns {boolean} True if thread-based flow should be used, false to use legacy flow
- */
-export function isThreadBasedAgentCreationEnabled(): boolean {
-  const flag = process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION;
-  clientLogger.debug({ flag: 'NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION', value: flag ?? null }, 'Feature flag evaluated');
-  return parseBooleanFlag(flag);
-}
+// Retired 2026-12-06: five flags that were on in every environment, with their
+// readers. Every call site now takes the former true path unconditionally; the
+// false paths are kept, marked DEPRECATED at each site, until a later cleanup.
+// The readers were removed rather than deprecated: nothing calls them, and a
+// reader still reading env would keep the variable "live" for the admin
+// environment catalogue's drift guard. See
+// docs/workplans/retire-always-on-feature-flags-workplan.md.
+//   - NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION  isThreadBasedAgentCreationEnabled()
+//   - NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI        isNewAgentCreationUIEnabled()
+//   - NEXT_PUBLIC_USE_V6_AGENT_GENERATION          isV6AgentGenerationEnabled()
+//   - NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION  isMoveToCalibrationAfterCreationEnabled()
+//   - NEXT_PUBLIC_USE_AI_DATA_LAYER                isAIDataLayerEnabled()
 
 // Retired 2026-05-31: USE_AGENT_GENERATION_ENHANCED_TECHNICAL_WORKFLOW_REVIEW
 // flag + useEnhancedTechnicalWorkflowReview() helper were a rollout safety net
 // for picking between V4 (standard) and V5 (LLM-reviewed) generators inside
 // /api/generate-agent-v4. Git log shows the flag was never enabled in any
 // commit since its introduction (c29c93f), and the V4 route itself is now the
-// dormant fallback when NEXT_PUBLIC_USE_V6_AGENT_GENERATION=true (V6 is the
-// production primary). Route collapsed to V4-only; V5WorkflowGenerator source
+// dormant fallback (V6 is the production primary; the V6 flag itself was
+// retired 2026-12-06). Route collapsed to V4-only; V5WorkflowGenerator source
 // kept for now (broader V4/V5 stack retirement is a separate cleanup).
 
-/**
- * Check if new conversational UI V2 is enabled
- *
- * @returns {boolean} True if new UI should be used, false to use legacy UI
- */
-export function isNewAgentCreationUIEnabled(): boolean {
-  const flag = process.env.NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI;
-  clientLogger.debug({ flag: 'NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI', value: flag ?? null }, 'Feature flag evaluated');
-  return parseBooleanFlag(flag);
-}
-
-/**
- * Check if V6 agent generation is enabled
- *
- * When enabled, the agent creation flow will use the V6 5-phase pipeline
- * (semantic plan → grounding → formalization → compilation → validation)
- * instead of the V4 direct generation approach.
- *
- * @returns {boolean} True if V6 generation is enabled, false otherwise
- */
-export function isV6AgentGenerationEnabled(): boolean {
-  const flag = process.env.NEXT_PUBLIC_USE_V6_AGENT_GENERATION;
-  clientLogger.debug({ flag: 'NEXT_PUBLIC_USE_V6_AGENT_GENERATION', value: flag ?? null }, 'Feature flag evaluated');
-  return parseBooleanFlag(flag);
-}
-
-/**
- * Check if V6 Review Mode is enabled
- *
- * When enabled, V6 agent generation uses split API flow with user review UI:
- * - API 1: generate-semantic-grounded (P1+P2+Detection)
- * - Review UI: User reviews ambiguities and makes decisions
- * - API 2: compile-with-decisions (P3+P4+P5)
- *
- * When disabled, uses single API flow (generate-ir-semantic) without review.
- *
- * NOTE: This flag only has effect when NEXT_PUBLIC_USE_V6_AGENT_GENERATION=true.
- * NOTE: This flag defaults to TRUE (enabled) when not set.
- *
- * @returns {boolean} True if review mode enabled, false for direct generation
- */
-export function isV6ReviewModeEnabled(): boolean {
-  const flag = process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE;
-  clientLogger.debug({ flag: 'NEXT_PUBLIC_USE_V6_REVIEW_MODE', value: flag ?? null, default: true }, 'Feature flag evaluated');
-  // Default to TRUE - review mode is enabled by default
-  return parseBooleanFlag(flag, true);
-}
-
-/**
- * Move the user to calibration after agent creation.
- *
- * Default OFF. When off, agent creation auto-redirects to the agent page as
- * today. When on, a choice card invites the user to calibrate the new agent
- * before going live (approve → /v2/sandbox/[id]?from=creation, decline →
- * /agents/[id]). Opt-in via NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION=true.
- *
- * @returns {boolean} True if the post-creation calibration prompt should show
- */
-export function isMoveToCalibrationAfterCreationEnabled(): boolean {
-  const flag = process.env.NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION;
-  clientLogger.debug({ flag: 'NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION', value: flag ?? null, default: false }, 'Feature flag evaluated');
-  return parseBooleanFlag(flag, false);
-}
+// Retired 2026-12-07: NEXT_PUBLIC_USE_V6_REVIEW_MODE + isV6ReviewModeEnabled().
+// It chose between the Pipeline B split flow with a Review UI
+// (generate-semantic-grounded → V6ReviewCustomizeUI → compile-with-decisions)
+// and the single generate-ir-semantic call. No production code has read it
+// since at least February 2026 (the V14 workplan already recorded "code
+// doesn't check it"); its only consumers were getFeatureFlags() and tests. The
+// Review UI was archived and Pipeline B left the V2 UI on 2026-05-20 (P6).
+// The compile-with-decisions route has since been removed; the
+// generate-semantic-grounded and generate-ir-semantic routes remain, marked
+// @deprecated. Retiring it changes no behaviour.
+// See docs/workplans/retire-always-on-feature-flags-workplan.md § Part 2.
 
 // Retired 2026-05-20 (P6): NEXT_PUBLIC_USE_V6_PIPELINE_A flag + useV6PipelineA()
 // helper were a rollout safety net for switching the V2 UI from the semantic
 // pipeline (Pipeline B) to the IntentContract pipeline (Pipeline A). Pipeline A
 // is now the unconditional V6 path. See docs/v6/V6_PIPELINE_A_MIGRATION.md § P6.
-
-/**
- * Check if AI Data Layer is enabled for Business OS Chat
- *
- * When enabled, the Business OS chat uses the new AI Data Layer with
- * autonomous tool calling instead of the hardcoded capability system.
- *
- * Features:
- * - LLM can directly query any entity (contacts, services, bookings, etc.)
- * - LLM can perform mutations with user confirmation
- * - No hardcoded capabilities or switch statements
- * - Multi-language support through natural LLM generation
- *
- * @returns {boolean} True if AI Data Layer is enabled, false for legacy system
- */
-export function isAIDataLayerEnabled(): boolean {
-  const flag = process.env.NEXT_PUBLIC_USE_AI_DATA_LAYER;
-  clientLogger.debug({ flag: 'NEXT_PUBLIC_USE_AI_DATA_LAYER', value: flag ?? null, default: false }, 'Feature flag evaluated');
-  return parseBooleanFlag(flag, false);
-}
 
 /**
  * Whether the customer-facing "delete my business" surface should be RENDERED.
@@ -333,6 +263,59 @@ export function isIssueReportingEnabled(): boolean {
 }
 
 /**
+ * Business OS insight hypotheses (Learning Loop Phase A, slice 3; requirement
+ * A0-R12 / A0-R13, owner decision OQ-7): may the weekly
+ * `/api/cron/insight-hypotheses` run ask the model for new findings?
+ *
+ * **SERVER-ONLY. Default off, and off means PAUSED.** Unset, blank or anything
+ * unrecognised is off; `true` / `1` (trimmed, any case) turn it back on. No
+ * `NEXT_PUBLIC_` prefix: only the cron reads it.
+ *
+ * Why it is off: the run wrote findings into `insight_hypotheses` for a person
+ * to review, and no reviewer screen exists, so nobody ever did. Two runs
+ * produced the same rejected tautology. The owner chose to pause generation
+ * and keep the code and the stored rows, so it can be switched back on once a
+ * reviewer screen exists (OQ-7).
+ *
+ * While off the cron still runs on its schedule (so its run record shows the
+ * pause), reads nothing, calls no model and writes nothing. Switching it on is
+ * an environment change under `env-change-protocol`.
+ *
+ * @returns {boolean} True only when `INSIGHT_HYPOTHESES_ENABLED` is `true` / `1`
+ */
+export function isInsightHypothesesEnabled(): boolean {
+  return parseBooleanFlag(process.env.INSIGHT_HYPOTHESES_ENABLED, false);
+}
+
+/**
+ * Business OS advisor quieting (Learning Loop Phase B, B1-R12, owner decision
+ * OB-4): may the advisor offer to keep quiet about a recommendation type the
+ * owner keeps turning down, and hide the types she said to keep quiet?
+ *
+ * **SERVER-ONLY. Default off.** Unset, blank or anything unrecognised is off;
+ * `true` / `1` (trimmed, any case) turn it on. No `NEXT_PUBLIC_` prefix: the
+ * advisor GET and POST read it on the server, and the client learns the state
+ * from the GET's `quiet.enabled`.
+ *
+ * Platform-wide only (OB-4): no account list, no per-account switch, no pilot
+ * key. Off means no quiet-state read at the press, no spell written, no filter
+ * on the advisor GET; `negativeRun` is still computed. Undo (Show again) works
+ * either way, because it can only un-hide (W-Q10).
+ *
+ * It goes on only after the slice B-6 deploy is Ready, so nothing can be hidden
+ * before it can be undone (SB-9). Switching it is an environment change under
+ * `env-change-protocol` (ENV-B4).
+ *
+ * Named `is…Enabled`, never `use…`: a plain function that reads `process.env`,
+ * not a React hook (`npm run lint:hooks`).
+ *
+ * @returns {boolean} True only when `ADVISOR_QUIETING_ENABLED` is `true` / `1`
+ */
+export function isAdvisorQuietingEnabled(): boolean {
+  return parseBooleanFlag(process.env.ADVISOR_QUIETING_ENABLED, false);
+}
+
+/**
  * Get all feature flags status.
  *
  * ⚠️ **Debug helper only — it has NO production consumer**, by design. Nothing
@@ -348,12 +331,6 @@ export function isIssueReportingEnabled(): boolean {
  */
 export function getFeatureFlags() {
   return {
-    isThreadBasedAgentCreationEnabled: isThreadBasedAgentCreationEnabled(),
-    isNewAgentCreationUIEnabled: isNewAgentCreationUIEnabled(),
-    isV6AgentGenerationEnabled: isV6AgentGenerationEnabled(),
-    isV6ReviewModeEnabled: isV6ReviewModeEnabled(),
-    isMoveToCalibrationAfterCreationEnabled: isMoveToCalibrationAfterCreationEnabled(),
-    isAIDataLayerEnabled: isAIDataLayerEnabled(),
     isBusinessDeleteSurfaceVisible: isBusinessDeleteSurfaceVisible(),
     isBusinessOsCreditHistoryEnabled: isBusinessOsCreditHistoryEnabled(),
   };

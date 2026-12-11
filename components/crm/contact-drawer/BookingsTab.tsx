@@ -947,6 +947,41 @@ export function BookingsTab({
    */
   const settledOnce = useRef(false);
 
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * AND BRING IT INTO VIEW.
+   *
+   * Expanding the named card was only half of "open the booking". The drawer
+   * opens at its top, on the client's header and details, and the bookings
+   * list sits below them; the expanded card could be a whole screen further
+   * down. Nothing scrolled, so an owner sent to a booking saw the CLIENT and
+   * concluded the link had opened the wrong thing.
+   *
+   * Set once, by the same one-shot decision that expands the card, and cleared
+   * after use, so the owner's own scrolling is never fought. Two frames: the
+   * first lets the expansion render, the second scrolls to where it landed.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const [scrollToBooking, setScrollToBooking] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!scrollToBooking || isOpen === false) return;
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => {
+        const selector = `[data-booking-card="${
+          typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(scrollToBooking) : scrollToBooking
+        }"]`;
+        document.querySelector(selector)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        setScrollToBooking(null);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
+  }, [scrollToBooking, isOpen]);
+
   useEffect(() => {
     if (settledOnce.current || sessions.length === 0) return;
     settledOnce.current = true;
@@ -980,6 +1015,7 @@ export function BookingsTab({
 
     if (host) {
       setExpandedBookings(new Set([host.booking.id]));
+      setScrollToBooking(host.booking.id);
       return;
     }
 
@@ -3045,6 +3081,8 @@ export function BookingsTab({
               return (
                 <div
                   key={booking.id}
+                  /* Where a focused arrival scrolls to; see `scrollToBooking`. */
+                  data-booking-card={booking.id}
                   /*
                    * ─────────────────────────────────────────────────────────
                    * THE CARD'S TINT FOLLOWS WHAT IT NEEDS, NOT WHEN IT IS.
@@ -3724,6 +3762,30 @@ export function BookingsTab({
                                      attempt is enough to draw it, and the rail owns
                                      the actions that belong to an appointment. */
                                   const hasMeetingRail = (booking.attempts?.length ?? 0) > 0;
+
+                                  /*
+                                   * ── THE MEETING STEP SHOWS THE HOUR STILL TO COME ─────────
+                                   * `booking.start_time` is the FIRST hour the booking was made
+                                   * for. A move writes the new hour as an attempt and leaves the
+                                   * booking's own time where it was, so this step went on saying
+                                   * "Nov 26 · Awaiting an outcome" about an appointment the owner
+                                   * had just moved to Dec 10 (ClickUp 1gaepaw0wjg).
+                                   *
+                                   * Where an attempt is still unanswered, the step reads the
+                                   * earliest such attempt: the same rule the Needs-you
+                                   * `meeting_unmarked` gap uses, so the card and the drawer ask
+                                   * about the same hour. Otherwise the booking's own time, as
+                                   * before.
+                                   * ─────────────────────────────────────────────────────────
+                                   */
+                                  const currentSlot = (() => {
+                                    const open = (booking.attempts ?? [])
+                                      .filter(attempt => attempt.meeting_status === null && Boolean(attempt.start_time))
+                                      .sort((a, b) => Date.parse(a.start_time) - Date.parse(b.start_time))[0];
+                                    return open
+                                      ? { start_time: open.start_time as string | null, end_time: (open.end_time ?? null) as string | null }
+                                      : { start_time: booking.start_time, end_time: booking.end_time };
+                                  })();
 
                                   /* Worth a history at all: more than one attempt, or mail
                                      to show against the single attempt there is. */
@@ -4506,10 +4568,10 @@ export function BookingsTab({
                                     // booking that was moved or extended is the
                                     // authority on how long it actually runs.
                                     const minutes =
-                                      (booking.start_time && booking.end_time
+                                      (currentSlot.start_time && currentSlot.end_time
                                         ? Math.round(
-                                            (new Date(booking.end_time).getTime() -
-                                              new Date(booking.start_time).getTime()) / 60000
+                                            (new Date(currentSlot.end_time).getTime() -
+                                              new Date(currentSlot.start_time).getTime()) / 60000
                                           )
                                         : null);
                                     return minutes && minutes > 0 ? formatDuration(minutes) : null;
@@ -4517,7 +4579,7 @@ export function BookingsTab({
 
 
                                   const scheduleFact =
-                                    isScheduleStep && !step.details && booking.start_time
+                                    isScheduleStep && !step.details && currentSlot.start_time
                                       ? [
                                           /*
                                            * WHICH DAY, not just which hour.
@@ -4559,8 +4621,8 @@ export function BookingsTab({
                                           `${new Intl.DateTimeFormat(
                                             language,
                                             timeZoneOptions({ weekday: 'long' })
-                                          ).format(new Date(booking.start_time))}, ${formatShortDate(
-                                            booking.start_time,
+                                          ).format(new Date(currentSlot.start_time))}, ${formatShortDate(
+                                            currentSlot.start_time,
                                             { withYear: true }
                                           )}`,
                                         ].join(' · ')
@@ -4582,11 +4644,11 @@ export function BookingsTab({
                                    * ───────────────────────────────────────────────────
                                    */
                                   const scheduleTime =
-                                    isScheduleStep && !step.details && booking.start_time
+                                    isScheduleStep && !step.details && currentSlot.start_time
                                       ? [
-                                          booking.end_time
-                                            ? `${formatTime(booking.start_time)} – ${formatTime(booking.end_time)}`
-                                            : formatTime(booking.start_time),
+                                          currentSlot.end_time
+                                            ? `${formatTime(currentSlot.start_time)} – ${formatTime(currentSlot.end_time)}`
+                                            : formatTime(currentSlot.start_time),
                                           scheduleDuration,
                                         ]
                                           .filter(Boolean)
@@ -4652,7 +4714,7 @@ export function BookingsTab({
                                    * below and the title can never disagree about it.
                                    * ─────────────────────────────────────────────────────
                                    */
-                                  const meetingStateWord = !isScheduleStep || !booking.start_time
+                                  const meetingStateWord = !isScheduleStep || !currentSlot.start_time
                                     ? null
                                     : meetingSettled
                                       ? /*
@@ -4676,8 +4738,8 @@ export function BookingsTab({
                                           : booking.meeting_status === 'cancelled'
                                             ? t('crm.booking.status.cancelled')
                                             /* Rows written before the column existed. */
-                                            : getBookingStatusLabel(booking.status, !isUnscheduled, booking.payment_status !== undefined && booking.payment_status !== 'paid', booking.start_time).text
-                                      : new Date(booking.start_time) > new Date()
+                                            : getBookingStatusLabel(booking.status, !isUnscheduled, booking.payment_status !== undefined && booking.payment_status !== 'paid', currentSlot.start_time).text
+                                      : new Date(currentSlot.start_time) > new Date()
                                         /*
                                          * ── AHEAD IS NOT A SHORTFALL ──────────────
                                          * This said "טרם התקיימה" / "Not yet held"
@@ -4723,9 +4785,9 @@ export function BookingsTab({
                                    */
                                   const scheduleAwaiting = Boolean(
                                     isScheduleStep &&
-                                      booking.start_time &&
+                                      currentSlot.start_time &&
                                       !meetingSettled &&
-                                      new Date(booking.start_time) <= new Date()
+                                      new Date(currentSlot.start_time) <= new Date()
                                   );
 
                                   /*
@@ -4820,7 +4882,7 @@ export function BookingsTab({
                                   );
 
                                   const scheduleDetail =
-                                    isScheduleStep && booking.start_time
+                                    isScheduleStep && currentSlot.start_time
                                       ? [
                                           /*
                                             THE STATUS, ALONE.

@@ -265,6 +265,11 @@ describe('backward: a gate cannot ship unregistered', () => {
       why: 'The admin Businesses panel summary (admin reorganisation slice 2b). It asks whether an account is a Business OS tenant so the panel can say "Not a Business OS account", using the same check as the entitlements route; it is read-only and refuses no capability.',
     },
     {
+      file: 'app/api/admin/business-os/accounts/[accountId]/learning-loop/route.ts',
+      symbols: ['isBusinessOsTenant'],
+      why: 'Learning loop Phase B slice B-1: the admin per-business learning-loop measures. It asks whether an account is a Business OS tenant so the drawer can say "Not a Business OS account" (404), with the same check the summary route uses; it is read-only, reads no plan and refuses no capability.',
+    },
+    {
       file: 'app/api/admin/health-summary/route.ts',
       symbols: ['getEntitlementModeSetting'],
       why: 'The admin Health landing (admin reorganisation slice 4). It reads which entitlements mode is in effect, and whether an `enforce` request was refused, to colour one tile; it resolves no account and refuses no capability.',
@@ -800,7 +805,10 @@ describe('what the page reads', () => {
     // non-empty, never calling `hasEnforcementPoint` at all. It reduced to
     // `expect(true).toBe(true)` while reading as coverage of the mechanism.
     const registered: Record<string, readonly string[]> = {
-      'chat.access': ['app/api/business-os/chat/route.ts'],
+      // A fabricated record, not a real registration: any path serves. Named
+      // after the live route since 2026-12-09, when chat v1's route was
+      // deleted, so a reader does not go looking for a file that is gone.
+      'chat.access': ['app/api/business-os/chat-v4/route.ts'],
     };
 
     expect(hasEnforcementPoint('chat.access', registered)).toBe(true);

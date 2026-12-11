@@ -27,7 +27,10 @@
  * @module lib/business-os/gaps/needsYouPresenter
  */
 
-import type { GapId } from './types';
+import type { GapId, HeldItemFacts } from './types';
+/* Pure: names a sender the way the advisor card and the team card do. */
+import { senderLabelKey } from '@/lib/business-os/jobs/whoHandles';
+import { MIN_PAID_INVOICES } from '@/lib/business-os/jobs/sendChecks';
 
 /** Inline stroke paths, so no icon font and no emoji. */
 export const CARD_ICON = {
@@ -53,6 +56,68 @@ const REFUND_VERDICT: Record<string, [string, string]> = {
   decline: ['gaps.card.verdict.refund_decline', 'There are grounds to say no to this one.'],
   needs_owner: ['gaps.card.verdict.needs_owner', 'It could not decide this one, so it needs you.'],
 };
+
+/**
+ * Gaps whose `entityId` IS a `scheduling_bookings` id.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Some definitions set `bookingId`; the booking-centric ones put the booking in
+ * `entityId` instead, because that is what their action posts to. Elsewhere
+ * `entityId` is an invoice or a proposal, and sending one as `&booking=`
+ * expands nothing, which looks exactly like sending no id.
+ *
+ * Owned HERE so the presenter (which decides whether "Open the booking" is
+ * offered at all) and the card (which decides where it goes) read one list.
+ * Two copies drifted: `quote_unwritten`, `meeting_auto_completed` and
+ * `intake_outstanding` all carry a booking in `entityId` (each reads it from
+ * `scheduling_bookings` in definitions.ts) and were missing from the card's
+ * copy, so their "Open the booking" landed on the client instead.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export const ENTITY_IS_A_BOOKING: ReadonlySet<string> = new Set<string>([
+  'meeting_unmarked',
+  'booking_refunded',
+  'meeting_upcoming',
+  'quote_unwritten',
+  'meeting_auto_completed',
+  'intake_outstanding',
+]);
+
+/**
+ * The booking a gap row is about, or null when it names none.
+ *
+ * A row about ONE MEETING (`meetingId`) opens that meeting: the drawer's focus
+ * matches a meeting id on any card (`holdsFocus`), so the session or make-up
+ * asked about is the one that opens, not the booking's first hour (ClickUp
+ * 1gaepaw0wjg). Only where the gap's entity is a booking or a booking is named:
+ * a meeting id is never a reason to offer the link on its own.
+ */
+export function bookingIdToOpen(
+  gapId: string,
+  item: { bookingId?: string | null; entityId?: string | null; meetingId?: string | null }
+): string | null {
+  const booking = item.bookingId || (ENTITY_IS_A_BOOKING.has(gapId) ? item.entityId || null : null);
+  return booking ? item.meetingId || booking : null;
+}
+
+/**
+ * May the card answer this row's meeting with the BOOKING routes
+ * (`…/complete`, `…/no-show`)?
+ *
+ * Yes for a row that names no meeting (a legacy booking, where the booking IS
+ * the appointment) and for one whose meeting the server judged to be the
+ * booking's own single appointment (`answersThroughBooking`). No for a package
+ * session or a make-up off the booking's hour: the booking route would close
+ * the package, silence its later sessions, or move the make-up back to the
+ * booking's hour (SA B1, ClickUp 1gaepaw0wjg). Those rows open the drawer on
+ * the meeting instead (`mark_meeting`), where a session has its own route.
+ */
+export function bookingLevelAnswerFits(item: {
+  meetingId?: string | null;
+  answersThroughBooking?: boolean | null;
+}): boolean {
+  return !item.meetingId || item.answersThroughBooking === true;
+}
 
 /** Where a card's second link goes. The first is always the client. */
 export type CardTarget = 'client' | 'booking' | 'thread' | 'invoice' | 'quote' | 'plan' | 'payment';
@@ -147,6 +212,8 @@ export interface PresentableItem {
   paymentTerms?: string | null;
   remindersSent?: number | null;
   reminderDates?: string[] | null;
+  ownerReminders?: number | null;
+  lastOwnerReminderAt?: string | null;
   nextReminderAt?: string | null;
   chaseDays?: number[] | null;
   offerAgent?: string | null;
@@ -155,6 +222,12 @@ export interface PresentableItem {
   /* Read by the eighteen mockup-built types. All already on `GapItem`. */
   handledBy?: 'chaser' | 'agent' | null;
   entityId?: string | null;
+  /** Read only to decide whether "Open the booking" can be offered. */
+  bookingId?: string | null;
+  /** The meeting a row is about, where it is one. See `GapItem.meetingId`. */
+  meetingId?: string | null;
+  /** See `GapItem.answersThroughBooking` and `bookingLevelAnswerFits`. */
+  answersThroughBooking?: boolean | null;
   staleFrom?: string | null;
   via?: string | null;
   viaProvider?: string | null;
@@ -162,6 +235,8 @@ export interface PresentableItem {
   /** The agent's draft on a mail row. Read only to decide whether the reply
       band may call what it holds "a suggested start". */
   draftBody?: string | null;
+  /** A `reply_drafted` row: the agent answered rather than handing it over. */
+  agentDrafted?: boolean | null;
   concerns?: Array<{ key: string; count: number; of?: number }> | null;
   /* Pass 2: read after the row exists, by `itemEnrichment.ts`. Each one is
      absent where it could not be read, and the fact it feeds is then omitted. */
@@ -213,6 +288,8 @@ export interface PresentableItem {
   lastCancellationAt?: string | null;
   clientUpcoming?: number | null;
   upcomingDates?: string[] | null;
+  /** `held_for_approval` only (slice 7): the held send, from its decision row. */
+  held?: HeldItemFacts | null;
 }
 
 export interface PresentDeps {
@@ -523,8 +600,20 @@ export function presentGap(
   const card = describeGap(gapId, item, deps);
   const say = sayWith(deps.t);
 
+  /*
+   * "Open the booking" only where there IS a booking to open. Without one the
+   * host fell back to the client's drawer, so the link said booking and showed
+   * the client (an `invoice_unsent` with no `booking_id`, for one). The client
+   * already has its own link on every card, so dropping this loses nothing.
+   */
+  const secondLink =
+    card.secondLink?.target === 'booking' && !bookingIdToOpen(gapId, item)
+      ? undefined
+      : card.secondLink;
+
   return {
     ...card,
+    secondLink,
     /* See `baseFacts`. A heading with nothing under it is the bug being fixed. */
     facts: card.facts.length > 0 ? card.facts : baseFacts(gapId, item, deps),
     /*
@@ -754,6 +843,20 @@ function describeGap(
     Array.isArray(item.chaseDates) && item.chaseDates.length > 0
       ? item.chaseDates[item.chaseDates.length - 1]
       : null;
+  /*
+   * Chased inside the last seven days: one quote reminder a week is the rule
+   * `sendQuoteReminder` enforces, so the card withholds "Chase it" and says
+   * here when the next one can go instead.
+   */
+  const nextChaseAt =
+    lastChase && Date.now() - new Date(lastChase).getTime() < 7 * 86400000
+      ? new Date(new Date(lastChase).getTime() + 7 * 86400000).toISOString()
+      : null;
+  const chaseWaitLine = nextChaseAt
+    ? say('gaps.card.why.chase_wait', 'Reminded on {last}. The next reminder can go on {next}.')
+        .replace('{last}', day(lastChase as string))
+        .replace('{next}', day(nextChaseAt))
+    : undefined;
   /* A quote's valid-until date has gone by. */
   const validPast = item.validUntil
     ? (/^\d{4}-\d{2}-\d{2}$/.test(item.validUntil)
@@ -1030,6 +1133,23 @@ function describeGap(
        * ───────────────────────────────────────────────────────────────────────
        */
       const sent = item.remindersSent ?? 0;
+      /*
+       * WHO SENT THEM. The owner's own presses ("send a reminder" on the
+       * invoice) are counted apart, so the card does not credit the platform
+       * with the owner's work, and can say "you reminded them today" right
+       * after they did. Reported: the drawer said "Reminder sent" while this
+       * card went on recommending "Chase payment".
+       */
+      const ownerSent = Math.min(item.ownerReminders ?? 0, sent);
+      const platformSent = sent - ownerSent;
+      const ownerWhen = item.lastOwnerReminderAt
+        ? relativeDay(item.lastOwnerReminderAt) === 'today'
+          ? say('gaps.card.today_word', 'today')
+          : day(item.lastOwnerReminderAt)
+        : null;
+      const ownerLine = ownerWhen
+        ? say('gaps.card.you_reminded', 'You reminded them {when}').replace('{when}', ownerWhen)
+        : null;
       const nextOn = item.nextReminderAt ? day(item.nextReminderAt) : null;
 
       /*
@@ -1050,15 +1170,15 @@ function describeGap(
       const byPlatform = item.handledBy !== 'agent';
       const remindedKey = (base: string) => (byPlatform ? `${base}_platform` : base);
       const remindedTail =
-        sent === 0
+        platformSent === 0
           ? null
-          : sent === 1
+          : platformSent === 1
             ? say(remindedKey('gaps.card.reminded_once'), 'has reminded them once')
-            : sent === 2
+            : platformSent === 2
               ? say(remindedKey('gaps.card.reminded_twice'), 'has reminded them twice')
               : say(remindedKey('gaps.card.reminded_n'), 'has reminded them {n} times').replace(
                   '{n}',
-                  String(sent)
+                  String(platformSent)
                 );
       /*
        * The same fact as a sentence of its own, for the line under the figure.
@@ -1069,9 +1189,11 @@ function describeGap(
        * situation. Reported as INV-00022 "not showing well" beside INV-00023,
        * whose only difference is one reminder.
        */
-      const sentInWords = remindedTail
-        ? `${whoDid} ${remindedTail}`
-        : say('gaps.card.nobody_reminded', 'Nobody has reminded them yet');
+      const sentInWords = remindedTail && ownerLine
+        ? `${whoDid} ${remindedTail}. ${ownerLine}`
+        : remindedTail
+          ? `${whoDid} ${remindedTail}`
+          : ownerLine ?? say('gaps.card.nobody_reminded', 'Nobody has reminded them yet');
 
       const facts: PresentedCard['facts'] = [];
       if (item.subject) {
@@ -1185,9 +1307,13 @@ function describeGap(
         );
       } else if (whoChases) {
         reasoning.push(whoChases);
-      } else if (sentInWords) {
+      } else if (remindedTail) {
+        reasoning.push(`${whoDid} ${remindedTail}.`);
+      } else if (!ownerLine) {
         reasoning.push(`${sentInWords}.`);
       }
+      /* The owner's own reminder, said once, whoever else is chasing. */
+      if (ownerLine) reasoning.push(`${ownerLine}.`);
       if (nextOn) {
         reasoning.push(
           say('gaps.card.because.next_goes', 'The next reminder goes on {day}.').replace(
@@ -1228,7 +1354,9 @@ function describeGap(
          * NO SCHEDULE AT ALL means the reminders are switched OFF, which is a
          * different fact from a schedule that has run out — and the owner can
          * do something about this one. `chaseDays` is absent only when
-         * `payment_reminder_enabled` is false; see `invoice_unpaid.find`.
+         * `chase_invoices_enabled` is off (the switch the sender reads, since
+         * Learning Loop Phase A F-1; it used to be `payment_reminder_enabled`,
+         * which gates nothing); see `invoice_unpaid.find`.
          *
          * The first draft said "no milestone is left" here, which blamed a
          * spent schedule for a switch nobody had turned on.
@@ -1778,7 +1906,7 @@ function describeGap(
           : unopened
             ? say('gaps.card.sitting_with_unopened', 'sitting with {who}, not opened yet').replace('{who}', who)
             : `${say('gaps.card.sitting_with', 'sitting with')} ${who}`,
-        why: contextLine,
+        why: chaseWaitLine ?? contextLine,
         primaryLabel: say('gaps.card.chase_it', 'Chase it'),
         primaryAction: 'chase_quote',
         secondaries: [
@@ -1911,9 +2039,9 @@ function describeGap(
         secondLink: { label: say('gaps.card.open_quote', 'Open the quote'), target: 'quote' },
         factsTitle: say('gaps.card.facts.clock', 'The quote, and the clock on it'),
         facts,
-        why: lastChase
+        why: chaseWaitLine ?? (lastChase
           ? say('gaps.card.why.chased_on', 'Chased already, last on {date}').replace('{date}', day(lastChase))
-          : undefined,
+          : undefined),
         story: storyOf(
           step('gaps.card.story.sent', 'sent {date}', item.sentAt ?? item.since),
           step('gaps.card.story.chased', 'chased {date}', lastChase),
@@ -2505,7 +2633,11 @@ function describeGap(
                     : 'gaps.via.agent';
               return say(key, say('gaps.via.agent', 'form submission, filed by the agent'));
             })()
-          : say('gaps.card.via_form', 'Came through the enquiry form on your site');
+          : item.via === 'email_enquiry'
+            ? /* A stranger who wrote to the mailbox (Phase A 5a-X). Says plainly
+                 that nothing goes to them unless the owner answers (OQ-14). */
+              say('gaps.card.via_email_enquiry', 'Came in by email. Nothing is sent to them automatically.')
+            : say('gaps.card.via_form', 'Came through the enquiry form on your site');
       const facts: PresentedCard['facts'] = [
         /* The service they named, kept apart from what they wrote. */
         ...(item.serviceInterest
@@ -2588,6 +2720,21 @@ function describeGap(
 
     case 'client_reply_waiting': {
       const fromAgent = item.contextKey === 'gaps.from.reply_agent';
+      /*
+       * THE AGENT'S OWN NOTE, which the card used to drop.
+       *
+       * The definition splits the row's description into the client's words
+       * (`quote`) and what the agent wrote about them (`note`): what it
+       * understood, and why it left the message with the owner. The card
+       * showed only the generic "could not answer" line, so the one sentence
+       * that explains THIS message never reached the owner (seen live on
+       * 2026-12-08). `note` falls back to the subject or the quote when the
+       * row carries no note of its own, and repeating either here would be a
+       * second copy of a line already on the card, so those are not a note.
+       */
+      const agentNote = item.note?.trim();
+      const hasAgentNote =
+        Boolean(agentNote) && agentNote !== item.subject?.trim() && agentNote !== item.quote?.trim();
       return {
         kind: say('gaps.card.kind.client_reply_waiting', 'Client wrote back'),
         how: whenAgo(say('gaps.card.arrived', 'arrived'), waiting, say),
@@ -2657,8 +2804,13 @@ function describeGap(
         ),
         /* Only where the agent read it: that is the fact the verdict reports. */
         verdict: fromAgent
-          ? say('gaps.card.verdict.reply_waiting', 'The agent could not answer this one.')
+          ? item.agentDrafted
+            ? say('gaps.card.verdict.reply_drafted', 'The agent wrote a reply for you to check.')
+            : say('gaps.card.verdict.reply_waiting', 'The agent could not answer this one.')
           : undefined,
+        /* The generic line stays as the headline (and the whole answer when
+           there is no note); the note says what this message was about. */
+        because: fromAgent && hasAgentNote ? agentNote : undefined,
         reply: {
           title: say('gaps.card.reply_to_name', 'Your reply to {name}').replace('{name}', first),
           draft: '',
@@ -2837,6 +2989,69 @@ function describeGap(
           'gaps.card.because.intake',
           'The client is the blocker but you carry the cost, and going ahead without it is a real choice.'
         ),
+      };
+    }
+
+    /* ── A send held for the owner's OK (slice 7, A2-R4) ─────────────── */
+    case 'held_for_approval': {
+      const held = item.held;
+      const expired = held?.state === 'expired';
+      const facts: PresentedCard['facts'] = [];
+      if (who) facts.push({ label: say('held.fact.client', 'Client'), value: who });
+      if (item.subject) facts.push({ label: say('held.fact.message', 'The message'), value: item.subject });
+      if (typeof item.value === 'number') {
+        facts.push({ label: say('held.fact.amount', 'Amount'), value: deps.money(item.value, item.currency) });
+      }
+      if (held?.sender) {
+        const nameKey = senderLabelKey(held.sender as Parameters<typeof senderLabelKey>[0]);
+        const named = nameKey ? t(nameKey) : '';
+        facts.push({
+          label: say('held.fact.sender', 'Would have sent it'),
+          value: named && named !== nameKey ? named : say('held.sender.automatic', 'An automatic sender'),
+        });
+      }
+      /* Short and concrete (slice 8): the usual amount beside "more than twice",
+         the history threshold beside "not enough history". Codes without their
+         own line read the generic one. */
+      const heldReasonLine = (reason: string): string => {
+        const generic = say('held.reason.generic', 'It needs your eye before it goes.');
+        const usual = held?.usual;
+        if (reason === 'amount_over_normal' && typeof usual === 'number') {
+          return say('held.reason.amount_over_normal_usual', 'More than twice your usual amount of {usual}.').replace(
+            '{usual}',
+            deps.money(usual, item.currency)
+          );
+        }
+        if (reason === 'not_enough_history') {
+          return say(
+            'held.reason.not_enough_history',
+            'Not enough history yet: fewer than {count} paid invoices or payments in this currency.'
+          ).replace('{count}', String(MIN_PAID_INVOICES));
+        }
+        return say(`held.reason.${reason}`, generic);
+      };
+      const why = (held?.reasons ?? [])
+        .map(heldReasonLine)
+        .filter((line, index, all) => all.indexOf(line) === index);
+      if (why.length > 0) facts.push({ label: say('held.fact.why', 'Why it waits'), value: why.join(' ') });
+      if (held?.expiresAt && !expired) {
+        facts.push({ label: say('held.fact.expires', 'Not sent unless you say so by'), value: when(held.expiresAt) });
+      }
+      return {
+        kind: expired ? say('held.expired', "Not sent: you didn't get to it") : say('held.title', 'Waiting for your OK'),
+        how: whenAgo(say('held.held', 'held'), waiting, say),
+        iconPath: CARD_ICON.send,
+        figure: typeof item.value === 'number' ? cash(item, deps) : item.subject || who,
+        figureOf: who
+          ? say('held.figure_of', 'to {name}').replace('{name}', who)
+          : say('held.figure_of_client', 'to a client'),
+        why: expired ? say('held.expired', "Not sent: you didn't get to it") : why[0],
+        primaryLabel: say('held.send', 'Send'),
+        primaryAction: 'send_held',
+        secondaries: [],
+        factsTitle: say('held.facts', 'What would have gone out'),
+        facts,
+        nothingToSend: say('held.in_app_only', 'You decide here, in the app. Nothing goes out until you do.'),
       };
     }
 

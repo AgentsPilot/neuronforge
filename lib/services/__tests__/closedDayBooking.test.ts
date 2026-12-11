@@ -23,6 +23,17 @@ const mockCheckOverlap = jest.fn();
 const mockCreate = jest.fn();
 const mockFindById = jest.fn();
 const mockUpdate = jest.fn();
+/* Learning Loop Phase A 5b: the send now passes the one pre-send gate. This
+   file is about what the send does once it may send; the gate's decisions are
+   proven in lib/business-os/jobs/__tests__. */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
+jest.mock('@/lib/business-os/jobs/loadHandlerFacts', () => ({
+  createHandlerFactsCache: () => async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+  loadHandlerFacts: async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+}));
+
 jest.mock('@/lib/repositories/SchedulingRepository', () => ({
   schedulingBookingRepository: {
     checkOverlap: (...args: unknown[]) => mockCheckOverlap(...args),
@@ -77,7 +88,7 @@ const at = (date: string, from = '07:00', to = '08:00') => ({
 });
 
 function book(over: Record<string, unknown> = {}) {
-  return createBooking({
+  return createBooking({ sender: 'owner',
     userId: 'user-1',
     serviceId: 'service-1',
     contactId: 'contact-1',

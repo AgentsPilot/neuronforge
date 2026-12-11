@@ -31,8 +31,10 @@ import { refundRequestRepository } from '@/lib/repositories/RefundRequestReposit
 import { supabaseServer } from '@/lib/supabaseServer';
 import { resolveEmailBranding } from '@/lib/email/branding';
 import { sendEmail } from '@/lib/notifications/emailTransport';
+import { preSendGate } from '@/lib/business-os/jobs/preSendGate';
 import { generateRefundDeclinedEmail } from '@/lib/email/templates/refund-declined';
 import { resolveBusinessTimezone } from '@/lib/business-os/businessDay';
+import { needsYouFieldSchema, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
 
 const logger = createLogger({ module: 'RefundRequestDecideAPI' });
 const auditTrail = AuditTrailService.getInstance();
@@ -66,6 +68,8 @@ const decideSchema = z.object({
    * their own way and has already spoken to the client.
    */
   message: z.string().trim().min(1).max(4000).optional(),
+  /* Learning Loop Phase A slice 6: the Needs-you row this answer comes from, if any (SR-9). */
+  ...needsYouFieldSchema,
 });
 
 export async function POST(request: NextRequest) {
@@ -79,7 +83,7 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const { requestId, decision, message } = decideSchema.parse(body);
+    const { requestId, decision, message, needsYou } = decideSchema.parse(body);
 
     const { data, error } = await refundRequestRepository.decide(requestId, user.id, decision);
 
@@ -193,6 +197,20 @@ export async function POST(request: NextRequest) {
             branding,
           });
 
+          /*
+           * N-4 (Learning Loop Phase A 5b): the owner's answer to a refund
+           * request, recorded through the one gate. `refund` is `owner_only`:
+           * never held, never refused. The request was read user-scoped above.
+           */
+          await preSendGate({
+            userId: user.id,
+            jobId: 'refund',
+            entity: { type: 'payment', id: `refund_request:${requestId}` },
+            contactId: (data.contact_id as string | null) ?? null,
+            sender: 'owner',
+            origin: { route: 'business-os/refund-requests/decide' },
+          });
+
           const result = await sendEmail({
             kind: 'transactional',
             to: [clientEmail],
@@ -282,6 +300,22 @@ export async function POST(request: NextRequest) {
     await auditTrail
       .flush()
       .catch(err => requestLogger.error({ err }, 'Audit flush failed'));
+
+    /*
+     * The owner's reaction (A1-R5, A1-R6: the request may carry the refund
+     * agent's recommendation), after the decision was recorded on THIS
+     * owner's request (the repository's update is user-scoped). Never
+     * changes this answer (A1-R10).
+     */
+    await recordNeedsYouReaction({
+      userId: user.id,
+      context: needsYou,
+      pressed: decision === 'declined' ? 'refund_request_declined' : 'refund_request_handled',
+      entityType: 'refund_request',
+      entityId: data.id,
+      contactId: (data.contact_id as string | null) ?? null,
+      logger: requestLogger,
+    });
 
     requestLogger.info({ userId: user.id, requestId, decision }, 'Refund request answered');
 

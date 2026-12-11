@@ -45,10 +45,31 @@ import { whenDue } from '@/lib/business-os/gaps/whenDue';
 import { OPERATIONAL_AUTOMATIONS } from '@/lib/business-os/gaps/automations';
 import { automationApplies } from '@/lib/business-os/gaps/automationApplies';
 import { findGaps } from '@/lib/business-os/gaps/findGaps';
+/* Work about a MEETING is queued and resolved per meeting (ClickUp 1gaepaw0wjg). */
+import {
+  legacyCompletionCoversMeeting,
+  legacyReminderCoversMeeting,
+  meetingGateKey,
+} from '@/lib/business-os/gaps/meetingQueue';
+import {
+  answersThroughBooking,
+  findQueuedMeeting,
+  liveMeetings,
+  meetingsToJudge,
+  readMeetingsForBookings,
+  type MeetingFact,
+} from '@/lib/scheduling/meetingFacts';
 import { sendInvoice } from '@/lib/services/InvoiceDeliveryService';
 import { sendQuoteReminder } from '@/lib/services/ProposalSendService';
 import { marketingGate } from '@/lib/consent/marketingGate';
 import { BookingEmailService, getBusinessLocale } from '@/lib/services/BookingEmailService';
+import {
+  preSendGate,
+  mayProceed,
+  refusalReason,
+  recordSendFailed,
+  type GateDecision,
+} from '@/lib/business-os/jobs/preSendGate';
 
 const logger = createLogger({ service: 'LeadResponseDispatchService' });
 
@@ -68,7 +89,16 @@ interface DispatchOutcome {
   sent: boolean;
   reason?: string;
   detail?: string;
+  /**
+   * The pre-send gate could not tell who handles the job (Learning Loop Phase
+   * A, J-R5 send half): the row goes back to wait, not closed, with the attempt
+   * given back (SA SR-11).
+   */
+  deferred?: true;
 }
+
+/** How long a row waits after a gate deferral. Spaces retries; spends no attempt. */
+const GATE_DEFER_MS = 15 * 60_000;
 
 export interface DispatchResult {
   reaped: number;
@@ -125,11 +155,15 @@ export async function dispatchLeadResponses(options: DispatchOptions = {}): Prom
 
   const rows = await leadResponseRepository.claimDue(runnerId, batch);
   result.claimed = rows.length;
+  let deferred = 0;
 
   for (const row of rows) {
     try {
       const outcome = await dispatchOne(row);
-      if (outcome.sent) {
+      if (outcome.deferred) {
+        await leadResponseRepository.defer(row.id, row.attempts, new Date(Date.now() + GATE_DEFER_MS).toISOString());
+        deferred += 1;
+      } else if (outcome.sent) {
         await leadResponseRepository.markSent(row.id);
         result.sent += 1;
       } else {
@@ -140,6 +174,11 @@ export async function dispatchLeadResponses(options: DispatchOptions = {}): Prom
       // Deliberately left `processing`. See the module header.
       logger.error({ err, id: row.id, userId: row.user_id }, 'Lead response threw; leaving it to the reaper');
     }
+  }
+
+  /* Logged once per run, not once per row (SA SR-11). */
+  if (deferred > 0) {
+    logger.warn({ deferred }, 'Some lead responses wait: who handles them could not be read this run');
   }
 
   return result;
@@ -194,6 +233,7 @@ async function dispatchOne(row: LeadResponse): Promise<DispatchOutcome> {
   if (row.kind === 'meeting_reminder') return remindAboutMeeting(row, log);
   if (row.kind === 'meeting_complete') return completeMeeting(row, log);
   if (row.kind === 'quote_chase') return chaseQuote(row, log);
+  if (row.kind === 'quote_last_call') return chaseQuote(row, log, 'last_call');
   return inviteOrChaseLead(row, log);
 }
 
@@ -239,7 +279,10 @@ async function dispatchOne(row: LeadResponse): Promise<DispatchOutcome> {
  */
 async function chaseQuote(
   row: LeadResponse,
-  log: Logger
+  log: Logger,
+  /* `last_call`: the day-before note. Same checks, its own words, and one
+     more: it must still be the day before. */
+  variant: 'reminder' | 'last_call' = 'reminder'
 ): Promise<DispatchOutcome> {
   if (!row.entity_id) return { sent: false, reason: 'no_proposal' };
 
@@ -277,7 +320,33 @@ async function chaseQuote(
     }
   }
 
-  const outcome = await sendQuoteReminder(row.entity_id, row.user_id, { automated: true });
+  /*
+   * A last call drained on the deadline day itself would say "runs out
+   * tomorrow" about a quote that runs out tonight. The queue can sit for a
+   * while (a stalled drain, a retry), so the day is checked at send.
+   */
+  if (variant === 'last_call' && proposal.valid_until) {
+    const lastDay = Date.parse(`${proposal.valid_until}T00:00:00Z`);
+    if (Number.isFinite(lastDay) && Date.now() >= lastDay) {
+      return { sent: false, reason: 'too_late' };
+    }
+  }
+
+  const outcome = await sendQuoteReminder(row.entity_id, row.user_id, {
+    automated: true,
+    variant,
+    /* S-8: the quote chaser's queued row, through the one pre-send gate. */
+    sender: 'chaser:chase_quotes',
+    origin: { queue: 'lead_responses', rowId: row.id },
+  });
+
+  if (!outcome.ok && outcome.deferred) return { sent: false, deferred: true };
+
+  if (!outcome.ok && outcome.skipped) {
+    /* The gate stopped it: another sender owns the quote, or a nudge already
+       went this week. Ordinary, like the reasons below, never a send failure. */
+    return { sent: false, reason: outcome.reason };
+  }
 
   if (!outcome.ok) {
     /* Two different things. The guards above are reasons NOT to send and are
@@ -286,7 +355,10 @@ async function chaseQuote(
     if (
       outcome.reason === 'already_answered' ||
       outcome.reason === 'no_email' ||
-      outcome.reason === 'recently_extended'
+      outcome.reason === 'recently_extended' ||
+      /* Somebody already reminded this quote this week (the owner, or the
+         "open again" note on an extension). The job is done, not failed. */
+      outcome.reason === 'already_reminded'
     ) {
       return { sent: false, reason: outcome.reason };
     }
@@ -297,18 +369,67 @@ async function chaseQuote(
   return { sent: true };
 }
 
+/* `answeredThroughBooking` moved to `meetingFacts.answersThroughBooking` (SA B1)
+   so the Needs-you rows and this dispatcher read one rule. */
+/**
+ * The meeting a BOOKING-keyed completion row answers, for rows queued before
+ * completions were queued per meeting.
+ *
+ * The earliest unanswered meeting that has started: the one the old
+ * `meeting_unmarked` row was asking about. `meetings: null` means no meeting
+ * rows or a failed read, and the caller takes the booking path exactly as
+ * before. `target: null` with meetings means nothing has started unanswered.
+ */
+async function legacyCompletionTarget(
+  userId: string,
+  bookingId: string
+): Promise<{ meetings: MeetingFact[] | null; target: MeetingFact | null }> {
+  const facts = await readMeetingsForBookings(supabaseServer, userId, [bookingId]);
+  const meetings = meetingsToJudge({ id: bookingId }, facts);
+  if (!meetings) return { meetings: null, target: null };
+  /*
+   * And only once the automation's own wait has passed for THAT meeting (SA
+   * S4): `delayHours` after its end (its start where no end was recorded),
+   * the same wait the sweep gives a meeting-keyed row. Without it an old row
+   * could mark a session that started minutes ago, before the owner had the
+   * evening the wait exists to give them.
+   */
+  const waitMs =
+    (OPERATIONAL_AUTOMATIONS.find(entry => entry.id === 'auto_complete_meetings')?.delayHours ?? 12) *
+    60 * 60 * 1000;
+  const now = Date.now();
+  const target =
+    liveMeetings(meetings)
+      .filter(m => m.status === null && Date.parse(m.end ?? m.start) + waitMs <= now)
+      .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))[0] ?? null;
+  return { meetings, target };
+}
+
 async function completeMeeting(
   row: LeadResponse,
   log: Logger
 ): Promise<DispatchOutcome> {
   if (!row.entity_id) return { sent: false, reason: 'no_booking' };
 
+  /*
+   * ── WHICH MEETING (ClickUp 1gaepaw0wjg) ──────────────────────────────────
+   *
+   * Rows queued since completions became per-meeting carry the MEETING id;
+   * older rows carry the booking id. A miss on the meeting read is how an old
+   * row is told apart. An unreadable meeting read waits for the next drain
+   * rather than guessing: acting on a meeting id as if it were a booking id
+   * would answer for the wrong thing.
+   */
+  const queued = await findQueuedMeeting(supabaseServer, row.user_id, row.entity_id);
+  if (!queued.ok) return { sent: false, deferred: true };
+  const bookingId = queued.meeting ? queued.meeting.bookingId : row.entity_id;
+
   const { data: booking } = await supabaseServer
     .from('scheduling_bookings')
     /* `contact_id` and `timezone` are for the marker written below, which a
        completion is not allowed to go ahead without. */
     .select('id, status, start_time, contact_id, timezone')
-    .eq('id', row.entity_id)
+    .eq('id', bookingId)
     .eq('user_id', row.user_id)
     .maybeSingle();
 
@@ -331,10 +452,35 @@ async function completeMeeting(
    *
    * `dueAt` already encodes the twelve-hour wait, but a queue row can be
    * drained late, replayed, or written against a booking that was later moved
-   * FORWARD. Checking the booking's own clock here means a rescheduled meeting
-   * is never completed before it happens.
+   * FORWARD. Checking the MEETING's own clock here (the booking's, for a
+   * booking with no meeting rows) means a rescheduled meeting is never
+   * completed before it happens.
+   *
+   * The meeting this row answers, and its clock. A meeting-keyed row names it;
+   * an old booking-keyed row on a booking with meetings answers its earliest
+   * unanswered started meeting; a booking with no meeting rows (or an
+   * unreadable read) is the booking's own clock, exactly as before.
    */
-  const startedAt = booking.start_time ? Date.parse(booking.start_time) : NaN;
+  let target: MeetingFact | null = queued.meeting;
+  let allMeetings: MeetingFact[] | null = null;
+  if (queued.meeting) {
+    const facts = await readMeetingsForBookings(supabaseServer, row.user_id, [booking.id]);
+    allMeetings = meetingsToJudge({ id: booking.id }, facts);
+  } else {
+    const legacy = await legacyCompletionTarget(row.user_id, booking.id);
+    allMeetings = legacy.meetings;
+    target = legacy.target;
+    if (allMeetings && !target) return { sent: false, reason: 'not_yet_past' };
+  }
+
+  /* Moved, held, missed or called off since it was queued: answered already.
+     A moved attempt in particular gave its hour back to its replacement. */
+  if (target && target.status !== null) {
+    return { sent: false, reason: 'already_resolved' };
+  }
+
+  const slotStart = target ? target.start : booking.start_time;
+  const startedAt = slotStart ? Date.parse(slotStart) : NaN;
   if (Number.isNaN(startedAt) || startedAt > Date.now()) {
     return { sent: false, reason: 'not_yet_past' };
   }
@@ -366,7 +512,9 @@ async function completeMeeting(
        not by the client, and an English line in a Hebrew timeline is the kind
        of seam `activitySentence` exists to remove. */
     const locale = await getBusinessLocale(row.user_id);
-    const when = activityMoment(booking.start_time, locale, booking.timezone || undefined) || '';
+    /* The hour actually closed, which on a make-up or a session is not the
+       booking's first. */
+    const when = activityMoment(slotStart, locale, booking.timezone || undefined) || '';
     const marker = await crmActivityRepository.create({
       user_id: row.user_id,
       contact_id: booking.contact_id as string,
@@ -385,6 +533,26 @@ async function completeMeeting(
       );
       return { sent: false, reason: 'marker_failed' };
     }
+  }
+
+  /*
+   * ONE MEETING, NEVER THE PACKAGE (ClickUp 1gaepaw0wjg). Anything that is not
+   * the booking's own single appointment is answered on the meeting itself;
+   * `setMeetingOutcome` refuses a meeting already answered (its own atomic
+   * claim) and mirrors a session onto the booking. See
+   * `answersThroughBooking` for why the ordinary appointment still goes
+   * through the booking.
+   */
+  if (target && !answersThroughBooking(target, booking.start_time, allMeetings)) {
+    const session = await schedulingBookingRepository.setMeetingOutcome(target.id, row.user_id, 'held', 'system');
+    if (session.error) {
+      log.warn({ err: session.error, bookingId: booking.id, meetingId: target.id }, 'Could not mark the session completed');
+      return { sent: false, reason: 'complete_failed' };
+    }
+    /* Somebody answered it first: nothing to change. */
+    if (!session.data) return { sent: false, reason: 'already_resolved' };
+    log.info({ bookingId: booking.id, meetingId: target.id }, 'Session marked completed automatically');
+    return { sent: true };
   }
 
   /* `system`: a lead replying auto-completes this. No person pressed anything,
@@ -411,6 +579,57 @@ async function completeMeeting(
 }
 
 /**
+ * The meeting a BOOKING-keyed reminder row is about, for rows queued before
+ * reminders were queued per meeting (ClickUp 1gaepaw0wjg).
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Such a row was queued for the booking's own hour. For an ordinary reschedule
+ * the booking's clock moved with the meeting, so the live meeting AT that hour
+ * is the one to remind about: kept working exactly as it did. If no live
+ * unanswered meeting is at that hour, the hour was moved by the meeting alone
+ * (a make-up) or answered, and the meeting-keyed row the sweep writes for the
+ * real hour is the one to send. Sending this one would name an hour nobody
+ * holds.
+ *
+ *   { meeting: null }      no meeting rows, or the read failed: the booking's
+ *                          own clock, as before
+ *   { meeting }            the live meeting at the booking's hour
+ *   { skip }               nothing to send from this row
+ *   { defer }              the meeting-row check could not be read: wait for
+ *                          the next drain rather than risk a second send (SA S3)
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+async function legacyReminderSlot(
+  userId: string,
+  contactId: string | null,
+  booking: { id: string; start_time: string | null }
+): Promise<{ meeting: MeetingFact | null; skip?: string; defer?: boolean }> {
+  const facts = await readMeetingsForBookings(supabaseServer, userId, [booking.id]);
+  const meetings = meetingsToJudge({ id: booking.id }, facts);
+  if (!meetings) return { meeting: null };
+  const at = booking.start_time ? Date.parse(booking.start_time) : NaN;
+  const meeting =
+    liveMeetings(meetings).find(m => m.status === null && Date.parse(m.start) === at) ?? null;
+  if (!meeting) return { meeting: null, skip: 'meeting_moved' };
+  /*
+   * And not one the sweep has already queued per meeting. Whichever of the two
+   * rows drains first, exactly one reminder goes: this one stands down for a
+   * live meeting-keyed row, and that one stands down only for an old row that
+   * actually SENT (see `remindAboutMeeting`).
+   */
+  if (contactId) {
+    const own = await leadResponseRepository.findRowFor(userId, 'meeting_reminder', contactId, meeting.id);
+    /* Unreadable: wait for the next drain rather than risk a second send (SA S3). */
+    if (!own.ok) return { meeting: null, defer: true };
+    const status = own.row?.status;
+    if (status === 'pending' || status === 'processing' || status === 'sent') {
+      return { meeting: null, skip: 'superseded_by_meeting_row' };
+    }
+  }
+  return { meeting };
+}
+
+/**
  * One reminder before the appointment, to whoever the owner asked for.
  *
  * ─────────────────────────────────────────────────────────────────────────────
@@ -432,10 +651,22 @@ async function remindAboutMeeting(
 ): Promise<DispatchOutcome> {
   if (!row.entity_id) return { sent: false, reason: 'no_booking' };
 
+  /*
+   * ── WHICH MEETING (ClickUp 1gaepaw0wjg) ──────────────────────────────────
+   *
+   * Rows queued since reminders became per-meeting carry the MEETING id; older
+   * rows carry the booking id, and a miss on the meeting read is how they are
+   * told apart. Read with the owner's id, like everything after the claim. An
+   * unreadable read waits for the next drain rather than guess.
+   */
+  const queued = await findQueuedMeeting(supabaseServer, row.user_id, row.entity_id);
+  if (!queued.ok) return { sent: false, deferred: true };
+  const bookingId = queued.meeting ? queued.meeting.bookingId : row.entity_id;
+
   const { data: booking } = await supabaseServer
     .from('scheduling_bookings')
     .select('id, status, start_time, contact_id')
-    .eq('id', row.entity_id)
+    .eq('id', bookingId)
     .eq('user_id', row.user_id)
     .maybeSingle();
 
@@ -444,7 +675,65 @@ async function remindAboutMeeting(
     return { sent: false, reason: `booking_${booking.status}` };
   }
 
-  const startsAt = booking.start_time ? Date.parse(String(booking.start_time)) : NaN;
+  let meeting: MeetingFact | null = queued.meeting;
+  if (meeting) {
+    /* Moved, held, missed or called off since it was queued. A moved attempt
+       gave its hour to its replacement, which has a row of its own. */
+    if (meeting.status !== null) return { sent: false, reason: `meeting_${meeting.status}` };
+    /*
+     * The hand-over: an old booking-keyed row that already SENT for this hour
+     * speaks for it (`legacyReminderCoversMeeting`). A pending one does not
+     * stop this row: that one stands down for this one instead, so the two
+     * can never both wait on each other.
+     */
+    if (booking.contact_id) {
+      const legacy = await leadResponseRepository.findRowFor(
+        row.user_id,
+        'meeting_reminder',
+        booking.contact_id as string,
+        booking.id
+      );
+      /* Unreadable: wait for the next drain rather than risk a second send (SA S3). */
+      if (!legacy.ok) return { sent: false, deferred: true };
+      if (legacy.row && legacy.row.status === 'sent') {
+        /*
+         * THIS MEETING'S own due moment (SA C1): its start minus the owner's
+         * lead hours, by the sweep's own `whenDue`, never this row's
+         * `next_attempt_at`. A row deferred or retried has a later
+         * `next_attempt_at`, which made an old reminder sent on time for this
+         * very hour look too early, and the client was reminded twice.
+         * Unreadable lead time: wait for the next drain (as SA S3).
+         */
+        const automation = OPERATIONAL_AUTOMATIONS.find(entry => entry.id === 'remind_about_meeting');
+        const { data: leadProfile, error: leadError } = await supabaseServer
+          .from('business_profiles')
+          .select('meeting_reminder_hours_before')
+          .eq('user_id', row.user_id)
+          .maybeSingle();
+        const dueAt =
+          automation && !leadError
+            ? whenDue(automation, { since: meeting.start, eventAt: meeting.start }, (leadProfile ?? {}) as Record<string, unknown>)
+            : null;
+        if (!dueAt) return { sent: false, deferred: true };
+        if (legacyReminderCoversMeeting(legacy.row, { start: meeting.start, dueAt })) {
+          return { sent: false, reason: 'already_reminded' };
+        }
+      }
+    }
+  } else {
+    const legacy = await legacyReminderSlot(
+      row.user_id,
+      (booking.contact_id as string | null) ?? null,
+      { id: booking.id, start_time: (booking.start_time as string | null) ?? null }
+    );
+    if (legacy.defer) return { sent: false, deferred: true };
+    if (legacy.skip) return { sent: false, reason: legacy.skip };
+    meeting = legacy.meeting;
+  }
+
+  /* The meeting's own hour; the booking's for a booking with no meeting rows. */
+  const slotStart = meeting ? meeting.start : booking.start_time;
+  const startsAt = slotStart ? Date.parse(String(slotStart)) : NaN;
   if (Number.isNaN(startsAt)) return { sent: false, reason: 'no_start_time' };
   if (startsAt < Date.now()) return { sent: false, reason: 'appointment_passed' };
 
@@ -473,17 +762,56 @@ async function remindAboutMeeting(
     log.warn({ err: profileError }, 'Reminder audience unreadable; reminding both');
   }
 
-  const notifyClient = (profile as Record<string, unknown> | null)?.meeting_reminder_notify_client !== false;
   const notifyOwner = (profile as Record<string, unknown> | null)?.meeting_reminder_notify_owner !== false;
+  let notifyClient = (profile as Record<string, unknown> | null)?.meeting_reminder_notify_client !== false;
 
   if (!notifyClient && !notifyOwner) return { sent: false, reason: 'nobody_to_notify' };
+
+  /*
+   * THE ONE GATE, for the CLIENT's copy only (Learning Loop Phase A 5b, S-20).
+   * The owner's own heads-up reaches no client and is not a job. Once per
+   * booking across the reminder's senders: the advisor's reminder already
+   * sent for this booking refuses it `duplicate_within:booking_reminder`. A
+   * resent confirmation is its own job (`booking_confirmation`, SA CR5b-1)
+   * and never refuses it. The booking was read
+   * user-scoped above (SA SR-12).
+   */
+  let gate: GateDecision | null = null;
+  if (notifyClient) {
+    gate = await preSendGate({
+      userId: row.user_id,
+      jobId: 'booking_reminder',
+      /* Once per APPOINTMENT for a meeting-keyed row (`meetingGateKey`): keyed
+         on the booking, session two would be refused as a double of session
+         one. An old booking-keyed row keeps the booking, as it was claimed. */
+      entity: { type: 'booking', id: queued.meeting ? meetingGateKey(queued.meeting.id) : booking.id },
+      contactId: (booking.contact_id as string | null) ?? null,
+      sender: 'chaser:remind_about_meeting',
+      origin: { queue: 'lead_responses', rowId: row.id },
+    });
+    /* Who handles it could not be read: the row waits, attempt given back. */
+    if (gate.defer) return { sent: false, deferred: true };
+    if (!mayProceed(gate)) {
+      /* The client is not reminded; the owner's own copy still goes if asked for. */
+      if (!notifyOwner) return { sent: false, reason: refusalReason(gate) };
+      log.info({ reasons: gate.reasons, bookingId: booking.id }, 'Client reminder refused by the gate; owner copy only');
+      notifyClient = false;
+      gate = null;
+    }
+  }
 
   const outcome = await BookingEmailService.sendMeetingReminder(booking.id, row.user_id, {
     notifyClient,
     notifyOwner,
+    /* The hour the email names: the meeting's, not the booking's first. */
+    ...(meeting ? { meeting: { id: meeting.id, startTime: meeting.start, timezone: meeting.timezone } } : {}),
   });
 
   if (!outcome.sent) {
+    /* Nothing reached the client: release the claim so it does not block a
+       retry. `sendMeetingReminder` reports no provider detail, so this is the
+       one sender that treats "not sent" as definite; it never threw. */
+    if (gate) await recordSendFailed(gate, row.user_id);
     // An approved send that failed is an error, and the reason travels with
     // the row rather than being logged and discarded.
     log.error({ error: outcome.error, bookingId: booking.id }, 'Meeting reminder not sent');
@@ -624,13 +952,30 @@ async function inviteOrChaseLead(
     reminder: row.kind === 'chase',
     // A queue sent this, not a person. Solicitation, so it needs consent.
     trigger: 'automated',
+    /* S-13: the lead chaser's queued row, through the one pre-send gate. */
+    sender: 'chaser:reply_to_enquiries',
+    jobId: 'lead_enquiry',
+    origin: { queue: 'lead_responses', rowId: row.id },
     ...(opening ? { opening } : {}),
   });
 
+  /* Who handles it could not be read: the row waits, attempt given back (SR-11). */
+  if (!outcome.ok && outcome.reason === 'gate_deferred') return { sent: false, deferred: true };
+
   if (!outcome.ok) {
-    log.info({ reason: outcome.reason }, 'Lead response not sent');
-    return { sent: false, reason: outcome.reason };
+    log.info({ reason: outcome.reason, detail: outcome.detail }, 'Lead response not sent');
+    /* A gate refusal is closed with the gate's own reason (`owned_by:…`). */
+    return outcome.reason === 'gate_refused'
+      ? { sent: false, reason: outcome.detail ?? outcome.reason }
+      : { sent: false, reason: outcome.reason };
   }
+
+  /*
+   * F-3 HONESTY (Learning Loop Phase A 5b). An invitation that had already
+   * gone (the per-contact claim found one) sent nothing now, so the row is
+   * closed as skipped, not sent: the team's weekly count reads `sent` rows.
+   */
+  if (outcome.alreadySent) return { sent: false, reason: 'already_sent' };
 
   /*
    * Queue the single chase, two days out.
@@ -639,7 +984,7 @@ async function inviteOrChaseLead(
    * received reads as nonsense. The unique index makes this a no-op if one
    * already exists, which is what keeps "one chase" true.
    */
-  if (row.kind === 'invite' && !outcome.alreadySent) {
+  if (row.kind === 'invite') {
     await leadResponseRepository.enqueue({
       userId: row.user_id,
       contactId: row.contact_id,
@@ -679,7 +1024,15 @@ async function chaseInvoice(
     return { sent: false, reason: 'already_settled' };
   }
 
-  const { error } = await sendInvoice({ invoiceId: row.entity_id, userId: row.user_id });
+  const { error } = await sendInvoice({
+    invoiceId: row.entity_id,
+    userId: row.user_id,
+    /* The legacy `invoice_chase` kind re-sends the invoice itself; no row of it
+       is queued any more (the sweep skips `carriedOutBy`). Recorded as what it
+       is: a system send of the invoice-delivery job (`owner_only`). */
+    sender: 'system:legacy_invoice_chase',
+    origin: { queue: 'lead_responses', rowId: row.id },
+  });
   if (error) {
     /*
      * `error`, not `info`. A chase the owner approved and the platform then
@@ -715,13 +1068,41 @@ async function chaseIntake(
   if (!booking) return { sent: false, reason: 'booking_gone' };
   if (booking.intake_completed_at) return { sent: false, reason: 'already_returned' };
   if (booking.status !== 'confirmed') return { sent: false, reason: 'not_confirmed' };
-  if (Date.parse(booking.start_time as string) < Date.now()) {
+
+  /*
+   * The form prepares for the booking's NEXT unanswered meeting, not its first
+   * hour (ClickUp 1gaepaw0wjg). Still one chase per booking: there is one form.
+   * A booking with meetings and none still ahead has nothing to prepare for;
+   * one with no meeting rows (or an unreadable read) keeps the old test.
+   */
+  const facts = await readMeetingsForBookings(supabaseServer, row.user_id, [booking.id]);
+  const meetings = meetingsToJudge({ id: booking.id }, facts);
+  let slot: { start: string; end: string | null; meetingId?: string | null } | null = null;
+  if (meetings) {
+    const next = liveMeetings(meetings)
+      .filter(m => m.status === null && Date.parse(m.start) >= Date.now())
+      .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))[0];
+    if (!next) return { sent: false, reason: 'appointment_passed' };
+    /* And which meeting, so the email's reschedule button moves THIS session (SA audit M4). */
+    slot = { start: next.start, end: next.end, meetingId: next.id };
+  } else if (Date.parse(booking.start_time as string) < Date.now()) {
     return { sent: false, reason: 'appointment_passed' };
   }
 
   const outcome = await BookingEmailService.sendIntakeFormRequest(row.entity_id, row.user_id, {
     reminder: true,
+    /* The hour the email names, where the meetings say it is not the booking's. */
+    ...(slot ? { slot } : {}),
+    /* S-22: the intake chaser's queued row, through the one pre-send gate. */
+    sender: 'chaser:chase_intake',
+    origin: { queue: 'lead_responses', rowId: row.id },
   });
+
+  /* Who handles it could not be read: the row waits, attempt given back (SR-11). */
+  if (!outcome.sent && outcome.deferred) return { sent: false, deferred: true };
+  /* The gate stopped it: the day-before reminder or the owner already asked
+     today, or the chaser was switched off. Ordinary, never a send failure. */
+  if (!outcome.sent && outcome.skipped) return { sent: false, reason: outcome.error ?? 'gate_refused' };
 
   if (!outcome.sent) {
     // Same as the invoice chase: an approved send that failed is an error, and
@@ -751,7 +1132,7 @@ async function chaseIntake(
  * and the owner can always write themselves. Same doctrine as
  * `IntakeReminderService`.
  */
-const CHASE_AFTER_MS = 5 * 24 * 60 * 60 * 1000;
+export const CHASE_AFTER_MS = 5 * 24 * 60 * 60 * 1000;
 
 /**
  * Find what the approved automations would act on, and queue it.
@@ -770,6 +1151,16 @@ async function enqueueApprovedChases(): Promise<number> {
     // Nothing for the sweep to queue: the lead invite is written by the alert
     // path at the moment the owner is told, so it has its own clock.
     if (!automation.sweepQueues) continue;
+
+    /*
+     * A switch that clears no gap has nothing to sweep (`gapId: null`, the two
+     * OQ-15 entries). They carry no `sweepQueues` either, so the line above
+     * already skips them; this one is what lets the code below read a plain
+     * `GapId`, and keeps them skipped if someone ever adds a kind to one.
+     * Written inline rather than with `hasGap` so the batch test's module
+     * mock, which exports only the registry, keeps working.
+     */
+    if (automation.gapId === null) continue;
 
     /*
      * Somebody else sends this one.
@@ -816,10 +1207,26 @@ async function enqueueApprovedChases(): Promise<number> {
          */
         if (!(await automationApplies(userId, automation))) continue;
 
-        const gaps = await findGaps(userId, { only: [automation.gapId], named: SWEEP_PER_BUSINESS });
+        const gaps = await findGaps(userId, {
+          only: [automation.gapId, ...(automation.alsoGapIds ?? [])],
+          named: SWEEP_PER_BUSINESS,
+        });
         const items = gaps.flatMap(gap => gap.items);
 
         for (const item of items) {
+          /*
+           * A ROW THAT DOES ANOTHER JOB IS NOT THIS CHASER'S (Learning Loop
+           * Phase A 5a-X, owner decision OQ-14).
+           *
+           * `enquiry_unanswered` also holds strangers who emailed in, and the
+           * owner decided the platform never writes first to them. Their rows
+           * carry `jobId: 'email_enquiry'`, which no chaser declares, so the
+           * sweep never queues them. Generic on purpose: any row whose own job
+           * differs from the chaser's job is skipped. The pre-send gate refuses
+           * the same send again (`never_automatic`) if anything else reaches it.
+           */
+          if (item.jobId && item.jobId !== automation.jobId) continue;
+
           const dueAt = whenDue(automation, item, row);
 
           /*
@@ -882,10 +1289,40 @@ async function enqueueApprovedChases(): Promise<number> {
           // From the registry, which is also where the consent check reads it.
           const kind = automation.sweepQueues;
 
+          /*
+           * THE UNIT OF WORK. Per MEETING for the automations that say so
+           * (`queuesPerMeeting`): a package's sessions and a make-up session
+           * each get their own row, where per booking they collapsed into one
+           * for ever (ClickUp 1gaepaw0wjg). A legacy booking with no meeting
+           * rows has no `meetingId` and keeps the booking.
+           */
+          const perMeeting = Boolean(automation.queuesPerMeeting && item.meetingId);
+          const queueEntity = perMeeting ? (item.meetingId as string) : item.entityId ?? null;
+
           // The unique index makes a repeat a no-op, but checking first keeps
           // the sweep from writing the same row on every five-minute run.
-          if (await leadResponseRepository.hasRowFor(userId, kind, item.contactId, item.entityId ?? null)) {
+          if (await leadResponseRepository.hasRowFor(userId, kind, item.contactId, queueEntity)) {
             continue;
+          }
+
+          /*
+           * THE HAND-OVER from rows queued per booking before this change. One
+           * that already went out for this very hour, or is still to go, speaks
+           * for the meeting; a second row would remind or complete it twice.
+           * See `meetingQueue.ts` for exactly when an old row covers a meeting.
+           */
+          if (perMeeting && item.entityId) {
+            const legacy = await leadResponseRepository.findRowFor(userId, kind, item.contactId, item.entityId);
+            /* Fails OPEN here, deliberately (SA S3): an unreadable old row
+               queues the meeting row, and the dispatcher re-checks both at send
+               time, deferring when it cannot read them. */
+            if (legacy.ok && legacy.row) {
+              const covered =
+                kind === 'meeting_reminder'
+                  ? legacyReminderCoversMeeting(legacy.row, { start: item.eventAt ?? item.since, dueAt })
+                  : legacyCompletionCoversMeeting(legacy.row);
+              if (covered) continue;
+            }
           }
 
           const { data } = await leadResponseRepository.enqueue({
@@ -893,10 +1330,43 @@ async function enqueueApprovedChases(): Promise<number> {
             contactId: item.contactId,
             kind,
             dueAt,
-            entityId: item.entityId ?? null,
+            entityId: queueEntity,
           });
 
           if (data) queued += 1;
+        }
+
+        /*
+         * THE LAST CALL, where the automation has one (today: the quote
+         * chaser's "runs out tomorrow").
+         *
+         * Due `hoursBefore` the start of the deadline day, so on the day
+         * before. Queued only while it is still the day before: once the last
+         * day has begun, "tomorrow" is false, and a last call is never sent
+         * late. One row per item for its own kind, so it can never repeat, and
+         * the dispatcher re-checks the quote and the weekly limit at send.
+         */
+        if (automation.lastCall) {
+          const call = automation.lastCall;
+          const due = await findGaps(userId, { only: [call.gapId], named: SWEEP_PER_BUSINESS });
+          for (const item of due.flatMap(gap => gap.items)) {
+            const day = item.eventAt ? Date.parse(`${item.eventAt.slice(0, 10)}T00:00:00Z`) : NaN;
+            if (Number.isNaN(day)) continue;
+            const dueAt = new Date(day - call.hoursBefore * 60 * 60 * 1000);
+            if (dueAt.getTime() > Date.now() || Date.now() >= day) continue;
+
+            if (await leadResponseRepository.hasRowFor(userId, call.kind, item.contactId, item.entityId ?? null)) {
+              continue;
+            }
+            const { data } = await leadResponseRepository.enqueue({
+              userId,
+              contactId: item.contactId,
+              kind: call.kind,
+              dueAt,
+              entityId: item.entityId ?? null,
+            });
+            if (data) queued += 1;
+          }
         }
       } catch (err) {
         // One business failing must not stop the sweep for the rest.

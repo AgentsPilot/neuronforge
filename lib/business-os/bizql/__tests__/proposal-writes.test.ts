@@ -178,8 +178,15 @@ describe('nudging a quote', () => {
 
     const result = await nudge();
 
-    /* `automated` only for an agent run (`kernel`); this context is not one. */
-    expect(svc.sendQuoteReminder).toHaveBeenCalledWith(QUOTE, CTX.userId, { automated: false });
+    /* `automated` only for an agent run (`kernel`); this context is not one.
+       Learning Loop Phase A 5a (SA Code Review 5a, "one gate, required sender"):
+       every send verb names its sender through `senderForRun`, and a context that
+       is not an agent run is the owner; `origin` says which verb sent it. */
+    expect(svc.sendQuoteReminder).toHaveBeenCalledWith(QUOTE, CTX.userId, {
+      automated: false,
+      sender: 'owner',
+      origin: { action: 'proposals.remind' },
+    });
     expect(svc.sendProposal).not.toHaveBeenCalled();
     expect(result.applied).toBe(true);
   });

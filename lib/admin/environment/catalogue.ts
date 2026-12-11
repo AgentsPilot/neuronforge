@@ -41,7 +41,7 @@ export type EnvConfigShape = 'url' | 'host' | 'integer' | 'enum' | 'gitSha' | 'r
 export type EnvFlagParser = 'lenient' | 'strict-true';
 
 /** OQ-10: how a `personal` value is summarised. */
-export type EnvPersonalKind = 'single' | 'list-admin-emails' | 'list-boost-accounts' | 'list-email-allowlist';
+export type EnvPersonalKind = 'single' | 'list-boost-accounts' | 'list-email-allowlist';
 
 /** SA-C13: why an entry may be read by no code in the scanned roots. */
 export interface EnvConsumedBy {
@@ -241,8 +241,11 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
   config('SUPABASE_REQUEST_TIMEOUT_MS', 'database', 'How long a database request may take before it is abandoned, in milliseconds; unset uses the built-in timeout.', 'integer'),
 
   // 3. Admin & sign-in
-  personal('ADMIN_EMAILS', 'admin', 'Addresses granted admin access by configuration, in addition to the admin users table; changing it needs a redeploy.', 'list-admin-emails', OPTIONAL, {
-    seeAlsoPath: '/admin/settings',
+  // ADMIN_EMAILS_ENV_REMOVAL (SA R-3, R-4): kept as a retired entry so a leftover
+  // value on any deployment shows as Set with the should-not-be-set warning. The
+  // consumedBy marker also makes the drift guard (G3-1c) fail if code reads it again.
+  personal('ADMIN_EMAILS', 'admin', 'Retired: admin access now comes only from the admin users table and no code reads this setting; it must not be set on any deployment.', 'single', exp('X', 'X', 'X'), {
+    consumedBy: { by: 'environment-page', note: 'Retired; read only by the admin Environment page, which reports a leftover value as Set with a should-not-be-set warning.' },
   }),
   config('NEXT_PUBLIC_GOOGLE_SIGNIN_CLIENT_ID', 'admin', 'Google client ID for "Continue with Google" on a signup invite; unset means the button is off.', 'identifier'),
   personal('SYSTEM_ADMIN_USER_ID', 'admin', "The platform's own account; activity recorded against it counts as the platform's, not a customer's.", 'single'),
@@ -260,7 +263,15 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
   secret('GROQ_API_KEY', 'ai', 'Key for Groq-hosted models.'),
   secret('KIMI_API_KEY', 'ai', 'Key for Kimi (Moonshot) models.'),
   config('OPENAI_MODEL', 'ai', 'Overrides the model one older orchestration route uses; unset uses that route\'s default.', 'identifier'),
-  config('OPENAI_CHAT_MODEL', 'ai', 'Overrides the model the Business OS AI data layer chat uses; unset uses its default.', 'identifier'),
+  /*
+   * `OPENAI_CHAT_MODEL` stood here. It overrode the model the Business OS "AI
+   * data layer" chat (v2) used, and that stack was deleted on 2026-12-09 along
+   * with chat v1 and the un-landed redesign. Nothing reads the name now, so the
+   * drift guard reported it unreferenced — dead code hiding dead configuration.
+   *
+   * If it is still SET on a deployment, removing it there is a separate
+   * environment change, not a code one.
+   */
 
   // 6. Plugins & OAuth
   config('GOOGLE_CLIENT_ID', 'plugins', 'Google OAuth client used by the Google plugins (Gmail, Drive, Calendar, Sheets, Docs and others).', 'identifier'),
@@ -365,12 +376,10 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
   secret('MAINTENANCE_BYPASS_SECRET', 'tokens', 'Signs the cookie that lets an admin past the maintenance page; unset or shorter than 32 characters means no bypass can be issued.', exp('R', 'R', 'O'), { docLink: FLAGS_DOC }),
 
   // 11. Feature switches
-  flag('NEXT_PUBLIC_USE_V6_AGENT_GENERATION', 'features', 'Uses the V6 agent generation pipeline in agent creation.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
-  flag('NEXT_PUBLIC_USE_V6_REVIEW_MODE', 'features', 'With V6 on, shows the review step before compiling; on unless set otherwise.', 'lenient', true, OPTIONAL, { docLink: FLAGS_DOC }),
-  flag('NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION', 'features', 'Offers calibration right after an agent is created.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
-  flag('NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION', 'features', 'Legacy agent-creation route only: the thread-based flow.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
-  flag('NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI', 'features', 'Legacy agent-creation route only: the newer builder UI.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
-  flag('NEXT_PUBLIC_USE_AI_DATA_LAYER', 'features', 'Business OS chat uses the AI data layer with tool calling. One chat route reads this switch strictly, so there only the exact word true turns it on.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
+  /* Six retired switches were removed from this catalogue on 2026-12-07
+     (docs/workplans/retire-always-on-feature-flags-workplan.md, F-2): no code
+     reads them and both Vercel projects are clean. A leftover value would show
+     as Uncategorised, and the drift guard fails if code reads one again. */
   flag('CALIBRATION_AUTO_RCA_ENABLED', 'features', 'Adds an AI root-cause analysis to failed-calibration admin alerts; only the exact word true turns it on.', 'strict-true', false, OPTIONAL, { docLink: FLAGS_DOC }),
   flag('NEXT_PUBLIC_ENABLE_BUSINESS_DELETE', 'features', 'Draws the customer "delete my business" surface; the server makes its own check.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
   flag('NEXT_PUBLIC_BUSINESS_OS_CREDIT_HISTORY', 'features', 'Shows the owner\'s Credit history on the Credits card.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
@@ -379,6 +388,10 @@ export const ENVIRONMENT_CATALOGUE: readonly EnvCatalogueEntry[] = [
   flag('BUSINESS_OS_ACCOUNT_SELF_DELETE_ENABLED', 'features', 'Lets an owner delete their own Business OS account; only the exact word true turns it on.', 'strict-true', false),
   flag('BUSINESS_OS_PLAN_CANCEL_EMAILS_ENABLED', 'features', 'Emails the owner when they cancel their plan, when it ends at once, or when they keep it; needs the Resend sender address set as well, or nothing is sent and an alert is logged.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
   flag('BUSINESS_OS_ISSUE_REPORTING_ENABLED', 'features', 'Lets a signed-in owner send a problem report from Business OS; off, the report route answers not found to everyone.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
+  // Learning Loop Phase A slice 3 (OQ-7): paused by the owner until a reviewer screen exists.
+  flag('INSIGHT_HYPOTHESES_ENABLED', 'features', 'Lets the weekly insight hypotheses run ask the model for new findings. While off the run is paused: it reads nothing, calls no model and writes nothing. Leave unset until a reviewer screen for the findings exists.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
+  // Learning Loop Phase B (B1-R12, OB-4): platform-wide, off until the B-6 deploy is Ready (ENV-B4).
+  flag('ADVISOR_QUIETING_ENABLED', 'features', 'Lets the advisor offer to keep quiet about a kind of suggestion the owner keeps turning down, and hides the kinds she said to keep quiet. Off: nothing is asked and nothing is hidden. The same for every business.', 'lenient', false, OPTIONAL, { docLink: FLAGS_DOC }),
   configEnum('BOS_ENTITLEMENTS_MODE', 'features', 'How Business OS plan limits are applied: off, shadow (measured, not enforced) or enforce. A launch check can downgrade enforce to shadow, so this shows what was asked for.', ['off', 'shadow', 'enforce']),
   flag('V6_SEMANTIC_SKELETON_ENABLED', 'features', 'V6 pipeline: builds a semantic skeleton before formalising; only the exact word true turns it on.', 'strict-true', false),
   flag('V6_VALIDATION_DRIVEN_ENABLED', 'features', 'V6 pipeline: validation-driven formalising; only the exact word true turns it on.', 'strict-true', false),

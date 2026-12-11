@@ -50,7 +50,8 @@ export async function POST(
   const { id } = await params;
 
   try {
-    const outcome = await resendProposal(id, user.id);
+    /* S-43 (Phase A 5b): the owner pressing Resend, recorded through the gate. */
+    const outcome = await resendProposal(id, user.id, 'owner');
 
     if (!outcome.ok) {
       const refusal = REFUSALS[outcome.reason] ?? { status: 400, code: outcome.reason };

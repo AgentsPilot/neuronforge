@@ -48,6 +48,8 @@ const SCREEN_FILES = [
   `${ROOT}/components/DrawerBox.tsx`,
   // Data export DE-10a (the Data export section above the danger area)
   ...DATA_EXPORT_FILES(),
+  // Learning loop Phase B, B-2 (the Learning loop measures section)
+  `${ROOT}/components/LearningLoopMeasuresSection.tsx`,
 ];
 
 /** Data export DE-10a: the Data export box, its send dialog (MX-5) and its copy. */

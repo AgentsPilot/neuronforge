@@ -188,7 +188,16 @@ export interface DetectorAttention {
   detectorId: string;
   viewed: number;
   acted: number;
+  /**
+   * Dismissals, INCLUDING snoozes.
+   *
+   * One snooze rule, held in `learnAttention` (A0-R4, A1-R1): a snooze is a
+   * `dismissed` reaction with the sub-reason `snoozed`. It is counted here and
+   * ALSO in `snoozed` below, which is a subset of this figure, never added to it.
+   */
   dismissed: number;
+  /** The part of `dismissed` that was a snooze. A subset, not an extra count. */
+  snoozed: number;
   /** She turned it over to an agent, which is the strongest kind of acting. */
   automated: number;
   /**
@@ -198,12 +207,145 @@ export interface DetectorAttention {
    * disagreed with, and the difference matters before anything ranks on it.
    */
   seenAndLeft: number;
+  /**
+   * Reactions recorded in the D-1 vocabulary on ADVISOR rows (Learning Loop
+   * Phase A slice 6, A1-R1): the new `reaction` column, beside the legacy
+   * `action` counted above. Absent when there are none. The prioritizer lets
+   * them move the preference term only once there are at least three for the
+   * detector (R-6, slice 1 D-3 as ruled), and never counts a row twice: a
+   * row is counted here OR above, by which column it carries.
+   */
+  fromReactions?: ReactionCounts;
+}
+
+/** Counts per reaction in the D-1 vocabulary (A1-R1). */
+export interface ReactionCounts {
+  approved: number;
+  edited: number;
+  dismissed: number;
+  ignored: number;
+  expired: number;
+}
+
+/** One reaction, as `learnAttention` reads it, newest first in every list. */
+export interface ReactionEvent {
+  reaction: 'approved' | 'edited' | 'dismissed' | 'ignored' | 'expired';
+  subReason: string | null;
+  at: string;
+}
+
+/**
+ * What she did with one recommendation TYPE, inside the window (A1-R4).
+ *
+ * The type is stable (A1-R2): the detector id for an advisor card, the J job
+ * id plus action for a Needs-you item, the job id plus sender for a held send.
+ * Legacy advisor rows are read through the A1-R1 mapping (OQ-4, no backfill):
+ * `acted` and `automated` are `approved`, `dismissed` is `dismissed`, `snoozed`
+ * is `dismissed` with the sub-reason `snoozed`, `viewed` is exposure only.
+ *
+ * Captured for every surface; RANKED only for advisor cards (R-6 scope).
+ * Needs-you stats are exposed for Phase B and never reorder or hide a row.
+ */
+export interface RecommendationTypeStats {
+  recommendationType: string;
+  surface: 'advisor' | 'needs_you' | 'other';
+  counts: ReactionCounts;
+  /** Times shown (`viewed` rows). The denominator of every rate (W-Q10). */
+  exposures: number;
+  /** The most recent reactions, newest first, at most `RECENT_REACTIONS`. */
+  recent: ReactionEvent[];
+  /** The current run of consecutive `dismissed`, `expired` or `ignored`, from the newest. */
+  negativeRun: number;
+  /** The current run of consecutive clean `approved` (not edited), from the newest. */
+  cleanApprovedRun: number;
+}
+
+/**
+ * How her FOLLOWED advice on one detector's cards turned out, inside the window.
+ *
+ * One verdict per action (the newest horizon measured), and only for cards she
+ * acted on or automated: see `MeasurementRepository.verdictCountsSince`.
+ * `unmeasurable` is carried so "we looked and could not tell" stays visible,
+ * and it moves no ranking (A0-R15).
+ */
+export interface DetectorOutcomes {
+  detectorId: string;
+  improved: number;
+  worsened: number;
+  unchanged: number;
+  unmeasurable: number;
 }
 
 export interface AttentionPart extends PartRead {
   byDetector: DetectorAttention[] | null;
-  /** How many cards she has ever been shown, as the denominator for all of it. */
+  /**
+   * How many history rows fell inside the window, as the denominator for all of
+   * it. Since slice 1 of the learning loop this is the 90-day window, not her
+   * whole history (A0-R5).
+   */
   everShown: number | null;
+  /**
+   * Outcome verdicts per detector, inside the same window (A0-R14).
+   *
+   * OPTIONAL and separately nullable, because it is a second read: `null` means
+   * the measurements could not be read, which the ranking treats as no outcome
+   * term (neutral), and it does not make the history itself unreadable.
+   * `undefined` means this part was built without it (a failed part, a fixture).
+   */
+  outcomes?: DetectorOutcomes[] | null;
+  /**
+   * Per recommendation type, every surface (A1-R4, slice 6). Optional like
+   * `outcomes`: `undefined` on a part built without it, `null` when the
+   * history was unreadable.
+   */
+  byType?: RecommendationTypeStats[] | null;
+  /**
+   * Which advisor types are quiet, and the runs counted after each type's
+   * `run_from` (Phase B, SB-3). PRESENT ONLY when the caller passed the quiet
+   * reader (SA WR-3): `buildLearned` never does, so the detect cron, chat and
+   * every other `buildBusinessState` caller carry no `quiet` and never read
+   * the table. Only the advisor GET and the press read it, through `learnQuiet`.
+   */
+  quiet?: QuietPart;
+}
+
+// ── which advisor types are quiet (learning loop Phase B, B-4) ──────────────
+
+/** The three quiet states (the fourth stored state, `shown`, is not quiet). */
+export type QuietStateValue = 'quiet_not_now' | 'quiet_not_relevant' | 'quiet_unanswered';
+
+/** One advisor type that is quiet at `now`. */
+export interface QuietType {
+  recommendationType: string;
+  state: QuietStateValue;
+  /** ISO; null with `quiet_not_relevant` means until the owner brings it back. */
+  hiddenUntil: string | null;
+  /** The card that triggered the spell, for the owner-view fallback title. */
+  insightId: string | null;
+}
+
+/**
+ * The `quiet` part (SB-3). Its read is its own (SA condition 3): an
+ * unreadable quiet state never touches `byDetector`, `byType` or the ranking,
+ * and an unreadable history never hides `active`.
+ */
+export interface QuietPart extends PartRead {
+  /** Effective quiet types at `now`. Null when the quiet state was unreadable. */
+  active: QuietType[] | null;
+  /**
+   * Per ADVISOR type, the negative run counted only over reactions after that
+   * type's `run_from` (the whole 90-day window when it has no row, OB-9).
+   * Null when the history or the quiet state was unreadable, or when the caller
+   * asked for no runs.
+   */
+  runByType: Record<string, number> | null;
+  /**
+   * WR-2: per ADVISOR type with a run of at least one, the `created_at`
+   * (database time, as read) of the newest reaction counted in `runByType`.
+   * The press passes it to `startSpell` as `run_from`. Null exactly when
+   * `runByType` is null.
+   */
+  runEndsAt: Record<string, string> | null;
 }
 
 // ── what onboarding recorded about what she wants ───────────────────────────
@@ -249,6 +391,17 @@ export interface OnboardingPart extends PartRead {
   painPoints: string[] | null;
   goals: string[] | null;
   revenueTier: string | null;
+  /**
+   * What she chose when actually ASKED (`user_preferences.help_priorities`,
+   * stamped by `help_priorities_confirmed_at`), unlike the two fields above.
+   *
+   * Carried here since slice 1 of the learning loop (A0-R2), because the
+   * prioritizer now reads concerns ONLY from this part; before that it read
+   * them itself. `null` means never asked (or unreadable, which ranks the same
+   * way: the lift only ever lifts), `[]` means asked and she chose none.
+   * Optional so a part built before this field existed stays valid.
+   */
+  stated?: string[] | null;
 }
 
 // ── the face ────────────────────────────────────────────────────────────────

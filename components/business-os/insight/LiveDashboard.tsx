@@ -36,11 +36,14 @@ import { DailyBriefingCard } from './DailyBriefingCard';
 import { NeedsYouCard, type GapView } from './NeedsYouCard';
 import { YourStaffCard } from './YourStaffCard';
 import { automationForInsight } from '@/lib/business-os/automations/catalog';
+import type { JobHandlers } from '@/lib/business-os/jobs/whoHandles';
 import type { InstalledAgentRow, OperationalItem } from './InsightAdvisorCard';
 import { isOpenStatus } from '@/lib/business-os/insight/openStatuses';
 import { cardThisBelongsInside } from '@/lib/business-os/insight/visible/rollUp';
 import { briefingLines } from '@/lib/business-os/briefing/briefingLines';
 import { InsightAdvisorCard } from './InsightAdvisorCard';
+import { QuietQuestion } from './QuietQuestion';
+import { QuietHiddenList } from './QuietHiddenList';
 import { createLogger } from '@/lib/logger';
 
 const logger = createLogger({ module: 'LiveDashboard' });
@@ -259,6 +262,12 @@ interface LiveDashboardProps {
    * is a checkbox people skip.
    */
   automations?: OperationalItem[];
+  /**
+   * Who handles each client job, from `/api/business-os/gaps` (`handlers`).
+   * Passed through to the advisor card, which offers no send where a chaser or
+   * an agent owns the job (J-R6). Absent means unknown, which is the owner.
+   */
+  handlers?: JobHandlers;
   /** Refetch after an action clears something, so the row leaves. */
   onGapsChanged?: () => void;
   greeting?: 'morning' | 'afternoon' | 'evening';
@@ -571,6 +580,7 @@ export function LiveDashboard({
   userName,
   gaps,
   automations,
+  handlers,
   onGapsChanged,
   greeting = 'morning',
   setupItems = [],
@@ -648,7 +658,7 @@ export function LiveDashboard({
     afternoon: 'Good afternoon',
     evening: 'Good evening'
   }[greeting];
-  const { insights, vectorMaturity, autonomousWork, healthSummary, runAction, markSeen, refresh: refreshInsights, loading: insightsLoading } = useInsights();
+  const { insights, vectorMaturity, autonomousWork, healthSummary, runAction, markSeen, refresh: refreshInsights, loading: insightsLoading, quietPrompt, answerQuiet, closeQuietPrompt, quiet, showAgain } = useInsights();
   /* Whether the insights have answered at least once: later re-reads (after a
      change on the team card) must not look like the first load. */
   const [insightsLoadedOnce, setInsightsLoadedOnce] = useState(false);
@@ -1061,7 +1071,14 @@ export function LiveDashboard({
       void refreshInsights();
     };
     window.addEventListener('business-os:automation-installed', onInstalled);
-    return () => window.removeEventListener('business-os:automation-installed', onInstalled);
+    /* A record a card is about changed (a task completed): the server has
+       re-asked that card's detector, so read the cards again. */
+    const onInsightsChanged = () => void refreshInsights();
+    window.addEventListener('business-os:insights-changed', onInsightsChanged);
+    return () => {
+      window.removeEventListener('business-os:automation-installed', onInstalled);
+      window.removeEventListener('business-os:insights-changed', onInsightsChanged);
+    };
   }, [loadInstalledAutomations, refreshInsights]);
 
   /*
@@ -4262,14 +4279,40 @@ export function LiveDashboard({
           onAgentInstalled={refreshInsights}
           installedAutomationIds={installedAutomationIds}
           installedAgents={installedAgents}
+          handlers={handlers}
+          quietPrompt={quietPrompt}
+          onQuietAnswer={answerQuiet}
+          onQuietClose={closeQuietPrompt}
+          quietTypes={quiet.types}
+          onShowAgain={showAgain}
         />
       ) : (
+        <>
+        {/*
+          The quiet question (B-5) when the press emptied the carousel: there
+          is no advisor card left to carry it, so it sits above the idle card.
+        */}
+        {quietPrompt && (
+          <QuietQuestion
+            key={quietPrompt.insightId}
+            insightId={quietPrompt.insightId}
+            onAnswer={answerQuiet}
+            onClose={closeQuietPrompt}
+          />
+        )}
         <AdvisorIdleCard
           isSetup={!hasPublished}
           isRTL={isRTL}
           t={t}
           onPublish={() => onConfigureClick?.('website')}
         />
+        {/*
+          The hidden list (B-6) when no advisor card is on screen: an owner who
+          has quieted every kind of advice must still see the list and bring
+          one back. Renders nothing when nothing is quiet.
+        */}
+        <QuietHiddenList types={quiet.types} onShowAgain={showAgain} />
+        </>
       ))}
 
       {/*

@@ -20,13 +20,32 @@ import { POST } from '../route';
 
 const execute = jest.fn();
 const createActivity = jest.fn();
+const findDraftBody = jest.fn();
+const findInvoice = jest.fn();
 
 jest.mock('@/lib/auth', () => ({ getUser: jest.fn() }));
+/* Learning Loop Phase A 5b/6: the owner send now passes the one pre-send gate,
+   reads the contact user-scoped and records a Needs-you reaction. This file is
+   about the reply itself; those seams are proven in their own suites, and a
+   unit test must not reach the network. */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
+jest.mock('@/lib/repositories/CRMContactRepository', () => ({
+  crmContactRepository: { findById: jest.fn(async () => ({ data: { id: 'contact' }, error: null })) },
+}));
+jest.mock('@/lib/business-os/reactions/recordNeedsYouReaction', () => ({
+  ...jest.requireActual('@/lib/business-os/reactions/recordNeedsYouReaction'),
+  recordNeedsYouReaction: jest.fn(async () => undefined),
+}));
 jest.mock('@/lib/server/plugin-executer-v2', () => ({
   PluginExecuterV2: { getInstance: jest.fn(async () => ({ execute })) },
 }));
 jest.mock('@/lib/repositories/CRMActivityRepository', () => ({
-  CRMActivityRepository: jest.fn(() => ({ create: createActivity })),
+  CRMActivityRepository: jest.fn(() => ({ create: createActivity, findDraftBody })),
+}));
+jest.mock('@/lib/repositories/PaymentRepository', () => ({
+  paymentInvoiceRepository: { findById: (...args: unknown[]) => findInvoice(...args) },
 }));
 jest.mock('@/lib/services/AuditTrailService', () => ({
   AuditTrailService: { getInstance: () => ({ log: jest.fn(() => Promise.resolve()) }) },
@@ -51,6 +70,8 @@ beforeEach(() => {
   // The executer answers an ExecutionResult: the message id lives on `data` (PROD-1b, SA condition 1).
   execute.mockResolvedValue({ success: true, data: { message_id: 'sent-1' } });
   createActivity.mockResolvedValue({ data: { id: 'act-1' }, error: null });
+  findDraftBody.mockResolvedValue({ data: null, error: null });
+  findInvoice.mockResolvedValue({ data: null, error: null });
 });
 
 describe('POST /api/business-os/gaps/reply', () => {
@@ -236,5 +257,106 @@ describe('POST /api/business-os/gaps/reply — a reply that did not go (PROD-1b,
     expect((await response.json()).data.sentMessageId).toBe('sent-1');
     expect(execute.mock.calls.map((c) => c[2])).toEqual(['reply_to_email', 'delete_draft']);
     expect(createActivity).toHaveBeenCalledWith(expect.objectContaining({ activity_type: 'reply_sent' }));
+  });
+});
+
+describe('POST /api/business-os/gaps/reply — what the owner did with the draft', () => {
+  it('keeps the draft beside what was sent, so "sent as drafted" can be checked', async () => {
+    findDraftBody.mockResolvedValue({ data: 'On my way.', error: null });
+    await POST(post({ action: 'send', contactId: CONTACT, threadId: 't', draftId: 'draft-7', body: 'On my way.' }));
+    expect(findDraftBody).toHaveBeenCalledWith('user-1', CONTACT, 'draft-7');
+    expect(createActivity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        activity_type: 'reply_sent',
+        source_draft_id: 'draft-7',
+        draft_body: 'On my way.',
+        description: 'On my way.',
+      })
+    );
+  });
+
+  it('still sends and records when the draft text cannot be read', async () => {
+    findDraftBody.mockResolvedValue({ data: null, error: new Error('read failed') });
+    const response = await POST(
+      post({ action: 'send', contactId: CONTACT, threadId: 't', draftId: 'draft-7', body: 'Hi' })
+    );
+    expect(response.status).toBe(200);
+    const recorded = createActivity.mock.calls[0][0];
+    expect(recorded.source_draft_id).toBe('draft-7');
+    expect(recorded.draft_body).toBeUndefined();
+  });
+
+  it('does not look for a draft when the reply was not sent from one', async () => {
+    await POST(post({ action: 'send', contactId: CONTACT, threadId: 't', body: 'Hi' }));
+    expect(findDraftBody).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/business-os/gaps/reply — write: the owner\'s own note about an invoice', () => {
+  const INVOICE = '99999999-8888-7777-6666-555555555555';
+  const writeBody = { action: 'write', contactId: CONTACT, entityId: INVOICE, subject: 'About invoice INV-1', body: 'A quick note.' };
+  const openInvoice = {
+    id: INVOICE,
+    contact_id: CONTACT,
+    status: 'overdue',
+    client_email: 'client@example.com',
+    invoice_number: 'INV-1',
+  };
+
+  it('sends a new message to the address on the invoice and records it on the invoice', async () => {
+    findInvoice.mockResolvedValue({ data: openInvoice, error: null });
+    const response = await POST(post(writeBody));
+    expect(response.status).toBe(200);
+    expect(findInvoice).toHaveBeenCalledWith(INVOICE, 'user-1');
+    expect(execute).toHaveBeenCalledWith(
+      'user-1',
+      'google-mail',
+      'send_email',
+      expect.objectContaining({
+        recipients: { to: ['client@example.com'] },
+        content: expect.objectContaining({ subject: 'About invoice INV-1', body: 'A quick note.' }),
+      })
+    );
+    expect(createActivity).toHaveBeenCalledWith(
+      expect.objectContaining({ activity_type: 'email', source_entity_id: INVOICE })
+    );
+    /* Not reply_sent: that would mark every open conversation answered. */
+    expect(createActivity.mock.calls.map((c) => c[0].activity_type)).not.toContain('reply_sent');
+  });
+
+  it('refuses an invoice that belongs to a different client, before sending anything', async () => {
+    findInvoice.mockResolvedValue({ data: { ...openInvoice, contact_id: 'someone-else' }, error: null });
+    const response = await POST(post(writeBody));
+    expect(response.status).toBe(404);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('refuses an invoice that is already paid', async () => {
+    findInvoice.mockResolvedValue({ data: { ...openInvoice, status: 'paid' }, error: null });
+    const response = await POST(post(writeBody));
+    expect(response.status).toBe(409);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the invoice has no client email', async () => {
+    findInvoice.mockResolvedValue({ data: { ...openInvoice, client_email: null }, error: null });
+    const response = await POST(post(writeBody));
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe('no_client_email');
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('records nothing when the recipient guard suppresses the message', async () => {
+    findInvoice.mockResolvedValue({ data: openInvoice, error: null });
+    execute.mockResolvedValue({ success: true, data: { allowlist_suppressed: true } });
+    const response = await POST(post(writeBody));
+    expect(response.status).toBe(409);
+    expect(createActivity).not.toHaveBeenCalled();
+  });
+
+  it('rejects a write with no invoice named', async () => {
+    const response = await POST(post({ action: 'write', contactId: CONTACT, body: 'Hi' }));
+    expect(response.status).toBe(400);
+    expect(execute).not.toHaveBeenCalled();
   });
 });

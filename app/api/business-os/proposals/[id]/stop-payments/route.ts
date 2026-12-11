@@ -7,7 +7,8 @@
  * they could reach it — `cancelBooking` by `booking_id`, `cancelPlan` by
  * `subscription_id` — and a milestone quote raised outside a booking has
  * neither, so its stages sat `pending` forever, counted as owed and chased at
- * the client on days 1, 3 and 7. See `cancelQuoteStages` for the full note.
+ * the client on its overdue milestones (then days 1, 3 and 7; 3 and 7 since
+ * 2026-12-09). See `cancelQuoteStages` for the full note.
  *
  * The sequence lives in the service, not here: the chat can stop a quote too,
  * and two copies of it would drift. What stays here is what a route owns —

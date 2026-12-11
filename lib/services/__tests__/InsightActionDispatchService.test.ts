@@ -13,7 +13,15 @@
  * is never handed out again.
  */
 
-import { drainInsightActions, LEASE_SECONDS, MAX_ATTEMPTS } from '../InsightActionDispatchService';
+import {
+  agentsOwnStatements,
+  agentStatementStartsAfter,
+  drainInsightActions,
+  LEASE_SECONDS,
+  MAX_ATTEMPTS,
+  sendInvoiceChase,
+} from '../InsightActionDispatchService';
+import { preSendGate } from '@/lib/business-os/jobs/preSendGate';
 import { insightActionRepository } from '@/lib/repositories/InsightActionRepository';
 
 /*
@@ -24,6 +32,22 @@ import { insightActionRepository } from '@/lib/repositories/InsightActionReposit
  */
 process.env.BOOKING_TOKEN_SECRET =
   process.env.BOOKING_TOKEN_SECRET || 'test-signing-key';
+
+/*
+ * The one pre-send gate (Learning Loop Phase A 5a) lets every send through
+ * here: this file is about what the send function does once it may send. The
+ * gate's own decisions (including W-Q11, the queued advisor chase refused) are
+ * proven in `lib/business-os/jobs/__tests__/preSendGate.test.ts`.
+ */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
+/* The drain loads the resolver's facts once per user (Phase A 5b); the gate is
+   mocked above, so the load only has to answer without reaching a repository. */
+jest.mock('@/lib/business-os/jobs/loadHandlerFacts', () => ({
+  createHandlerFactsCache: () => async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+  loadHandlerFacts: async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+}));
 
 jest.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() }),
@@ -91,6 +115,9 @@ jest.mock('@/lib/repositories/CRMContactRepository', () => ({
   crmContactRepository: { findById: async () => ({ data: contactState.data, error: null }) },
 }));
 
+/** Per-table overrides for list reads (see the Supabase double). */
+const tableRows: Record<string, unknown[]> = {};
+
 /** Rows the lead-response queue would return for this contact. */
 const leadResponseState: { rows: Array<{ id: string; kind: string }> } = { rows: [] };
 
@@ -108,8 +135,10 @@ jest.mock('@/lib/supabaseServer', () => ({
   supabaseServer: {
     from(table: string) {
       const chain: Record<string, unknown> = {
+        /* A table named in `tableRows` answers with its own rows; every other
+           list read keeps the shared `leadResponseState.rows`. */
         then: (resolve: (v: { data: unknown; error: null }) => unknown) =>
-          resolve({ data: leadResponseState.rows, error: null }),
+          resolve({ data: table in tableRows ? tableRows[table] : leadResponseState.rows, error: null }),
         // Routed by table: the booking reminder reads one profile row, every
         // other caller here reads a list.
         maybeSingle: async () => ({
@@ -133,9 +162,26 @@ jest.mock('@/lib/repositories/SchedulingRepository', () => ({
 }));
 
 /** Whether the standing reminder already has a row for this booking. */
-const standingReminder = { hasRow: false };
+const standingReminder: {
+  hasRow: boolean;
+  any: { ok: boolean; found: boolean };
+  anyCalls: unknown[][];
+} = { hasRow: false, any: { ok: true, found: false }, anyCalls: [] };
 jest.mock('@/lib/repositories/LeadResponseRepository', () => ({
-  leadResponseRepository: { hasRowFor: async () => standingReminder.hasRow },
+  leadResponseRepository: {
+    hasRowFor: async () => standingReminder.hasRow,
+    /* Per-meeting stand-down (SA S2): the ids it was asked about are recorded. */
+    hasRowForAny: async (...args: unknown[]) => {
+      standingReminder.anyCalls.push(args);
+      return standingReminder.any;
+    },
+  },
+}));
+
+/* The business's timezone for the not-yet-due refusal; null is UTC. */
+const zoneState: { zone: string | null } = { zone: null };
+jest.mock('@/lib/repositories/UserPreferencesRepository', () => ({
+  userPreferencesRepository: { findTimezone: async () => ({ data: zoneState.zone, error: null }) },
 }));
 
 /** A minimal queue that behaves the way the RPCs do. */
@@ -214,13 +260,23 @@ describe('drainInsightActions', () => {
     profileState.chase_invoices_enabled = true;
     bookingState.data = futureBooking();
     standingReminder.hasRow = false;
+    standingReminder.any = { ok: true, found: false };
+    standingReminder.anyCalls = [];
+    zoneState.zone = null;
+    (preSendGate as jest.Mock).mockClear();
     sendEmail.mockClear();
     sendEmail.mockImplementation(async () => ({ sent: true, provider: 'resend' }));
   });
   afterEach(() => jest.restoreAllMocks());
 
+  /*
+   * The drain mechanics run on `booking_reminder` rows, a kind slice 5a does not
+   * gate (SA CR5a-1). A queued `chase_invoice` row now reaches the gate as the
+   * advisor and is refused (W-Q11), so it can no longer prove a send.
+   */
   it('sends once per row and closes each one', async () => {
-    install([invoiceRow('a'), invoiceRow('b')]);
+    contactState.data = { email: 'client@example.com', first_name: 'Dana' };
+    install([bookingReminderRow('a'), bookingReminderRow('b')]);
 
     const result = await drainInsightActions();
 
@@ -235,7 +291,8 @@ describe('drainInsightActions', () => {
      * of them. Without the claim — a plain `select pending` — both runs would
      * pick up both rows and every client would be emailed twice.
      */
-    install([invoiceRow('a'), invoiceRow('b')]);
+    contactState.data = { email: 'client@example.com', first_name: 'Dana' };
+    install([bookingReminderRow('a'), bookingReminderRow('b')]);
 
     const [first, second] = await Promise.all([drainInsightActions(), drainInsightActions()]);
 
@@ -244,7 +301,8 @@ describe('drainInsightActions', () => {
   });
 
   it('does not re-claim a row that is already terminal', async () => {
-    install([invoiceRow('a')]);
+    contactState.data = { email: 'client@example.com', first_name: 'Dana' };
+    install([bookingReminderRow('a')]);
 
     await drainInsightActions();
     sendEmail.mockClear();
@@ -256,7 +314,7 @@ describe('drainInsightActions', () => {
   });
 
   it('reaps before it claims', async () => {
-    install([invoiceRow('a')]);
+    install([bookingReminderRow('a')]);
     await drainInsightActions();
 
     expect(queue.reapStale).toHaveBeenCalledWith(LEASE_SECONDS, MAX_ATTEMPTS);
@@ -461,7 +519,8 @@ describe('drainInsightActions', () => {
   });
 
   it('leaves a failed send retryable rather than losing it', async () => {
-    install([invoiceRow('a')]);
+    contactState.data = { email: 'client@example.com', first_name: 'Dana' };
+    install([bookingReminderRow('a')]);
     sendEmail.mockImplementation(async () => ({ sent: false, provider: 'none', error: 'provider down' }));
 
     const result = await drainInsightActions();
@@ -469,5 +528,209 @@ describe('drainInsightActions', () => {
     expect(result.failed).toBe(1);
     // Back to pending: a provider blip must not permanently lose a message.
     expect(queue.state.get('a')!.status).toBe('pending');
+  });
+
+  it('W-Q11: a queued advisor chase_invoice row drains to skipped, owned by another sender, and nothing is sent', async () => {
+    /* The test gate refuses advisor senders exactly as the real one does
+       (CR5a-1); the real gate's own decision is proven in preSendGate.test.ts. */
+    install([invoiceRow('a')]);
+
+    const result = await drainInsightActions();
+
+    expect(result.sent).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(queue.state.get('a')!.status).toBe('skipped');
+    expect(queue.markSkipped).toHaveBeenCalledWith('a', expect.stringMatching(/^owned_by:/));
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+});
+
+
+/*
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE SAFETY NET NAMES THE NEXT MEETING, AND CLAIMS IT (SA S2, ClickUp
+ * 1gaepaw0wjg).
+ *
+ * The standing reminder now claims the gate per meeting (`meeting:<id>`). The
+ * safety net claimed the booking, so the two no longer excluded each other,
+ * and a row for a PAST session silenced the net for the next one. The fake
+ * hands the meeting rows back through `leadResponseState.rows`, which is what
+ * the Supabase double answers every list read with.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+describe('the safety-net reminder, per meeting', () => {
+  let queue: ReturnType<typeof fakeQueue>;
+  function install(rows: Array<Record<string, unknown>>) {
+    queue = fakeQueue(rows);
+    for (const method of ['reapStale', 'claimDue', 'markSent', 'markSkipped', 'markFailed', 'countSentSince'] as const) {
+      jest.spyOn(insightActionRepository, method).mockImplementation(queue[method] as never);
+    }
+  }
+  const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+  const meetingRow = (id: string, start: string, status: string | null = null) =>
+    ({ id, kind: 'meeting', booking_id: 'b1', start_time: start, end_time: null, meeting_status: status, session_number: 1, occurrence_number: 1 });
+
+  beforeEach(() => {
+    contactState.data = { email: 'client@example.com', first_name: 'Dana' };
+    profileState.meeting_reminder_enabled = false;
+    /* The booking's own hour is long gone: a make-up is what is ahead. */
+    bookingState.data = futureBooking({ start_time: at(-13 * 24) });
+    standingReminder.hasRow = false;
+    standingReminder.any = { ok: true, found: false };
+    standingReminder.anyCalls = [];
+    (preSendGate as jest.Mock).mockClear();
+    sendEmail.mockClear();
+    sendEmail.mockImplementation(async () => ({ sent: true, provider: 'resend' }));
+  });
+  afterEach(() => {
+    leadResponseState.rows = [];
+    jest.restoreAllMocks();
+  });
+
+  it('reminds about the next meeting and claims the gate on it', async () => {
+    leadResponseState.rows = [meetingRow('m-old', at(-13 * 24), 'no_show'), meetingRow('m-next', at(30))] as never;
+    install([bookingReminderRow('a')]);
+
+    const result = await drainInsightActions();
+
+    /* The booking-clock rule said "appointment has passed" and sent nothing. */
+    expect(result.sent).toBe(1);
+    const entities = (preSendGate as jest.Mock).mock.calls.map(call => (call[0] as { entity: { id: string } }).entity.id);
+    expect(entities).toEqual(['meeting:m-next']);
+  });
+
+  it('stands down only for the booking id or THIS meeting, never for a past session', async () => {
+    leadResponseState.rows = [meetingRow('m-old', at(-13 * 24), 'held'), meetingRow('m-next', at(30))] as never;
+    install([bookingReminderRow('a')]);
+
+    await drainInsightActions();
+
+    expect(standingReminder.anyCalls).toHaveLength(1);
+    expect(standingReminder.anyCalls[0][3]).toEqual(['b1', 'm-next']);
+  });
+
+  it('stands down when the standing reminder has this meeting', async () => {
+    leadResponseState.rows = [meetingRow('m-next', at(30))] as never;
+    standingReminder.any = { ok: true, found: true };
+    install([bookingReminderRow('a')]);
+
+    const result = await drainInsightActions();
+
+    expect(result.sent).toBe(0);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('stands down when that check cannot be read (SA S3)', async () => {
+    leadResponseState.rows = [meetingRow('m-next', at(30))] as never;
+    standingReminder.any = { ok: false, found: false };
+    install([bookingReminderRow('a')]);
+
+    const result = await drainInsightActions();
+
+    expect(result.sent).toBe(0);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * The invoice chase reads the BUSINESS's calendar (invoice SA review). In UTC
+ * the day turns hours away from the owner's midnight, so an owner's press
+ * could call an invoice overdue on its own due day.
+ */
+describe('sendInvoiceChase, on the business calendar', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+    zoneState.zone = null;
+  });
+
+  it('refuses an invoice due today in Los Angeles though UTC has moved on', async () => {
+    /* 03:00 UTC on the 29th is 20:00 on the 28th in Los Angeles. Only the
+       clock is faked; the promise machinery runs as normal. */
+    jest.useFakeTimers({
+      now: new Date('2026-10-29T03:00:00.000Z'),
+      doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval', 'queueMicrotask'],
+    });
+    zoneState.zone = 'America/Los_Angeles';
+    invoiceState.status = 'sent';
+    invoiceState.dueDate = '2026-10-28';
+
+    const outcome = await sendInvoiceChase('inv-1', 'u1', undefined, { askedByAPerson: true, sender: 'owner' });
+
+    expect(outcome).toMatchObject({ sent: false, skipped: true, reason: 'not due until 2026-10-28' });
+  });
+});
+
+describe('agentStatementStartsAfter', () => {
+  it('is day 7 on the default schedule (overdue reminders on 3 and 7), so the agent lists day 8 on', () => {
+    expect(agentStatementStartsAfter([3, 7])).toBe(7);
+  });
+
+  it('follows a business whose chaser runs later than the agent floor', () => {
+    /* The old fixed seven would list a day-9 invoice the chaser still owns. */
+    expect(agentStatementStartsAfter([3, 10])).toBe(10);
+  });
+
+  it('never starts before the agent floor', () => {
+    expect(agentStatementStartsAfter([1, 3])).toBe(7);
+  });
+});
+
+
+/*
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE AGENT'S WEEKLY CADENCE COUNTS ONLY ITS OWN STATEMENTS (owner decision
+ * 2026-12-09: chaser on days 3 and 7, agent from day 8, never two invoice
+ * emails to one client within 3 days, that spacing enforced by the pre-send
+ * gate, which is mocked as passing here).
+ *
+ * It counted the chaser's reminders too, so the chaser's day-7 reminder pushed
+ * the agent's first statement to day 14.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+describe('the agent cadence', () => {
+  const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+
+  beforeEach(() => {
+    profileState.chase_invoices_enabled = true;
+    invoiceState.status = 'sent';
+    /* Ten days past due today. */
+    invoiceState.dueDate = daysAgo(10).slice(0, 10);
+    tableRows.payment_plan_installments = [];
+    tableRows.payment_invoices = [];
+  });
+  afterEach(() => {
+    for (const key of Object.keys(tableRows)) delete tableRows[key];
+  });
+
+  it('on day 10 the chaser\'s day-7 reminder does not hold the agent back', async () => {
+    /* The chaser's day-7 reminder, three days ago: no `via: 'invoice_chase'`. */
+    tableRows.payment_reminders = [{ id: 'r-chaser', metadata: { daysOverdue: 7 } }];
+
+    const outcome = await sendInvoiceChase('inv-1', 'u1', undefined, { sender: 'agent:chase_overdue_invoices' });
+
+    /* Whatever the send itself does in this double, the cadence did not stop it. */
+    expect(String((outcome as { reason?: string }).reason ?? '')).not.toMatch(/already chased/);
+  });
+
+  it('on day 12, after the agent\'s own day-10 statement, it is refused', async () => {
+    tableRows.payment_reminders = [
+      { id: 'r-chaser', metadata: { daysOverdue: 7 } },
+      { id: 'r-agent', metadata: { via: 'invoice_chase', daysOverdue: 10, sender: 'agent:chase_overdue_invoices' } },
+    ];
+
+    const outcome = await sendInvoiceChase('inv-1', 'u1', undefined, { sender: 'agent:chase_overdue_invoices' });
+
+    expect(outcome).toMatchObject({ sent: false, skipped: true, reason: 'already chased within 7 days' });
+  });
+
+  it('an owner\'s press does not count toward the agent cadence', () => {
+    expect(
+      agentsOwnStatements([
+        { metadata: { via: 'invoice_chase', askedByAPerson: true } },
+        { metadata: { via: 'invoice_chase', sender: 'owner' } },
+        { metadata: { daysOverdue: 7 } },
+        { metadata: null },
+      ])
+    ).toHaveLength(0);
   });
 });

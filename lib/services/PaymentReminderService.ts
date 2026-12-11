@@ -15,7 +15,14 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import { platformOrigin } from '@/lib/utils/origins';
 import { invoicePayLink } from '@/lib/payments/invoicePayLink';
-import { DEFAULT_OVERDUE_DAYS, MIN_HOURS_BETWEEN_REMINDERS } from '@/lib/payments/overdueMilestones';
+import { MIN_HOURS_BETWEEN_REMINDERS } from '@/lib/payments/overdueMilestones';
+import {
+  DEFAULT_DAYS_BEFORE_DUE,
+  DEFAULT_OVERDUE_DAYS,
+  overdueMilestoneToChase,
+  reminderTiming,
+  type ReminderTimingVerdict,
+} from '@/lib/payments/reminderSchedule';
 import { createLogger } from '@/lib/logger';
 import { emitPaymentEvent, PaymentProcessorType } from '@/lib/services/PaymentEventService';
 import { crmContactRepository } from '@/lib/repositories/CRMContactRepository';
@@ -32,12 +39,31 @@ import { isPlanStopped } from '@/lib/payments/planStatus';
 // rather than `status`, which is a projection and lags behind a refund.
 import { isSettledInvoice, hasBeenRefunded } from '@/lib/payments/invoiceSettlement';
 import { stripeConnectRepository } from '@/lib/repositories/PaymentRepository';
+import {
+  preSendGate,
+  mayProceed,
+  refusalReason,
+  recordSendFailed,
+  isDefiniteRejection,
+  type GateDecision,
+} from '@/lib/business-os/jobs/preSendGate';
+import { createHandlerFactsCache } from '@/lib/business-os/jobs/loadHandlerFacts';
+import type { HandlerFacts } from '@/lib/business-os/jobs/whoHandles';
+import type { GateSender } from '@/lib/business-os/jobs/jobs';
 
 const logger = createLogger({ service: 'PaymentReminderService' });
 
 // Durable-queue drain constants (Q1). Lease > the reminders cron's maxDuration (60s).
 const LEASE_SECONDS = 90;
 const MAX_ATTEMPTS = 5;
+
+/**
+ * How long a reminder waits when the pre-send gate could not tell who handles
+ * the invoice (Learning Loop Phase A, J-R5 send half). Not an attempt: the
+ * deferral gives the claim's attempt back (SA SR-11), so this only spaces the
+ * retries. The cron runs hourly, so the next run picks it up.
+ */
+const GATE_DEFER_MS = 15 * 60_000;
 
 /**
  * The hours, in the BUSINESS's timezone, when a chasing email may be sent.
@@ -54,7 +80,10 @@ const REMINDER_WINDOW_CLOSES_AT = 20;
 export type ReminderType = 'upcoming_due' | 'due_today' | 'overdue' | 'retry_failed' | 'payment_received';
 export type ReminderChannel = 'email' | 'sms' | 'in_app';
 // 'processing' = claimed/in-flight (durable-queue claim pattern). 'sent'/'failed'/'cancelled' terminal.
-export type ReminderStatus = 'pending' | 'processing' | 'sent' | 'failed' | 'cancelled';
+// 'skipped' (Learning Loop Phase A slice 5a): terminal, the pre-send gate stopped it because another
+// sender owns the invoice or the same chase already went out inside the interval. No CHECK on the
+// column, so no DDL (the 20261145 pre-check proves it). The admin queue page already labels it.
+export type ReminderStatus = 'pending' | 'processing' | 'sent' | 'failed' | 'cancelled' | 'skipped';
 
 export interface PaymentReminder {
   id: string;
@@ -71,6 +100,8 @@ export interface PaymentReminder {
   metadata: Record<string, unknown>;
   error_message: string | null;
   created_at: string;
+  /** Bumped by the claim RPC (2026-08-14). Read when a deferral gives one back (SR-11). */
+  attempts?: number;
   // NOTE: `payment_reminders` has no `updated_at` column (M5) — do not add one.
 }
 
@@ -122,7 +153,7 @@ export interface ReminderConfig {
    * WHY THE SWITCH MOVED HERE
    *
    * There were two invoice chasers with two unrelated switches. This service
-   * sent on days 1, 3 and 7 past due and asked nobody; the advisor's own sweep
+   * sent on days 1, 3 and 7 past due (the schedule then) and asked nobody; the advisor's own sweep
    * sent once at 72 hours past due, gated on this column. They collided exactly
    * on day three — same invoice, same client, two emails, neither path aware of
    * the other, because they dedupe in different tables.
@@ -154,6 +185,15 @@ export interface SendReminderParams {
   templateId?: string;
   includePaymentLink?: boolean;
   metadata?: Record<string, unknown>;
+  /** Who is sending, for the pre-send gate. Required, no default (SA OQ-12). */
+  sender: GateSender;
+  /**
+   * The row's reminder type. Defaults to `upcoming_due`, as before. The
+   * held-sends release (slice 7) passes the HELD row's own type, so an
+   * overdue reminder released by the owner is recorded as the overdue
+   * reminder it is (the cooldowns read `overdue` rows).
+   */
+  reminderType?: ReminderType;
 }
 
 export interface PaymentReminderServiceResult<T> {
@@ -165,8 +205,8 @@ export interface PaymentReminderServiceResult<T> {
 /*
  * The least time between two reminders about the SAME invoice now lives in
  * `overdueMilestones` as `MIN_HOURS_BETWEEN_REMINDERS`, beside the milestones
- * it has to agree with. At 72 hours here it was wider than the owner's own
- * `{1,3,7}` schedule and silently dropped the day-3 step; the Needs-you card
+ * it has to agree with. At 72 hours here it was wider than the then column
+ * schedule `{1,3,7}` and silently dropped the day-3 step; the Needs-you card
  * reads the same number to tell whether the next step will really go out.
  */
 
@@ -190,11 +230,20 @@ const DEFAULT_REMINDER_CONFIG: ReminderConfig = {
    * 7/14/21 after due with nothing before; Stripe and FreshBooks offer a single
    * pre-due nudge; QuickBooks caps the whole thing at three.
    *
-   * So: one reminder three days out, the due-day note, then 3, 7 and 14 days
-   * past due. Five touches over seventeen days, never two inside three.
+   * So: one reminder three days out, the due-day note, then 3 and 7 days past
+   * due, and the chaser stops; the collection agent takes over from day 8
+   * (owner decision 2026-12-09). Four touches over ten days, never two inside
+   * three, and the pre-send gate keeps any two invoice emails to one client
+   * three calendar days apart whichever sender wrote them.
+   *
+   * THIS WAS ONLY EVER A FALLBACK. `getUserReminderConfig` reads the profile's
+   * own columns first, and every profile carried the COLUMN defaults `{3,1}`
+   * and `{1,3,7}`, so the paragraph above described a schedule no client was
+   * on. Both lists now come from `lib/payments/reminderSchedule.ts`, and
+   * migration 20261157 puts the same lists in the columns.
    * ───────────────────────────────────────────────────────────────────────────
    */
-  daysBefore: [3],
+  daysBefore: DEFAULT_DAYS_BEFORE_DUE,
   overdueDays: DEFAULT_OVERDUE_DAYS,
   channels: ['email'],
   defaultChannel: 'email',
@@ -306,7 +355,7 @@ const OVERDUE_SCAN_PAGE = 100;
  * other five.
  *
  * A DAY, not the agent's seven. The deterministic chaser's milestones are
- * `config.overdueDays` (1/3/7 by default), and a seven-day client floor would
+ * `config.overdueDays` (3 and 7 by default since 2026-12-09), and a seven-day client floor would
  * swallow the day-3 and day-7 statements it exists to send. A day collapses one
  * run into one email and leaves the milestones intact.
  *
@@ -315,6 +364,8 @@ const OVERDUE_SCAN_PAGE = 100;
  * agent path relies on.
  * ─────────────────────────────────────────────────────────────────────────────
  */
+/* Since 2026-12-09 used only by the same-debt-under-two-names check; the
+   per-client spacing is the pre-send gate's (3 calendar days, atomic). */
 const CLIENT_STATEMENT_FLOOR_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -664,7 +715,16 @@ export class PaymentReminderService {
   async sendReminder(
     userId: string,
     params: SendReminderParams
-  ): Promise<PaymentReminderServiceResult<{ sent: boolean; reminderId: string }>> {
+  ): Promise<PaymentReminderServiceResult<{
+    sent: boolean;
+    reminderId: string;
+    skipped?: boolean;
+    held?: boolean;
+    /** May have gone: the held-sends release never re-offers it (slice 7, CR7-1). */
+    unconfirmed?: boolean;
+    /** Still owed, but not this reminder's day (the timing check). Comes with `skipped`. */
+    notYet?: boolean;
+  }>> {
     try {
       logger.info({
         userId,
@@ -678,7 +738,7 @@ export class PaymentReminderService {
         invoice_id: params.invoiceId || null,
         installment_id: params.installmentId || null,
         contact_id: params.contactId,
-        reminder_type: 'upcoming_due',
+        reminder_type: params.reminderType ?? 'upcoming_due',
         scheduled_at: await this.sendableAt(new Date(), userId),
         channel: params.channel,
         template_id: params.templateId || null,
@@ -692,7 +752,22 @@ export class PaymentReminderService {
       if (createError || !reminder) throw (createError ?? new Error('Failed to create reminder'));
 
       // Dispatch on the created row (shared with the cron drain).
-      const { sent, errorMessage, skipped } = await this.dispatchReminderRow(reminder);
+      const { sent, errorMessage, skipped, gate, unconfirmed, notYet } = await this.dispatchReminderRow(reminder, params.sender);
+
+      /*
+       * The pre-send gate stopped it (Learning Loop Phase A 5a). A deferral is
+       * left `pending` as created, so the drain tries it again; a refusal is
+       * terminal `skipped` with the decision's reason.
+       */
+      if (gate && !mayProceed(gate)) {
+        if (!gate.defer) {
+          await this.reminderRepo.markSkipped(reminder.id, userId, refusalReason(gate), gate.decisionId);
+        }
+        return {
+          data: { sent: false, reminderId: reminder.id, skipped: true, ...(gate.verdict === 'hold' ? { held: true } : {}) },
+          error: null,
+        };
+      }
 
       // Update reminder status (B1: user-scoped in the repo; B2: no phantom updated_at).
       // M3: non-fatal — the reminder was already dispatched, so a failed status write
@@ -728,7 +803,15 @@ export class PaymentReminderService {
       });
 
       return {
-        data: { sent, reminderId: reminder.id },
+        /* `skipped`: nothing was owed any more, or nothing to do; not a failure
+           (the held-sends release reads it as "no longer open", slice 7). */
+        data: {
+          sent,
+          reminderId: reminder.id,
+          ...(!sent && skipped ? { skipped: true } : {}),
+          ...(!sent && skipped && notYet ? { notYet: true } : {}),
+          ...(!sent && !skipped && unconfirmed ? { unconfirmed: true } : {}),
+        },
         error: null
       };
     } catch (error) {
@@ -744,8 +827,35 @@ export class PaymentReminderService {
    * (`processDueReminders`), which operates on a claimed row.
    */
   private async dispatchReminderRow(
-    reminder: PaymentReminder
-  ): Promise<{ sent: boolean; errorMessage: string | null; skipped?: boolean }> {
+    reminder: PaymentReminder,
+    /*
+     * Who is sending, for the one pre-send gate (Learning Loop Phase A 5a, SA
+     * OQ-12). Required, no default: the cron drain is `chaser:chase_invoices`.
+     */
+    sender: GateSender,
+    /** One facts load per user per run (`createHandlerFactsCache`); loaded per row when absent. */
+    factsFor?: (userId: string) => Promise<HandlerFacts>
+  ): Promise<{
+    sent: boolean;
+    errorMessage: string | null;
+    skipped?: boolean;
+    gate?: GateDecision;
+    /** The channel was asked and gave no definite answer: it may have gone (slice 7, CR7-1). */
+    unconfirmed?: boolean;
+    /**
+     * Too early for the CURRENT due date: the instant (ISO) it belongs at.
+     * Always with `skipped: true`. The drain moves the claimed row there; the
+     * ad-hoc send closes its own row instead.
+     */
+    rescheduleTo?: string;
+    /**
+     * Refused by the timing check (`reminderTiming`): the invoice is still
+     * owed, it is simply not this reminder's day. Distinct from a settled
+     * skip, so the held-sends release can tell the owner "not yet" rather
+     * than "paid" (SA item c).
+     */
+    notYet?: boolean;
+  }> {
     const userId = reminder.user_id;
 
     // Get contact info (user-scoped via the repository)
@@ -877,11 +987,152 @@ export class PaymentReminderService {
       }
     }
 
+    /*
+     * ───────────────────────────────────────────────────────────────────────────
+     * NEVER EARLY: DOES THIS ROW STILL FIT THE DUE DATE AS IT IS NOW?
+     *
+     * The row was written days ago against the due date of that moment. The
+     * owner can have moved the date since (the invoice PUT accepts `due_date`),
+     * and nothing re-read it: a "due in three days" note went to a client who
+     * now had two weeks. `reminderTiming` holds the rules; this is the one
+     * place every row passes through, after the "still owed" checks above and
+     * before the gate, so a row that is not sendable today records no gate
+     * decision at all.
+     *
+     * Today is the BUSINESS's date, never the UTC one: a date-only due date is
+     * compared on the calendar the business keeps.
+     * ───────────────────────────────────────────────────────────────────────────
+     */
+    const businessToday = await this.businessToday(userId);
+    const currentDue = typeof entityDetails.dueDate === 'string' ? entityDetails.dueDate : null;
+    if (currentDue) {
+      const rowMetadata = reminder.metadata as Record<string, unknown> | null;
+      const rawDaysBefore = Number(rowMetadata?.daysBefore);
+      const rawOverdueDays = Number(rowMetadata?.overdueDays);
+      const hasDaysBefore = reminder.reminder_type === 'upcoming_due' && Number.isFinite(rawDaysBefore);
+      const hasMilestone = reminder.reminder_type === 'overdue' && Number.isFinite(rawOverdueDays);
+      /* The business's lists, read only when the row carries a day to judge. */
+      const config = hasDaysBefore || hasMilestone ? await this.getUserReminderConfig(userId) : null;
+      const timing: ReminderTimingVerdict = reminderTiming({
+        reminderType: reminder.reminder_type,
+        daysBefore: hasDaysBefore ? rawDaysBefore : null,
+        overdueDays: hasMilestone ? rawOverdueDays : null,
+        dueDate: currentDue,
+        businessToday,
+        configuredDaysBefore: config?.daysBefore ?? [],
+        configuredOverdueDays: config?.overdueDays,
+        automatic: sender !== 'owner',
+      });
+
+      if (!timing.send) {
+        const rescheduleTo =
+          timing.reason === 'before_its_day'
+            ? businessInstant(
+                timing.sendOn,
+                `${String(SEND_WINDOW_START).padStart(2, '0')}:00`,
+                await this.businessZone(userId)
+              ).toISOString()
+            : undefined;
+
+        logger.info(
+          {
+            reminderId: reminder.id,
+            reminderType: reminder.reminder_type,
+            dueDate: currentDue,
+            businessToday,
+            reason: timing.reason,
+            ...(rescheduleTo ? { rescheduleTo } : {}),
+          },
+          'Reminder held back: it does not fit the current due date today'
+        );
+
+        return {
+          sent: false,
+          errorMessage: `Not sent: ${timing.reason.replace(/_/g, ' ')}`,
+          skipped: true,
+          notYet: true,
+          ...(rescheduleTo ? { rescheduleTo } : {}),
+        };
+      }
+    }
+
     const includePaymentLink = (reminder.metadata as Record<string, unknown>)?.includePaymentLink !== false;
+    /* The owner's note on a reminder she released from hold (slice 7, section 2.3). Email only. */
+    const rawNote = (reminder.metadata as Record<string, unknown> | null)?.ownerNote;
+    const ownerNote = typeof rawNote === 'string' && rawNote.trim() ? rawNote.trim().slice(0, 500) : null;
+
+    /*
+     * ───────────────────────────────────────────────────────────────────────────
+     * THE ONE PRE-SEND GATE (Learning Loop Phase A slice 5a, J-R2, J-R3, S-1/S-2).
+     *
+     * At DISPATCH, on the claimed row, after every "is it still owed" check
+     * above and immediately before the channel send (durable-queue-drain step
+     * 6). Both halves of this service pass through here: the before-due and
+     * due-today reminders and the overdue milestones.
+     *
+     * The invoice is placed on its own timeline (`senderOrder`): an overdue row
+     * is placed on the milestone it was scheduled for (`metadata.overdueDays`),
+     * never on the hour it happened to drain, so a reminder pushed past midnight
+     * by the send-hour window is still the chaser's. A before-due or due-today
+     * row is day 0 or earlier. An instalment has no invoice row, so its key is
+     * namespaced (`installment:<id>`). The row itself is this user's claimed
+     * row, so the entity is never a bare id from a payload (SR-12).
+     * ───────────────────────────────────────────────────────────────────────────
+     */
+    const dueRaw = typeof entityDetails.dueDate === 'string' ? entityDetails.dueDate : null;
+    /* Whole days on the business's calendar, as everywhere else on this path.
+       It subtracted a UTC midnight from `Date.now()`, which drifts by the
+       business's offset and could place a row on the wrong side of day 0. */
+    const calendarDaysPast = dueRaw ? overdueCalendarDays(dueRaw, businessToday) : NaN;
+    const daysPastDue = Number.isFinite(calendarDaysPast) ? calendarDaysPast : undefined;
+    const milestoneDay = Number((reminder.metadata as Record<string, unknown> | null)?.overdueDays);
+    const ageDays =
+      reminder.reminder_type === 'overdue'
+        ? Number.isFinite(milestoneDay)
+          ? milestoneDay
+          : daysPastDue
+        : daysPastDue === undefined
+          ? undefined
+          : Math.min(0, daysPastDue);
+
+    const gate = await preSendGate({
+      userId,
+      jobId: 'invoice_chase',
+      entity: {
+        type: 'invoice',
+        id: reminder.invoice_id ?? `installment:${reminder.installment_id ?? reminder.id}`,
+        ...(ageDays !== undefined ? { ageDays } : {}),
+        ...(dueRaw ? { since: dueRaw } : {}),
+      },
+      contactId: reminder.contact_id ?? null,
+      sender,
+      origin: { queue: 'payment_reminders', rowId: reminder.id },
+      amount: Number.isFinite(Number(entityDetails.amount)) ? Number(entityDetails.amount) : null,
+      currency: typeof entityDetails.currency === 'string' ? entityDetails.currency : null,
+      /* Stored only if the gate holds it (A2-R1): what the held card shows, and
+         what the release needs to send the same reminder by the same channel. */
+      message: {
+        kind: 'payment_reminder',
+        channel: reminder.channel,
+        reminderType: reminder.reminder_type,
+        invoiceNumber: typeof entityDetails.invoiceNumber === 'string' ? entityDetails.invoiceNumber : null,
+        installmentNumber: typeof entityDetails.installmentNumber === 'number' ? entityDetails.installmentNumber : null,
+        clientName: typeof entityDetails.clientName === 'string' ? entityDetails.clientName : null,
+        dueDate: dueRaw,
+        includePaymentLink,
+      },
+      ...(factsFor ? { facts: await factsFor(userId) } : {}),
+    });
+
+    if (!mayProceed(gate)) {
+      return { sent: false, errorMessage: null, skipped: true, gate };
+    }
 
     // Send based on channel
     let sent = false;
     let errorMessage: string | null = null;
+    /* Set when the message definitely did not leave, so the claim is released (W-Q5). */
+    const outcome: { definitelyNotSent?: boolean } = {};
 
     try {
       switch (reminder.channel) {
@@ -895,14 +1146,19 @@ export class PaymentReminderService {
             },
             entityDetails,
             includePaymentLink,
-            reminder.contact_id ?? null
+            reminder.contact_id ?? null,
+            outcome,
+            ownerNote
           );
           break;
         case 'sms':
           sent = await this.sendSmsReminder({ phone: contact.phone ?? '' }, entityDetails);
+          /* No SMS provider exists: nothing can have left. */
+          outcome.definitelyNotSent = !sent;
           break;
         case 'in_app':
           sent = await this.sendInAppReminder(userId, reminder.contact_id, entityDetails);
+          outcome.definitelyNotSent = !sent;
           break;
       }
     } catch (sendError) {
@@ -910,7 +1166,9 @@ export class PaymentReminderService {
       logger.error({ err: sendError, reminderId: reminder.id }, 'Failed to send reminder');
     }
 
-    return { sent, errorMessage };
+    if (!sent && outcome.definitelyNotSent) await recordSendFailed(gate, userId);
+
+    return { sent, errorMessage, gate, ...(!sent && !outcome.definitelyNotSent ? { unconfirmed: true } : {}) };
   }
 
   /**
@@ -957,11 +1215,20 @@ export class PaymentReminderService {
      * a client ignoring it. That difference is the whole reason to chase again,
      * or to stop.
      */
-    contactId: string | null
+    contactId: string | null,
+    /*
+     * Filled in when the message DEFINITELY did not leave, so the dispatcher can
+     * release the gate's claim (Learning Loop Phase A, W-Q5). A throw or an
+     * unknown transport outcome leaves it unset: the claim then stands.
+     */
+    outcome?: { definitelyNotSent?: boolean },
+    /** The owner's note above the fixed copy (slice 7 release). Escaped by the template. */
+    ownerNote?: string | null
   ): Promise<boolean> {
     const to = contact.email?.trim();
     if (!to) {
       logger.warn({ userId }, 'Payment reminder has no email address');
+      if (outcome) outcome.definitelyNotSent = true;
       return false;
     }
 
@@ -1019,6 +1286,7 @@ export class PaymentReminderService {
         payUrl: includePaymentLink ? await payLinkFor(entityDetails, userId) : null,
         branding,
         locale,
+        ownerNote: ownerNote ?? null,
       });
 
       const result = await sendEmail({
@@ -1056,6 +1324,7 @@ export class PaymentReminderService {
           { userId, to, error: result.error ?? result.blocked },
           'Payment reminder not sent'
         );
+        if (outcome && isDefiniteRejection(result)) outcome.definitelyNotSent = true;
         return false;
       }
 
@@ -1191,6 +1460,91 @@ export class PaymentReminderService {
     }
   }
 
+  /**
+   * The owner changed an invoice's due date: move its pending before-due and
+   * due-day reminders to the days they now belong on.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * A CONVENIENCE, NOT THE GUARANTEE. The guarantee is the send-time check in
+   * `dispatchReminderRow` (`reminderTiming`), which refuses an early row
+   * whoever forgot to move it. This keeps the queue truthful in between, so
+   * anything reading "the next reminder" shows the real day.
+   *
+   * Only rows the schedule wrote are touched: `due_today`, and `upcoming_due`
+   * with a numeric `metadata.daysBefore`. A day already gone (the due date
+   * moved earlier) or no longer on the business's list is cancelled; the
+   * overdue milestones take it from there. Nothing is ADDED: an invoice that
+   * had no pre-due reminders gets none from an edit.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  async realignPendingReminders(
+    userId: string,
+    invoiceId: string,
+    dueDate: string
+  ): Promise<PaymentReminderServiceResult<number>> {
+    try {
+      const { data: rows, error } = await this.reminderRepo.list(userId, {
+        invoiceId,
+        status: 'pending',
+        limit: 50,
+      });
+      if (error) throw error;
+
+      const zone = await this.businessZone(userId);
+      const today = businessDateKey(new Date(), zone);
+      const due = dueDate.slice(0, 10);
+      let changed = 0;
+      let configuredDaysBefore: number[] | null = null;
+
+      for (const row of rows ?? []) {
+        let daysBefore: number | null = null;
+        if (row.reminder_type === 'due_today') {
+          daysBefore = 0;
+        } else if (row.reminder_type === 'upcoming_due') {
+          const raw = Number((row.metadata as Record<string, unknown> | null)?.daysBefore);
+          daysBefore = Number.isFinite(raw) ? raw : null;
+        }
+        if (daysBefore === null) continue;
+
+        const rightDay = shiftBusinessDateKey(due, -daysBefore);
+        if (businessDateKey(new Date(row.scheduled_at), zone) === rightDay) continue;
+
+        if (row.reminder_type === 'upcoming_due' && configuredDaysBefore === null) {
+          configuredDaysBefore = (await this.getUserReminderConfig(userId)).daysBefore;
+        }
+        const offTheList =
+          row.reminder_type === 'upcoming_due' && !(configuredDaysBefore ?? []).includes(daysBefore);
+        /* A "due soon" note on the eve of the due date or later is the
+           consecutive-days case the schedule exists to prevent. */
+        const tooLate =
+          rightDay < today ||
+          (row.reminder_type === 'upcoming_due' && today > shiftBusinessDateKey(due, -2) && rightDay < due);
+
+        if (offTheList || tooLate) {
+          const { data: cancelled, error: cancelError } = await this.reminderRepo.cancel(row.id, userId);
+          if (cancelError) throw cancelError;
+          /* Only rows that really changed: one claimed meanwhile matches nothing (SA S6). */
+          changed += cancelled ?? 0;
+          continue;
+        }
+
+        const opensAt = businessInstant(rightDay, `${String(SEND_WINDOW_START).padStart(2, '0')}:00`, zone);
+        const at = await this.sendableAt(opensAt > new Date() ? opensAt : new Date(), userId);
+        const { data: moved, error: moveError } = await this.reminderRepo.reschedule(row.id, userId, at);
+        if (moveError) throw moveError;
+        changed += moved ?? 0;
+      }
+
+      if (changed > 0) {
+        logger.info({ userId, invoiceId, dueDate: due, changed }, 'Pending reminders realigned to the new due date');
+      }
+      return { data: changed, error: null };
+    } catch (error) {
+      logger.error({ err: error, userId, invoiceId }, 'Failed to realign pending reminders');
+      return { data: null, error: error as Error };
+    }
+  }
+
   // ==================== BATCH PROCESSING (CRON) ====================
 
   /**
@@ -1200,9 +1554,21 @@ export class PaymentReminderService {
     processed: number;
     sent: number;
     failed: number;
+    /** Stopped by the pre-send gate: another sender owns it, or it already went out (Phase A 5a). */
+    gated?: number;
+    /** The gate could not tell who handles it; waiting, no attempt spent (SR-11). */
+    deferred?: number;
+    /** Too early for the invoice's current due date; moved to its right day. */
+    rescheduled?: number;
   }> {
-    const stats = { processed: 0, sent: 0, failed: 0 };
+    /* `rescheduled` appears only when something was moved, so a run with none
+       reports exactly the shape it always did. */
+    const stats: {
+      processed: number; sent: number; failed: number; gated: number; deferred: number; rescheduled?: number;
+    } = { processed: 0, sent: 0, failed: 0, gated: 0, deferred: 0 };
     const runnerId = crypto.randomUUID();
+    /* One "who handles this" load per business per run, not per row (SA R-3). */
+    const factsFor = createHandlerFactsCache();
 
     logger.info('Processing due reminders');
 
@@ -1228,7 +1594,74 @@ export class PaymentReminderService {
       for (const reminder of claimed) {
         stats.processed++;
         try {
-          const { sent, errorMessage, skipped } = await this.dispatchReminderRow(reminder);
+          const { sent, errorMessage, skipped, gate, rescheduleTo } = await this.dispatchReminderRow(
+            reminder,
+            'chaser:chase_invoices',
+            factsFor
+          );
+
+          /*
+           * Too early for the invoice's CURRENT due date (it was moved later
+           * after this row was written). Not lost and not sent: the claimed row
+           * goes back to `pending` on the right day, with the attempt given
+           * back, so waiting costs it nothing. See `reminderTiming`.
+           */
+          if (rescheduleTo) {
+            const { data: moved, error: moveError } = await this.reminderRepo.reschedule(
+              reminder.id,
+              reminder.user_id,
+              rescheduleTo,
+              { claimedAttempts: reminder.attempts ?? 1 }
+            );
+            if (moveError) {
+              logger.error({ err: moveError, reminderId: reminder.id }, 'Could not move an early reminder; the reaper will return it');
+            } else if ((moved ?? 0) > 0) {
+              /* Counted only when the row really moved (SA S5). */
+              stats.rescheduled = (stats.rescheduled ?? 0) + 1;
+            }
+            continue;
+          }
+
+          /*
+           * The pre-send gate stopped it (Learning Loop Phase A 5a). A deferral
+           * goes back to `pending` with the attempt given back (SR-11); a
+           * refusal is terminal `skipped`, pointing at its decision row. Neither
+           * is a failure and neither emits a reminder event.
+           */
+          if (gate && !mayProceed(gate)) {
+            if (gate.defer && gate.notBefore) {
+              /*
+               * The client spacing: this client heard about an invoice inside
+               * the last three days (owner decision 2026-12-09). Moved to the
+               * first allowed day, with the attempt given back; never dropped.
+               * `reminderTiming` then judges it on that day: an overdue step
+               * survives a spacing move, a "due soon" or "due today" note whose
+               * day has gone is dropped and the next step carries the chase.
+               */
+              const { error: spacingMoveError } = await this.reminderRepo.reschedule(
+                reminder.id,
+                reminder.user_id,
+                await this.sendableAt(new Date(gate.notBefore), reminder.user_id),
+                { claimedAttempts: reminder.attempts ?? 1 }
+              );
+              if (spacingMoveError) {
+                logger.error({ err: spacingMoveError, reminderId: reminder.id }, 'Could not move a spaced reminder; the reaper will return it');
+              }
+              stats.deferred++;
+            } else if (gate.defer) {
+              await this.reminderRepo.defer(
+                reminder.id,
+                reminder.user_id,
+                reminder.attempts ?? 1,
+                new Date(Date.now() + GATE_DEFER_MS).toISOString()
+              );
+              stats.deferred++;
+            } else {
+              await this.reminderRepo.markSkipped(reminder.id, reminder.user_id, refusalReason(gate), gate.decisionId);
+              stats.gated++;
+            }
+            continue;
+          }
 
           // Persist terminal status on the claimed row (B1 user-scoped; B2 no updated_at).
           // Settled-and-skipped is `cancelled`, so the failure count stays a
@@ -1274,6 +1707,10 @@ export class PaymentReminderService {
         }
       }
 
+      /* Logged once per run, not once per row (SA SR-11). */
+      if (stats.deferred > 0) {
+        logger.warn({ deferred: stats.deferred }, 'Some reminders wait: who handles them could not be read this run');
+      }
       logger.info(stats, 'Completed processing due reminders');
       return stats;
     } catch (error) {
@@ -1408,7 +1845,7 @@ export class PaymentReminderService {
            * its rule, and those words are printed on it. Moving the appointment
            * does not move the invoice, so a session pushed from October to
            * November left a bill dated October: overdue the next day, and the
-           * client chased on days 1, 3 and 7, in the owner's name, for a
+           * client chased on its overdue milestones (then days 1, 3 and 7), in the owner's name, for a
            * session a month away.
            *
            * The date is deliberately NOT moved to fix this. Rescheduling is
@@ -1426,12 +1863,12 @@ export class PaymentReminderService {
 
           // Whole days late on the BUSINESS's calendar; 0 or less means the
           // due date has not passed where the business is, so it is not late.
-          const overdueDays = overdueCalendarDays(
-            invoice.due_date,
-            await this.businessToday(invoice.user_id)
-          );
+          const businessTodayKey = await this.businessToday(invoice.user_id);
+          const overdueDays = overdueCalendarDays(invoice.due_date, businessTodayKey);
           if (overdueDays <= 0) continue;
-          // Not the middle of this business's night.
+          // Not the middle of this business's night. A run that misses the
+          // window loses nothing: the step is still owed on the next run, inside
+          // its bound (see `overdueMilestoneToChase`).
           if (!(await this.isSendHour(invoice.user_id))) continue;
 
           // Get user's overdue reminder days
@@ -1447,107 +1884,115 @@ export class PaymentReminderService {
            */
           if (!config.chaseOverdue) continue;
 
-          // Check if we should send an overdue reminder
-          if (config.overdueDays.includes(overdueDays)) {
-            /*
-             * An invoice must have been sitting a while before it is late in
-             * any sense the client would recognise. See INVOICE_CHASE_GRACE_MS:
-             * a stage billed after its due date is created already past it.
-             */
-            const raisedAt = invoice.created_at ? Date.parse(invoice.created_at) : NaN;
-            if (Number.isFinite(raisedAt) && Date.now() - raisedAt < INVOICE_CHASE_GRACE_MS) {
-              logger.info(
-                { invoiceId: invoice.id, overdueDays },
-                'Invoice too newly raised to chase; it is the first request for this money'
-              );
-              continue;
-            }
+          /*
+           * ───────────────────────────────────────────────────────────────────
+           * THE STEP OWED TODAY, NOT ONLY THE STEP THAT FALLS TODAY.
+           *
+           * This matched `config.overdueDays.includes(overdueDays)` exactly,
+           * and then skipped the invoice for three more reasons (the client
+           * had heard about another invoice inside 24 hours, the invoice was
+           * inside its day of grace, the send hour), each a `continue`. The
+           * next day matched no step, so the step was lost for good. Live,
+           * 2026-12-09: INV-00034, due and raised on 6 December, never got its
+           * day-1 or day-3 reminder because the same client had been emailed
+           * about other invoices on those mornings.
+           *
+           * Now the latest step on or before today is owed until its bound
+           * (`overdueMilestoneToChase`, the same bound the drain enforces), and
+           * it is written once: a row for this invoice written on or after the
+           * step's day covers it. Spacing between invoice emails to the client
+           * is ONE rule, the pre-send gate's (3 calendar days, atomic per
+           * client); the row written here is moved by the drain to the first
+           * day the gate allows, never dropped inside the bound.
+           * ───────────────────────────────────────────────────────────────────
+           */
+          const milestone = overdueMilestoneToChase(overdueDays, config.overdueDays);
+          if (milestone === null) continue;
 
-            /*
-             * One statement per client per day, across BOTH passes of this run.
-             * The instalment pass below runs in the same invocation and reads
-             * the same table, so a reminder scheduled here (status `pending`)
-             * is visible to it and vice versa.
-             */
-            const wroteAlready = await this.wroteToClientRecently(
-              invoice.contact_id,
-              'overdue',
-              CLIENT_STATEMENT_FLOOR_MS
-            );
+          const stepDayStart = businessInstant(
+            shiftBusinessDateKey(invoice.due_date.slice(0, 10), milestone),
+            '00:00',
+            await this.businessZone(invoice.user_id)
+          ).toISOString();
+          const { data: covered, error: coveredError } = await this.reminderRepo.findRecentByInvoice(
+            invoice.id,
+            'overdue',
+            stepDayStart
+          );
+          if (coveredError || covered === null) {
+            /* Unreadable: write nothing this run; the next run asks again,
+               still inside the step's bound. */
+            logger.warn({ invoiceId: invoice.id, milestone }, 'Could not tell whether this step was written; trying next run');
+            continue;
+          }
+          if (covered.length > 0) continue;
 
-            if (wroteAlready === 'unreadable') {
-              logger.warn(
-                { invoiceId: invoice.id, contactId: invoice.contact_id },
-                'Could not read this client chase history; not chasing'
-              );
-              continue;
-            }
-
-            if (wroteAlready === 'yes') continue;
-
-            /*
-             * And has this DEBT been chased under its earlier name? The client
-             * floor above catches the same-day case; this catches the one it
-             * cannot — a stage chased on its day-7 milestone, billed the next
-             * day, and the new invoice arriving already 7 days past its own due
-             * date, so the same milestone fires again on a different key.
-             */
-            const { data: chasedAsStage, error: debtHistoryError } =
-              await this.reminderRepo.findRecentForInvoiceDebt(
-                invoice.id,
-                'overdue',
-                new Date(Date.now() - CLIENT_STATEMENT_FLOOR_MS).toISOString(),
-                INBOX_STATUSES
-              );
-
-            if (debtHistoryError || chasedAsStage === null) {
-              logger.warn(
-                { invoiceId: invoice.id },
-                'Could not read this debt chase history; not chasing'
-              );
-              continue;
-            }
-
-            if (chasedAsStage.length > 0) {
-              logger.info(
-                { invoiceId: invoice.id },
-                'This debt was already chased as an instalment; not chasing it again as an invoice'
-              );
-              continue;
-            }
-
-            // Check if we haven't already sent one for this day (cross-user cron dedup)
-            const { data: existingReminder } = await this.reminderRepo.findRecentByInvoice(
+          /*
+           * And has this DEBT been chased under its earlier name? A stage
+           * chased on its milestone, billed the next day, arrives as a new
+           * invoice already past its own due date, so the same step would fire
+           * again on a different key. Waiting a day is not losing it: the step
+           * is still owed tomorrow, inside its bound.
+           */
+          const { data: chasedAsStage, error: debtHistoryError } =
+            await this.reminderRepo.findRecentForInvoiceDebt(
               invoice.id,
               'overdue',
-              new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+              new Date(Date.now() - CLIENT_STATEMENT_FLOOR_MS).toISOString(),
+              INBOX_STATUSES
             );
 
-            if (!existingReminder || existingReminder.length === 0) {
-              if (invoice.contact_id) {
-                const result = await this.scheduleReminder(invoice.user_id, {
-                  invoiceId: invoice.id,
-                  contactId: invoice.contact_id,
-                  reminderType: 'overdue',
-                  scheduledAt: new Date().toISOString(),
-                  metadata: { overdueDays }
-                });
-
-                if (result.data) {
-                  stats.remindersScheduled++;
-                }
-
-                // Emit overdue event
-                await emitPaymentEvent(invoice.user_id, {
-                  eventType: 'invoice.overdue',
-                  entityType: 'invoice',
-                  entityId: invoice.id,
-                  contactId: invoice.contact_id,
-                  metadata: { overdueDays }
-                });
-              }
-            }
+          if (debtHistoryError || chasedAsStage === null) {
+            logger.warn(
+              { invoiceId: invoice.id },
+              'Could not read this debt chase history; not chasing this run'
+            );
+            continue;
           }
+
+          if (chasedAsStage.length > 0) {
+            logger.info(
+              { invoiceId: invoice.id },
+              'This debt was already chased as an instalment; waiting a day before chasing it as an invoice'
+            );
+            continue;
+          }
+
+          if (!invoice.contact_id) continue;
+
+          /*
+           * An invoice must have been sitting a while before it is late in any
+           * sense the client would recognise (INVOICE_CHASE_GRACE_MS: a stage
+           * billed after its due date is created already past it). The step is
+           * DEFERRED to the end of the grace, not skipped: skipping is how
+           * INV-00034, raised on its own due date, lost its first reminder.
+           */
+          const raisedAt = invoice.created_at ? Date.parse(invoice.created_at) : NaN;
+          const graceEndsAt = Number.isFinite(raisedAt) ? raisedAt + INVOICE_CHASE_GRACE_MS : 0;
+          const scheduledAt = new Date(Math.max(Date.now(), graceEndsAt)).toISOString();
+
+          const result = await this.scheduleReminder(invoice.user_id, {
+            invoiceId: invoice.id,
+            contactId: invoice.contact_id,
+            reminderType: 'overdue',
+            scheduledAt,
+            /* The STEP, not today's count: the gate places the row on it and
+               the drain bounds it by it (D11). */
+            metadata: { overdueDays: milestone }
+          });
+
+          if (result.data) {
+            stats.remindersScheduled++;
+          }
+
+          // Emit overdue event
+          await emitPaymentEvent(invoice.user_id, {
+            eventType: 'invoice.overdue',
+            entityType: 'invoice',
+            entityId: invoice.id,
+            contactId: invoice.contact_id,
+            metadata: { overdueDays, milestone }
+          });
         }
       }
 
@@ -1588,70 +2033,54 @@ export class PaymentReminderService {
           // client hears about it in the owner's name.
           if (!config.chaseOverdue) continue;
 
-          if (config.overdueDays.includes(overdueDays)) {
-            /*
-             * The same client floor as the invoice pass, and the reason the six
-             * emails of 26 November were six: this client had six late stages,
-             * each deduped against its own id, none able to see the others.
-             *
-             * Placed before the per-instalment check so the FIRST stage of a
-             * client sends and the rest no-op, which is where the consolidation
-             * comes from. It also spans the two passes: an invoice chased above
-             * leaves a `pending` row this read can see.
-             */
-            const wroteAlready = await this.wroteToClientRecently(
-              installment.contact_id,
+          /*
+           * The step owed today, written once, and spaced by the gate: the same
+           * rule as the invoice pass above (`overdueMilestoneToChase`). The
+           * client floor that skipped the other stages of a client is gone; it
+           * lost steps. The pre-send gate keeps the client's invoice emails
+           * three calendar days apart, and the drain moves the rest to the first
+           * allowed day inside each step's bound. Never a `continue` here: the
+           * loop body goes on to mark the period `overdue` below.
+           */
+          const milestone = overdueMilestoneToChase(overdueDays, config.overdueDays);
+          if (milestone !== null && installment.contact_id) {
+            const stepDayStart = businessInstant(
+              shiftBusinessDateKey(String(installment.due_date).slice(0, 10), milestone),
+              '00:00',
+              await this.businessZone(installment.user_id)
+            ).toISOString();
+            const { data: covered, error: coveredError } = await this.reminderRepo.findRecentByInstallment(
+              installment.id,
               'overdue',
-              CLIENT_STATEMENT_FLOOR_MS
+              stepDayStart
             );
 
-            if (wroteAlready === 'unreadable') {
+            if (coveredError || covered === null) {
               logger.warn(
-                { installmentId: installment.id, contactId: installment.contact_id },
-                'Could not read this client chase history; not chasing'
+                { installmentId: installment.id, milestone },
+                'Could not tell whether this step was written; trying next run'
               );
-            }
+            } else if (covered.length === 0) {
+              const result = await this.scheduleReminder(installment.user_id, {
+                installmentId: installment.id,
+                contactId: installment.contact_id,
+                reminderType: 'overdue',
+                scheduledAt: new Date().toISOString(),
+                metadata: { overdueDays: milestone }
+              });
 
-            /*
-             * NOT `continue`. The loop body carries on past this block to mark
-             * the period `overdue`, and that must still happen for a client
-             * whose statement has already gone out today: suppressing the EMAIL
-             * is the point, and leaving five of six stages stamped `pending`
-             * would misreport the debt everywhere it is read.
-             */
-            const mayWriteToClient = wroteAlready === 'no' || wroteAlready === 'no-client';
-
-            if (mayWriteToClient) {
-              const { data: existingReminder } = await this.reminderRepo.findRecentByInstallment(
-                installment.id,
-                'overdue',
-                new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
-              );
-
-              if (!existingReminder || existingReminder.length === 0) {
-                if (installment.contact_id) {
-                  const result = await this.scheduleReminder(installment.user_id, {
-                    installmentId: installment.id,
-                    contactId: installment.contact_id,
-                    reminderType: 'overdue',
-                    scheduledAt: new Date().toISOString(),
-                    metadata: { overdueDays }
-                  });
-
-                  if (result.data) {
-                    stats.remindersScheduled++;
-                  }
-
-                  // Emit overdue event
-                  await emitPaymentEvent(installment.user_id, {
-                    eventType: 'installment.overdue',
-                    entityType: 'installment',
-                    entityId: installment.id,
-                    contactId: installment.contact_id,
-                    metadata: { overdueDays }
-                  });
-                }
+              if (result.data) {
+                stats.remindersScheduled++;
               }
+
+              // Emit overdue event
+              await emitPaymentEvent(installment.user_id, {
+                eventType: 'installment.overdue',
+                entityType: 'installment',
+                entityId: installment.id,
+                contactId: installment.contact_id,
+                metadata: { overdueDays, milestone }
+              });
             }
           }
 
@@ -2026,6 +2455,12 @@ export class PaymentReminderService {
    * such invoice on the account — keying them all on `null` would.
    * ───────────────────────────────────────────────────────────────────────────
    */
+  /*
+   * NO LONGER CALLED by the overdue scan (2026-12-09). It skipped every other
+   * item of a client written to inside 24 hours, and a skipped step was lost for
+   * good (INV-00034). The one spacing rule is now the pre-send gate's, atomic
+   * per client. Kept for its fail-closed reasoning; delete with SA's nod.
+   */
   private async wroteToClientRecently(
     contactId: string | null | undefined,
     reminderType: string,
@@ -2069,8 +2504,20 @@ export class PaymentReminderService {
       if (profile) {
         return {
           enabled: profile.payment_reminder_enabled ?? DEFAULT_REMINDER_CONFIG.enabled,
-          daysBefore: profile.payment_reminder_days_before || DEFAULT_REMINDER_CONFIG.daysBefore,
-          overdueDays: profile.payment_overdue_reminder_days || DEFAULT_REMINDER_CONFIG.overdueDays,
+          /*
+           * A stored list is authoritative: a future owner setting would write
+           * these columns, and the owner's own choice beats the platform's.
+           * EMPTY falls back too, as `overdueMilestones` already treats it; with
+           * `||` an empty array was truthy and meant "never remind". The column
+           * defaults equal the module defaults since 20261157, and the guard
+           * `reminderScheduleIsOneSchedule` holds them together.
+           */
+          daysBefore: profile.payment_reminder_days_before?.length
+            ? profile.payment_reminder_days_before
+            : DEFAULT_REMINDER_CONFIG.daysBefore,
+          overdueDays: profile.payment_overdue_reminder_days?.length
+            ? profile.payment_overdue_reminder_days
+            : DEFAULT_REMINDER_CONFIG.overdueDays,
           channels: profile.payment_reminder_channels || DEFAULT_REMINDER_CONFIG.channels,
           defaultChannel: (profile.payment_reminder_channels?.[0] as ReminderChannel) || DEFAULT_REMINDER_CONFIG.defaultChannel,
           // `?? false` rather than `?? default`: an absent column is not consent.

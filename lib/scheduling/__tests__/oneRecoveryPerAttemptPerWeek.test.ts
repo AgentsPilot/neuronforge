@@ -46,6 +46,17 @@ let attemptRow: Record<string, unknown> | null = null;
 /** Another attempt from the same address, inside the shared address window. */
 let otherRecentFromAddress: Record<string, unknown> | null = null;
 
+/* Learning Loop Phase A 5b: the send now passes the one pre-send gate. This
+   file is about what the send does once it may send; the gate's decisions are
+   proven in lib/business-os/jobs/__tests__. */
+jest.mock('@/lib/business-os/jobs/preSendGate', () =>
+  jest.requireActual('@/lib/business-os/jobs/testing/passingGate').passingGateModule()
+);
+jest.mock('@/lib/business-os/jobs/loadHandlerFacts', () => ({
+  createHandlerFactsCache: () => async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+  loadHandlerFacts: async () => ({ readState: 'ok', chasersOn: [], overdueMilestones: null, liveAgents: new Map(), coverageByGap: new Map(), claims: [] }),
+}));
+
 jest.mock('@/lib/supabaseServer', () => {
   const supabaseServer = {
     from: (table: string) => {
@@ -181,7 +192,7 @@ describe('the agent respects this attempt own history', () => {
   it('refuses an attempt mailed inside the window', async () => {
     attemptRow = attempt({ recovery_email_sent_at: daysAgo(2) });
 
-    const outcome = await recovery.sendOneRecovery(ATTEMPT, USER);
+    const outcome = await recovery.sendOneRecovery(ATTEMPT, USER, 'agent:recover_abandoned_checkouts');
 
     expect(outcome.sent).toBe(false);
     expect(outcome.reason).toContain('already mailed within 7 days');
@@ -195,7 +206,7 @@ describe('the agent respects this attempt own history', () => {
        standing between that client and a second message the same morning. */
     attemptRow = attempt({ recovery_email_sent_at: new Date(Date.now() - 3_600_000).toISOString() });
 
-    const outcome = await recovery.sendOneRecovery(ATTEMPT, USER);
+    const outcome = await recovery.sendOneRecovery(ATTEMPT, USER, 'agent:recover_abandoned_checkouts');
 
     expect(outcome.sent).toBe(false);
     expect(outcome.reason).toContain('already mailed');
@@ -204,7 +215,7 @@ describe('the agent respects this attempt own history', () => {
   it('allows one mailed longer ago than the window', async () => {
     attemptRow = attempt({ recovery_email_sent_at: daysAgo(20) });
 
-    const outcome = await recovery.sendOneRecovery(ATTEMPT, USER);
+    const outcome = await recovery.sendOneRecovery(ATTEMPT, USER, 'agent:recover_abandoned_checkouts');
 
     expect(outcome.sent).toBe(true);
     expect(sendEmail).toHaveBeenCalledTimes(1);
@@ -218,7 +229,7 @@ describe('the agent respects this attempt own history', () => {
      */
     attemptRow = attempt({ recovery_email_sent_at: daysAgo(20) });
 
-    const first = await recovery.sendOneRecovery(ATTEMPT, USER);
+    const first = await recovery.sendOneRecovery(ATTEMPT, USER, 'agent:recover_abandoned_checkouts');
     expect(first.sent).toBe(true);
 
     /* The row as the refresh left it: the time the update actually wrote. */
@@ -226,7 +237,7 @@ describe('the agent respects this attempt own history', () => {
       .recovery_email_sent_at;
     attemptRow = attempt({ recovery_email_sent_at: written });
 
-    const second = await recovery.sendOneRecovery(ATTEMPT, USER);
+    const second = await recovery.sendOneRecovery(ATTEMPT, USER, 'agent:recover_abandoned_checkouts');
 
     expect(second.sent).toBe(false);
     expect(second.reason).toContain('already mailed');
@@ -240,7 +251,7 @@ describe('the agent respects this attempt own history', () => {
     attemptRow = attempt({ recovery_email_sent_at: daysAgo(20) });
     sendEmail.mockResolvedValue({ sent: false, error: 'mailbox unavailable' });
 
-    const outcome = await recovery.sendOneRecovery(ATTEMPT, USER);
+    const outcome = await recovery.sendOneRecovery(ATTEMPT, USER, 'agent:recover_abandoned_checkouts');
 
     expect(outcome.sent).toBe(false);
     expect(updates()).toHaveLength(0);
@@ -250,7 +261,7 @@ describe('the agent respects this attempt own history', () => {
     /* The column was absent from the select until this fix, so the check could
        not have been written without widening it. Pinned so a later tidy-up of
        the field list cannot silently disarm the guard. */
-    await recovery.sendOneRecovery(ATTEMPT, USER);
+    await recovery.sendOneRecovery(ATTEMPT, USER, 'agent:recover_abandoned_checkouts');
 
     expect(calls.length).toBeGreaterThan(0);
     expect(calls[0].op).toBe('read');
@@ -261,7 +272,7 @@ describe('the agent respects this attempt own history', () => {
 
 describe('the refresh cannot take a row away from the sweep', () => {
   it('only ever updates a row whose stamp already exists', async () => {
-    await recovery.sendOneRecovery(ATTEMPT, USER);
+    await recovery.sendOneRecovery(ATTEMPT, USER, 'agent:recover_abandoned_checkouts');
 
     /* Not vacuous: there IS a write to inspect. The first version of this
        suite looped over an empty list and passed. */
@@ -278,7 +289,7 @@ describe('the refresh cannot take a row away from the sweep', () => {
   });
 
   it('scopes every write it makes to the owner', async () => {
-    await recovery.sendOneRecovery(ATTEMPT, USER);
+    await recovery.sendOneRecovery(ATTEMPT, USER, 'agent:recover_abandoned_checkouts');
 
     expect(updates()).toHaveLength(1);
 
@@ -292,7 +303,7 @@ describe('the checks that were already there still hold', () => {
   it('refuses an attempt that converted, before reading any history', async () => {
     attemptRow = attempt({ status: 'converted' });
 
-    const outcome = await recovery.sendOneRecovery(ATTEMPT, USER);
+    const outcome = await recovery.sendOneRecovery(ATTEMPT, USER, 'agent:recover_abandoned_checkouts');
 
     expect(outcome.sent).toBe(false);
     expect(outcome.reason).toContain('converted');
@@ -302,7 +313,7 @@ describe('the checks that were already there still hold', () => {
   it('refuses an attempt with no address', async () => {
     attemptRow = attempt({ email: null });
 
-    const outcome = await recovery.sendOneRecovery(ATTEMPT, USER);
+    const outcome = await recovery.sendOneRecovery(ATTEMPT, USER, 'agent:recover_abandoned_checkouts');
 
     expect(outcome.sent).toBe(false);
     expect(outcome.reason).toContain('no email');
@@ -311,7 +322,7 @@ describe('the checks that were already there still hold', () => {
   it('refuses one that no longer exists', async () => {
     attemptRow = null;
 
-    const outcome = await recovery.sendOneRecovery(ATTEMPT, USER);
+    const outcome = await recovery.sendOneRecovery(ATTEMPT, USER, 'agent:recover_abandoned_checkouts');
 
     expect(outcome.sent).toBe(false);
     expect(outcome.reason).toContain('no longer exists');

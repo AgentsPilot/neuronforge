@@ -29,7 +29,7 @@ jest.mock('@/lib/ai/providers/anthropicProvider', () => ({
       throw new Error('not exercised by this suite');
     };
   },
-  ANTHROPIC_MODELS: { CLAUDE_4_SONNET: 'claude-sonnet-test' },
+  ANTHROPIC_MODELS: { CLAUDE_46_SONNET: 'claude-sonnet-test' },
 }));
 jest.mock('@/lib/analytics/aiAnalytics', () => ({
   AIAnalyticsService: class {

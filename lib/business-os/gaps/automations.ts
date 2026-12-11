@@ -34,6 +34,7 @@ import type { GapId } from './types';
 // Type-only: erased at build, so the registry stays free of the repository and
 // everything the repository imports.
 import type { LeadResponseKind } from '@/lib/repositories/LeadResponseRepository';
+import type { JobId } from '@/lib/business-os/jobs/jobs';
 
 export type OperationalAutomationId =
   | 'reply_to_enquiries'
@@ -41,7 +42,10 @@ export type OperationalAutomationId =
   | 'chase_intake'
   | 'remind_about_meeting'
   | 'auto_complete_meetings'
-  | 'chase_quotes';
+  | 'chase_quotes'
+  /* The two automatic client senders that had no owner switch (OQ-15). */
+  | 'abandoned_recovery'
+  | 'intake_reminder';
 
 /**
  * What a business must already do for an automation to mean anything.
@@ -137,41 +141,85 @@ export interface OperationalAutomation {
     | 'chase_intake_enabled'
     | 'meeting_reminder_enabled'
     | 'auto_complete_meetings_enabled'
-    | 'chase_quotes_enabled';
-
-  /** The gap this clears, so the advisor can count what is waiting. */
-  gapId: GapId;
+    | 'chase_quotes_enabled'
+    | 'abandoned_recovery_enabled'
+    | 'intake_reminder_enabled';
 
   /**
-   * The insight PROCESS this standing automation does the same work as.
+   * The gap this clears, so the advisor can count what is waiting.
    *
    * ───────────────────────────────────────────────────────────────────────────
-   * Insights and automations describe the same jobs from two sides and were
-   * never connected. An insight knows its `paired_process_id`
-   * (`chase_overdue_invoices`); an automation knows its `gapId`
-   * (`invoice_unpaid`); nothing joined the two. So an advisor card about four
-   * overdue invoices could not tell the owner the thing they most wanted to
-   * know — that the invoice chaser is already switched on and will chase every
-   * one of them — and a card that went quiet looked like abandonment rather
-   * than like work already in hand.
+   * `null` FOR A SWITCH THAT CLEARS NO GAP, and only for those (SA ruling W-Q2,
+   * Learning Loop Phase A slice 2).
    *
-   * Matched on the PROCESS rather than on a list of detector ids, because the
-   * detector-to-process map already exists and is maintained
-   * (`TriggerableProcesses`), and the insight row carries the answer directly.
-   * A second list of detectors here would be a third place for the same fact.
+   * Two automatic senders ran with no owner switch at all: the abandoned-checkout
+   * recovery email and the day-before intake reminder (OQ-15). Each now has a
+   * switch here so the owner can see it and turn it off, but neither clears a
+   * gap. The recovery is driven by an `abandoned_bookings` row, not a gap, and
+   * the intake reminder must NOT reuse `intake_outstanding`: `gapId` decides
+   * Needs-you visibility (the gaps route's "unmanned" set), so sharing it would
+   * let the reminder's switch hide or show the `chase_intake` work.
    *
-   * Only set where the automation genuinely does the process's work. Absent
-   * means the card says nothing about what happens next, which is the right
-   * answer when nothing is standing by to do it.
+   * Required and explicit rather than optional, so a new entry has to answer.
+   * Every reader skips `null` (`hasGap` below): the sweep, the gaps route's
+   * unmanned set and waiting counts, `SysAutomationUnadoptedDetector`, and the
+   * registry guards. The advisor never recommends these two switches.
    * ───────────────────────────────────────────────────────────────────────────
    */
-  coversProcess?: 'chase_overdue_invoices' | 'send_reminder_sequence' | 'send_followup_nudge';
+  gapId: GapId | null;
+
+  /**
+   * Further gaps the same chaser works, swept and hidden exactly like `gapId`.
+   *
+   * The quote chaser needs it. "One quote, one card" moved every quote with a
+   * live deadline from `quote_awaiting_client` to `quote_deadline_unanswered`,
+   * and nearly every quote has a deadline. The chaser still hung off the first
+   * gap alone, so with it switched on it chased almost nothing, and the owner
+   * was handed "Chase it now" on the card for work a chaser was there to do.
+   */
+  alsoGapIds?: readonly GapId[];
+
+  /**
+   * One further message just before a deadline, queued by the sweep from
+   * `gapId` here, due `hoursBefore` the start of the item's `eventAt` day.
+   *
+   * Today only the quote chaser has one: "your quote runs out tomorrow", the
+   * day before a dated quote lapses. Not sent on the last day itself, when
+   * "tomorrow" would be false, and never late.
+   */
+  lastCall?: { kind: LeadResponseKind; gapId: GapId; hoursBefore: number };
+
+  /**
+   * The JOB this chaser does, or `null` where it writes to no client.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * REPLACES `coversProcess` (Learning Loop Phase A slice 4, SA ruling OQ-11).
+   *
+   * Insights and automations describe the same jobs from two sides and were
+   * never connected. An insight knows its `paired_process_id`; an automation
+   * knows its `gapId`; `coversProcess` joined the two on the PROCESS. That was
+   * too coarse: `send_followup_nudge` carries four jobs (a new enquiry, a
+   * client to rebook, a client to win back, an abandoned checkout), so the lead
+   * chaser was named on a card about lapsed clients it never writes to.
+   *
+   * The join is now "same `jobId`". The process states its job (per detector
+   * for the nudge, see `TriggerableProcesses`), the agent states its job, and
+   * this entry states its job, so the advisor card, the Needs-you card, the
+   * briefing and (from slice 5) the send gate all ask one question: who
+   * handles THIS job (`lib/business-os/jobs/whoHandles`).
+   *
+   * Required and explicit, so a new entry has to answer. `null` only for an
+   * entry that contacts no client (`auto_complete_meetings` marks the owner's
+   * own records). The J-R9 guard holds that to a reasoned list.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  jobId: JobId | null;
 
   /**
    * ───────────────────────────────────────────────────────────────────────────
    * WHAT THIS AUTOMATION BEING OFF DOES TO THE AGENT BESIDE IT.
    *
-   * `coversProcess` says the two work on the same job. It does NOT say what
+   * A shared `jobId` says the two work on the same job. It does NOT say what
    * happens to one when the other is switched off, and those are three
    * different answers:
    *
@@ -188,7 +236,7 @@ export interface OperationalAutomation {
    *             avoid two reminders for one booking.
    *
    * Declared rather than inferred because inferring it got this wrong. A card
-   * joined on `coversProcess` alone told an owner that "קביעת הפגישה הבאה"
+   * joined on the old process link alone told an owner that "קביעת הפגישה הבאה"
    * could not send while a lead-reply switch was off, on the same screen as
    * the list showing that agent had run, worked, and was scheduled again.
    * ───────────────────────────────────────────────────────────────────────────
@@ -267,6 +315,21 @@ export interface OperationalAutomation {
    * the sweep skips it.
    */
   sweepQueues?: LeadResponseKind;
+
+  /**
+   * Queue one row per MEETING rather than per booking.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * The queue dedupes on (kind, contact, entity) for ever, so keyed on the
+   * booking a package got one reminder in its life, a make-up session after a
+   * missed one got none, and the completion closed the whole booking after one
+   * session (ClickUp 1gaepaw0wjg). With this set the sweep writes the gap
+   * item's `meetingId` as the row's entity, and the dispatcher resolves the
+   * meeting first. Items with no meeting (a legacy booking) keep the booking.
+   * See `meetingQueue.ts` for the hand-over from rows already queued.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  queuesPerMeeting?: boolean;
 
   /**
    * Which system actually does the work once the owner has said yes.
@@ -417,7 +480,7 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     id: 'reply_to_enquiries',
     column: 'lead_autosend_enabled',
     gapId: 'enquiry_unanswered',
-    coversProcess: 'send_followup_nudge',
+    jobId: 'lead_enquiry',
     // Fifteen minutes: long enough to intervene after reading the alert on a
     // phone, short enough that the person who wrote in still has this business
     // in mind when the reply lands.
@@ -441,8 +504,9 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     column: 'chase_invoices_enabled',
     gapId: 'invoice_unpaid',
     /* The standing version of `chase_overdue_invoices`: the same work, to the
-       same recipients, on a clock instead of a button. */
-    coversProcess: 'chase_overdue_invoices',
+       same recipients, on a clock instead of a button. One job, so the process,
+       the agent and this chaser all say `invoice_chase`. */
+    jobId: 'invoice_chase',
     /* And the one place the relationship is a gate: `sendInvoiceChase` reads
        this column first and refuses, so the agent sends nothing while it is
        off. The only entry that may carry this. */
@@ -456,26 +520,25 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
      * landed on top of that schedule's day three.
      *
      * ─────────────────────────────────────────────────────────────────────────
-     * THIS SWITCH IS HALF THE SCHEDULE, AND THE HINT NOW SAYS SO.
+     * THIS SWITCH IS THE WHOLE SCHEDULE (since 2026-11-09, `f9acad90`).
      *
-     * `chase_invoices_enabled` governs the sends AFTER the due date only. The
-     * ones before it — `payment_reminder_days_before`, defaulting to 3 and 1
-     * days, plus a due-today reminder — are governed by
-     * `payment_reminder_enabled`, which defaults to TRUE and has no UI
-     * anywhere. One line in `PaymentReminderService` splits them:
+     * It used to be half of it. The reminders before the due date
+     * (`payment_reminder_days_before` plus a due-today note) answered to
+     * `payment_reminder_enabled`, which defaults to TRUE and has no UI, and one
+     * line in `PaymentReminderService` split the two. On a live account on
+     * 2026-10-04, four chasers went out in one morning and the owner had to ask
+     * why.
      *
-     *   reminderType === 'overdue' ? config.chaseOverdue : config.enabled
+     * `chase_invoices_enabled` now gates every reminder type
+     * (`scheduleReminder` and `scheduleInvoiceReminders` refuse all of them
+     * when it is off), so `payment_reminder_enabled` gates nothing. The
+     * `invoice_unpaid` gap reads this column too (Learning Loop Phase A, F-1),
+     * so the card and the sender give one answer.
      *
-     * So an owner turning this on reads "three reminders" and their client
-     * receives up to six. On a live account on 2026-10-04, four chasers went
-     * out in one morning and the owner had to ask why. Neither schedule is
-     * editable from any screen: an earlier version of this comment said the
-     * owner could change the days, and they cannot.
-     *
-     * The card's hint now states both halves and the total. The settings
-     * channel the meeting reminder uses (`hours_before`, `notify_client`,
-     * `notify_owner`, all editable on the card) is the obvious home for the day
-     * lists too, and is not built yet.
+     * The hint describes the whole arc: the courtesy before the due date, the
+     * owner's own late-reminder days (`payment_overdue_reminder_days`, filled
+     * in on the card from the gaps route), and the agent that takes the tail.
+     * Neither day list is editable from any screen yet.
      * ─────────────────────────────────────────────────────────────────────────
      */
     delayHours: 72,
@@ -504,6 +567,7 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     id: 'chase_intake',
     column: 'chase_intake_enabled',
     gapId: 'intake_outstanding',
+    jobId: 'intake_chase',
     // A day. `IntakeReminderService` already sends one the day before the
     // appointment; this is the one for a form that has been ignored for longer
     // than that and still has time to be useful.
@@ -519,7 +583,7 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     id: 'remind_about_meeting',
     column: 'meeting_reminder_enabled',
     gapId: 'meeting_upcoming',
-    coversProcess: 'send_reminder_sequence',
+    jobId: 'booking_reminder',
     /*
      * Unused: `timing: 'before_event'` means the clock runs from the
      * appointment, and the number of hours is the owner's. Left at the default
@@ -531,6 +595,8 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     leadHoursColumn: 'meeting_reminder_hours_before',
     covers: ['meeting_reminder'],
     sweepQueues: 'meeting_reminder',
+    /* One reminder per appointment: every session, every make-up. */
+    queuesPerMeeting: true,
     // A business that takes no bookings has no meetings to remind anyone
     // about. Same reasoning as the intake chase, different fact.
     requires: 'takes_bookings',
@@ -555,6 +621,9 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     id: 'auto_complete_meetings',
     column: 'auto_complete_meetings_enabled',
     gapId: 'meeting_unmarked',
+    /* Writes the owner's own records and nothing to a client, so it does no
+       client job (the J-R9 guard holds this exception to a reasoned list). */
+    jobId: null,
     /*
      * Twelve hours after the meeting's start time, which is what the gap's own
      * `staleAfterHours` already uses. Long enough that a session running over,
@@ -563,6 +632,8 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     delayHours: 12,
     covers: ['meeting_complete'],
     sweepQueues: 'meeting_complete',
+    /* One session answered at a time, never the whole package. */
+    queuesPerMeeting: true,
     /*
      * Only a business that takes bookings has meetings to mark. The same guard
      * `remind_about_meeting` uses, and for the same reason: an invoicing
@@ -607,7 +678,9 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
      *
      * ─────────────────────────────────────────────────────────────────────────
      * Of the four client-blocked gaps, three had a chaser and this one did not:
-     * an unpaid invoice is chased on days 1/3/7, an outstanding intake form
+     * an unpaid invoice is chased 3 days before, on the due day, then 3 and 7
+     * days overdue (the collection agent from day 8, never two invoice emails
+     * to one client within 3 days), an outstanding intake form
      * after a day, an upcoming meeting before it happens. An unanswered quote
      * reached nobody. Its only reader was the briefing's `quotesOut`, which is
      * opt-in and had sent nothing in thirty days.
@@ -620,6 +693,12 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     id: 'chase_quotes',
     column: 'chase_quotes_enabled',
     gapId: 'quote_awaiting_client',
+    jobId: 'quote_follow_up',
+    /* A quote with a deadline is still a quote waiting: see `alsoGapIds`. */
+    alsoGapIds: ['quote_deadline_unanswered'],
+    /* The day before it runs out, at 08:00 UTC: morning in Europe and Israel,
+       and still the day before everywhere it is read. */
+    lastCall: { kind: 'quote_last_call', gapId: 'quote_deadline_unanswered', hoursBefore: 16 },
     /*
      * ZERO, and this is the one number here that is easy to get wrong.
      *
@@ -630,7 +709,7 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
      * on day six, and nothing on the card would say so.
      */
     delayHours: 0,
-    covers: ['quote_chase'],
+    covers: ['quote_chase', 'quote_last_call'],
     sweepQueues: 'quote_chase',
     /*
      * A business that has never sent a quote has nothing to follow up, and
@@ -641,7 +720,104 @@ export const OPERATIONAL_AUTOMATIONS: OperationalAutomation[] = [
     labelKey: 'automation.chase_quotes',
     hintKey: 'automation.chase_quotes_hint',
   },
+  {
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * A SENDER THAT HAD NO SWITCH (OQ-15, Learning Loop Phase A slice 2).
+     *
+     * `/api/cron/abandoned-bookings` emails one recovery note to a person who
+     * reached the payment step and left (`sendAbandonedRecoveries`). It ran for
+     * every business, with nothing the owner could see or turn off: the one
+     * automatic client email in the product with no consent behind it.
+     *
+     * Migration 20261144 adds the column with existing businesses ON (today's
+     * behaviour) and new businesses OFF, like every other entry here. A
+     * business with no profile row reads as off.
+     *
+     * The sender reads the column itself (`listUserIdsWithSwitchOn`), so this
+     * entry is consent and display only:
+     *
+     *   gapId: null    it clears no gap (W-Q2). Never swept, never counted as
+     *                  waiting, never part of the unmanned set, never offered by
+     *                  the advisor.
+     *   covers: []     it has no `lead_responses` kind; the dispatcher can
+     *                  never match a queue row to it.
+     *   no sweepQueues the five-minute sweep skips it at its first line.
+     *
+     * The `recover_abandoned_checkouts` agent declares `worksAlongside` this
+     * id. Its find takes only attempts the sweep has stamped, so with this off
+     * the agent finds nothing either: fewer sends, never more.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    id: 'abandoned_recovery',
+    column: 'abandoned_recovery_enabled',
+    gapId: null,
+    /* Clears no gap, but it does write to a client, so it has a job: the same
+       one the `recover_abandoned_checkouts` agent and the advisor's nudge on
+       `conv_abandoned_bookings` do. */
+    jobId: 'abandoned_checkout',
+    /* Unused: the cron owns the timing (a half-hourly sweep). Set so a caller
+       reading the field generically never meets undefined. */
+    delayHours: 0,
+    covers: [],
+    /*
+     * No `requires`, deliberately. `takes_bookings` looks right, but the sweep
+     * does not ask it: a business whose services are all switched off can still
+     * have unfinished attempts the cron would email. A switch hidden while its
+     * sender still runs is the state OQ-15 exists to end, so this one is always
+     * shown. The cost is an offer on the team card of a business that may never
+     * use it, which is the smaller harm.
+     */
+    labelKey: 'automation.abandoned_recovery',
+    hintKey: 'automation.abandoned_recovery_hint',
+  },
+  {
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * THE OTHER SENDER THAT HAD NO SWITCH (OQ-15).
+     *
+     * `IntakeReminderService` sends one reminder the day before an appointment
+     * to a client who has not filled in the intake form, from the hourly
+     * `intake-reminders` cron. Like the recovery email it ran with no owner
+     * switch. Not `chase_intake` (the sweep's chase after a day of silence):
+     * the two are separate senders, and keeping separate switches lets an owner
+     * keep one and stop the other.
+     *
+     * Same shape and same migration as `abandoned_recovery` above: existing
+     * businesses ON, new ones OFF, no profile row means off, `gapId: null`.
+     * `intake_outstanding` belongs to `chase_intake` and must not be shared
+     * (W-Q2).
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    id: 'intake_reminder',
+    column: 'intake_reminder_enabled',
+    gapId: null,
+    /* The same job as `chase_intake`, a different moment: the day before the
+       appointment rather than a day after the form went unanswered. */
+    jobId: 'intake_chase',
+    /* Unused: the reminder runs a fixed day before the appointment. */
+    delayHours: 0,
+    covers: [],
+    /* The same requirement as `chase_intake`: nothing to remind anyone of if no
+       form reaches the client. */
+    requires: 'intake_reaches_client',
+    labelKey: 'automation.intake_reminder',
+    hintKey: 'automation.intake_reminder_hint',
+  },
 ];
+
+/**
+ * Does this automation clear a gap?
+ *
+ * The one test every reader of `gapId` uses to skip the switch-only entries
+ * (`gapId: null`, see the field). A type guard, so the code after it reads a
+ * plain `GapId` and cannot pass `null` on to `findGaps` by accident.
+ */
+export function hasGap(
+  automation: OperationalAutomation
+): automation is OperationalAutomation & { gapId: GapId } {
+  return automation.gapId !== null;
+}
 
 /**
  * Should this automation be put in front of the owner at all?

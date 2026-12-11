@@ -76,6 +76,13 @@ import {
   type InstallmentFrequency,
 } from '@/lib/repositories/PaymentPlanRepository';
 import { termsValueForDays } from '@/lib/payments/paymentTerms';
+import {
+  preSendGate,
+  mayProceed,
+  supersedeAfterOwnerSend,
+  type GateDecision,
+} from '@/lib/business-os/jobs/preSendGate';
+import type { GateSender, SendFunctionSender } from '@/lib/business-os/jobs/jobs';
 
 /**
  * The clashing hour, in words, or nothing at all.
@@ -127,6 +134,14 @@ type ContextLogger = {
 export interface CancelBookingParams {
   bookingId: string;
   userId: string;
+  /**
+   * Who is cancelling, for the one pre-send gate on the cancellation email
+   * (Learning Loop Phase A 5b, S-32, N-7 `bookings.cancel` → `booking_cancel`).
+   * Required, no default (OQ-12): the owner, the agent of a run, the account
+   * closure (`system:account_closure`), or the client from their own portal
+   * (`client:own_action`, which the gate is not asked about).
+   */
+  sender: SendFunctionSender;
   reason?: string;
   /**
    * The structured reason — a code from `cancellationReasons`, the note behind
@@ -269,7 +284,8 @@ export interface CancelBookingOutcome {
    * The invoice scan is not the only chaser. `processOverdueItems` has a SECOND
    * pass over `payment_plan_installments` — pending rows with a past due date,
    * with no reference to the booking — and it emails the CLIENT in the owner's
-   * name on days 1, 3 and 7. So voiding the invoices stopped half of it: a
+   * name on its overdue milestones (then 1, 3 and 7; 3 and 7 since 2026-12-09).
+   * So voiding the invoices stopped half of it: a
    * quote's remaining stages went on demanding money for a cancelled job, and
    * a stage already invoiced kept being chased through its installment row even
    * after its invoice was voided.
@@ -448,8 +464,9 @@ export async function cancelBooking(
    * ───────────────────────────────────────────────────────────────────────────
    * An unpaid invoice used to survive the cancellation untouched, and the
    * overdue scan reads `status in ('sent','overdue')` with no reference to the
-   * booking at all — so the platform went on emailing the client on days 1, 3
-   * and 7 past due, in the owner's name, demanding payment for an appointment
+   * booking at all — so the platform went on emailing the client on its
+   * overdue milestones (then days 1, 3 and 7; 3 and 7 since 2026-12-09), in the
+   * owner's name, demanding payment for an appointment
    * that had been cancelled. Moving it to `cancelled` takes it out of that scan
    * by itself; no change to the reminder service is needed.
    *
@@ -888,6 +905,7 @@ export async function cancelBooking(
       const cascaded = await cancelBooking({
         bookingId: packageId,
         userId,
+        sender: params.sender,
         reason: params.reason,
         cancelReason: params.cancelReason,
         cancelNote: params.cancelNote,
@@ -977,6 +995,33 @@ export async function cancelBooking(
    */
   const meetingStillAhead = !booking.start_time || new Date(booking.start_time) > new Date();
 
+  /*
+   * THE ONE GATE for the cancellation email (Learning Loop Phase A 5b, S-32,
+   * N-7). `booking_cancel` is `owner_only`: no automatic sender is registered
+   * for it, so the gate records who told the client (an `owner` row, or a
+   * `pass` row for an agent or the closure) and refuses nothing (S5a-D2).
+   * Asked only when an email is about to go, and never for the client's own
+   * cancellation. The booking was read user-scoped above (SA SR-12).
+   */
+  const sender = params.sender;
+  const gateNotice = async (): Promise<GateDecision | null> =>
+    sender === 'client:own_action'
+      ? null
+      : preSendGate({
+          userId,
+          jobId: 'booking_cancel',
+          entity: { type: 'booking', id: bookingId },
+          contactId: booking.contact_id ?? null,
+          sender,
+          origin: { action: 'booking_cancel' },
+        });
+  /* After the owner's email went: close live holds for the job (SA SR-6). */
+  const afterOwnerNotice = async (gate: GateDecision | null) => {
+    if (gate && sender === 'owner') {
+      await supersedeAfterOwnerSend({ userId, jobId: 'booking_cancel', entityId: bookingId, decisionId: gate.decisionId });
+    }
+  };
+
   let clientNotified = false;
   if (params.notifyClient === false) {
     // Something else is telling them — see `notifyClient`.
@@ -1054,6 +1099,8 @@ export async function cancelBooking(
       log.info({ bookingId }, 'Package cancelled with no dated meetings to tell the client about');
     } else {
       try {
+        const gate = await gateNotice();
+        if (gate && !mayProceed(gate)) throw new Error(`Cancellation notice stopped by the gate: ${gate.reasons[0] ?? 'refused'}`);
         const email = await BookingEmailService.sendCancellationEmail(
           cancelledMeetings[0].id,
           userId,
@@ -1072,6 +1119,7 @@ export async function cancelBooking(
         );
 
         clientNotified = email.sent;
+        if (email.sent) await afterOwnerNotice(gate);
         if (!email.sent) {
           log.warn({ bookingId, error: email.error }, 'Package cancellation email not sent');
         }
@@ -1082,6 +1130,8 @@ export async function cancelBooking(
   } else if (!meetingStillAhead) {
     log.info({ bookingId }, 'Cancellation email skipped — the meeting had already passed');
   } else try {
+    const gate = await gateNotice();
+    if (gate && !mayProceed(gate)) throw new Error(`Cancellation notice stopped by the gate: ${gate.reasons[0] ?? 'refused'}`);
     const email = await BookingEmailService.sendCancellationEmail(bookingId, userId, reason, {
       /*
        * The sessions live on the package this sale scheduled, not on the row
@@ -1113,6 +1163,7 @@ export async function cancelBooking(
       refundedAmount: refundedTotal,
     });
     clientNotified = email.sent;
+    if (email.sent) await afterOwnerNotice(gate);
     if (!email.sent) {
       log.warn({ bookingId, error: email.error }, 'Cancellation email not sent');
     }
@@ -1281,6 +1332,12 @@ export interface CreateBookingParams {
    * with nobody having decided that.
    */
   allowClosedDay?: boolean;
+  /**
+   * Who is creating the booking, for the intake request it may send (Learning
+   * Loop Phase A 5b, N-7: `bookings.create` → `intake_chase`). Required: the
+   * owner from a route or chat, or the agent of a run.
+   */
+  sender: GateSender;
 }
 
 export interface CreateBookingOutcome {
@@ -1685,7 +1742,14 @@ export async function createBooking(
      * The client-booking routes (`website/booking/create`, `finalize`) stay
      * automatic — nobody is present there to press anything.
      */
-    BookingEmailService.sendIntakeFormRequest(booking.id, userId, { manual: true }).catch(err =>
+    BookingEmailService.sendIntakeFormRequest(booking.id, userId, {
+      manual: true,
+      /* Who created the booking (Phase A 5b). A new booking has no
+         `intake_sent_at`, so the shared function records this as
+         `intake_first_request` (SA CR5b-2), never as a chase. */
+      sender: params.sender,
+      origin: { action: 'bookings.create' },
+    }).catch(err =>
       log.warn({ err, bookingId: booking.id }, 'Intake form request email failed')
     );
   }
@@ -2651,6 +2715,11 @@ export async function heldOnBooking(
 export async function deleteBooking(params: {
   bookingId: string;
   userId: string;
+  /**
+   * Who is deleting, for the gate on the cancellation email (Learning Loop
+   * Phase A 5b, N-7 `bookings.delete` → `booking_cancel`). Required.
+   */
+  sender: GateSender;
   request?: NextRequest;
   logger?: ContextLogger;
 }): Promise<SchedulingRepositoryResult<DeleteBookingOutcome>> {
@@ -2794,8 +2863,22 @@ export async function deleteBooking(params: {
     log.info({ bookingId }, 'Deletion email skipped — the meeting had already passed');
   } else {
     try {
+      /* The one gate (Phase A 5b): `booking_cancel` is `owner_only`, so this
+         records who told the client and refuses nothing (S5a-D2). */
+      const gate = await preSendGate({
+        userId,
+        jobId: 'booking_cancel',
+        entity: { type: 'booking', id: bookingId },
+        contactId: booking.contact_id ?? null,
+        sender: params.sender,
+        origin: { action: 'bookings.delete' },
+      });
+      if (!mayProceed(gate)) throw new Error(`Deletion notice stopped by the gate: ${gate.reasons[0] ?? 'refused'}`);
       const email = await BookingEmailService.sendCancellationEmail(bookingId, userId);
       clientNotified = email.sent;
+      if (email.sent && params.sender === 'owner') {
+        await supersedeAfterOwnerSend({ userId, jobId: 'booking_cancel', entityId: bookingId, decisionId: gate.decisionId });
+      }
       if (!email.sent) {
         log.warn({ bookingId, error: email.error }, 'Deletion email not sent');
       }
@@ -2880,6 +2963,8 @@ export async function deleteBooking(params: {
 export async function sendIntakeForm(params: {
   bookingId: string;
   userId: string;
+  /** Who is sending (Learning Loop Phase A 5b, OQ-12). Required. */
+  sender: GateSender;
   logger?: ContextLogger;
 }): Promise<SchedulingRepositoryResult<{ bookingId: string; clientNotified: boolean }>> {
   const { bookingId, userId } = params;
@@ -2904,6 +2989,9 @@ export async function sendIntakeForm(params: {
     // the same reason as the creation path above.
     const email = await BookingEmailService.sendIntakeFormRequest(bookingId, userId, {
       manual: true,
+      /* Who asked (Phase A 5b, S-24 / S-25): the owner from chat, or the agent of the run. */
+      sender: params.sender,
+      origin: { action: 'bookings.send_intake' },
     });
     clientNotified = email.sent;
     if (!email.sent) {

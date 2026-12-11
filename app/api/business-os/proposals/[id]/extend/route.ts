@@ -43,6 +43,8 @@ import { createLogger } from '@/lib/logger';
 import { AuditTrailService } from '@/lib/services/AuditTrailService';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { sendQuoteReminder } from '@/lib/services/ProposalSendService';
+import { jobForNeedsYouAction } from '@/lib/business-os/gaps/actions';
+import { needsYouFieldSchema, recordNeedsYouReaction } from '@/lib/business-os/reactions/recordNeedsYouReaction';
 
 const logger = createLogger({ module: 'API', service: 'ProposalExtend' });
 const auditTrail = AuditTrailService.getInstance();
@@ -74,6 +76,8 @@ const bodySchema = z.object({
    * an older client or any other caller keeps the quiet extend it always had.
    */
   notify_client: z.boolean().optional().default(false),
+  /* Learning Loop Phase A slice 6: the Needs-you row this press answers, if any (SR-9). */
+  ...needsYouFieldSchema,
 });
 
 export async function POST(
@@ -212,7 +216,20 @@ export async function POST(
      */
     let notified: boolean | undefined;
     if (parsed.data.notify_client) {
-      const outcome = await sendQuoteReminder(id, user.id, { variant: 'extended' });
+      /*
+       * N-1 (SA ruling, Learning Loop Phase A 5a): the "open again" note is the
+       * owner acting on the quote job. Recorded as `owner`, never refused, and
+       * once it SUCCEEDS it closes a pending `quote_chase` / `quote_last_call`
+       * row, so the chaser does not send on top of the owner's message (SR-6).
+       * The job is read from the one Needs-you action map (S4-D1).
+       */
+      const pressJob = jobForNeedsYouAction('extend_quote');
+      requestLogger.info({ proposalId: id, job: pressJob }, 'Owner asked to tell the client the quote is open again');
+      const outcome = await sendQuoteReminder(id, user.id, {
+        variant: 'extended',
+        sender: 'owner',
+        origin: { route: 'business-os/proposals/[id]/extend', action: 'extend_quote' },
+      });
       notified = outcome.ok;
       if (!outcome.ok) {
         requestLogger.warn(
@@ -221,6 +238,16 @@ export async function POST(
         );
       }
     }
+
+    /* The owner's reaction (A1-R5), after the quote is open again; never changes this answer (A1-R10). */
+    await recordNeedsYouReaction({
+      userId: user.id,
+      context: parsed.data.needsYou,
+      pressed: 'extend_quote',
+      entityType: 'proposal',
+      entityId: id,
+      logger: requestLogger,
+    });
 
     return NextResponse.json({ success: true, data: { ...extended, notified } });
   } catch (error) {

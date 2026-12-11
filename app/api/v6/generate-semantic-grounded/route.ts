@@ -289,7 +289,7 @@ export async function POST(request: NextRequest) {
     const phase1Start = Date.now()
 
     // Use config.model if provided, otherwise let SemanticPlanGenerator use its defaults
-    // (gpt-5.2 for OpenAI, claude-opus-4-5-20251101 for Anthropic - best for complex workflows)
+    // (gpt-5.2 for OpenAI, claude-opus-4-6 for Anthropic - best for complex workflows)
     const resolvedModel = config.model || (provider === 'openai' ? 'gpt-4o' : undefined)
 
     const semanticPlanGenerator = new SemanticPlanGenerator({

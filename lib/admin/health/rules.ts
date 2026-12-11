@@ -59,9 +59,23 @@ export type QueuesMetric =
   | 'queuesBehind'
   | 'queueDeadLettered7d'
   | 'queueFailed24h';
+/**
+ * Tile 8 (learning loop Phase B slice B-3, B2-R3, OB-7): client messages that
+ * were an automatic second contact for the same thing inside the job's
+ * minimum interval, counted across all businesses. A new metric is code: SA's
+ * C-11 review of it is B-3's code review.
+ */
+export type DoubleContactMetric = 'doubleContact7d' | 'doubleContact24h';
 export type EntitlementsFlag = 'entitlementEnforceRefused';
 
-export type MetricId = SettingsMetric | FailureMetric | SpendMetric | CriticalMetric | JobsMetric | QueuesMetric;
+export type MetricId =
+  | SettingsMetric
+  | FailureMetric
+  | SpendMetric
+  | CriticalMetric
+  | JobsMetric
+  | QueuesMetric
+  | DoubleContactMetric;
 export type FlagId = EntitlementsFlag;
 
 /** How a metric is written in a generated condition summary (SA C-22). */
@@ -86,6 +100,8 @@ export const METRIC_LABELS: Readonly<Record<MetricId, { label: string; unit: 'us
   queuesBehind: { label: 'queues with a due item waiting over 1 drain interval', unit: 'count' },
   queueDeadLettered7d: { label: 'items dead-lettered (due or queued in 7 days)', unit: 'count' },
   queueFailed24h: { label: 'items failed (due or queued in 24 h)', unit: 'count' },
+  doubleContact7d: { label: 'clients contacted twice for the same thing in 7 days', unit: 'count' },
+  doubleContact24h: { label: 'clients contacted twice for the same thing in 24 h', unit: 'count' },
 };
 
 export const FLAG_LABELS: Readonly<Record<FlagId, string>> = {
@@ -136,6 +152,7 @@ export interface HealthRuleSet {
   entitlements_mode: readonly HealthRule<never, EntitlementsFlag>[];
   scheduled_jobs: readonly HealthRule<JobsMetric>[];
   queues: readonly HealthRule<QueuesMetric>[];
+  learning_loop_double_contact: readonly HealthRule<DoubleContactMetric>[];
 }
 
 export type MeasuredTileId = keyof HealthRuleSet;
@@ -164,6 +181,7 @@ export const TILE_VOCABULARY: Readonly<
     ],
     flags: [],
   },
+  learning_loop_double_contact: { metrics: ['doubleContact7d', 'doubleContact24h'], flags: [] },
 };
 
 // ── The rules (the user's starting rules, 2026-09-26: "we can change later") ─
@@ -354,6 +372,18 @@ export const HEALTH_RULES: HealthRuleSet = {
       colour: 'amber',
       description: 'Failures in the last 24 hours',
       condition: { kind: 'atLeast', metric: 'queueFailed24h', value: 1 },
+    },
+  ],
+
+  // Phase B slice B-3 (B2-R3, OB-7): double contact should be zero
+  // platform-wide, so one is red. The 24 h figure is shown, not ruled on.
+  learning_loop_double_contact: [
+    {
+      id: 'doubleContact.any7d',
+      priority: 1,
+      colour: 'red',
+      description: 'A client was contacted twice for the same thing in the last 7 days',
+      condition: { kind: 'atLeast', metric: 'doubleContact7d', value: 1 },
     },
   ],
 };

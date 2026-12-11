@@ -33,6 +33,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getUser } from '@/lib/auth';
+import { pilotCreditPricingFrom, type PilotCreditPricing } from '@/lib/credits/pilotCreditPricing';
 import { createLogger } from '@/lib/logger';
 import { ConfigRepository } from '@/lib/repositories/ConfigRepository';
 import { CreditTransactionRepository } from '@/lib/repositories/CreditTransactionRepository';
@@ -50,27 +51,13 @@ const NO_STORE = { 'Cache-Control': 'private, no-store' };
 const REWARD_CREDIT = 'reward_credit';
 const BOOST_PACK_PURCHASE = 'boost_pack_purchase';
 
-/** The defaults the billing screen has always fallen back to. */
-const DEFAULT_PILOT_CREDIT_COST_USD = 0.00048;
-const DEFAULT_TOKENS_PER_PILOT_CREDIT = 10;
-
 interface BillingSummary {
   /** `null` when the caller has no subscription row — not an error. */
   subscription: UserSubscriptionBillingSummary | null;
   rewardCredits: number;
   boostPackCredits: number;
-  pricingConfig: {
-    pilot_credit_cost_usd: number;
-    tokens_per_pilot_credit: number;
-  };
-}
-
-/** Same parsing the browser did: a missing key falls back to the default. */
-function pricingFrom(config: Record<string, string> | null): BillingSummary['pricingConfig'] {
-  return {
-    pilot_credit_cost_usd: parseFloat(config?.pilot_credit_cost_usd || String(DEFAULT_PILOT_CREDIT_COST_USD)),
-    tokens_per_pilot_credit: parseInt(config?.tokens_per_pilot_credit || String(DEFAULT_TOKENS_PER_PILOT_CREDIT)),
-  };
+  /** Parsed by the shared `pilotCreditPricingFrom` (also used by the invoices route). */
+  pricingConfig: PilotCreditPricing;
 }
 
 function failure(error: string, detail: unknown) {
@@ -130,7 +117,7 @@ export async function GET(request: NextRequest) {
       subscription: subscriptionResult.data,
       rewardCredits: totalsResult.data[REWARD_CREDIT] ?? 0,
       boostPackCredits: totalsResult.data[BOOST_PACK_PURCHASE] ?? 0,
-      pricingConfig: pricingFrom(configResult.data),
+      pricingConfig: pilotCreditPricingFrom(configResult.data),
     };
 
     requestLogger.info({ userId: user.id, hasSubscription: data.subscription !== null }, 'Billing summary read');

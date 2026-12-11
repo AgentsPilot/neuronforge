@@ -512,3 +512,56 @@ describe('the reschedule link is only offered while it would work', () => {
     expect(clientHtml()).not.toContain('/reschedule/');
   });
 });
+
+/*
+ * SA audit M4 and F1. A reminder about one SESSION carries that session in its
+ * "Change the time" link (the plain `/reschedule` path drops the query and
+ * opens the package's last session), and names the hour in the meeting's own
+ * zone.
+ */
+describe('a reminder about one session', () => {
+  const inTwoDays = new Date(Date.now() + 50 * 3_600_000).toISOString();
+
+  it("links the reschedule button to session 2's meeting", async () => {
+    await BookingEmailService.sendMeetingReminder('bk-1', 'u1', {
+      notifyClient: true,
+      notifyOwner: false,
+      meeting: { id: 'meeting-s2', startTime: inTwoDays, timezone: 'UTC' },
+    });
+
+    expect(clientMail()!.html).toMatch(/task=reschedule(&amp;|&)session=meeting-s2/);
+    expect(clientMail()!.html).not.toContain('/reschedule"');
+  });
+
+  it('keeps the plain link when no meeting is named', async () => {
+    bookingState.data = bookingAsRepositoryReturnsIt({ start_time: inTwoDays });
+
+    await BookingEmailService.sendMeetingReminder('bk-1', 'u1', {
+      notifyClient: true,
+      notifyOwner: false,
+    });
+
+    expect(clientMail()!.html).toContain('/reschedule');
+    expect(clientMail()!.html).not.toContain('session=');
+  });
+});
+
+/*
+ * SA audit M3: the intake reminder names the meeting's day on the business
+ * calendar. This is the day count the email service passes to the template.
+ */
+describe('the intake reminder day, on the business calendar', () => {
+  it('a 10:00 meeting tomorrow is one day away, even 23 hours ahead', async () => {
+    const { calendarDaysOnBusinessClock } = await import('../BookingEmailService');
+    const now = new Date('2026-12-09T09:00:00.000Z'); // 11:00 in Israel
+    const tenTomorrow = new Date('2026-12-10T08:00:00.000Z'); // 10:00 in Israel
+    expect(calendarDaysOnBusinessClock(now, tenTomorrow, 'Asia/Jerusalem')).toBe(1);
+  });
+
+  it('three days away is three days, so the email names the date', async () => {
+    const { calendarDaysOnBusinessClock } = await import('../BookingEmailService');
+    expect(
+      calendarDaysOnBusinessClock(new Date('2026-12-09T09:00:00.000Z'), new Date('2026-12-12T08:00:00.000Z'), 'Asia/Jerusalem')
+    ).toBe(3);
+  });
+});

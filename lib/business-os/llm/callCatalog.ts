@@ -227,7 +227,22 @@ export const BOS_KNOWN_NON_CATALOG_COMPONENTS = {
     component: 'IntentParser',
     area: 'chat',
     exemptFrom: ['unknown_call_name', 'missing_group_id'],
-    reason: 'Excluded chat v1 intent parser; records no grouping id',
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * THE CODE IS GONE; THE LEDGER ROWS ARE NOT.
+     *
+     * Chat v1 was deleted on 2026-12-09 along with the other dead stacks, so
+     * nothing writes this component any more. The exemption STAYS because it
+     * is about rows, not about code: `token_usage` holds 136 `IntentParser`
+     * rows written between 24 and 27 July 2026, and they are permanent.
+     *
+     * Delete this entry and every one of those rows is flagged as an unknown
+     * component by the ledger verification — a historical fact reported as a
+     * live defect, for ever.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    reason:
+      'Chat v1 intent parser, deleted 2026-12-09; 136 historical ledger rows remain and record no grouping id',
   },
 } as const satisfies Record<
   string,

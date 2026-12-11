@@ -231,6 +231,17 @@ export interface DetectorDefinition {
    */
   claimType?: ClaimType;
 
+  /**
+   * The version of what this detector counts (SA RR-2, Advisor Freshness F-2a).
+   *
+   * Absent means version 1. When set, `createDetectionResult` stamps it into
+   * `process_parameters.definition_version`, and the outcome loop refuses to
+   * compare a stored figure counted under another version with a fresh
+   * reading. Take the value from `DETECTOR_DEFINITION_VERSIONS` so the sweep
+   * and the detector cannot disagree.
+   */
+  definitionVersion?: number;
+
   cooldownHours: number;
 }
 

@@ -24,12 +24,34 @@
  * The owner is emailed within seconds of each enquiry and the card shows who is
  * waiting. This answers the slower question those two cannot: you have a
  * BACKLOG. Which is why a daily cadence is right for it and wrong for them.
+ *
+ * ONE DEFINITION OF "WAITING" WITH THE NEEDS-YOU CARD (definition version 2,
+ * 2026-12-10)
+ *
+ * This held a literal copy of the gap's two booking-link types, so an owner
+ * who rang the person, emailed them or sent a quote was still told they were
+ * waiting. It now reads `leads/enquiryAnswered.ts`, the same definition the
+ * Needs-you gap `enquiry_unanswered` and its age-out read:
+ *   - answered (OD-9): an email, a call, a meeting or a quote after they wrote,
+ *     never an arrival row;
+ *   - closed (OD-10): moved to a client, lost or archived stage;
+ *   - fourteen days (OD-11): older than that it has aged out of Needs-you, and
+ *     stops counting here too.
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BaseDetector } from './BaseDetector';
 import { detectorRows } from '../detectorQuery';
+import { DETECTOR_DEFINITION_VERSIONS } from '../definitionVersions';
+import { ENQUIRY_FORM_SOURCES } from '@/lib/business-os/leads/emailEnquiry';
+import {
+  ENQUIRY_ANSWER_ACTIVITIES,
+  ENQUIRY_CLOSED_STAGE_TYPES,
+  ENQUIRY_WINDOW_DAYS,
+  answeredEnquiryIds,
+  enquiryClosedByStage,
+} from '@/lib/business-os/leads/enquiryAnswered';
 import type { DetectorDefinition, DetectionResult, InsightSeverity } from '../types';
 
 export class SalesStalledDetector extends BaseDetector {
@@ -72,6 +94,8 @@ export class SalesStalledDetector extends BaseDetector {
      * least afford to lose an enquiry.
      */
     ignoresVectorMaturity: true,
+    /* Version 2 from OD-9, OD-10, OD-11 (the shared "waiting"). */
+    definitionVersion: DETECTOR_DEFINITION_VERSIONS.sales_stalled,
     cooldownHours: 24,
   };
 
@@ -90,6 +114,8 @@ export class SalesStalledDetector extends BaseDetector {
     const delayHours = 48;
     const cutoffDate = new Date();
     cutoffDate.setHours(cutoffDate.getHours() - delayHours);
+    /* And no older than the Needs-you window (OD-11). */
+    const windowStart = new Date(Date.now() - ENQUIRY_WINDOW_DAYS * 86_400_000);
 
     /*
      * `crm_contacts`, not `business_events`.
@@ -97,13 +123,15 @@ export class SalesStalledDetector extends BaseDetector {
      * A contact whose `source` says they arrived through a form IS an enquiry;
      * the event rail was a second, empty record of the same fact.
      */
-    const enquiries = await detectorRows<{ id: string; created_at: string }>(userId, {
+    const enquiries = await detectorRows<{ id: string; created_at: string; stage: string | null }>(userId, {
       entity: 'contacts',
       where: [
-        { field: 'source', op: 'in', value: ['website_form', 'conversion_page'] },
+        /* The gap's own form sources, one list (`ENQUIRY_FORM_SOURCES`). */
+        { field: 'source', op: 'in', value: [...ENQUIRY_FORM_SOURCES] },
         { field: 'created_at', op: 'lt', value: cutoffDate.toISOString() },
+        { field: 'created_at', op: 'gte', value: windowStart.toISOString() },
       ],
-      select: ['id', 'created_at'],
+      select: ['id', 'created_at', 'stage'],
     });
 
     if (enquiries.length === 0) {
@@ -116,9 +144,10 @@ export class SalesStalledDetector extends BaseDetector {
     /*
      * Answered, by any route.
      *
-     * A booking link sent through the dashboard, its chase, or a booking they
-     * made themselves. Each means somebody is no longer waiting, and counting
-     * them would tell the owner off for work they have already done.
+     * An email, a call, a meeting or a quote after they wrote, or a booking
+     * they made (OD-9, `leads/enquiryAnswered.ts`). Each means somebody is no
+     * longer waiting, and counting them would tell the owner off for work they
+     * have already done.
      */
     /*
      * Was the enquiry answered — by a link we sent, or by them booking?
@@ -128,28 +157,41 @@ export class SalesStalledDetector extends BaseDetector {
      * declares; the compiler now adds the owner filter itself, so neither read
      * depends on that reasoning holding.
      */
-    const [replied, booked] = await Promise.all([
-      detectorRows<{ contact_id: string }>(userId, {
+    const [replied, booked, stages] = await Promise.all([
+      detectorRows<{ contact_id: string | null; activity_type: string | null; activity_date: string | null }>(userId, {
         entity: 'activities',
         where: [
           { field: 'contact_id', op: 'in', value: contactIds },
-          { field: 'activity_type', op: 'in', value: ['booking_link_sent', 'booking_link_chase'] },
+          /* Answer types only (OD-9): an arrival row can never be read here. */
+          { field: 'activity_type', op: 'in', value: [...ENQUIRY_ANSWER_ACTIVITIES] },
         ],
-        select: ['contact_id'],
+        select: ['contact_id', 'activity_type', 'activity_date'],
       }),
       detectorRows<{ contact_id: string }>(userId, {
         entity: 'bookings',
         where: [{ field: 'contact_id', op: 'in', value: contactIds }],
         select: ['contact_id'],
       }),
+      /* Stage keys are per account; the type carries the meaning (OD-10). */
+      detectorRows<{ stage_key: string | null; stage_type: string | null }>(userId, {
+        entity: 'pipeline_stages',
+        select: ['stage_key', 'stage_type'],
+      }),
     ]);
 
-    const answered = new Set<string>([
-      ...replied.map(r => r.contact_id),
-      ...booked.map(r => r.contact_id),
-    ]);
+    const answered = answeredEnquiryIds(
+      enquiries,
+      replied,
+      booked.map(r => r.contact_id).filter(Boolean)
+    );
+    const closedTypes = new Set(ENQUIRY_CLOSED_STAGE_TYPES);
+    const closedStageKeys = new Set(
+      stages.filter(row => closedTypes.has(String(row.stage_type))).map(row => String(row.stage_key))
+    );
 
-    const stalledEnquiries = enquiries.filter(e => !answered.has(e.id));
+    const stalledEnquiries = enquiries.filter(
+      e => !answered.has(e.id) && !enquiryClosedByStage(e.stage, closedStageKeys)
+    );
 
     if (stalledEnquiries.length === 0) {
       this.logDetection(userId, null);

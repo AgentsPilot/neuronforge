@@ -121,6 +121,8 @@ export const BUSINESS_OWNED_TABLES = [
   'insight_outcomes',
   'insights',
   'owner_insight_history',
+  // Whether the advisor keeps quiet about one recommendation type (20261152, Learning Loop Phase B)
+  'advisor_quiet_state',
   // Daily briefing
   'daily_briefings',
   'daily_briefing_sends',
@@ -145,6 +147,8 @@ export const BUSINESS_OWNED_TABLES = [
   'email_sequences',
   // Leads
   'lead_responses',
+  // Every pre-send gate decision about a client send (20261145, Learning Loop Phase A)
+  'client_send_decisions',
   // What the business switched on
   'user_capabilities',
   // Queued actions the platform takes on the business's behalf

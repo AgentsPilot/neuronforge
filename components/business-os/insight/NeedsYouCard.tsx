@@ -18,17 +18,20 @@
  * carries the action for its own kind, and the services behind all five already
  * existed: this card is wiring, not a new capability.
  *
- * ⚠️ ONE REGISTRY IS NOT ONE ANSWER. This comment used to claim the card and
- * the morning summary "cannot disagree about what is outstanding". They can,
- * and did. The card asks for `hideWhatAgentsHandle: true`; the briefing calls
- * `findGaps` without it (`BriefingFactsService.ts`) and imports neither
- * coverage module. So an item an agent is handling is hidden here and narrated
- * there, and the owner is told to do by hand what a robot is already doing —
- * the same shape as the weekly verdict defect fixed on 2026-12-04.
+ * ⚠️ ONE REGISTRY IS NOT ONE ANSWER. This comment once claimed the card and
+ * the morning summary "cannot disagree about what is outstanding". They could,
+ * and did: the card asked for `hideWhatAgentsHandle: true` and the briefing
+ * called `findGaps` without it, so an item an agent was handling was hidden
+ * here and narrated there. That is fixed: the briefing now passes
+ * `hideWhatAgentsHandle: true` as well (`BriefingFactsService.ts`, the
+ * `findGaps` call in `buildBriefingFacts`), the same fix as the weekly verdict
+ * on 2026-12-04. Corrected for Learning Loop Phase A (A0-R20).
  *
- * Reading one registry guarantees the COUNTS match. It guarantees nothing
- * about which rows each surface chooses to show, and that is where the two
- * surfaces diverge.
+ * The lesson stands. Reading one registry guarantees the COUNTS match; it
+ * guarantees nothing about which rows each surface chooses to show. The two
+ * agree on agent-handled rows because both ask for the same flag, not because
+ * they share `findGaps`. The briefing may still NARRATE a Needs-you item
+ * (decision N1); only this card offers the action on it (A0-R22, A0-R23).
  *
  * NOTHING APPEARS HERE THAT THE OWNER CANNOT DO
  *
@@ -48,7 +51,10 @@ import { useLanguage } from '@/lib/business-os/LanguageContext';
 import type { CurrencyCode } from '@/lib/business-os/LanguageContext';
 // One definition, in the registry that owns the vocabulary. Declared here too,
 // the two would drift the first time an action was added.
-import type { GapAction, GapId, GapItem } from '@/lib/business-os/gaps/types';
+import type { GapAction, GapId, GapItem, HeldItemFacts } from '@/lib/business-os/gaps/types';
+/* Learning Loop Phase A slice 6 (A1): a press names its row so the route records the reaction. */
+import { needsYouContext } from '@/lib/business-os/gaps/reactionContext';
+import { rowActionFor } from '@/lib/business-os/gaps/actions';
 import { RefundModal } from '@/components/payments/RefundModal';
 import { ExtendQuoteDialog } from './ExtendQuoteDialog';
 import { RefundGapBlock } from '@/components/business-os/insight/RefundGapBlock';
@@ -56,9 +62,13 @@ import { RefundGapBlock } from '@/components/business-os/insight/RefundGapBlock'
    Every gap type, unconditionally: the flag that used to gate this is gone, and
    `canRun` decides per CONTROL whether a button can be drawn. */
 import { NeedsYouItemCard } from '@/components/business-os/insight/NeedsYouItemCard';
+/* Learning Loop Phase A slice 7: a message held for the owner's OK has its own three answers. */
+import { HeldSendCard } from '@/components/business-os/insight/HeldSendCard';
 import {
   presentGap,
   ageInWords,
+  bookingIdToOpen,
+  bookingLevelAnswerFits,
   type CardTarget,
   type PresentableItem,
 } from '@/lib/business-os/gaps/needsYouPresenter';
@@ -149,6 +159,15 @@ export interface GapItemView {
    * for `bill_stage` is a payment stage. Only the navigating actions read this.
    */
   bookingId?: string | null;
+  /**
+   * The meeting a row is about, where one booking is several rows (two
+   * unmarked sessions, a make-up). See `GapItem.meetingId`: it keeps the rows
+   * apart and opens the right session (ClickUp 1gaepaw0wjg).
+   */
+  meetingId?: string | null;
+  /** Whether the booking-level meeting buttons answer this row's meeting.
+      See `GapItem.answersThroughBooking` and `bookingLevelAnswerFits`. */
+  answersThroughBooking?: boolean | null;
   /** Which session of a package. See `GapItem.sessionNumber`. */
   sessionNumber?: number | null;
   /**
@@ -289,6 +308,8 @@ export interface GapItemView {
   paymentTerms?: string | null;
   remindersSent?: number | null;
   reminderDates?: string[] | null;
+  ownerReminders?: number | null;
+  lastOwnerReminderAt?: string | null;
   nextReminderAt?: string | null;
   chaseDays?: number[] | null;
   offerAgent?: string | null;
@@ -369,6 +390,13 @@ export interface GapItemView {
    * are the real ones — they carry the literal unions the drawer badge shares
    * — so the weaker copy is gone rather than the typed one.
    */
+  /**
+   * Who put this row on the list (A1-R6), from the gaps route. Echoed back on
+   * a press inside `needsYou`, so the reaction carries the creating sender.
+   */
+  createdBy?: string | null;
+  /** `held_for_approval` only (slice 7): the held send, from its decision row. */
+  held?: HeldItemFacts | null;
 }
 
 export interface GapView {
@@ -468,19 +496,20 @@ type RowState =
  *
  * So "is there a booking to open" cannot be read off one field. Gating on
  * `bookingId` alone hid the icon on exactly the rows an owner would want it on;
- * trusting `entityId` everywhere would pass an ACTIVITY id for
- * `meeting_auto_completed`, which reads from `crm_activities`, and a proposal id
- * for the quote gaps — landing on a list that highlights nothing.
+ * trusting `entityId` everywhere would pass an invoice or a proposal id —
+ * landing on a list that highlights nothing.
  *
  * Listed rather than inferred, for the reason `OPENS_A_SCREEN` below is: the set
  * is small, it is a fact about each definition, and a wrong guess sends the owner
  * somewhere that looks broken.
+ *
+ * The list itself now lives in the presenter (`ENTITY_IS_A_BOOKING` there), so
+ * the presenter's "is there a booking to offer" and this card's "where does it
+ * go" cannot disagree. This card's own copy had drifted: it lacked
+ * `meeting_auto_completed` (whose `entityId` is the booking, not an activity, as
+ * this note used to say), `quote_unwritten` and `intake_outstanding`, so their
+ * "Open the booking" opened the client.
  */
-const ENTITY_IS_A_BOOKING = new Set<string>([
-  'meeting_unmarked',
-  'booking_refunded',
-  'meeting_upcoming',
-]);
 
 const OPENS_A_SCREEN = new Set<string>([
   'write_quote',
@@ -518,6 +547,9 @@ const OPENS_A_SCREEN = new Set<string>([
  * ─────────────────────────────────────────────────────────────────────────────
  */
 const THE_REPLY_BOX_DOES_THIS = new Set<string>(['answer_client']);
+
+/** One quote reminder a week: mirrors `QUOTE_REMINDER_COOLDOWN_DAYS` in ProposalSendService. */
+const QUOTE_CHASE_WINDOW_MS = 7 * 86_400_000;
 
 const LEAVES_THE_BUILDING = new Set<string>([
   'send_booking_link',
@@ -573,13 +605,14 @@ const ACTION_ICON: Record<string, typeof Send> = {
  * showing "Send booking link" on one where money is held hides the debt.
  */
 function actionFor(gap: GapView, item: GapItemView): GapAction {
-  if (gap.id !== 'booking_cancelled') return gap.action;
   /*
-   * A live plan takes precedence over an empty balance. Offering "send booking
-   * link" on a booking whose client is still being charged answers the wrong
-   * question entirely — the money is what needs a decision.
+   * The rule lives in ONE pure function (`rowActionFor`, SA CR6-1), read by
+   * the gaps GET too, so the day's exposure of a row and the owner's press on
+   * it record the same recommendation type (A1-R2). A live plan takes
+   * precedence over an empty balance: offering "send booking link" on a
+   * booking whose client is still being charged answers the wrong question.
    */
-  return moneyHeld(item) || item.planLive ? 'refund' : 'send_booking_link';
+  return rowActionFor(gap.id, gap.action, { value: item.value, planLive: item.planLive });
 }
 
 function moneyHeld(item: GapItemView): boolean {
@@ -925,6 +958,23 @@ function ClientLine({
  * already handles that by offering no Send and pointing at the mailbox — but it
  * does have a reply the agent wrote, and an owner who wants to edit it.
  */
+/**
+ * An unpaid invoice the platform has finished chasing: every scheduled
+ * reminder went and it is still owed. The owner writing to them personally is
+ * the next move, so the card offers exactly that.
+ */
+function invoiceAwaitsOwnerNote(
+  gap: { id: string },
+  item: { chaserDone?: boolean | null; handledBy?: string | null; entityId?: string | null }
+): boolean {
+  return (
+    gap.id === 'invoice_unpaid' &&
+    Boolean(item.chaserDone) &&
+    !item.handledBy &&
+    Boolean(item.entityId)
+  );
+}
+
 function canAnswerHere(gapId: string, item: { refundClientDraft?: string | null }): boolean {
   return CONVERSATION_GAPS.has(gapId) || Boolean(item.refundClientDraft);
 }
@@ -1068,7 +1118,20 @@ function leadQualifier(
  * while only one had actually been sent. The entity is what makes them two.
  */
 function rowKey(gap: GapView, item: GapItemView): string {
-  return `${gap.id}:${item.contactId}:${item.entityId ?? ''}`;
+  /* And the meeting: two unmarked sessions of one booking share the entity,
+     and pressing one must not show "Done" on both (ClickUp 1gaepaw0wjg). */
+  return `${gap.id}:${item.contactId}:${item.entityId ?? ''}${item.meetingId ? `:${item.meetingId}` : ''}`;
+}
+
+/**
+ * The Needs-you row a press comes from, spread into its request body
+ * (Learning Loop Phase A slice 6, SA ruling SR-9). The route records the
+ * owner's reaction only when this is present, so a press from any other screen
+ * is never counted as an answer to a recommendation. The browser names the
+ * row; it never writes the reaction (A1-R10).
+ */
+function reactionOf(gap: GapView, item: GapItemView) {
+  return needsYouContext(gap.id as GapId, actionFor(gap, item) ?? undefined, item.createdBy);
 }
 
 export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProps) {
@@ -1202,6 +1265,8 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
      * twice is the dead end this whole change exists to close.
      */
     transactionId?: string;
+    /** The row the refund answers (SA carry C6-1), so the route records the reaction. */
+    needsYou?: ReturnType<typeof reactionOf>['needsYou'];
   } | null>(null);
   /**
    * The lapsed quote whose extend dialog is open, if any.
@@ -1213,6 +1278,8 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
     proposalId: string;
     name: string;
     lapsedOn: string | null;
+    /* The row it came from, so the extend records the reaction (slice 6, SR-9). */
+    needsYou?: ReturnType<typeof reactionOf>['needsYou'];
   } | null>(null);
 
   const setRow = (key: string, state: RowState) => setRows(prev => ({ ...prev, [key]: state }));
@@ -1315,6 +1382,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
            * key: it is exactly "this client's one open ask about this booking".
            */
           client_request_id: `gap-refund-${item.requestId ?? item.entityId}`,
+          ...reactionOf(gap, item),
         }),
       });
       const payload = await response.json();
@@ -1454,6 +1522,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
           requestId: item.requestId,
           decision,
           ...(decision === 'declined' && approved ? { message: approved } : {}),
+          ...reactionOf(gap, item),
         }),
       });
       const payload = await response.json();
@@ -1480,6 +1549,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
           contactId: item.contactId,
           threadId: item.threadId ?? undefined,
           subject: item.subject ?? undefined,
+          ...reactionOf(gap, item),
         }),
       });
       const data = await response.json();
@@ -1518,7 +1588,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
       const response = await fetch('/api/business-os/gaps/acknowledge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ invoiceId: item.entityId }),
+        body: JSON.stringify({ invoiceId: item.entityId, ...reactionOf(gap, item) }),
       });
       const data = await response.json();
 
@@ -1528,6 +1598,38 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         return;
       }
       setRow(key, { kind: 'refused', message: data?.error || t('gaps.refused.generic') });
+    } catch {
+      setRow(key, { kind: 'refused', message: t('gaps.refused.generic') });
+    }
+  };
+
+  /*
+   * "Not now" (Learning Loop Phase A slice 6, A1-R7). The server records the
+   * dismissal and the hour the row comes back; the row leaves this session's
+   * list the same way a handled mail row does, and the gaps route keeps it out
+   * until then.
+   */
+  const notNow = async (gap: GapView, item: GapItemView) => {
+    const key = rowKey(gap, item);
+    setRow(key, { kind: 'working' });
+    try {
+      const response = await fetch('/api/business-os/gaps/hide', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contactId: item.contactId,
+          ...(item.entityId ? { entityId: item.entityId } : {}),
+          ...reactionOf(gap, item),
+        }),
+      });
+      const data = await response.json();
+      if (data?.success) {
+        setRow(key, { kind: 'done' });
+        setTimeout(() => setClearedRows(prev => new Set(prev).add(key)), 700);
+        return;
+      }
+      /* The hide route's refusals are English server strings, never owner copy (SA code review). */
+      setRow(key, { kind: 'refused', message: t('gaps.refused.generic') });
     } catch {
       setRow(key, { kind: 'refused', message: t('gaps.refused.generic') });
     }
@@ -1597,7 +1699,21 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
       const response = await fetch(`/api/business-os/leads/${item.contactId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, kind: 'invite' }),
+        /* A queued reply only ever sits on an enquiry row (slice 6, SR-9). */
+        /* The enquiry row's OWN action, so the press and the row's exposure share a type (CR6-1). */
+        body: JSON.stringify({
+          action,
+          kind: 'invite',
+          ...needsYouContext(
+            'enquiry_unanswered',
+            rowActionFor(
+              'enquiry_unanswered',
+              gaps.find(g => g.id === 'enquiry_unanswered')?.action ?? null,
+              { value: item.value, planLive: item.planLive }
+            ) ?? undefined,
+            item.createdBy
+          ),
+        }),
       });
       const data = await response.json();
 
@@ -1644,7 +1760,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
       const response = await fetch(`/api/scheduling/bookings/${item.entityId}/keep-payment`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ ...reactionOf(gap, item) }),
       });
       const data = await response.json();
 
@@ -1667,7 +1783,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
     try {
       const response = await fetch(
         `/api/scheduling/bookings/${item.entityId}/keep-after-refund`,
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...reactionOf(gap, item) }) }
       );
       const data = await response.json();
 
@@ -1726,8 +1842,10 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
    * looks exactly like passing no id at all.
    * ───────────────────────────────────────────────────────────────────────────
    */
-  const bookingFor = (gapId: string, item: { bookingId?: string | null; entityId?: string | null }) =>
-    item.bookingId ?? (ENTITY_IS_A_BOOKING.has(gapId) ? item.entityId ?? null : null);
+  const bookingFor = (
+    gapId: string,
+    item: { bookingId?: string | null; entityId?: string | null; meetingId?: string | null }
+  ) => bookingIdToOpen(gapId, item);
 
   const openRecord = (
     gapId: string,
@@ -1735,6 +1853,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
       contactId: string;
       bookingId?: string | null;
       entityId?: string | null;
+      meetingId?: string | null;
       threadId?: string | null;
       viaProvider?: string | null;
     },
@@ -1793,7 +1912,9 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
      * exactly like passing no id at all: the owner lands on the list either
      * way, so the fault never announced itself.
      */
-    const bookingId = item.bookingId ?? item.entityId;
+    /* The meeting first, where the row is about one: the drawer's focus
+       matches a meeting id and opens that session (ClickUp 1gaepaw0wjg). */
+    const bookingId = item.meetingId ?? item.bookingId ?? item.entityId;
     const target = bookingId ? `&booking=${encodeURIComponent(bookingId)}` : '';
     router.push(`/business-os/crm?contact=${item.contactId}&section=bookings${target}`);
   };
@@ -1888,6 +2009,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         name: item.name,
         /* Where the client named a charge, the dialog opens on it. */
         transactionId: item.refundChosenTransactionId ?? undefined,
+        needsYou: reactionOf(gap, item).needsYou,
       });
       return;
     }
@@ -1908,6 +2030,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         name: item.name,
         /* The day it lapsed, which the gap carries as `eventAt`. */
         lapsedOn: item.eventAt ?? null,
+        needsYou: reactionOf(gap, item).needsYou,
       });
       return;
     }
@@ -1951,7 +2074,10 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
          * invent a reason, which is why the calendar and the booking modal ask
          * instead.
          */
-        body: JSON.stringify(action === 'cancel_booking' ? { reason_code: 'refunded' } : {}),
+        body: JSON.stringify({
+          ...(action === 'cancel_booking' ? { reason_code: 'refunded' } : {}),
+          ...reactionOf(gap, item),
+        }),
       });
       const data = await response.json();
 
@@ -2094,6 +2220,26 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
     item: GapItemView,
     state: RowState
   ): React.ReactNode => {
+    /* The owner's own note about an invoice the chaser has finished with.
+       A new message, not a reply: an invoice has no thread. */
+    if (invoiceAwaitsOwnerNote(gap, item) && item.entityId) {
+      return (
+        <MailReplyBox
+          contactId={item.contactId}
+          writeAbout={item.entityId}
+          needsYou={reactionOf(gap, item).needsYou}
+          subject={
+            item.invoiceNumber
+              ? t('gaps.write.subject').replace('{n}', item.invoiceNumber)
+              : undefined
+          }
+          answeredAt={item.answeredAt}
+          language={language}
+          onDone={onChanged}
+          t={t}
+        />
+      );
+    }
     if (!item.subject || !canAnswerHere(gap.id, item)) return undefined;
 
     /* Only a refund's confirmation lives inside this box. Every other
@@ -2109,6 +2255,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         contactId={item.contactId}
         threadId={item.threadId}
         draftId={item.draftId}
+        needsYou={reactionOf(gap, item).needsYou}
         /* While declining, the box holds the message the client will be told. */
         draftBody={declining ? (draftHeld ?? '') : (item.draftBody ?? item.refundClientDraft)}
         /*
@@ -2234,6 +2381,36 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
     const key = rowKey(gap, item);
 
     /*
+     * A MESSAGE HELD FOR THE OWNER'S OK (slice 7, A2-R4, A2-R5).
+     *
+     * Its own three answers (Send, Edit and send, Don't send), each posting to
+     * the held-sends route with the row named, so this host's `canRun` and
+     * `commit` are not taught a fourth vocabulary. No "Not now": a held item
+     * already expires in three days with nothing sent (D-4), and hiding it
+     * would only shorten the owner's time to answer.
+     */
+    if (gap.id === 'held_for_approval' && item.held) {
+      return (
+        <HeldSendCard
+          held={item.held}
+          card={card}
+          who={item.name}
+          createdBy={item.createdBy}
+          t={t}
+          /*
+           * Called after a successful press (the short delay lets "Sent." be
+           * read), or when the owner dismisses a "not sent, because..." answer
+           * herself: that reason is never cleared on a timer (SA CR7-3).
+           */
+          onSettled={() => {
+            setTimeout(() => setClearedRows(prev => new Set(prev).add(key)), 700);
+            setTimeout(() => onChanged?.(), 1200);
+          }}
+        />
+      );
+    }
+
+    /*
      * One POST, the shape every direct answer on this card shares: show
      * working, clear the row on success, show what the server said on a
      * refusal. See the note in `commit`, where it used to live.
@@ -2244,7 +2421,8 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         const response = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
+          /* The row this press answers (slice 6, SR-9). */
+          body: JSON.stringify({ ...body, ...reactionOf(gap, item) }),
         });
         const data = await response.json();
         if (data?.success) {
@@ -2304,17 +2482,99 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
      * have nowhere to go, so the gap's own navigation stands instead.
      * ─────────────────────────────────────────────────────────────────────────
      */
+    /*
+     * AND ONLY WHERE THE BOOKING ROUTE ANSWERS THIS ROW'S MEETING (SA B1,
+     * ClickUp 1gaepaw0wjg). A package session or a make-up off the booking's
+     * hour is its own row now, and `…/complete` on the booking would close the
+     * package or move the make-up back to the booking's hour. Those rows fall
+     * back to the gap's own `mark_meeting`, which opens the drawer on that
+     * meeting. `bookingLevelAnswerFits` is the one rule.
+     */
+    const meetingGap = gap.id === 'meeting_unmarked' || gap.id === 'meeting_auto_completed';
     const hostPrimary =
       (card.primaryAction === 'mark_held' && gap.id === 'meeting_unmarked') ||
       (card.primaryAction === 'confirm_held' && gap.id === 'meeting_auto_completed') ||
       /* Recording the handover: the same `…/complete` the drawer's mark-held
          makes, which takes the booking off this gap. */
       (card.primaryAction === 'confirm_delivery' && gap.id === 'delivery_unconfirmed')
-        ? Boolean(item.entityId)
+        ? Boolean(item.entityId) && (!meetingGap || bookingLevelAnswerFits(item))
         : false;
+    /*
+     * A QUOTE CHASED THIS WEEK HAS NO "CHASE IT NOW".
+     *
+     * `sendQuoteReminder` sends one reminder per quote every seven days,
+     * whoever presses, and refuses the rest. The card offered the button
+     * anyway: the owner pressed, confirmed "send mail to client", the server
+     * said no, and the row went back to "Chase it now" with nothing sent.
+     * Reported from a live account on a quote chased two days before.
+     *
+     * Same dates as the server reads (`proposal_reminder` activities, through
+     * `chaseDates`). The `why` line says when the next one can go.
+     */
+    const lastQuoteChase = item.chaseDates?.length ? item.chaseDates[item.chaseDates.length - 1] : null;
+    const chasedThisWeek =
+      realAction === 'chase_quote' &&
+      lastQuoteChase !== null &&
+      Date.now() - Date.parse(lastQuoteChase) < QUOTE_CHASE_WINDOW_MS;
+    /*
+     * AND AN INVOICE THE OWNER CHASED BY HAND IN THE LAST DAY.
+     *
+     * The drawer's "send a reminder" said "Reminder sent", and this card went
+     * on recommending "Chase payment" for the same invoice: a second email to
+     * the same client within minutes, one press away. The card now says "You
+     * reminded them today" instead (`lastOwnerReminderAt`), and the chase
+     * comes back after a day. The other answers stay.
+     */
+    const ownerChasedToday =
+      realAction === 'chase_payment' &&
+      Boolean(item.lastOwnerReminderAt) &&
+      Date.now() - Date.parse(item.lastOwnerReminderAt as string) < 86_400_000;
+    /*
+     * AND AN INVOICE THE PLATFORM IS STILL CHASING ON SCHEDULE.
+     *
+     * The card said "The platform is chasing this for you. Nothing to do yet."
+     * and offered "Chase payment" directly beneath it, which is the card
+     * contradicting itself and asking the owner to repeat the robot's work.
+     * While `handledBy` holds, the chase is left out; the line says when the
+     * next reminder goes instead. Chasing early is still one press away on
+     * the invoice and in the client's drawer.
+     *
+     * `handledBy` is dropped by the gaps route when the chaser is switched
+     * off, and absent once the chaser has finished, so both of those rows
+     * keep the chase: there, the owner pressing is the only way one goes.
+     */
+    const platformChasing = realAction === 'chase_payment' && Boolean(item.handledBy);
+    /*
+     * AND ONE THE CHASER HAS FINISHED WITH: WRITE TO THEM YOURSELF.
+     *
+     * After every scheduled reminder has gone, a fourth template adds
+     * nothing; a note in the owner's own words often does. So the primary
+     * becomes "Write to them yourself", which opens this card's detail where
+     * the message box is (`replySlotFor`, `writeAbout`). Once they have
+     * written, within the week, the box says so and the primary steps aside.
+     */
+    const ownerMayWrite = invoiceAwaitsOwnerNote(gap, item);
     const hasPrimary =
       hostPrimary ||
-      (Boolean(realAction) && !THE_REPLY_BOX_DOES_THIS.has(realAction as string));
+      (Boolean(realAction) &&
+        !THE_REPLY_BOX_DOES_THIS.has(realAction as string) &&
+        !chasedThisWeek &&
+        !ownerChasedToday &&
+        !platformChasing &&
+        !(ownerMayWrite && item.answeredAt));
+    /* When the next reminder goes, for the handled line. The business's own
+       clock and the reader's language, like every other date on the card. */
+    const nextReminderDay = item.nextReminderAt
+      ? new Date(item.nextReminderAt).toLocaleString(
+          localeFor(language),
+          timeZoneOptions({ day: 'numeric', month: 'short' })
+        )
+      : null;
+    const handledNote = item.handledBy
+      ? nextReminderDay
+        ? t(`gaps.handled_by.${item.handledBy}_next`).replace('{day}', nextReminderDay)
+        : t(`gaps.handled_by.${item.handledBy}`)
+      : undefined;
     const primaryLabel =
       /* The auto-held stage keeps ITS wording: "mark done and bill" is the
          wrong request over an hour only a clock vouched for. */
@@ -2329,6 +2589,10 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
      * owns the endpoint table, the navigations and the ask-once rule.
      */
     const onPrimary = () => {
+      if (ownerMayWrite) {
+        setOpenCard(rowKey(gap, item));
+        return;
+      }
       if (gap.id === 'refund_requested') {
         void approveRefund(gap, item);
         return;
@@ -2391,7 +2655,9 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
           gap.id === 'client_reply_waiting')) ||
       (action === 'mark_no_show' &&
         (gap.id === 'meeting_unmarked' || gap.id === 'meeting_auto_completed') &&
-        Boolean(item.entityId)) ||
+        Boolean(item.entityId) &&
+        /* Never `…/no-show` on the booking for a session or a make-up (SA B1). */
+        bookingLevelAnswerFits(item)) ||
       (action === 'confirm_delivery' && gap.id === 'delivery_unconfirmed' && Boolean(item.entityId));
 
     /*
@@ -2481,6 +2747,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
           proposalId: item.entityId,
           name: item.name,
           lapsedOn: item.eventAt ?? null,
+          needsYou: reactionOf(gap, item).needsYou,
         });
         return;
       }
@@ -2533,6 +2800,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
           prefillAmount: Number.isFinite(asked) && asked > 0 ? asked : undefined,
           transactionId: item.refundChosenTransactionId ?? undefined,
           reasonKey: item.noteKey?.replace('payments.refund.reason.', ''),
+          needsYou: reactionOf(gap, item).needsYou,
         });
       }
     };
@@ -2571,11 +2839,18 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         figureOf={card.figureOf}
         words={card.words}
         why={card.why}
-        handledNote={item.handledBy ? t(`gaps.handled_by.${item.handledBy}`) : undefined}
-        primaryLabel={hasPrimary ? primaryLabel : undefined}
+        handledNote={handledNote}
+        primaryLabel={
+          hasPrimary
+            ? ownerMayWrite
+              ? t('gaps.action.write_yourself')
+              : primaryLabel
+            : undefined
+        }
         onPrimary={hasPrimary ? onPrimary : undefined}
         primaryBusy={state.kind === 'working'}
         primaryDone={state.kind === 'done'}
+        refusal={state.kind === 'refused' ? state.message : undefined}
         /*
          * THE REAL CONFIRM PAIR, WHERE THE PRESS HAPPENED.
          *
@@ -2678,7 +2953,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         /* The band the owner should look at next. Set only once the message
            exists, which is the moment the work moves down there. */
         replyAccent={declining && Boolean(draftHeld)}
-        secondaries={card.secondaries.filter(s => canRun(s.action)).map(s => ({
+        secondaries={[...card.secondaries.filter(s => canRun(s.action)).map(s => ({
           label: s.label,
           /* THIS row is working, not the card. `answerRefund` fetches the
              message on the first press; until it lands the row spins and the
@@ -2703,7 +2978,26 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
           draft: s.draft,
           commit: s.commit,
           onCommit: (value: string) => commit(s.action, value),
-        }))}
+        })),
+          /*
+           * "NOT NOW" ON EVERY ROW (Learning Loop Phase A slice 6, A1-R7).
+           *
+           * The generic skip the card never had. Recorded on the server as a
+           * dismissal and hidden until the start of the owner's next business
+           * day, then the row comes back by itself: put away, never dropped.
+           * A `confirm` panel, so the owner reads how long before it goes.
+           */
+          {
+            label: t('needsYou.notNow') !== 'needsYou.notNow' ? t('needsYou.notNow') : 'Not now',
+            kind: 'confirm' as const,
+            note:
+              t('needsYou.hiddenUntilTomorrow') !== 'needsYou.hiddenUntilTomorrow'
+                ? t('needsYou.hiddenUntilTomorrow')
+                : 'This will be hidden until tomorrow.',
+            commit: t('needsYou.notNow') !== 'needsYou.notNow' ? t('needsYou.notNow') : 'Not now',
+            onCommit: () => void notNow(gap, item),
+          },
+        ]}
         links={[
           {
             label: t('gaps.lead.open_contact') || 'Open the client',
@@ -2924,6 +3218,8 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                    shows it chosen instead of asking a second time. */
                 transactionId: item.refundChosenTransactionId ?? undefined,
                 reasonKey: item.noteKey?.replace('payments.refund.reason.', ''),
+                /* The row the refund answers (SA carry C6-1). */
+                needsYou: reactionOf(gap, item).needsYou,
                 /*
                  * ───────────────────────────────────────────────────────────
                  * NOT THE CLIENT'S OWN WORDS. This box is now what they READ.
@@ -3202,9 +3498,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                    owners ever see — the rest stay folded — so an affordance only on
                    the list is an affordance most people never find. See
                    `ENTITY_IS_A_BOOKING`. */
-                const leadBooking =
-                  lead.item.bookingId ??
-                  (ENTITY_IS_A_BOOKING.has(lead.gapId) ? lead.item.entityId : null);
+                const leadBooking = bookingIdToOpen(lead.gapId, lead.item);
                 return (
                   <>
                     {/*
@@ -3344,11 +3638,10 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                    row's original `text-[13px] px-4 py-2`, so once the primary
                    next to it became the list's button this one was visibly
                    taller than the thing it is paired with. */
-                className="inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors hover:border-[var(--v2-text-muted)]"
+                className="inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors border border-[var(--v2-border)] hover:border-[var(--v2-text-muted)]"
                 style={{
                   background: 'transparent',
                   color: 'var(--v2-text-secondary)',
-                  border: '1px solid var(--v2-border)',
                 }}
               >
                 {t('gaps.lead.open_contact')}
@@ -3434,6 +3727,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
               contactId={lead.item.contactId}
               threadId={lead.item.threadId}
               draftId={lead.item.draftId}
+              needsYou={leadGap ? reactionOf(leadGap, lead.item as GapItemView).needsYou : undefined}
               /*
                  THE AGENT'S REPLY, WHEREVER IT CAME FROM.
 
@@ -3941,6 +4235,14 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                                 })()}
                               </span>
                             )}
+                            {/* A stranger who wrote to the mailbox (Learning Loop Phase A
+                                5a-X). Named, because only the owner will answer it (OQ-14). */}
+                            {item.via === 'email_enquiry' && (
+                              <span className="text-[var(--v2-text-muted)]">
+                                {' · '}
+                                {t('gaps.card.via_email_enquiry')}
+                              </span>
+                            )}
                             {typeof item.sessionNumber === 'number' && (
                               <span className="text-[var(--v2-text-muted)]">
                                 {' · '}
@@ -4073,6 +4375,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                               contactId={item.contactId}
                               threadId={item.threadId}
                               draftId={item.draftId}
+                              needsYou={reactionOf(gap, item).needsYou}
                               /* The same pairing as the lead row above. */
                               draftBody={item.draftBody ?? item.refundClientDraft}
                               subject={item.subject}
@@ -4588,11 +4891,10 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
                           /* The promoted row's button, metrics and all, so the
                              two positions cannot drift the way the order of
                              this row already has. */
-                          className="shrink-0 self-start inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors hover:border-[var(--v2-text-muted)]"
+                          className="shrink-0 self-start inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors border border-[var(--v2-border)] hover:border-[var(--v2-text-muted)]"
                           style={{
                             background: 'transparent',
                             color: 'var(--v2-text-secondary)',
-                            border: '1px solid var(--v2-border)',
                           }}
                         >
                           {t('gaps.lead.open_contact')}
@@ -5005,6 +5307,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         <ExtendQuoteDialog
           proposalId={extending.proposalId}
           contactName={extending.name}
+          needsYou={extending.needsYou}
           /* Formatted here, not in the dialog. It was passed raw, so the sentence
              read "It ran out on 2026-10-15" — a database value in front of an
              owner, in the wrong language. `startedOn` is this card's date voice and
@@ -5043,6 +5346,7 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
           prefillAmount={refunding.prefillAmount}
           prefillReasonKey={refunding.reasonKey}
           prefillReasonNote={refunding.reasonNote}
+          needsYou={refunding.needsYou}
           isRTL={isRTL}
           onSuccess={() => {
             setRefunding(null);
@@ -5186,6 +5490,11 @@ const KNOWN_REASONS = new Set([
    */
   'ambiguous_target',
   'not_positive',
+  /* The quote reminder's own: chased inside its weekly window, or answered
+     while the card sat open. See `sendQuoteReminder`. */
+  'already_reminded',
+  'already_answered',
+  'no_client_email',
 ]);
 
 function translateReason(t: (key: string) => string, reason?: string): string {

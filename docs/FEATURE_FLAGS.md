@@ -1,7 +1,7 @@
 # Feature Flags
 
-> **Last Updated**: 2026-12-04
-> **Version**: 1.23.0
+> **Last Updated**: 2026-12-09
+> **Version**: 1.28.1
 
 This document describes the feature flag system used in NeuronForge for gradual rollouts, A/B testing, and feature toggling.
 
@@ -11,6 +11,12 @@ This document describes the feature flag system used in NeuronForge for gradual 
 
 | Date | Version | Author | Changes |
 |------|---------|--------|---------|
+| 2026-12-09 | 1.28.1 | Dev | `ADVISOR_QUIETING_ENABLED`: status updated (Learning Loop Phase B finalize round). The owner set it in Vercel **production** on 2026-12-09 (ENV-B4); verification (the GET answers `quiet.enabled: true` on the designated test account) is pending the next production deploy. Code default unchanged (off). Readers are the B-5 / B-6 paths; the undo route still does not read it |
+| 2026-12-08 | 1.28.0 | Dev | Added `ADVISOR_QUIETING_ENABLED` (Learning Loop Phase B slice B-4, B1-R12, owner decision OB-4). Server-only, platform-wide, **default off**: nothing is asked at a press, nothing is hidden on the advisor surfaces, and the quiet-state table is not read. Reader `isAdvisorQuietingEnabled()`. In B-4 nothing reads it yet (B-5 wires the press and the advisor GET). Added to code, `.env.example` and the admin environment catalogue; it is set on no Vercel environment, and goes on only after the B-6 deploy is Ready (ENV-B4). See [Business OS: advisor quieting](#business-os-advisor-quieting--advisor_quieting_enabled) |
+| 2026-12-07 | 1.27.0 | Dev | Added `INSIGHT_HYPOTHESES_ENABLED` (Learning Loop Phase A slice 3, owner decision OQ-7). Server-only, **default off, and off means the weekly hypotheses run is paused**: it reads nothing, calls no model and writes no `insight_hypotheses` row, and its run record shows `paused: 1`. Reader `isInsightHypothesesEnabled()`. Added to code, `.env.example` and the admin environment catalogue; it is set on no Vercel environment. See [Business OS: insight hypotheses](#business-os-insight-hypotheses--insight_hypotheses_enabled) |
+| 2026-12-07 | 1.26.0 | Dev | The six flags retired in 1.24.0 and 1.25.0 are **removed from the admin environment catalogue** (workplan follow-up F-2). Both Vercel projects are clean, so the Environment page no longer lists them; a leftover value would show as Uncategorised. The two rows below that say the catalogue keeps them are history |
+| 2026-12-07 | 1.25.0 | Dev | **Retired `NEXT_PUBLIC_USE_V6_REVIEW_MODE`** ([workplan](/docs/workplans/retire-always-on-feature-flags-workplan.md) § Part 2). Unlike the five below it was not an always-on switch on a live path: **no production code read it** — its only consumers were `getFeatureFlags()` and tests — and the Review UI and Pipeline B endpoints it chose between were archived / deprecated on 2026-05-20. It appears on no Vercel environment in the names-only inventory of 2026-11-25 (values are not visible). The reader `isV6ReviewModeEnabled()` and its `getFeatureFlags()` key are removed; no code path changes. The admin environment catalogue keeps it as a `Retired:` entry. See [Retired Flags](#retired-flags) |
+| 2026-12-06 | 1.24.0 | Dev | **Retired five always-on flags** ([workplan](/docs/workplans/retire-always-on-feature-flags-workplan.md)): `NEXT_PUBLIC_USE_V6_AGENT_GENERATION`, `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION`, `NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION`, `NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI`, `NEXT_PUBLIC_USE_AI_DATA_LAYER`. All five were on in every environment. Every call site now takes the former true path unconditionally and no code reads the variables; the five readers are removed from `featureFlags.ts` and from `getFeatureFlags()`. The false paths are **kept, marked deprecated**, until a later cleanup — see [Retired Flags](#retired-flags). The admin environment catalogue keeps the five as `Retired:` entries so a leftover value still shows; DevOps removes them from Vercel (follow-up F-1). The rows below that mention these flags are history |
 | 2026-12-04 | 1.23.0 | Dev | Added the Global Config flag `maintenance` and listed `GLOBAL_CONFIG` and `MAINTENANCE_BYPASS_SECRET` (maintenance mode MM-1, [requirement](/docs/requirements/MAINTENANCE_MODE_REQUIREMENT.md) §4). **The switch is not an env var:** it is a boolean item in each environment's Vercel Global Config store, read in middleware with no redeploy; only the boolean `true` means on, and an unreadable store fails open. The two variables are secrets, not flags. Added to code, `.env.example` and the admin environment catalogue; DevOps creates the stores and sets the secrets after merge (workplan §8) |
 | 2026-12-02 | 1.22.0 | Dev | Removed `BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL` from Available Flags (Business OS issue reporting slice 1.3d, [workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3D_WORKPLAN.md)). The variable is gone from code and from the admin environment catalogue and is set nowhere. Problem reports now go to the `support_email` system setting (system settings, category `support`), read once per drain run through `resolveSupportEmail`; per SA ruling A′ the setting's own fallback is used when it is missing, empty or invalid, and the reports wait when it cannot be read. Still checked against `EMAIL_RECIPIENT_ALLOWLIST` before any claim, and still needs `RESEND_FROM_EMAIL`. The 1.21.0 row below is history |
 | 2026-11-30 | 1.21.0 | Dev | Listed `BUSINESS_OS_ISSUE_REPORT_SUPPORT_EMAIL` (Business OS issue reporting slice 1.3b, [workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_SLICE_1_3_WORKPLAN.md) §15.1). **An address, not a flag.** Server-only, **no code default**: unset, empty, not exactly one bare address, on the reserved `.invalid` domain, or refused by the recipient allow-list, and no support email is sent; each report waits in its outbox row and the run is reported (from slice 1.3c). Reader `supportEmailConfig()` in `lib/business-os/issue-reports/issueReportSupportConfig.ts`, which also requires `RESEND_FROM_EMAIL`. Added to code and the admin environment catalogue only; DevOps sets it per environment in 1.3c under `env-change-protocol` |
@@ -62,11 +68,6 @@ Feature flag functions are defined in:
 | Flag | Environment Variable | Scope | Default | Active Routes |
 |------|---------------------|-------|---------|---------------|
 | **TEMPORARY** — Early session outcome | `NEXT_PUBLIC_ALLOW_EARLY_SESSION_OUTCOME` | Client | `false` | CRM drawer, package session rows |
-| V6 Agent Generation | `NEXT_PUBLIC_USE_V6_AGENT_GENERATION` | Client | `false` | `/v2/agents/new`, `/test-plugins-v2` |
-| V6 Review Mode | `NEXT_PUBLIC_USE_V6_REVIEW_MODE` | Client | `true` | `/v2/agents/new`, `/test-plugins-v2` |
-| Move to Calibration After Creation | `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION` | Client | `false` | `/v2/agents/new` |
-| Thread-Based Agent Creation | `NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION` | Client | `false` | Legacy: `/agents/new/chat` only |
-| New Agent Creation UI | `NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI` | Client | `false` | Legacy: `/agents/new/chat` only |
 | Automated Calibration RCA | `CALIBRATION_AUTO_RCA_ENABLED` | **Server** | `false` | `/api/v2/calibrate/batch` (admin alert tail) |
 | **Business Delete (customer surface)** | `NEXT_PUBLIC_ENABLE_BUSINESS_DELETE` | Client **hint** + **Server boundary** | `false` | `/business-os/settings`, `/v2/settings`, `/settings`, `/api/business-os/purge/*` |
 | **Invite: Continue with Google** | `NEXT_PUBLIC_GOOGLE_SIGNIN_CLIENT_ID` (a client id, not a boolean) | Client + Server | unset (off) | `/invite`, `/api/public/invites/signup/google` |
@@ -80,96 +81,30 @@ Feature flag functions are defined in:
 | **Business OS: test harness credit tools (TEST ONLY)** | `BUSINESS_OS_TEST_CREDIT_TOOLS_ENABLED` | **Server only** | `false` (unset = off) | `POST /api/admin/business-os/test/take-credits` ("Test credits" tab on `/test-business-os`) |
 | **Business OS: upgrade modal demo page (TEST ONLY)** | `BUSINESS_OS_UPGRADE_MODAL_DEMO_ENABLED` | **Server only** | `false` (unset = off) | `/business-os/upgrade-modal-demo` (linked from the "Upgrade modal" tab on `/test-business-os`) |
 | **Business OS: Report an issue** | `BUSINESS_OS_ISSUE_REPORTING_ENABLED` | **Server only** | `false` (unset = off) | `POST /api/business-os/issue-reports` (slice 1.5 also reads it to show the header button) |
+| **Business OS: insight hypotheses** (paused) | `INSIGHT_HYPOTHESES_ENABLED` | **Server only** | `false` (unset = **paused**) | `/api/cron/insight-hypotheses` (weekly, Sunday 04:30 UTC) |
+| **Business OS: advisor quieting** | `ADVISOR_QUIETING_ENABLED` | **Server only** | `false` (unset = off); **set in production 2026-12-09 (ENV-B4), verification pending the next deploy** | `GET` / `POST /api/business-os/insights` (the press, the answer, the filter and the hidden list). `POST /api/business-os/insights/quiet` (Show again) never reads it |
+
+> Five former flags — `NEXT_PUBLIC_USE_V6_AGENT_GENERATION`, `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION`, `NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION`, `NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI` and `NEXT_PUBLIC_USE_AI_DATA_LAYER` — were **retired on 2026-12-06**, and `NEXT_PUBLIC_USE_V6_REVIEW_MODE` on 2026-12-07. None is read any more. See [Retired Flags](#retired-flags).
 
 ---
 
 ## Flag Details
 
-### 1. V6 Agent Generation
+### 1. V6 Agent Generation — RETIRED 2026-12-06
 
-**Environment Variable**: `NEXT_PUBLIC_USE_V6_AGENT_GENERATION`
-
-**Purpose**: Enables the V6 5-phase agent generation pipeline (semantic plan → grounding → formalization → compilation → validation) instead of the V4 direct generation approach.
-
-**Function**: `isV6AgentGenerationEnabled()`
-
-**Used In**:
-- [v2/agents/new/page.tsx](app/v2/agents/new/page.tsx) - Main agent creation page
-- [test-plugins-v2/page.tsx](app/test-plugins-v2/page.tsx) - Plugin testing page
-
-**Values**:
-- `true` or `1` - Use V6 5-phase pipeline
-- `false`, `0`, or omit - Use V4 direct generation
-
-```typescript
-import { isV6AgentGenerationEnabled } from '@/lib/utils/featureFlags';
-
-const useV6 = isV6AgentGenerationEnabled();
-
-if (useV6) {
-  // Call /api/v6/generate-ir-semantic
-} else {
-  // Call /api/generate-agent-v4
-}
-```
+`NEXT_PUBLIC_USE_V6_AGENT_GENERATION` and `isV6AgentGenerationEnabled()` are gone. `/v2/agents/new` always generates through the V6 IntentContract pipeline (`/api/v6/generate-ir-intent-contract`). The V4 fallback branch was moved, uncalled and `@deprecated`, to `app/v2/agents/new/legacyV4AgentGeneration.ts`. See [Retired Flags](#retired-flags).
 
 ---
 
-### 2. V6 Review Mode
+### 2. V6 Review Mode — RETIRED 2026-12-07
 
-**Environment Variable**: `NEXT_PUBLIC_USE_V6_REVIEW_MODE`
-
-**Purpose**: Controls whether V6 agent generation uses the split API flow with user review UI or the single API flow for direct generation.
-
-**Function**: `isV6ReviewModeEnabled()`
-
-**Used In**:
-- [v2/agents/new/page.tsx](app/v2/agents/new/page.tsx) - Main agent creation page
-- [test-plugins-v2/page.tsx](app/test-plugins-v2/page.tsx) - Plugin testing page
-
-**Values**:
-- `true`, `1`, or omit - Use split API flow with Review UI (default)
-- `false` or `0` - Use single API flow without review
-
-> **Note**: This flag only has effect when `NEXT_PUBLIC_USE_V6_AGENT_GENERATION=true`. It defaults to `true` (enabled) when not set.
-
-**API Flows**:
-
-| Review Mode | API Calls | User Review |
-|-------------|-----------|-------------|
-| Enabled (default) | 1. `/api/v6/generate-semantic-grounded` (P1+P2+Detection) → 2. `/api/v6/compile-with-decisions` (P3+P4+P5) | Yes - V6ReviewCustomizeUI |
-| Disabled | 1. `/api/v6/generate-ir-semantic` (all 5 phases) | No |
-
-```typescript
-import { isV6AgentGenerationEnabled, isV6ReviewModeEnabled } from '@/lib/utils/featureFlags';
-
-const useV6 = isV6AgentGenerationEnabled();
-const useReviewMode = isV6ReviewModeEnabled();
-
-if (useV6) {
-  if (useReviewMode) {
-    // Split API flow with Review UI
-    const grounded = await fetch('/api/v6/generate-semantic-grounded', ...);
-    // Show V6ReviewCustomizeUI for user decisions
-    const compiled = await fetch('/api/v6/compile-with-decisions', ...);
-  } else {
-    // Single API flow (no review)
-    const result = await fetch('/api/v6/generate-ir-semantic', ...);
-  }
-}
-```
+`NEXT_PUBLIC_USE_V6_REVIEW_MODE` and `isV6ReviewModeEnabled()` are gone. No production code had read them for months: the split flow they chose (`/api/v6/generate-semantic-grounded` → V6ReviewCustomizeUI → `/api/v6/compile-with-decisions`, versus the single `/api/v6/generate-ir-semantic`) belonged to Pipeline B, which left the V2 UI on 2026-05-20. The Review UI component is archived, `/api/v6/compile-with-decisions` has been **removed**, and `/api/v6/generate-semantic-grounded` and `/api/v6/generate-ir-semantic` remain only as `@deprecated` routes. Retiring the flag changed no behaviour. See [Retired Flags](#retired-flags).
 
 ---
 
-### 2b. Move to Calibration After Creation
+### 2b. Move to Calibration After Creation — RETIRED 2026-12-06
 
-**Environment Variable**: `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION`
-
-**Helper**: `isMoveToCalibrationAfterCreationEnabled()`
-
-**Default**: `false` (auto-redirect to the agent page after creation, as before).
-
-When enabled, the agent-creation flow (`/v2/agents/new`) shows a choice card after a successful create instead of auto-redirecting. The user explicitly **approves** ("Test it now" → `/v2/sandbox/[id]?from=creation`, where calibration auto-starts) or **declines** ("Skip for now" → `/agents/[id]`). The decision is persisted on the agent (`calibration_prompt_decision`). Navigation only happens on a button click — the flow never force-navigates to calibration.
+`NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION` and `isMoveToCalibrationAfterCreationEnabled()` are gone. The behaviour that was "flag on" is now unconditional: after a successful create, `/v2/agents/new` shows a choice card instead of auto-redirecting. The user explicitly **approves** ("Test it now" → `/v2/sandbox/[id]?from=creation`, where calibration auto-starts) or **declines** ("Skip for now" → `/agents/[id]`). The decision is persisted on the agent (`calibration_prompt_decision`). Navigation only happens on a button click. `/v2/agent-list` always gates agents by `calibration_status`. The legacy auto-redirect is kept as a DEPRECATED comment. See [Retired Flags](#retired-flags).
 
 > **Related change (not flag-gated):** the agent-detail "Run Calibration" button (`/v2/agents/[id]`) is no longer gated by a feature flag. It now shows automatically while an agent has **not** passed calibration (`!is_calibrated`) and hides once it has. The former `NEXT_PUBLIC_SHOW_CALIBRATION_BUTTON` flag / `useCalibrationButton()` helper were removed.
 
@@ -481,6 +416,50 @@ BUSINESS_OS_ISSUE_REPORTING_ENABLED=false
 
 ---
 
+### Business OS: insight hypotheses — `INSIGHT_HYPOTHESES_ENABLED`
+
+Learning Loop Phase A, slice 3 ([workplan](/docs/workplans/BUSINESS_OS_LEARNING_LOOP_PHASE_A_WORKPLAN.md) §8; [requirement](/docs/requirements/BUSINESS_OS_LEARNING_LOOP_PHASE_A_REQUIREMENT.md) A0-R12, A0-R13, owner decision OQ-7). **Default: off, which means paused. Server-only.** Reader:
+`isInsightHypothesesEnabled()` in `lib/utils/featureFlags.ts` (`parseBooleanFlag`: `true` / `1`, trimmed, any case, are on; anything else is off).
+
+| State | What it does |
+|---|---|
+| Off (default, and the production state) | The weekly `/api/cron/insight-hypotheses` run still fires, after its auth check answers 200 `{ success: true, paused: true }` and logs once at `info`. It reads no account, calls no model and writes no `insight_hypotheses` row. The run record shows zero counts and `paused: 1` |
+| On | The run asks the model for findings and stores them as before (`pending` for review, `unconfirmed` for the rejects) |
+
+**Why it is paused.** Findings wait for a person to review them, and no reviewer screen exists, so nobody ever did; two runs produced the same rejected tautology. The owner chose to stop generation and keep both the code and the stored rows, so it can be switched back on once a reviewer screen exists (OQ-7).
+
+**Before merge (read tier):** confirm the variable is absent in Vercel Production. **After deploy:** after the next Sunday 04:30 UTC run, count `insight_hypotheses` rows with `created_at` after the deploy time (expected 0) and check the run record shows `paused: 1`. Switching it on anywhere is an environment change under `env-change-protocol`.
+
+```bash
+# .env.local — leave unset (paused) unless working on hypotheses
+INSIGHT_HYPOTHESES_ENABLED=false
+```
+
+---
+
+### Business OS: advisor quieting — `ADVISOR_QUIETING_ENABLED`
+
+Learning Loop Phase B ([workplan](/docs/workplans/BUSINESS_OS_LEARNING_LOOP_PHASE_B_WORKPLAN.md) §2.9; [requirement](/docs/requirements/BUSINESS_OS_LEARNING_LOOP_PHASE_B_REQUIREMENT.md) B1-R12, owner decision OB-4). **Default: off. Server-only. Platform-wide.** Reader:
+`isAdvisorQuietingEnabled()` in `lib/utils/featureFlags.ts` (`parseBooleanFlag`: `true` / `1`, trimmed, any case, are on; anything else is off). Never named `use…` (it is not a hook).
+
+| State | What it does |
+|---|---|
+| Off (the code default; the production state until ENV-B4) | An advisor Dismiss or Not now reads no quiet state and writes no spell; the advisor GET filters nothing and answers `quiet.enabled: false`. `negativeRun` is still computed. Show again (undo) still works, because it can only un-hide |
+| On | On the press that makes 3 dismissals of one advisor type in a row, the server starts a 30-day quiet spell and asks the owner once; quiet types are left off the dashboard carousel and My Day. Chat and reports still answer about them |
+
+**Platform-wide only (OB-4):** no account list, no per-account switch, no pilot key; the same moment for every account.
+
+**Status (2026-12-09):** Phase B is complete (B-0 to B-6 and the finalize round). The owner set the variable in Vercel production on 2026-12-09 (ENV-B4). It takes effect with the next production deploy; until that deploy is Ready and the probe in the [workplan](/docs/workplans/BUSINESS_OS_LEARNING_LOOP_PHASE_B_WORKPLAN.md) §13 has passed (the GET answers `quiet.enabled: true` on the designated test account), treat production as **off**.
+
+**Before merge of B-4 (read tier, ENV-B3):** confirm the variable is absent in Vercel Production and Preview. **Switch-on (ENV-B4):** only after the slice B-6 deploy is Ready, so nothing can be hidden before it can be undone (SB-9), under `env-change-protocol`. **Rollback:** remove the variable and redeploy; quiet rows stay but nothing reads them, so every card shows again.
+
+```bash
+# .env.local — leave unset unless working on advisor quieting (localhost reaches the production database)
+ADVISOR_QUIETING_ENABLED=false
+```
+
+---
+
 ### Global Config flag: maintenance mode — `maintenance`
 
 Maintenance mode MM-1 ([requirement](/docs/requirements/MAINTENANCE_MODE_REQUIREMENT.md), [workplan](/docs/workplans/MAINTENANCE_MODE_MM1_WORKPLAN.md)). **Not an env var: an item in this environment's Vercel Global Config store**, read by `middleware.ts` through `lib/maintenance/maintenanceGate.ts`. Flipping it needs **no redeploy**; a change reaches every region in about 10 seconds. Only Barak and Offir can flip it (Vercel access).
@@ -653,66 +632,27 @@ If you set `USE_AGENT_GENERATION_ENHANCED_TECHNICAL_WORKFLOW_REVIEW` in
 
 ---
 
-## Legacy Flags
+## Retired Flags
 
-> **Note**: The following flags are only used in the legacy agent creation route (`/agents/new/chat`). They do NOT affect the current `/v2/agents/new` or `/test-plugins-v2` pages.
+Retired on **2026-12-06** ([workplan](/docs/workplans/retire-always-on-feature-flags-workplan.md)). Each was on in every environment. The code now takes the former true path unconditionally and reads none of these variables; the readers were removed from `featureFlags.ts`. The false (legacy) paths were **not deleted** — each is kept, marked deprecated, and will be removed in a later cleanup.
 
-### 4. Thread-Based Agent Creation (Legacy)
+| Flag | Environment Variable | Former reader | What the code does now | Legacy path kept (deprecated) at |
+|------|---------------------|---------------|------------------------|-----------------------------------|
+| V6 Agent Generation | `NEXT_PUBLIC_USE_V6_AGENT_GENERATION` | `isV6AgentGenerationEnabled()` | `/v2/agents/new` always generates through the V6 IntentContract pipeline | `app/v2/agents/new/legacyV4AgentGeneration.ts` (the V4 branch, uncalled) |
+| Move to Calibration After Creation | `NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION` | `isMoveToCalibrationAfterCreationEnabled()` | `/v2/agents/new` always offers calibration after a create (and shows the Setup Progress "Calibration Test Run" step); `/v2/agent-list` always gates agents by `calibration_status` | DEPRECATED comment in `executeAgentCreation()` (the 300 ms redirect); `getCalibrationGate(agent, gateOn = true)` in `app/v2/agent-list/page.tsx` |
+| Thread-Based Agent Creation (legacy route) | `NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION` | `isThreadBasedAgentCreationEnabled()` | `/agents/new/chat` always uses the OpenAI-thread flow | `useThreadFlow` pinned to `true` in `useConversationalBuilder.ts` and `useThreadManagement.ts`; the legacy 3-API branches stay in place |
+| New Agent Creation UI (legacy route) | `NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI` | `isNewAgentCreationUIEnabled()` | `/agents/new/chat` always renders `ConversationalAgentBuilderV2` | DEPRECATED comment in `AgentBuilderParent.tsx` (the V1 `ConversationalAgentBuilder` choice) |
+| AI Data Layer (Business OS chat) | `NEXT_PUBLIC_USE_AI_DATA_LAYER` | `isAIDataLayerEnabled()` (no callers) + an inline `=== 'true'` read | `/api/business-os/chat-v2` always serves; its GET health check reports `enabled: true` | DEPRECATED comment in `app/api/business-os/chat-v2/route.ts` (the 400 refusal) |
 
-**Environment Variable**: `NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION`
+**Retired on 2026-12-07** (same workplan, § Part 2): a flag with **no live reader**, so there was no true path to make unconditional and no legacy branch to keep.
 
-**Purpose**: Enables OpenAI Threads API for the agent creation flow (phases 1-3: analyze, clarify, enhance). Provides approximately 36% token savings via prompt caching.
+| Flag | Environment Variable | Former reader | What the code does now | Legacy path |
+|------|---------------------|---------------|------------------------|-------------|
+| V6 Review Mode | `NEXT_PUBLIC_USE_V6_REVIEW_MODE` | `isV6ReviewModeEnabled()` (default `true`; read only by `getFeatureFlags()` and tests) | Nothing changes. `/v2/agents/new` uses the V6 IntentContract pipeline with no review step from this flag | None in code. `/api/v6/compile-with-decisions` was removed; `/api/v6/generate-semantic-grounded` and `/api/v6/generate-ir-semantic` are `@deprecated`; the Review UI is in `archive/components/v6/` |
 
-**Function**: `isThreadBasedAgentCreationEnabled()`
+If you still have any of these in `.env.local`, remove it — nothing reads it. Both Vercel projects are clean (checked 2026-12-07), and the admin Environment page no longer lists these flags; a leftover value would show there as Uncategorised.
 
-**Used In** (legacy route only):
-- [useConversationalBuilder.ts](components/agent-creation/useConversationalBuilder.ts)
-- [useThreadManagement.ts](components/agent-creation/conversational/hooks/useThreadManagement.ts)
-
-**Values**:
-- `true` or `1` - Use OpenAI Threads API
-- `false`, `0`, or omit - Use legacy sequential API calls
-
-```typescript
-import { isThreadBasedAgentCreationEnabled } from '@/lib/utils/featureFlags';
-
-const useThreadFlow = isThreadBasedAgentCreationEnabled();
-
-if (useThreadFlow) {
-  // Use thread-based flow with caching
-} else {
-  // Use legacy sequential API calls
-}
-```
-
----
-
-### 5. New Agent Creation UI (Legacy)
-
-**Environment Variable**: `NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI`
-
-**Purpose**: Toggles between `ConversationalAgentBuilderV2` and legacy `ConversationalAgentBuilder` in the old `/agents/new/chat` route.
-
-**Function**: `isNewAgentCreationUIEnabled()`
-
-**Used In** (legacy route only):
-- [AgentBuilderParent.tsx](components/agent-creation/AgentBuilderParent.tsx)
-
-**Values**:
-- `true` or `1` - Show `ConversationalAgentBuilderV2`
-- `false`, `0`, or omit - Show legacy `ConversationalAgentBuilder`
-
-```typescript
-import { isNewAgentCreationUIEnabled } from '@/lib/utils/featureFlags';
-
-const useNewUI = isNewAgentCreationUIEnabled();
-
-return useNewUI ? (
-  <ConversationalAgentBuilderV2 {...props} />
-) : (
-  <ConversationalAgentBuilder {...props} />
-);
-```
+> **Behaviour note for `NEXT_PUBLIC_USE_AI_DATA_LAYER`:** chat-v2 read it strictly (`=== 'true'`), so where it was set to `1` or `TRUE` the route used to answer 400. It now always serves.
 
 ---
 
@@ -720,42 +660,7 @@ return useNewUI ? (
 
 ### Development (.env.local)
 
-```bash
-# Active Feature Flags (v2/agents/new, test-plugins-v2)
-NEXT_PUBLIC_USE_V6_AGENT_GENERATION=false
-NEXT_PUBLIC_USE_V6_REVIEW_MODE=true  # Only has effect when V6 is enabled
-
-# Legacy Feature Flags (agents/new/chat only)
-NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION=false
-NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI=false
-```
-
-### Testing Configurations
-
-```bash
-# Test V6 5-phase pipeline with Review UI (default)
-NEXT_PUBLIC_USE_V6_AGENT_GENERATION=true
-NEXT_PUBLIC_USE_V6_REVIEW_MODE=true  # or omit (true by default)
-
-# Test V6 5-phase pipeline without Review UI (single API)
-NEXT_PUBLIC_USE_V6_AGENT_GENERATION=true
-NEXT_PUBLIC_USE_V6_REVIEW_MODE=false
-
-# Test legacy route with thread-based flow
-NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION=true
-NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI=true
-```
-
-### Production (Gradual Rollout)
-
-```bash
-# Current recommended setup
-NEXT_PUBLIC_USE_V6_AGENT_GENERATION=false  # Enable when V6 is stable
-
-# Legacy route (if still in use)
-NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION=true
-NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI=true
-```
+No agent-creation flags need setting. The flags retired on 2026-12-06 and 2026-12-07 (see [Retired Flags](#retired-flags)) are not read.
 
 ---
 
@@ -769,15 +674,11 @@ Use `getFeatureFlags()` for debugging or admin dashboards:
 import { getFeatureFlags } from '@/lib/utils/featureFlags';
 
 const flags = getFeatureFlags();
-// Returns:
+// Returns (among others):
 // {
-//   isV6AgentGenerationEnabled: boolean,
-//   isV6ReviewModeEnabled: boolean,              // Defaults to true
-//   isThreadBasedAgentCreationEnabled: boolean,  // Legacy
-//   isNewAgentCreationUIEnabled: boolean,        // Legacy
+//   isBusinessDeleteSurfaceVisible: boolean,
+//   isBusinessOsCreditHistoryEnabled: boolean,
 // }
-
-console.log('Current feature flags:', flags);
 ```
 
 ---
@@ -965,8 +866,9 @@ export function isFeatureFlagEnabled(): boolean {
 > case-insensitive, so `=1` and `=TRUE` work — a strict `=== 'true'` treats
 > both as *off* while giving the operator no signal why the flag they just set
 > did nothing. This is not hypothetical: `app/api/business-os/chat-v2/route.ts`
-> reads `NEXT_PUBLIC_USE_AI_DATA_LAYER === 'true'` directly and behaves
-> differently from every other reader as a result.
+> read `NEXT_PUBLIC_USE_AI_DATA_LAYER === 'true'` directly and behaved
+> differently from every other reader as a result (until that flag was retired
+> on 2026-12-06).
 
 ### Client vs Server Flags
 
@@ -1014,9 +916,8 @@ export function isMyNewFeatureEnabled(): boolean {
 ```typescript
 export function getFeatureFlags() {
   return {
-    isV6AgentGenerationEnabled: isV6AgentGenerationEnabled(),
-    isThreadBasedAgentCreationEnabled: isThreadBasedAgentCreationEnabled(),
-    isNewAgentCreationUIEnabled: isNewAgentCreationUIEnabled(),
+    isBusinessDeleteSurfaceVisible: isBusinessDeleteSurfaceVisible(),
+    // ...the other readers...
     isMyNewFeatureEnabled: isMyNewFeatureEnabled(), // Add here
   };
 }
@@ -1063,11 +964,10 @@ Plugin definition placeholders (`${NAME}` in `lib/plugins/definitions/*.json`) c
 
 ## Debugging
 
-Feature flags log their values to the console when called:
+Some flag readers log their values at debug level (Pino `clientLogger`) when called, for example:
 
 ```
-Feature Flag: NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION= true
-Feature Flag: NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI= none
+{"flag":"NEXT_PUBLIC_ALLOW_EARLY_SESSION_OUTCOME","value":null,"msg":"Feature flag evaluated"}
 ```
 
 To see all current flag values:

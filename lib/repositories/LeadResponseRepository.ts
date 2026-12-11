@@ -53,7 +53,18 @@ export type LeadResponseKind =
    * queues a second. A sequence would be a sales cadence, which is a different
    * product and a different consent.
    */
-  | 'quote_chase';
+  | 'quote_chase'
+  /**
+   * The quote's last call: one short note the day before a dated quote runs
+   * out, if the client still has not answered. Its own kind so it dedupes on
+   * its own (one per quote, ever) and never collides with `quote_chase`.
+   *
+   * The second and final message about a quote, asked for by the owner: one
+   * reminder after three days, then this, then the quote lapses and comes to
+   * the owner as `quote_expired`. `sendQuoteReminder`'s weekly limit still
+   * holds, so it is skipped when the client heard from us in the last week.
+   */
+  | 'quote_last_call';
 export type LeadResponseStatus = 'pending' | 'processing' | 'sent' | 'skipped' | 'failed';
 
 export interface LeadResponse {
@@ -284,6 +295,92 @@ export class LeadResponseRepository {
     });
   }
 
+  /**
+   * Put a claimed row back to wait, WITHOUT spending a send attempt.
+   *
+   * The pre-send gate could not tell who handles the job (Learning Loop Phase
+   * A, J-R5 send half). Nothing is known to be wrong, so the row is neither
+   * closed nor skipped: it waits, and the attempt the claim spent is given
+   * back, so a passing read error never walks the row to the reaper's
+   * dead-letter limit (SA SR-11).
+   *
+   * ⟨unscoped-by-design⟩ — addressed by row id, which the runner only has
+   * because it claimed it. Conditional on `processing`.
+   */
+  async defer(id: string, attemptsSpent: number, nextAttemptAt: string): Promise<void> {
+    const { error } = await this.supabase
+      .from('lead_responses')
+      .update({
+        status: 'pending',
+        claimed_by: null,
+        claimed_at: null,
+        attempts: Math.max(0, attemptsSpent - 1),
+        next_attempt_at: nextAttemptAt,
+      })
+      .eq('id', id)
+      .eq('status', 'processing');
+
+    if (error) this.logger.error({ err: error, id }, 'Could not defer a lead response; the reaper will return it');
+  }
+
+  /**
+   * The owner sent it themselves: close what the automatic sender had queued
+   * for the same job and entity (J-R8, Learning Loop Phase A SR-6).
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE FIX TO `recordManualSend` ON CONFLICT (workplan §2.2).
+   *
+   * `recordManualSend` upserts with `ignoreDuplicates`, so when the sweep had
+   * already queued a `pending` row for the same thing, the owner's press wrote
+   * nothing and the pending row stayed pending: the next drain sent the
+   * automatic message on top of the owner's. `recordManualSend` is left as it
+   * is; this closes the pending row instead.
+   *
+   * Called ONLY after the owner's own send succeeded. A failed press must leave
+   * the automatic sender owning the job, so it can still cover for it.
+   *
+   * `pending` only. A row already claimed (`processing`) is mid-drain; it meets
+   * the owner's decision row at its own gate call and is refused there.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  async supersedePending(params: {
+    userId: string;
+    kinds: readonly LeadResponseKind[];
+    entityId: string;
+    /** The owner's decision row, when the gate recorded one. */
+    decisionId: string | null;
+    /**
+     * Which column holds the job's entity (Learning Loop Phase A 5b). A job
+     * counted on a CONTACT (the lead invite and chase) queues rows with no
+     * `entity_id`: the person is the `contact_id`. Default `entity`.
+     */
+    matchOn?: 'entity' | 'contact';
+  }): Promise<{ count: number; error: Error | null }> {
+    if (params.kinds.length === 0) return { count: 0, error: null };
+
+    const scoped = this.supabase
+      .from('lead_responses')
+      .update({
+        status: 'skipped',
+        skip_reason: 'sent_by_owner',
+        ...(params.decisionId ? { error_message: `decision ${params.decisionId}` } : {}),
+      })
+      .eq('user_id', params.userId);
+
+    const { data, error } = await (params.matchOn === 'contact'
+      ? scoped.eq('contact_id', params.entityId)
+      : scoped.eq('entity_id', params.entityId))
+      .in('kind', [...params.kinds])
+      .eq('status', 'pending')
+      .select('id');
+
+    if (error) {
+      this.logger.error({ err: error, ...params }, 'Could not close queued automatic sends after an owner send');
+      return { count: 0, error: error as Error };
+    }
+    return { count: (data ?? []).length, error: null };
+  }
+
   async markFailed(id: string, message: string): Promise<void> {
     await this.finish(id, { status: 'failed', error_message: message });
   }
@@ -380,6 +477,80 @@ export class LeadResponseRepository {
     // Always a real value — the contact stands in for the lead kinds.
     const { data } = await query.eq('entity_id', entityId ?? contactId);
     return (data || []).length > 0;
+  }
+
+  /**
+   * The row for (kind, contact, entity), as a tri-state.
+   *
+   * `hasRowFor` answers "is there one"; the meeting hand-over also needs WHEN
+   * it went and whether it is still pending (`meetingQueue.ts`), to tell a
+   * booking-keyed reminder for this hour from one for an hour that moved.
+   *
+   * `{ ok: false }` on a read error, never a plain null (SA S3): this is a
+   * stand-down check in front of a client send, and "unreadable" read as "no
+   * row" would let a legacy row and a meeting row both send. Each caller
+   * decides: the dispatcher defers, the sweep may fail open (the dispatcher
+   * re-checks at send time).
+   */
+  async findRowFor(
+    userId: string,
+    kind: LeadResponseKind,
+    contactId: string,
+    entityId: string
+  ): Promise<
+    | { ok: true; row: Pick<LeadResponse, 'id' | 'status' | 'sent_at' | 'next_attempt_at' | 'created_at'> | null }
+    | { ok: false }
+  > {
+    try {
+      const { data, error } = await this.supabase
+        .from('lead_responses')
+        .select('id, status, sent_at, next_attempt_at, created_at')
+        .eq('user_id', userId)
+        .eq('kind', kind)
+        .eq('contact_id', contactId)
+        .eq('entity_id', entityId)
+        .limit(1);
+      if (error) throw error;
+      const row = ((data || [])[0] as Pick<LeadResponse, 'id' | 'status' | 'sent_at' | 'next_attempt_at' | 'created_at'> | undefined) ?? null;
+      return { ok: true, row };
+    } catch (err) {
+      this.logger.warn({ err, userId, kind }, 'Could not read a queued row');
+      return { ok: false };
+    }
+  }
+
+  /**
+   * Is there a row of this kind for ANY of these entities? Tri-state, as
+   * `findRowFor` (SA S3): `{ ok: false }` on a read error, which the advisor's
+   * safety net treats as "stand down".
+   *
+   * The safety net stands down when the standing reminder has this booking's
+   * next meeting; since reminders queue per MEETING, that is the booking id
+   * (old rows) or the meeting id (ClickUp 1gaepaw0wjg).
+   */
+  async hasRowForAny(
+    userId: string,
+    kind: LeadResponseKind,
+    contactId: string,
+    entityIds: string[]
+  ): Promise<{ ok: boolean; found: boolean }> {
+    const ids = [...new Set(entityIds.filter(Boolean))];
+    if (ids.length === 0) return { ok: true, found: false };
+    try {
+      const { data, error } = await this.supabase
+        .from('lead_responses')
+        .select('id')
+        .eq('user_id', userId)
+        .eq('kind', kind)
+        .eq('contact_id', contactId)
+        .in('entity_id', ids)
+        .limit(1);
+      if (error) throw error;
+      return { ok: true, found: (data || []).length > 0 };
+    } catch (err) {
+      this.logger.warn({ err, userId, kind }, 'Could not read queued rows');
+      return { ok: false, found: false };
+    }
   }
 
   /** What is queued for these contacts, so the dashboard can show it. */

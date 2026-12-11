@@ -94,7 +94,8 @@ async function items() {
 beforeEach(() => {
   tables.payment_invoices = [];
   tables.payment_reminders = [];
-  /* Milestones {1,3,7}, the column default. */
+  /* Milestones {1,3,7}, the column default before 20261157: stated explicitly, because the
+     logic is under test here, not the default (now {3,7}). */
   tables.business_profiles = [{ payment_overdue_reminder_days: [1, 3, 7] }];
 });
 
@@ -126,9 +127,9 @@ describe('an invoice past every milestone', () => {
   });
 
   it('uses the default list when the business has set none', async () => {
-    /* Default is [3,7,14], so day 13 is still reachable on it. */
+    /* Default is [3,7] (owner decision 2026-12-09), so day 6 is still reachable on it. */
     tables.business_profiles = [{ payment_overdue_reminder_days: null }];
-    tables.payment_invoices = [invoice({ due_date: dueDaysAgo(13) })];
+    tables.payment_invoices = [invoice({ due_date: dueDaysAgo(6) })];
 
     const [item] = await items();
 

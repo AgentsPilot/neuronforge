@@ -887,6 +887,17 @@ export interface UserSubscriptionBillingSummary {
   monthly_amount_usd: number | null;
 }
 
+/**
+ * The Stripe references the legacy billing routes (cancel, reactivate,
+ * invoices, customer portal) act on — `findStripeBillingRefs`. SERVER-ONLY:
+ * the Stripe ids are passed to Stripe and never put in a response.
+ */
+export interface UserSubscriptionStripeBillingRefs {
+  stripe_subscription_id: string | null;
+  stripe_customer_id: string | null;
+  cancel_at_period_end: boolean | null;
+}
+
 // ============ User Subscription (free-tier grant) Types ============
 //
 // S-6 fix (docs/workplans/ALLOCATE_FREE_TIER_S6_FIX_WORKPLAN.md). These types are
@@ -1530,4 +1541,351 @@ export interface IssueReportOutboxRow {
   external_ref: string | null;
   sent_at: string | null;
   created_at: string;
+}
+
+/**
+ * Learning loop Phase A, slice 1 (BUSINESS_OS_LEARNING_LOOP_PHASE_A_WORKPLAN.md
+ * §6, requirement R-5): one row of `owner_insight_history` as
+ * `OwnerReactionRepository.listSince` returns it. Only the columns the single
+ * interpreter (`learn/attention.ts`) reads. Snake case, as PostgREST returns it.
+ *
+ * Both columns are nullable here although the table declares them NOT NULL
+ * today: slice 6 (M-2) relaxes them for Needs-you reactions, and a reader typed
+ * as non-null would silently miscount those rows the day it lands.
+ */
+export interface OwnerReactionRow {
+  detector_id: string | null;
+  action: string | null;
+  created_at: string;
+  /*
+   * Slice 6 (M-2, migration 20261147): the reaction columns. Optional on the
+   * type so a fixture of an advisor row written before M-2 still type-checks;
+   * the repository always selects them, and they read `null` on those rows.
+   */
+  reaction?: OwnerReaction | null;
+  sub_reason?: string | null;
+  recommendation_type?: string | null;
+  job_id?: string | null;
+  gap_id?: string | null;
+  action_id?: string | null;
+  draft_outcome?: string | null;
+  created_by_sender?: string | null;
+  surface?: string | null;
+}
+
+/** The actions `owner_insight_history.action` accepts (its CHECK, `20260801`). */
+export type OwnerInsightAction = 'viewed' | 'acted' | 'dismissed' | 'snoozed' | 'automated';
+
+/**
+ * What `OwnerReactionRepository.logInsightAction` writes for one advisor card.
+ * Camel case in, an explicit allow-list out: nothing the caller adds reaches
+ * the insert.
+ */
+export interface LogInsightActionInput {
+  userId: string;
+  insightId: string;
+  action: OwnerInsightAction;
+  detectorId: string;
+  category: string;
+  severity: string;
+  timeToActionSeconds?: number;
+}
+
+/*
+ * Learning loop Phase A, slice 6 (A1, migration 20261147): the reaction half of
+ * the same table. One vocabulary (D-1, A1-R1), one store (R-1), one writer
+ * (`OwnerReactionRepository`).
+ */
+
+/** The five reactions (`owner_insight_history.reaction` CHECK, 20261147). `viewed` is exposure, never a reaction. */
+export type OwnerReaction = 'approved' | 'edited' | 'dismissed' | 'ignored' | 'expired';
+
+/** Where the owner reacted (`owner_insight_history.surface` CHECK, 20261147). */
+export type OwnerReactionSurface = 'advisor' | 'needs_you' | 'briefing' | 'system';
+
+/** `draftOutcome.ts`'s vocabulary, kept as detail beside the reaction (A1-R9). */
+export type OwnerReactionDraftOutcome = 'sent_as_drafted' | 'edited' | 'no_draft' | 'unknown';
+
+/**
+ * One owner reaction to a Needs-you item or a held send (A1-R3, A1-R6).
+ *
+ * `gapId` is required: a Needs-you reaction always names its gap, and a
+ * reaction to a held send carries the held-item gap id too (SA SR-2), so a row
+ * never depends on `sendDecisionId` alone (that link is ON DELETE SET NULL).
+ * `userId` is the authenticated owner, or the processed row's own `user_id` in
+ * a cron; never a payload value.
+ */
+export interface RecordReactionInput {
+  userId: string;
+  reaction: OwnerReaction;
+  recommendationType: string;
+  gapId: string;
+  surface: OwnerReactionSurface;
+  jobId?: string | null;
+  actionId?: string | null;
+  subReason?: string | null;
+  entityType?: string | null;
+  entityId?: string | null;
+  contactId?: string | null;
+  createdBySender?: string | null;
+  draftOutcome?: OwnerReactionDraftOutcome | null;
+  sendDecisionId?: string | null;
+  /** Only with `reaction: 'dismissed'` ("Not now", A1-R7); the CHECK refuses it otherwise. */
+  hiddenUntil?: string | null;
+}
+
+/** One Needs-you row the owner was shown today (W-Q10): the rate denominator. */
+export interface NeedsYouExposureInput {
+  gapId: string;
+  recommendationType: string;
+  jobId: string | null;
+  actionId: string | null;
+  entityType: string;
+  /** Never null: the row's entity, else its contact, so the day's UNIQUE can dedupe it. */
+  entityId: string;
+  contactId: string | null;
+  createdBySender: string | null;
+}
+
+/** A Needs-you row that left the card by age, unanswered (A1-R11, slice 7). */
+export interface AgedOutInput {
+  gapId: string;
+  recommendationType: string;
+  jobId: string | null;
+  actionId: string | null;
+  entityType: string;
+  /** The thread, else the activity: one record per conversation that aged out. */
+  entityId: string;
+  contactId: string | null;
+  createdBySender: string | null;
+}
+
+/** A row the owner put away with "Not now", still hidden at the time of the read. */
+export interface ActiveHideRow {
+  gap_id: string;
+  entity_id: string | null;
+  contact_id: string | null;
+  hidden_until: string;
+}
+
+// ============================================================================
+// LEARNING LOOP ADMIN READERS (Phase B, slice B-1, B2-R10, SA ruling SB-4)
+//
+// Row shapes of the admin-only, unscoped-by-design readers behind
+// `GET /api/admin/business-os/accounts/[accountId]/learning-loop`. Counts and
+// keys only: no title, description, message, inputs, email or name (SB-4), so
+// nothing an owner or a client wrote can reach the admin view (B2-R13).
+// ============================================================================
+
+/** One `owner_insight_history` row, as `listAdminReactionsForAccount` reads it. */
+export interface AdminReactionRow {
+  id: string;
+  created_at: string;
+  reaction: OwnerReaction | null;
+  action: string | null;
+  sub_reason: string | null;
+  recommendation_type: string | null;
+  detector_id: string | null;
+  insight_id: string | null;
+  gap_id: string | null;
+  job_id: string | null;
+  draft_outcome: string | null;
+  exposure_day: string | null;
+  surface: string | null;
+}
+
+/** One `client_send_decisions` row, as `listAdminDecisionsForAccount` reads it. */
+export interface AdminSendDecisionRow {
+  id: string;
+  user_id: string;
+  created_at: string;
+  job_id: string;
+  entity_id: string;
+  sender: string;
+  decision: ClientSendDecisionKind;
+  reasons: string[] | null;
+  hold_status: ClientSendHoldStatus | null;
+  resolved_at: string | null;
+  send_failed_at: string | null;
+}
+
+/** An earlier message for a once-per-entity job, as `listAdminEarlierMessagesForEntities` reads it. */
+export interface AdminEarlierMessageRow {
+  id: string;
+  user_id: string;
+  created_at: string;
+  job_id: string;
+  entity_id: string;
+  sender: string;
+  decision: ClientSendDecisionKind;
+  send_failed_at: string | null;
+}
+
+/**
+ * A message or refusal of ANY account, as `listAdminMessagesAllAccountsInWindow`
+ * reads it (Phase B slice B-3, the Health tile). Keyed by `user_id` too (SA WR-5).
+ */
+export interface AdminWindowMessageRow {
+  id: string;
+  user_id: string;
+  created_at: string;
+  job_id: string;
+  entity_id: string;
+  sender: string;
+  decision: ClientSendDecisionKind;
+  reasons: string[] | null;
+  send_failed_at: string | null;
+}
+
+/** An enquiry or lead-alert activity, as `listAdminEnquiryActivitiesForAccount` reads it. */
+export interface AdminEnquiryActivityRow {
+  id: string;
+  contact_id: string;
+  activity_type: string;
+  created_at: string;
+}
+
+/** A G-1 record (`BOS_LEAD_ALERT_NOT_SENT`), as `listAdminLeadAlertNotSentForAccount` reads it: the reason only. */
+export interface AdminLeadAlertNotSentRow {
+  id: string;
+  created_at: string;
+  entity_id: string | null;
+  reason: string | null;
+}
+
+// ============================================================================
+// CLIENT SEND DECISIONS (Learning Loop Phase A slice 5a, migration 20261145)
+// ============================================================================
+
+/** The four decisions the pre-send gate records (`client_send_decisions.decision`). */
+export type ClientSendDecisionKind = 'pass' | 'hold' | 'refuse' | 'owner';
+
+/** The hold lifecycle on the same row (slice 7 moves it; nothing writes a hold before slice 8). */
+export type ClientSendHoldStatus =
+  | 'held'
+  | 'released'
+  | 'released_edited'
+  | 'rejected'
+  | 'expired'
+  | 'superseded';
+
+/** One `client_send_decisions` row, snake case, as PostgREST returns it. */
+export interface ClientSendDecisionRow {
+  id: string;
+  user_id: string;
+  job_id: string;
+  entity_type: string;
+  entity_id: string;
+  contact_id: string | null;
+  sender: string;
+  decision: ClientSendDecisionKind;
+  reasons: string[];
+  inputs: Record<string, unknown>;
+  origin: Record<string, unknown>;
+  message: Record<string, unknown> | null;
+  hold_status: ClientSendHoldStatus | null;
+  held_at: string | null;
+  expires_at: string | null;
+  resolved_at: string | null;
+  briefed_at: string | null;
+  send_failed_at: string | null;
+  created_at: string;
+}
+
+/**
+ * What `ClientSendDecisionRepository.claim` hands the claim RPC. Camel case in,
+ * an explicit allow-list out: the RPC call names every parameter, so nothing a
+ * caller adds reaches the row (tenant-isolation-guard step 3).
+ */
+export interface ClaimClientSendInput {
+  /** From the row being processed or `getUser()`, never from a payload. */
+  userId: string;
+  jobId: string;
+  entityType: string;
+  entityId: string;
+  contactId: string | null;
+  sender: string;
+  decision: ClientSendDecisionKind;
+  reasons: string[];
+  inputs: Record<string, unknown>;
+  origin: Record<string, unknown>;
+  message: Record<string, unknown> | null;
+  /** Postgres interval text (`'40 hours'`), `'0 seconds'` for no interval, or null for once per entity. */
+  minInterval: string | null;
+  /** Only for a hold. */
+  holdDays: number | null;
+}
+
+/**
+ * One held send as Needs-you lists it (Learning Loop Phase A slice 7, A2-R4):
+ * a live hold, or one that expired and the briefing has not named yet (OQ-8).
+ * The columns the card and the release route need, nothing else.
+ */
+export type HeldSendRow = Pick<
+  ClientSendDecisionRow,
+  | 'id'
+  | 'job_id'
+  | 'entity_type'
+  | 'entity_id'
+  | 'contact_id'
+  | 'sender'
+  | 'reasons'
+  | 'inputs'
+  | 'origin'
+  | 'message'
+  | 'hold_status'
+  | 'held_at'
+  | 'expires_at'
+  | 'resolved_at'
+>;
+
+/** A live hold, keyed the way the resolver asks about an entity (slice 7, task 7.7). */
+export interface LiveHoldKey {
+  jobId: string;
+  entityId: string;
+}
+
+/** One row `expire_held_sends` expired (20261149), for the cron's audit line. */
+export interface ExpiredHeldSend {
+  id: string;
+  userId: string;
+  jobId: string;
+  entityType: string;
+  entityId: string;
+  sender: string;
+}
+
+/** What the claim RPC answers. */
+export interface ClaimClientSendResult {
+  decisionId: string;
+  decision: ClientSendDecisionKind;
+  /** False when a pass or hold met a live claim and was recorded as a refusal instead. */
+  claimed: boolean;
+  conflictId: string | null;
+  conflictSender: string | null;
+}
+
+// ============ Advisor quiet state (Learning Loop Phase B, B-4, 20261152) ============
+
+/**
+ * The four states of one owner's advisor recommendation type (SA SB-1).
+ * `quiet_unanswered` and `quiet_not_now` carry a `hidden_until` date;
+ * `quiet_not_relevant` (until the owner brings it back) and `shown` never do.
+ * The two CHECKs of 20261152 make that a database fact.
+ */
+export type AdvisorQuietState = 'quiet_not_now' | 'quiet_not_relevant' | 'quiet_unanswered' | 'shown';
+
+/** The owner's answer to "keep quiet about this?" (SB-2). */
+export type AdvisorQuietAnswer = 'not_relevant' | 'not_now';
+
+/** One `advisor_quiet_state` row as `listForUser` reads it. */
+export interface AdvisorQuietStateRow {
+  recommendation_type: string;
+  state: AdvisorQuietState;
+  /** ISO. Null with `quiet_not_relevant` means until undone; always null with `shown`. */
+  hidden_until: string | null;
+  /** ISO. Reactions at or before it never count toward the next run (B1-R3). */
+  run_from: string;
+  insight_id: string | null;
+  updated_at: string;
 }

@@ -13,7 +13,7 @@ import { validateRuleList } from '../evaluateHealth';
 const TILES = Object.keys(HEALTH_RULES) as MeasuredTileId[];
 
 describe('HEALTH_RULES', () => {
-  it('has a rule list for every tile, the scheduled-jobs and queues tiles included (slice 5)', () => {
+  it('has a rule list for every tile, the scheduled-jobs and queues tiles (slice 5) and double contact (Phase B B-3) included', () => {
     expect([...TILES].sort()).toEqual(
       [
         'bos_ai_failures',
@@ -21,6 +21,7 @@ describe('HEALTH_RULES', () => {
         'bos_ai_spend',
         'critical_audit',
         'entitlements_mode',
+        'learning_loop_double_contact',
         'queues',
         'scheduled_jobs',
       ].sort()

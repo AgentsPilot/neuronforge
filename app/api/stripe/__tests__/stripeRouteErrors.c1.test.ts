@@ -1,8 +1,9 @@
 /**
  * C-1: a Stripe failure in the legacy billing routes never reaches the client.
  *
- * The general `catch` in cancel-subscription, reactivate-subscription and
- * invoices used to return `error.message`, and the billing settings page shows
+ * The general `catch` in cancel-subscription, reactivate-subscription,
+ * invoices and (legacy Stripe slice 2, D-2) create-portal used to return
+ * `error.message`, and the billing settings page shows
  * `error` to the user in an alert. A thrown Stripe error can carry request ids,
  * account ids or other internals, so outside development the body carries only
  * the fixed fallback text, with no `details`.
@@ -62,12 +63,34 @@ jest.mock('@supabase/supabase-js', () => ({
   createClient: () => ({ from: (table: string) => mockBuilder(table) }),
 }));
 
+// Legacy Stripe slice 2: the routes take the session from `getUser()`, read on
+// the caller's RLS client (`createAuthenticatedServerClient`) and write on the
+// service-role singleton. Both clients resolve through the builder above.
+jest.mock('@/lib/auth', () => ({
+  getUser: async () => (await mockGetUser()).data.user,
+}));
+jest.mock('@/lib/supabaseServerAuth', () => ({
+  createAuthenticatedServerClient: async () => ({ from: (table: string) => mockBuilder(table) }),
+}));
+jest.mock('@/lib/supabaseServer', () => ({
+  supabaseServer: { from: (table: string) => mockBuilder(table) },
+}));
+// SA-2: ConfigRepository defaults to the BROWSER client; using it server side throws.
+jest.mock('@/lib/supabaseClient', () => ({
+  supabase: {
+    from: () => {
+      throw new Error('browser client used server-side');
+    },
+  },
+}));
+
 // Every Stripe call the three routes make fails with an internal-looking message.
 const mockStripeFailure = jest.fn();
 jest.mock('stripe', () =>
   jest.fn().mockImplementation(() => ({
     subscriptions: { update: () => mockStripeFailure(), retrieve: () => mockStripeFailure() },
     invoices: { list: () => mockStripeFailure() },
+    billingPortal: { sessions: { create: () => mockStripeFailure() } },
   }))
 );
 
@@ -77,6 +100,7 @@ process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_jest-n
 import { POST as cancelPOST } from '../cancel-subscription/route';
 import { POST as reactivatePOST } from '../reactivate-subscription/route';
 import { GET as invoicesGET } from '../invoices/route';
+import { POST as portalPOST } from '../create-portal/route';
 
 type Handler = (req: NextRequest) => Promise<Response>;
 
@@ -96,6 +120,8 @@ const CASES: ReadonlyArray<[string, Handler, string, string, Record<string, unkn
     { stripe_subscription_id: 'sub_123', stripe_customer_id: 'cus_1', cancel_at_period_end: true },
   ],
   ['invoices', invoicesGET, 'GET', 'Failed to fetch invoices', { stripe_customer_id: 'cus_1' }],
+  // Slice 2 (D-2): create-portal used to return the raw `error.message`.
+  ['create-portal', portalPOST, 'POST', 'Failed to create portal session', { stripe_customer_id: 'cus_1' }],
 ];
 
 beforeEach(() => {

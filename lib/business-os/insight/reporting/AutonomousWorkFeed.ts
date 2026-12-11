@@ -89,6 +89,17 @@ export interface PendingInsightEntry {
   affectedCount: number;
 }
 
+/**
+ * What the caller may leave out of My Day's pending list.
+ *
+ * `excludeTypes`: advisor types that are quiet now (learning loop Phase B,
+ * B-5), worked out by the caller through `learnQuiet`. Absent or empty means
+ * nothing is left out, exactly as before.
+ */
+export interface MyDayOptions {
+  excludeTypes?: ReadonlySet<string>;
+}
+
 export interface MyDayInsightData {
   /** Completed autonomous work entries */
   completedWork: AutonomousWorkEntry[];
@@ -151,7 +162,8 @@ export class AutonomousWorkFeed {
    */
   async getPendingInsights(
     userId: string,
-    limit: number = 5
+    limit: number = 5,
+    options: MyDayOptions = {}
   ): Promise<PendingInsightEntry[]> {
     try {
       const { data, error } = await this.supabase
@@ -194,7 +206,30 @@ export class AutonomousWorkFeed {
         return !(Array.isArray(handled?.agents) && handled.agents.length > 0);
       });
 
-      return mine.map((row) => this.mapToPendingInsight(row));
+      /*
+       * ───────────────────────────────────────────────────────────────────────
+       * QUIET ADVISOR TYPES ARE NOT OFFERED EITHER (learning loop Phase B, B-5).
+       *
+       * The caller passes the types the owner asked to stop seeing; this file
+       * reads no quiet state itself (one interpreter, `learnQuiet`). Filtered
+       * IN MEMORY on the raw row's `detector_id`, before mapping, beside the
+       * `handled_by` filter above (SA WR-4). No clause is added to the query
+       * above: it is a flagged direct-query path and is not extended.
+       *
+       * My Day has no roll-up, so the plain "own type is quiet" rule applies
+       * (SB-5 rule 1); a story card is its own `correlated_<patternId>` type.
+       * ───────────────────────────────────────────────────────────────────────
+       */
+      const excludeTypes = options.excludeTypes;
+      const shown =
+        excludeTypes && excludeTypes.size > 0
+          ? mine.filter((row) => {
+              const type = (row as { detector_id?: string | null }).detector_id;
+              return !(typeof type === 'string' && excludeTypes.has(type));
+            })
+          : mine;
+
+      return shown.map((row) => this.mapToPendingInsight(row));
 
     } catch (error) {
       logger.error({ err: error }, 'Failed to get pending insights');
@@ -205,13 +240,14 @@ export class AutonomousWorkFeed {
   /**
    * Get complete MyDay insight data
    */
-  async getMyDayData(userId: string): Promise<MyDayInsightData> {
+  async getMyDayData(userId: string, options: MyDayOptions = {}): Promise<MyDayInsightData> {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
+    /* The counts below are taken from the filtered list, so they match it. */
     const [completedWork, pendingInsights] = await Promise.all([
       this.getWorkFeed(userId, today),
-      this.getPendingInsights(userId, 5),
+      this.getPendingInsights(userId, 5, options),
     ]);
 
     // Calculate stats

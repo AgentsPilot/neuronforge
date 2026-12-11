@@ -334,6 +334,8 @@ export async function POST(request: NextRequest) {
 
     const result = await createBooking({
       userId: user.id,
+      /* The owner's booking dialog (Phase A 5b): its intake request is an owner send. */
+      sender: 'owner',
       serviceId: validated.service_id,
       contactId,
       startTime,

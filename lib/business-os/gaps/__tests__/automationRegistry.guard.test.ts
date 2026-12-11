@@ -28,12 +28,30 @@ const QUEUE_KINDS = [
   'meeting_reminder',
   'meeting_complete',
   'quote_chase',
+  'quote_last_call',
 ];
 
 describe('the automation registry', () => {
-  it('gives every entry at least one queue kind to cover', () => {
+  it('gives every entry that clears a gap at least one queue kind to cover', () => {
+    /*
+     * Except the switch-only entries (`gapId: null`, Learning Loop Phase A
+     * OQ-15 / SA ruling W-Q2): their sender reads the column itself and has no
+     * `lead_responses` kind. For them the guard asserts the opposite, below.
+     */
     for (const automation of OPERATIONAL_AUTOMATIONS) {
+      if (automation.gapId === null) continue;
       expect(automation.covers.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('gives a switch-only entry no queue kind and no sweep, so nothing queues for it', () => {
+    const switchOnly = OPERATIONAL_AUTOMATIONS.filter(a => a.gapId === null);
+    expect(switchOnly.map(a => a.id).sort()).toEqual(['abandoned_recovery', 'intake_reminder']);
+    for (const automation of switchOnly) {
+      expect(automation.covers).toEqual([]);
+      expect(automation.sweepQueues).toBeUndefined();
+      expect(automation.alsoGapIds).toBeUndefined();
+      expect(automation.lastCall).toBeUndefined();
     }
   });
 
@@ -80,6 +98,8 @@ describe('the automation registry', () => {
     const known = new Set(GAP_DEFINITIONS.map(gap => gap.id));
 
     for (const automation of OPERATIONAL_AUTOMATIONS) {
+      /* `null` is the explicit "clears no gap" answer (W-Q2), not a missing one. */
+      if (automation.gapId === null) continue;
       expect(known.has(automation.gapId)).toBe(true);
     }
   });

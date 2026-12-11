@@ -3,24 +3,31 @@
  *
  * Tests for the feature flag utility functions.
  * These tests verify proper handling of environment variables
- * and correct fallback behavior for thread-based agent creation.
+ * and correct fallback behavior.
  */
 
-// AD-2a: a static import; this reader reads process.env at call time, so no module reset is needed.
+// AD-2a: static imports. Every reader reads process.env at call time, so no
+// module reset or require() is needed (the require() calls this file used to
+// make were replaced with these imports on 2026-12-06).
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { isAdminBusinessDeleteEnabled, isAccountSelfDeleteEnabled, isIssueReportingEnabled } from '../featureFlags';
+import * as featureFlagsModule from '../featureFlags';
+import {
+  isAdminBusinessDeleteEnabled,
+  isAccountSelfDeleteEnabled,
+  isIssueReportingEnabled,
+  getFeatureFlags,
+} from '../featureFlags';
+import { parseBooleanFlag } from '../parseBooleanFlag';
 
 describe('Feature Flags', () => {
   const originalEnv = process.env;
 
   beforeEach(() => {
-    // Reset modules to ensure fresh imports for each test
-    jest.resetModules();
     // Create a new copy of process.env for isolation
     process.env = { ...originalEnv };
-    // Clear the specific flag we're testing
-    delete process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION;
+    // Clear the flag the getFeatureFlags tests set
+    delete process.env.NEXT_PUBLIC_BUSINESS_OS_CREDIT_HISTORY;
   });
 
   afterAll(() => {
@@ -28,320 +35,94 @@ describe('Feature Flags', () => {
     process.env = originalEnv;
   });
 
-  describe('isThreadBasedAgentCreationEnabled', () => {
-    it('should return false when flag is not set', () => {
-      // Import after setting env to ensure fresh module
-      const { isThreadBasedAgentCreationEnabled } = require('../featureFlags');
-      delete process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION;
-      expect(isThreadBasedAgentCreationEnabled()).toBe(false);
-    });
-
-    it('should return false when flag is "false"', () => {
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = 'false';
-      const { isThreadBasedAgentCreationEnabled } = require('../featureFlags');
-      expect(isThreadBasedAgentCreationEnabled()).toBe(false);
-    });
-
-    it('should return false when flag is "0"', () => {
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = '0';
-      const { isThreadBasedAgentCreationEnabled } = require('../featureFlags');
-      expect(isThreadBasedAgentCreationEnabled()).toBe(false);
-    });
-
-    it('should return true when flag is "true"', () => {
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = 'true';
-      const { isThreadBasedAgentCreationEnabled } = require('../featureFlags');
-      expect(isThreadBasedAgentCreationEnabled()).toBe(true);
-    });
-
-    it('should return true when flag is "1"', () => {
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = '1';
-      const { isThreadBasedAgentCreationEnabled } = require('../featureFlags');
-      expect(isThreadBasedAgentCreationEnabled()).toBe(true);
-    });
-
-    it('should return false for invalid values', () => {
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = 'invalid';
-      const { isThreadBasedAgentCreationEnabled } = require('../featureFlags');
-      expect(isThreadBasedAgentCreationEnabled()).toBe(false);
-    });
-
-    it('should be case-insensitive for "true"', () => {
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = 'TRUE';
-      const { isThreadBasedAgentCreationEnabled } = require('../featureFlags');
-      expect(isThreadBasedAgentCreationEnabled()).toBe(true);
-    });
-
-    it('should be case-insensitive for "false"', () => {
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = 'FALSE';
-      const { isThreadBasedAgentCreationEnabled } = require('../featureFlags');
-      expect(isThreadBasedAgentCreationEnabled()).toBe(false);
-    });
-
-    // Additional edge case tests
-    it('should return false for empty string', () => {
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = '';
-      const { isThreadBasedAgentCreationEnabled } = require('../featureFlags');
-      expect(isThreadBasedAgentCreationEnabled()).toBe(false);
-    });
-
-    it('should return false for whitespace', () => {
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = '   ';
-      const { isThreadBasedAgentCreationEnabled } = require('../featureFlags');
-      expect(isThreadBasedAgentCreationEnabled()).toBe(false);
-    });
-
-    it('should handle mixed case correctly', () => {
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = 'TrUe';
-      const { isThreadBasedAgentCreationEnabled } = require('../featureFlags');
-      expect(isThreadBasedAgentCreationEnabled()).toBe(true);
-    });
-
-    it('should return false for numeric values other than 1', () => {
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = '2';
-      const { isThreadBasedAgentCreationEnabled } = require('../featureFlags');
-      expect(isThreadBasedAgentCreationEnabled()).toBe(false);
-    });
-
-    it('should return false for "yes"', () => {
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = 'yes';
-      const { isThreadBasedAgentCreationEnabled } = require('../featureFlags');
-      expect(isThreadBasedAgentCreationEnabled()).toBe(false);
-    });
-
-    it('should return false for "on"', () => {
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = 'on';
-      const { isThreadBasedAgentCreationEnabled } = require('../featureFlags');
-      expect(isThreadBasedAgentCreationEnabled()).toBe(false);
+  // The thread-based agent-creation reader these cases used to exercise was
+  // retired on 2026-12-06 with its flag. The cases tested the shared lenient
+  // parse, so they now run against parseBooleanFlag directly (default false).
+  describe('parseBooleanFlag (default false)', () => {
+    it.each([
+      [undefined, false],
+      ['false', false],
+      ['0', false],
+      ['true', true],
+      ['1', true],
+      ['invalid', false],
+      ['TRUE', true],
+      ['FALSE', false],
+      ['', false],
+      ['   ', false],
+      ['TrUe', true],
+      ['2', false],
+      ['yes', false],
+      ['on', false],
+    ])('parses %p as %p', (value, expected) => {
+      expect(parseBooleanFlag(value)).toBe(expected);
     });
   });
 
   describe('getFeatureFlags', () => {
-    it('should return all feature flags with thread flag enabled', () => {
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = 'true';
-      const { getFeatureFlags } = require('../featureFlags');
-      const flags = getFeatureFlags();
-
-      expect(flags).toHaveProperty('isThreadBasedAgentCreationEnabled');
-      expect(flags.isThreadBasedAgentCreationEnabled).toBe(true);
-    });
-
-    it('should return all feature flags with thread flag disabled', () => {
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = 'false';
-      const { getFeatureFlags } = require('../featureFlags');
-      const flags = getFeatureFlags();
-
-      expect(flags.isThreadBasedAgentCreationEnabled).toBe(false);
-    });
-
-    it('should reflect current environment state', () => {
-      // First call with false
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = 'false';
-      const { getFeatureFlags: getFlags1 } = require('../featureFlags');
-      const flags1 = getFlags1();
-      expect(flags1.isThreadBasedAgentCreationEnabled).toBe(false);
-
-      // Reset modules and change env
-      jest.resetModules();
-      process.env.NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION = 'true';
-      const { getFeatureFlags: getFlags2 } = require('../featureFlags');
-      const flags2 = getFlags2();
-      expect(flags2.isThreadBasedAgentCreationEnabled).toBe(true);
-    });
-
-    it('should return an object with all expected properties', () => {
-      const { getFeatureFlags } = require('../featureFlags');
+    it('should return an object with the live flags', () => {
       const flags = getFeatureFlags();
 
       expect(typeof flags).toBe('object');
       expect(flags).not.toBeNull();
-      expect('isThreadBasedAgentCreationEnabled' in flags).toBe(true);
-      expect('isV6AgentGenerationEnabled' in flags).toBe(true);
+      expect('isBusinessOsCreditHistoryEnabled' in flags).toBe(true);
+    });
+
+    it('should reflect current environment state', () => {
+      process.env.NEXT_PUBLIC_BUSINESS_OS_CREDIT_HISTORY = 'false';
+      expect(getFeatureFlags().isBusinessOsCreditHistoryEnabled).toBe(false);
+
+      process.env.NEXT_PUBLIC_BUSINESS_OS_CREDIT_HISTORY = 'true';
+      expect(getFeatureFlags().isBusinessOsCreditHistoryEnabled).toBe(true);
+    });
+
+    it('no longer reports the retired flags (five on 2026-12-06, V6 review mode on 2026-12-07)', () => {
+      const flags = getFeatureFlags();
+      for (const key of [
+        'isThreadBasedAgentCreationEnabled',
+        'isNewAgentCreationUIEnabled',
+        'isV6AgentGenerationEnabled',
+        'isMoveToCalibrationAfterCreationEnabled',
+        'isAIDataLayerEnabled',
+        // Retired 2026-12-07 (Part 2).
+        'isV6ReviewModeEnabled',
+      ]) {
+        expect(key in flags).toBe(false);
+      }
     });
   });
 
-  describe('isV6AgentGenerationEnabled', () => {
-    beforeEach(() => {
-      jest.resetModules();
-      delete process.env.NEXT_PUBLIC_USE_V6_AGENT_GENERATION;
-    });
-
-    it('should return false when flag is not set', () => {
-      const { isV6AgentGenerationEnabled } = require('../featureFlags');
-      delete process.env.NEXT_PUBLIC_USE_V6_AGENT_GENERATION;
-      expect(isV6AgentGenerationEnabled()).toBe(false);
-    });
-
-    it('should return false when flag is "false"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_AGENT_GENERATION = 'false';
-      const { isV6AgentGenerationEnabled } = require('../featureFlags');
-      expect(isV6AgentGenerationEnabled()).toBe(false);
-    });
-
-    it('should return false when flag is "0"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_AGENT_GENERATION = '0';
-      const { isV6AgentGenerationEnabled } = require('../featureFlags');
-      expect(isV6AgentGenerationEnabled()).toBe(false);
-    });
-
-    it('should return true when flag is "true"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_AGENT_GENERATION = 'true';
-      const { isV6AgentGenerationEnabled } = require('../featureFlags');
-      expect(isV6AgentGenerationEnabled()).toBe(true);
-    });
-
-    it('should return true when flag is "1"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_AGENT_GENERATION = '1';
-      const { isV6AgentGenerationEnabled } = require('../featureFlags');
-      expect(isV6AgentGenerationEnabled()).toBe(true);
-    });
-
-    it('should return false for invalid values', () => {
-      process.env.NEXT_PUBLIC_USE_V6_AGENT_GENERATION = 'invalid';
-      const { isV6AgentGenerationEnabled } = require('../featureFlags');
-      expect(isV6AgentGenerationEnabled()).toBe(false);
-    });
-
-    it('should be case-insensitive for "true"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_AGENT_GENERATION = 'TRUE';
-      const { isV6AgentGenerationEnabled } = require('../featureFlags');
-      expect(isV6AgentGenerationEnabled()).toBe(true);
-    });
-
-    it('should be case-insensitive for "false"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_AGENT_GENERATION = 'FALSE';
-      const { isV6AgentGenerationEnabled } = require('../featureFlags');
-      expect(isV6AgentGenerationEnabled()).toBe(false);
-    });
-
-    it('should return false for empty string', () => {
-      process.env.NEXT_PUBLIC_USE_V6_AGENT_GENERATION = '';
-      const { isV6AgentGenerationEnabled } = require('../featureFlags');
-      expect(isV6AgentGenerationEnabled()).toBe(false);
-    });
-
-    it('should return false for whitespace', () => {
-      process.env.NEXT_PUBLIC_USE_V6_AGENT_GENERATION = '   ';
-      const { isV6AgentGenerationEnabled } = require('../featureFlags');
-      expect(isV6AgentGenerationEnabled()).toBe(false);
-    });
-
-    it('should handle mixed case correctly', () => {
-      process.env.NEXT_PUBLIC_USE_V6_AGENT_GENERATION = 'TrUe';
-      const { isV6AgentGenerationEnabled } = require('../featureFlags');
-      expect(isV6AgentGenerationEnabled()).toBe(true);
+  describe('retired always-on flag readers (2026-12-06)', () => {
+    it('are no longer exported', () => {
+      const mod: Record<string, unknown> = featureFlagsModule;
+      expect(mod.isThreadBasedAgentCreationEnabled).toBeUndefined();
+      expect(mod.isNewAgentCreationUIEnabled).toBeUndefined();
+      expect(mod.isV6AgentGenerationEnabled).toBeUndefined();
+      expect(mod.isMoveToCalibrationAfterCreationEnabled).toBeUndefined();
+      expect(mod.isAIDataLayerEnabled).toBeUndefined();
+      expect(mod.isV6ReviewModeEnabled).toBeUndefined();
     });
   });
 
-  describe('isV6ReviewModeEnabled', () => {
-    beforeEach(() => {
-      jest.resetModules();
-      delete process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE;
-    });
-
-    // NOTE: This flag defaults to TRUE (unlike other flags that default to false)
-    it('should return true when flag is not set (default behavior)', () => {
-      const { isV6ReviewModeEnabled } = require('../featureFlags');
-      delete process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE;
-      expect(isV6ReviewModeEnabled()).toBe(true);
-    });
-
-    it('should return false when flag is "false"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'false';
-      const { isV6ReviewModeEnabled } = require('../featureFlags');
-      expect(isV6ReviewModeEnabled()).toBe(false);
-    });
-
-    it('should return false when flag is "0"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = '0';
-      const { isV6ReviewModeEnabled } = require('../featureFlags');
-      expect(isV6ReviewModeEnabled()).toBe(false);
-    });
-
-    it('should return true when flag is "true"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'true';
-      const { isV6ReviewModeEnabled } = require('../featureFlags');
-      expect(isV6ReviewModeEnabled()).toBe(true);
-    });
-
-    it('should return true when flag is "1"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = '1';
-      const { isV6ReviewModeEnabled } = require('../featureFlags');
-      expect(isV6ReviewModeEnabled()).toBe(true);
-    });
-
-    // NOTE: Invalid values default to TRUE for this flag
-    it('should return true for invalid values (defaults to true)', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'invalid';
-      const { isV6ReviewModeEnabled } = require('../featureFlags');
-      expect(isV6ReviewModeEnabled()).toBe(true);
-    });
-
-    it('should be case-insensitive for "true"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'TRUE';
-      const { isV6ReviewModeEnabled } = require('../featureFlags');
-      expect(isV6ReviewModeEnabled()).toBe(true);
-    });
-
-    it('should be case-insensitive for "false"', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'FALSE';
-      const { isV6ReviewModeEnabled } = require('../featureFlags');
-      expect(isV6ReviewModeEnabled()).toBe(false);
-    });
-
-    // NOTE: Empty string defaults to TRUE for this flag
-    it('should return true for empty string (defaults to true)', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = '';
-      const { isV6ReviewModeEnabled } = require('../featureFlags');
-      expect(isV6ReviewModeEnabled()).toBe(true);
-    });
-
-    // NOTE: Whitespace defaults to TRUE for this flag
-    it('should return true for whitespace (defaults to true)', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = '   ';
-      const { isV6ReviewModeEnabled } = require('../featureFlags');
-      expect(isV6ReviewModeEnabled()).toBe(true);
-    });
-
-    it('should handle mixed case correctly', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'TrUe';
-      const { isV6ReviewModeEnabled } = require('../featureFlags');
-      expect(isV6ReviewModeEnabled()).toBe(true);
-    });
-
-    it('should handle mixed case for false correctly', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'FaLsE';
-      const { isV6ReviewModeEnabled } = require('../featureFlags');
-      expect(isV6ReviewModeEnabled()).toBe(false);
-    });
-  });
-
-  describe('getFeatureFlags includes isV6ReviewModeEnabled', () => {
-    beforeEach(() => {
-      jest.resetModules();
-      delete process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE;
-    });
-
-    it('should include isV6ReviewModeEnabled property', () => {
-      const { getFeatureFlags } = require('../featureFlags');
-      const flags = getFeatureFlags();
-
-      expect('isV6ReviewModeEnabled' in flags).toBe(true);
-    });
-
-    it('should return isV6ReviewModeEnabled as true by default', () => {
-      const { getFeatureFlags } = require('../featureFlags');
-      const flags = getFeatureFlags();
-
-      expect(flags.isV6ReviewModeEnabled).toBe(true);
-    });
-
-    it('should return isV6ReviewModeEnabled as false when explicitly disabled', () => {
-      process.env.NEXT_PUBLIC_USE_V6_REVIEW_MODE = 'false';
-      const { getFeatureFlags } = require('../featureFlags');
-      const flags = getFeatureFlags();
-
-      expect(flags.isV6ReviewModeEnabled).toBe(false);
+  // The V6 review-mode reader was retired on 2026-12-07 with its flag. Its
+  // cases tested the shared parse with a default of TRUE, so they now run
+  // against parseBooleanFlag(value, true) directly.
+  describe('parseBooleanFlag (default true)', () => {
+    it.each([
+      [undefined, true],
+      ['false', false],
+      ['0', false],
+      ['true', true],
+      ['1', true],
+      ['invalid', true],
+      ['TRUE', true],
+      ['FALSE', false],
+      ['', true],
+      ['   ', true],
+      ['TrUe', true],
+      ['FaLsE', false],
+    ])('parses %p as %p', (value, expected) => {
+      expect(parseBooleanFlag(value, true)).toBe(expected);
     });
   });
 });
@@ -400,9 +181,7 @@ describe('isBusinessOsCreditHistoryEnabled (credit deduction slice 7a — parked
     });
 
     it('is not a NEXT_PUBLIC_ variable (never compiled into the client bundle)', () => {
-      const fs = jest.requireActual<typeof import('fs')>('fs');
-      const path = jest.requireActual<typeof import('path')>('path');
-      const src: string = fs.readFileSync(path.join(__dirname, '..', 'featureFlags.ts'), 'utf8');
+      const src: string = readFileSync(join(__dirname, '..', 'featureFlags.ts'), 'utf8');
       expect(src).toContain('process.env.ADMIN_BUSINESS_DELETE_ENABLED');
       expect(src).not.toContain('NEXT_PUBLIC_ADMIN_BUSINESS_DELETE');
     });
@@ -461,5 +240,61 @@ describe('isIssueReportingEnabled (issue reporting slice 1.2b, server-only, defa
     expect(source).toContain(`process.env.${NAME}`);
     expect(source).not.toContain(`NEXT_PUBLIC_${NAME}`);
     expect(source).not.toMatch(/function useIssueReporting/);
+  });
+});
+
+describe('isInsightHypothesesEnabled (Learning Loop Phase A slice 3, OQ-7: absent = paused)', () => {
+  const NAME = 'INSIGHT_HYPOTHESES_ENABLED';
+  const prev = process.env[NAME];
+  afterEach(() => {
+    if (prev === undefined) delete process.env[NAME];
+    else process.env[NAME] = prev;
+  });
+
+  it.each([undefined, '', '   ', 'false', '0', 'yes', 'on', 'enabled'])('is off (paused) for %p', (value) => {
+    if (value === undefined) delete process.env[NAME];
+    else process.env[NAME] = value;
+    expect(featureFlagsModule.isInsightHypothesesEnabled()).toBe(false);
+  });
+
+  it.each(['true', '1', 'TRUE ', ' 1 '])('is on for %p', (value) => {
+    process.env[NAME] = value;
+    expect(featureFlagsModule.isInsightHypothesesEnabled()).toBe(true);
+  });
+
+  it('is server-only and not named use… (npm run lint:hooks)', () => {
+    const source = readFileSync(join(__dirname, '..', 'featureFlags.ts'), 'utf-8');
+    expect(source).toContain(`process.env.${NAME}`);
+    expect(source).not.toContain(`NEXT_PUBLIC_${NAME}`);
+    expect(source).not.toMatch(/function useInsightHypotheses/);
+  });
+});
+
+describe('isAdvisorQuietingEnabled (Learning Loop Phase B, B1-R12, OB-4: absent = off, platform-wide)', () => {
+  const NAME = 'ADVISOR_QUIETING_ENABLED';
+  const prev = process.env[NAME];
+  afterEach(() => {
+    if (prev === undefined) delete process.env[NAME];
+    else process.env[NAME] = prev;
+  });
+
+  it.each([undefined, '', '   ', 'false', '0', 'yes', 'on', 'enabled'])('is off for %p', (value) => {
+    if (value === undefined) delete process.env[NAME];
+    else process.env[NAME] = value;
+    expect(featureFlagsModule.isAdvisorQuietingEnabled()).toBe(false);
+  });
+
+  it.each(['true', '1', 'TRUE ', ' 1 '])('is on for %p', (value) => {
+    process.env[NAME] = value;
+    expect(featureFlagsModule.isAdvisorQuietingEnabled()).toBe(true);
+  });
+
+  it('is server-only, takes no account, and is not named use… (npm run lint:hooks)', () => {
+    const source = readFileSync(join(__dirname, '..', 'featureFlags.ts'), 'utf-8');
+    expect(source).toContain(`process.env.${NAME}`);
+    expect(source).not.toContain(`NEXT_PUBLIC_${NAME}`);
+    expect(source).not.toMatch(/function useAdvisorQuieting/);
+    expect(source).toMatch(/export function isAdvisorQuietingEnabled\(\): boolean/);
+    expect(featureFlagsModule.isAdvisorQuietingEnabled.length).toBe(0);
   });
 });

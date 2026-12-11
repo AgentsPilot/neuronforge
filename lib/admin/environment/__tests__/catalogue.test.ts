@@ -43,12 +43,6 @@ const flags = ENVIRONMENT_CATALOGUE.filter((e): e is EnvFlagEntry => e.sensitivi
 
 /** Every flag that has a named reader, mapped to its readers. */
 const READERS: Record<string, Array<() => boolean>> = {
-  NEXT_PUBLIC_USE_V6_AGENT_GENERATION: [featureFlags.isV6AgentGenerationEnabled],
-  NEXT_PUBLIC_USE_V6_REVIEW_MODE: [featureFlags.isV6ReviewModeEnabled],
-  NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION: [featureFlags.isMoveToCalibrationAfterCreationEnabled],
-  NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION: [featureFlags.isThreadBasedAgentCreationEnabled],
-  NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI: [featureFlags.isNewAgentCreationUIEnabled],
-  NEXT_PUBLIC_USE_AI_DATA_LAYER: [featureFlags.isAIDataLayerEnabled],
   NEXT_PUBLIC_ENABLE_BUSINESS_DELETE: [featureFlags.isBusinessDeleteSurfaceVisible, isBusinessDeleteSurfaceEnabled],
   NEXT_PUBLIC_BUSINESS_OS_CREDIT_HISTORY: [featureFlags.isBusinessOsCreditHistoryEnabled, isCreditHistoryRouteEnabled],
   ADMIN_BUSINESS_DELETE_ENABLED: [featureFlags.isAdminBusinessDeleteEnabled],
@@ -56,6 +50,8 @@ const READERS: Record<string, Array<() => boolean>> = {
   BUSINESS_OS_CREDITS_BOOST_ENABLED: [featureFlags.isBusinessOsCreditsBoostEnabled],
   BUSINESS_OS_ACCOUNT_SELF_DELETE_ENABLED: [featureFlags.isAccountSelfDeleteEnabled],
   BUSINESS_OS_ISSUE_REPORTING_ENABLED: [featureFlags.isIssueReportingEnabled],
+  INSIGHT_HYPOTHESES_ENABLED: [featureFlags.isInsightHypothesesEnabled],
+  ADVISOR_QUIETING_ENABLED: [featureFlags.isAdvisorQuietingEnabled],
   BUSINESS_OS_PLAN_CANCEL_EMAILS_ENABLED: [isPlanCancelEmailsEnabled],
   NEXT_PUBLIC_ALLOW_EARLY_SESSION_OUTCOME: [featureFlags.isEarlySessionOutcomeEnabled],
   BUSINESS_OS_PLAN_CHECKOUT_ENABLED: [isPlanCheckoutEnabled],
@@ -64,6 +60,16 @@ const READERS: Record<string, Array<() => boolean>> = {
   BUSINESS_OS_UPGRADE_MODAL_DEMO_ENABLED: [isUpgradeModalDemoEnabled],
   CALIBRATION_AUTO_RCA_ENABLED: [isCalibrationAutoRcaEnabled],
 };
+
+/** Flags retired 2026-12-06 (five) and 2026-12-07 (V6 review mode), then removed from the catalogue (F-2, K-10). */
+const RETIRED_FLAGS = [
+  'NEXT_PUBLIC_USE_V6_REVIEW_MODE',
+  'NEXT_PUBLIC_USE_V6_AGENT_GENERATION',
+  'NEXT_PUBLIC_MOVE_TO_CALIBRATION_AFTER_AGENT_CREATION',
+  'NEXT_PUBLIC_USE_THREAD_BASED_AGENT_CREATION',
+  'NEXT_PUBLIC_USE_NEW_AGENT_CREATION_UI',
+  'NEXT_PUBLIC_USE_AI_DATA_LAYER',
+];
 
 /** Flags read only inline with `=== 'true'` (no named reader to call). */
 const INLINE_STRICT = ['V6_SEMANTIC_SKELETON_ENABLED', 'V6_VALIDATION_DRIVEN_ENABLED', 'DEBUG_IR_FORMALIZER', 'SMTP_SECURE'];
@@ -119,7 +125,8 @@ describe('environment catalogue', () => {
       }
       if (entry.sensitivity === 'personal') {
         // PROD-1b (SA D-11) added list-email-allowlist, counted by the recipient guard's parser.
-        expect(['single', 'list-admin-emails', 'list-boost-accounts', 'list-email-allowlist']).toContain(entry.personalKind);
+        // ADMIN_EMAILS_ENV_REMOVAL (SA R-3) removed list-admin-emails with the setting's last reader.
+        expect(['single', 'list-boost-accounts', 'list-email-allowlist']).toContain(entry.personalKind);
       }
       for (const where of ['production', 'preview', 'local'] as const) {
         expect(['required', 'optional', 'forbidden']).toContain(entry.expectedIn[where]);
@@ -179,12 +186,38 @@ describe('environment catalogue', () => {
       // PROD-1a (C-1): the retired server-only Supabase address. No code reads
       // it any more; the page still reports it and checks it names the same project.
       ['SUPABASE_URL', 'environment-page'],
+      // ADMIN_EMAILS_ENV_REMOVAL (SA R-3, R-4): retired; no code reads it any more.
+      ['ADMIN_EMAILS', 'environment-page'],
       ['QSTASH_CURRENT_SIGNING_KEY', 'sdk'],
       ['QSTASH_NEXT_SIGNING_KEY', 'sdk'],
     ]);
     for (const entry of ENVIRONMENT_CATALOGUE) {
       if (entry.consumedBy) expect(entry.consumedBy.note.trim().length).toBeGreaterThan(10);
     }
+  });
+
+  it('K-9 ADMIN_EMAILS is retired: Set / Not set only, forbidden everywhere, marked page-consumed (SA R-3, R-4)', () => {
+    // The marker is what makes the drift guard (G3-1c) fail if code reads the name
+    // again, and X/X/X is what makes a leftover value show should-not-be-set. Pinned
+    // so neither can be dropped quietly.
+    const entry = ENVIRONMENT_CATALOGUE.find((e) => e.name === 'ADMIN_EMAILS');
+    expect(entry).toMatchObject({
+      sensitivity: 'personal',
+      personalKind: 'single',
+      scope: 'server',
+      expectedIn: { production: 'forbidden', preview: 'forbidden', local: 'forbidden' },
+      consumedBy: { by: 'environment-page' },
+    });
+    expect(entry?.role.startsWith('Retired:')).toBe(true);
+    expect(entry?.seeAlsoPath).toBeUndefined();
+  });
+
+  it('K-10 the flags retired 2026-12-06 and 2026-12-07 are gone from the catalogue and from featureFlags', () => {
+    // Removed from the catalogue once both Vercel projects were clean (follow-up
+    // F-2). A leftover value shows as Uncategorised; a new reader fails the drift guard.
+    const names = ENVIRONMENT_CATALOGUE.map((e) => e.name);
+    for (const name of RETIRED_FLAGS) expect(names).not.toContain(name);
+    expect(Object.keys(featureFlags).filter((k) => /V6AgentGeneration|V6ReviewMode|MoveToCalibration|ThreadBased|NewAgentCreationUI|AIDataLayer/.test(k))).toEqual([]);
   });
 
   it('E4-2 the TLS check switch is a server secret, forbidden on Vercel, read by the platform', () => {

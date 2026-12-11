@@ -13,6 +13,7 @@ import type { DetectionResult, InsightSeverity, SEVERITY_WEIGHTS } from '../dete
 import { mayRaiseAgain, type LatestInsightForDetector } from '../lifecycle/mayRaiseAgain';
 import { OPEN_STATUSES } from '../openStatuses';
 import { concernMultiplier, type RecordedConcerns } from './whatSheCaresAbout';
+import type { LearnedFace, ReactionCounts } from '../learn/types';
 
 const logger = createLogger({ module: 'InsightPrioritizer' });
 
@@ -34,11 +35,37 @@ export interface OwnerHistory {
    * automated, scored exactly as if she had never seen it. `viewed` with no
    * disposition is the only signal for a card she reads and leaves, and
    * without it that was indistinguishable from a card never shown.
+   *
+   * Since slice 1 of the learning loop this is built from `learned.attention`
+   * (`ownerHistoryFromLearned`), never from a query of its own (A0-R1).
+   * `dismissed` INCLUDES snoozes and `snoozed` is the subset of it that was a
+   * snooze (the one snooze rule, A0-R4, held in `learn/attention.ts`); the
+   * preference term therefore never adds `snoozed` on top of `dismissed`.
    */
   detectorActions: Map<
     string,
-    { acted: number; dismissed: number; snoozed: number; automated: number; viewed: number }
+    {
+      acted: number;
+      dismissed: number;
+      snoozed: number;
+      automated: number;
+      viewed: number;
+      /**
+       * Advisor reactions recorded in the D-1 vocabulary (slice 6), beside the
+       * legacy actions above, never the same row twice. Used only at or above
+       * `MIN_REACTIONS_FOR_A_TYPE` (R-6).
+       */
+      reactions?: ReactionCounts;
+    }
   >;
+  /**
+   * How her followed advice turned out, per detector (A0-R14, R-6).
+   *
+   * Optional and absent means "no outcome term": an unreadable or missing
+   * read is neutral, never negative (A0-R3). `unmeasurable` is not carried,
+   * because it moves nothing (A0-R15).
+   */
+  outcomes?: Map<string, { improved: number; worsened: number; unchanged: number }>;
   /** Average monthly revenue for normalization. Null when it was never measured. */
   monthlyRevenue: number | null;
   /**
@@ -140,6 +167,123 @@ const NEUTRAL_PREFERENCE = 0.5;
  * scrolling past.
  */
 const MIN_PREFERENCE = 0.2;
+
+/**
+ * How much one outcome verdict moves the preference term (R-6, SA ruling OQ-9).
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * INSIDE THE EXISTING TERM, NEVER A NEW MULTIPLIER.
+ *
+ * Each `improved` adds 0.05 up to +0.15; each `worsened` or `unchanged`
+ * subtracts 0.05 down to -0.10; `unmeasurable` does nothing. The result is
+ * still clamped to [`MIN_PREFERENCE`, 1] and the term is worth 10 points, so
+ * the whole learned signal moves a score by at most -3 / +5 points, under one
+ * severity band (7.5 points). Advice that keeps working rises a little; advice
+ * that keeps failing sinks a little; neither can outrank money going missing.
+ *
+ * The penalty cap is smaller than the reward cap on purpose: an `unchanged`
+ * figure may be a slow month rather than bad advice, and this term feeds
+ * itself (see `MIN_PREFERENCE`).
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+const OUTCOME_STEP = 0.05;
+const OUTCOME_MAX_LIFT = 0.15;
+const OUTCOME_MAX_DROP = 0.1;
+
+/**
+ * Fewer reactions than this for a type, and they move nothing (R-6; slice 1
+ * D-3, carried to slice 6 task 6.7 by the SA).
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHAT IT GATES, AND WHAT IT DOES NOT.
+ *
+ * It gates the reactions recorded in the D-1 vocabulary (the `reaction`
+ * column, slice 6): `approved` and `edited` count as engaged, `dismissed` at
+ * the dismiss weight, `ignored` and `expired` at the "left" weight, all inside
+ * the existing rates, clamp and 10-point term (OQ-9). Two answers are not a
+ * pattern, so below three nothing moves.
+ *
+ * It does NOT gate the legacy disposition term (acted, automated, dismissed,
+ * snoozed, viewed), exactly as the SA ruled on D-3: applying it there would
+ * re-rank cards on history that has not changed, a difference A0.1 does not
+ * allow. The legacy term keeps its own floor, `MIN_PREFERENCE`.
+ *
+ * Advisor cards only. Needs-you reactions are captured in `learned.attention`
+ * for Phase B and never reach this term (R-6 scope).
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export const MIN_REACTIONS_FOR_A_TYPE = 3;
+
+/**
+ * Turn what the LEARN face knows about her into the prioritizer's history.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE PRIORITIZER NO LONGER READS HER HISTORY ITSELF (learning loop slice 1).
+ *
+ * It ran its own query of `owner_insight_history` (newest 100 rows, the error
+ * ignored, snoozes counted its own way) and its own read of the onboarding
+ * concerns, beside `learnAttention` and `learned.onboarding` reading the same
+ * things differently. Now there is one reader and one interpreter
+ * (A0-R1, A0-R2), and this function only reshapes their answer.
+ *
+ * NEUTRAL WHEN UNKNOWN, IN EVERY DIRECTION.
+ *   - no `learned` (the state failed to build, or a caller without one):
+ *     no history, no outcomes, no concerns;
+ *   - `attention` unreadable or failed: no history and no outcomes, so every
+ *     detector scores `NEUTRAL_PREFERENCE`, never the demotion an empty
+ *     history of views would mean (A0-R3);
+ *   - outcomes unreadable (`null`): no outcome term.
+ * Concerns fall back to none, which is the existing open direction: the lift
+ * only ever lifts, so losing it buries nothing.
+ *
+ * Pure and exported, so the ranking can be tested from a fixture face.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export function ownerHistoryFromLearned(
+  learned: LearnedFace | undefined,
+  monthlyRevenue: number | null
+): OwnerHistory {
+  const detectorActions: OwnerHistory['detectorActions'] = new Map();
+  let outcomes: OwnerHistory['outcomes'];
+
+  const attention = learned?.attention;
+  if (attention && attention.read.state === 'ok' && attention.byDetector) {
+    for (const entry of attention.byDetector) {
+      detectorActions.set(entry.detectorId, {
+        acted: entry.acted,
+        dismissed: entry.dismissed,
+        snoozed: entry.snoozed,
+        automated: entry.automated,
+        viewed: entry.viewed,
+        ...(entry.fromReactions ? { reactions: entry.fromReactions } : {}),
+      });
+    }
+
+    if (attention.outcomes) {
+      outcomes = new Map();
+      for (const entry of attention.outcomes) {
+        outcomes.set(entry.detectorId, {
+          improved: entry.improved,
+          worsened: entry.worsened,
+          unchanged: entry.unchanged,
+        });
+      }
+    }
+  }
+
+  const onboarding = learned?.onboarding;
+
+  return {
+    detectorActions,
+    outcomes,
+    monthlyRevenue,
+    concerns: {
+      painPoints: onboarding?.painPoints ?? null,
+      goals: onboarding?.goals ?? null,
+      stated: onboarding?.stated ?? null,
+    },
+  };
+}
 
 /**
  * Cooldown hours by detector category
@@ -265,13 +409,18 @@ export class InsightPrioritizer {
    */
   private calculatePreferenceScore(detectorId: string, history: OwnerHistory): number {
     const actions = history.detectorActions.get(detectorId);
+    const outcomeShift = this.outcomeShift(detectorId, history);
 
     /*
      * Neutral for a detector she has never been shown. Not a penalty: a card
      * she has never seen has told us nothing, and starting new detectors below
      * old ones would mean a finding's first appearance is also its quietest.
+     *
+     * The outcome shift still applies (slice 1): the action a verdict measures
+     * can sit outside the 90-day reaction window while its measurement, taken
+     * 30 or 90 days later, sits inside it.
      */
-    if (!actions) return NEUTRAL_PREFERENCE;
+    if (!actions) return this.clampPreference(NEUTRAL_PREFERENCE + outcomeShift);
 
     /*
      * ─────────────────────────────────────────────────────────────────────────
@@ -288,6 +437,12 @@ export class InsightPrioritizer {
      * from the daily email was never marked viewed. So `left` is floored at
      * zero rather than assumed non-negative.
      *
+     * ⚠️ SNOOZES ARE INSIDE `dismissed` (slice 1, A0-R4). `snoozed` is the
+     * subset that was a snooze and is NOT added again here. This reader used
+     * to keep snoozes outside every rate (in the total, never in the dismiss
+     * rate), which was the second of the two snooze rules; there is now one,
+     * and it lives in `learn/attention.ts`.
+     *
      * ⚠️ `automated` LIFTS HERE WHILE COVERAGE DEMOTES, AND BOTH ARE RIGHT.
      * They answer different questions: this one is "does she engage with this
      * subject", and `COVERED_SCORE_MULTIPLIER` is "is anything already doing
@@ -297,14 +452,30 @@ export class InsightPrioritizer {
      * do. They are not in conflict and neither is a bug.
      * ─────────────────────────────────────────────────────────────────────────
      */
-    const engaged = actions.acted + actions.automated;
-    const left = Math.max(0, actions.viewed - engaged - actions.dismissed - actions.snoozed);
-    const total = engaged + actions.dismissed + actions.snoozed + left;
+    const legacyEngaged = actions.acted + actions.automated;
+    const legacyLeft = Math.max(0, actions.viewed - legacyEngaged - actions.dismissed);
 
-    if (total === 0) return NEUTRAL_PREFERENCE;
+    /*
+     * The reactions in the D-1 vocabulary, mapped onto the SAME three rates
+     * (R-6), and only once there are enough of them to be a pattern. When
+     * there are none (every advisor row written so far) this adds zero to
+     * each count and the term is exactly the slice 1 term.
+     */
+    const reactions = actions.reactions;
+    const reactionCount = reactions
+      ? reactions.approved + reactions.edited + reactions.dismissed + reactions.ignored + reactions.expired
+      : 0;
+    const counted = reactions && reactionCount >= MIN_REACTIONS_FOR_A_TYPE ? reactions : null;
+
+    const engaged = legacyEngaged + (counted ? counted.approved + counted.edited : 0);
+    const dismissed = actions.dismissed + (counted ? counted.dismissed : 0);
+    const left = legacyLeft + (counted ? counted.ignored + counted.expired : 0);
+    const total = engaged + dismissed + left;
+
+    if (total === 0) return this.clampPreference(NEUTRAL_PREFERENCE + outcomeShift);
 
     const engagedRate = engaged / total;
-    const dismissRate = actions.dismissed / total;
+    const dismissRate = dismissed / total;
     const leftRate = left / total;
 
     /*
@@ -321,9 +492,31 @@ export class InsightPrioritizer {
      * with it elsewhere. `learn/attention.ts` records the same caution in the
      * name `seenAndLeft`.
      */
-    const score = NEUTRAL_PREFERENCE + engagedRate * 0.5 - dismissRate * 0.3 - leftRate * 0.15;
+    const score =
+      NEUTRAL_PREFERENCE + engagedRate * 0.5 - dismissRate * 0.3 - leftRate * 0.15 + outcomeShift;
 
+    return this.clampPreference(score);
+  }
+
+  /** The existing clamp, unchanged: [`MIN_PREFERENCE`, 1]. */
+  private clampPreference(score: number): number {
     return Math.max(MIN_PREFERENCE, Math.min(1, score));
+  }
+
+  /**
+   * How far outcome verdicts move this detector's preference (R-6).
+   *
+   * 0 when there are no verdicts, when they could not be read, or when every
+   * verdict is `unmeasurable` (which is not carried at all, A0-R15).
+   */
+  private outcomeShift(detectorId: string, history: OwnerHistory): number {
+    const counts = history.outcomes?.get(detectorId);
+    if (!counts) return 0;
+
+    const lift = Math.min(OUTCOME_MAX_LIFT, counts.improved * OUTCOME_STEP);
+    const drop = Math.min(OUTCOME_MAX_DROP, (counts.worsened + counts.unchanged) * OUTCOME_STEP);
+
+    return lift - drop;
   }
 
   /**
@@ -364,7 +557,18 @@ export class InsightPrioritizer {
      * estate must never cause a finding to be demoted, because a demoted card
      * can fall off the end and never be discovered.
      */
-    coveredDetectorIds?: ReadonlySet<string>
+    coveredDetectorIds?: ReadonlySet<string>,
+    /*
+     * What the LEARN face knows about her: her reactions and their outcomes
+     * (`attention`) and what she wants (`onboarding`). The ONLY source of
+     * either since slice 1 of the learning loop (A0-R1, A0-R2); this class no
+     * longer queries `owner_insight_history` or the profile for them.
+     *
+     * OPTIONAL, and absent means neutral: no history term, no outcome term, no
+     * concern lift. The same open direction as `coveredDetectorIds`. The
+     * detect cron passes `state?.learned`, which it has already built.
+     */
+    learned?: LearnedFace
   ): Promise<PrioritizedInsight[]> {
     if (detections.length === 0) {
       return [];
@@ -372,7 +576,7 @@ export class InsightPrioritizer {
 
     // Load user context
     const context = await this.loadBusinessContext(userId);
-    const history = await this.loadOwnerHistory(userId);
+    const history = ownerHistoryFromLearned(learned, context.monthlyRevenue);
 
     // Score all detections
     const scored: PrioritizedInsight[] = detections.map((detection) => ({
@@ -446,141 +650,6 @@ export class InsightPrioritizer {
         ? values.reduce((sum, value) => sum + value, 0) / values.length
         : null,
     };
-  }
-
-  /**
-   * Load user's insight interaction history
-   */
-  private async loadOwnerHistory(userId: string): Promise<OwnerHistory> {
-    const { data } = await this.supabase
-      .from('owner_insight_history')
-      .select('detector_id, action')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false })
-      .limit(100);
-
-    const detectorActions = new Map<
-      string,
-      { acted: number; dismissed: number; snoozed: number; automated: number; viewed: number }
-    >();
-
-    if (data) {
-      for (const row of data) {
-        if (!row.detector_id) continue;
-
-        const current = detectorActions.get(row.detector_id) || {
-          acted: 0,
-          dismissed: 0,
-          snoozed: 0,
-          automated: 0,
-          viewed: 0,
-        };
-
-        if (row.action === 'acted') current.acted++;
-        else if (row.action === 'dismissed') current.dismissed++;
-        else if (row.action === 'snoozed') current.snoozed++;
-        /* The two that were dropped. See `OwnerHistory`. */
-        else if (row.action === 'automated') current.automated++;
-        else if (row.action === 'viewed') current.viewed++;
-
-        detectorActions.set(row.detector_id, current);
-      }
-    }
-
-    // Get monthly revenue
-    const context = await this.loadBusinessContext(userId);
-
-    return {
-      detectorActions,
-      monthlyRevenue: context.monthlyRevenue,
-      concerns: await this.loadRecordedConcerns(userId),
-    };
-  }
-
-  /**
-   * What onboarding recorded she wants, for ordering only.
-   *
-   * Nulls on any failure, and `concernMultiplier` returns 1 for nulls, so an
-   * unreadable profile changes no ranking. That is the required direction: this
-   * term can only ever LIFT a finding, so losing it costs an ordering nicety
-   * and never buries anything.
-   */
-  private async loadRecordedConcerns(userId: string): Promise<RecordedConcerns> {
-    try {
-      const { data, error } = await this.supabase
-        .from('business_profiles')
-        .select('pain_points, goals')
-        .eq('user_id', userId)
-        .maybeSingle();
-
-      if (error) throw error;
-
-      const row = (data ?? {}) as { pain_points?: unknown; goals?: unknown };
-
-      return {
-        painPoints: Array.isArray(row.pain_points) ? (row.pain_points as string[]) : null,
-        goals: Array.isArray(row.goals) ? (row.goals as string[]) : null,
-        stated: await this.loadStatedPriorities(userId),
-      };
-    } catch (error) {
-      logger.warn({ err: error, userId }, 'Could not read recorded concerns; ranking without them');
-      return { painPoints: null, goals: null, stated: null };
-    }
-  }
-
-  /**
-   * What she said when asked, or null if she never was.
-   *
-   * ───────────────────────────────────────────────────────────────────────────
-   * READ SEPARATELY, AND IT DEGRADES RATHER THAN FAILS.
-   *
-   * `user_preferences.help_priorities` arrives with
-   * `20261142_help_priorities_stated_by_the_owner.sql`, which is applied by
-   * hand. Until it is, naming the column makes PostgREST reject the WHOLE
-   * query — the trap CLAUDE.md records, and how a business with a full diary
-   * once showed no times at all. So this is its own select: if the column is
-   * missing, this read fails and the ranking falls back to the extracted
-   * fields, which is precisely the behaviour that exists today.
-   *
-   * It is NOT folded into the `business_profiles` select above for the same
-   * reason: one unknown column there would take the pain points down with it.
-   *
-   * `help_priorities_confirmed_at` is read but not returned. Its job is to
-   * prove the answer is hers: a row with priorities and no timestamp was not
-   * written by the question, so it is ignored rather than trusted.
-   * ───────────────────────────────────────────────────────────────────────────
-   */
-  private async loadStatedPriorities(userId: string): Promise<string[] | null> {
-    try {
-      const { data, error } = await this.supabase
-        .from('user_preferences')
-        .select('help_priorities, help_priorities_confirmed_at')
-        .eq('user_id', userId)
-        .maybeSingle();
-
-      if (error) throw error;
-
-      const row = (data ?? {}) as {
-        help_priorities?: unknown;
-        help_priorities_confirmed_at?: unknown;
-      };
-
-      /* No timestamp, no provenance, no claim that she said it. */
-      if (!row.help_priorities_confirmed_at) return null;
-
-      return Array.isArray(row.help_priorities) ? (row.help_priorities as string[]) : [];
-    } catch (error) {
-      /*
-       * Debug, not warn. Before the migration is applied this fires on every
-       * run for every business, and a warn per business per night would be
-       * noise that teaches operators to ignore the log.
-       */
-      logger.debug(
-        { err: error, userId },
-        'No stated help priorities available; ranking on the extracted fields'
-      );
-      return null;
-    }
   }
 
   /**
@@ -711,9 +780,11 @@ export class InsightPrioritizer {
     userId: string,
     detections: DetectionResult[],
     count: number = 2,
-    coveredDetectorIds?: ReadonlySet<string>
+    coveredDetectorIds?: ReadonlySet<string>,
+    /* See `prioritize`. Absent means neutral ranking on history and concerns. */
+    learned?: LearnedFace
   ): Promise<PrioritizedInsight[]> {
-    const prioritized = await this.prioritize(userId, detections, coveredDetectorIds);
+    const prioritized = await this.prioritize(userId, detections, coveredDetectorIds, learned);
     const top = prioritized.slice(0, count);
 
     /*

@@ -23,6 +23,16 @@ import { FLAG_LABELS, HEALTH_RULES, METRIC_LABELS, TILE_VOCABULARY } from '@/lib
 
 const sha256 = (value: unknown) => createHash('sha256').update(JSON.stringify(value), 'utf8').digest('hex');
 
+/*
+ * Learning loop Phase B slice B-3 (deliberate, workplan §9 "Guards affected"):
+ * the "Double contact" tile was added after M-5. It is not M-5's scope, so its
+ * rules, metrics and vocabulary entry are left out of the shapes below and the
+ * M-5 hashes stay exactly as recorded. Any change to the tiles M-5 pinned
+ * still fails here.
+ */
+const AFTER_M5_TILES: readonly string[] = ['learning_loop_double_contact'];
+const AFTER_M5_METRICS: readonly string[] = ['doubleContact7d', 'doubleContact24h'];
+
 /** Recorded at Step 0 on 98735db9. */
 const RULES_SHA256 = 'a441873a1adcca729ebe190d15ff1654d50debb09380fb050832dd2ce3c57b35';
 const METRICS_SHA256 = 'bb069b70fab03a7425048c03215e9803d31c9d1d2ffacaea6b7f466f41380e13';
@@ -30,16 +40,22 @@ const CRON_SHA256 = '888a56495e7fceaf7a5fab66f82c67ec462831b592241c10081362fbc61
 
 const rulesShape = () =>
   Object.fromEntries(
-    Object.entries(HEALTH_RULES).map(([tile, rules]) => [
+    Object.entries(HEALTH_RULES)
+      .filter(([tile]) => !AFTER_M5_TILES.includes(tile))
+      .map(([tile, rules]) => [
       tile,
       (rules as ReadonlyArray<{ description: string }>).map((rule) => ({ ...rule, description: '' })),
     ])
   );
 
 const metricsShape = () => ({
-  metrics: Object.fromEntries(Object.entries(METRIC_LABELS).map(([id, spec]) => [id, { ...spec, label: '' }])),
+  metrics: Object.fromEntries(
+    Object.entries(METRIC_LABELS)
+      .filter(([id]) => !AFTER_M5_METRICS.includes(id))
+      .map(([id, spec]) => [id, { ...spec, label: '' }])
+  ),
   flags: FLAG_LABELS,
-  vocabulary: TILE_VOCABULARY,
+  vocabulary: Object.fromEntries(Object.entries(TILE_VOCABULARY).filter(([tile]) => !AFTER_M5_TILES.includes(tile))),
 });
 
 const cronShape = () => {
@@ -59,6 +75,11 @@ describe('Pin D: M-5 changes words only (AC-197, AC-198)', () => {
 
   it('3. the credit leak check cron entry, description and count labels blanked', () => {
     expect(sha256(cronShape())).toBe(CRON_SHA256);
+  });
+
+  it('B-3 exclusion is exactly the double-contact tile and its two metrics (nothing else hides here)', () => {
+    expect(Object.keys(HEALTH_RULES).filter((tile) => AFTER_M5_TILES.includes(tile))).toEqual(['learning_loop_double_contact']);
+    expect([...TILE_VOCABULARY.learning_loop_double_contact.metrics].sort()).toEqual([...AFTER_M5_METRICS].sort());
   });
 
   it('control: a one-character factor change is caught', () => {

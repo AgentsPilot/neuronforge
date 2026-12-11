@@ -38,6 +38,20 @@ import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRep
 import { schedulingServiceRepository, type SchedulingService } from '@/lib/repositories/SchedulingRepository';
 import { journeyGaps, describeJourneyGaps } from '@/lib/business-os/journeyReadiness';
 import { isQuoted } from '@/lib/business-os/clientJourney';
+import { isStrangerEmailEnquiry } from '@/lib/business-os/leads/emailEnquiry';
+import { stillAStranger } from '@/lib/business-os/leads/stillAStranger';
+import {
+  preSendGate,
+  mayProceed,
+  refusalReason,
+  recordSendFailed,
+  isDefiniteRejection,
+  supersedeAfterOwnerSend,
+  type GateDecision,
+  type SendOrigin,
+} from '@/lib/business-os/jobs/preSendGate';
+import type { GateSender, JobId } from '@/lib/business-os/jobs/jobs';
+import type { HandlerFacts } from '@/lib/business-os/jobs/whoHandles';
 import { activitySentence } from '@/lib/business-os/activityText';
 import { defaultLocale, isValidLocale, type Locale } from '@/lib/i18n/config';
 /* The stage TYPES that mean the relationship has an ending. Keys are invented
@@ -53,7 +67,23 @@ export type SendBookingLinkOutcome =
   | { ok: true; alreadySent: boolean; bookingUrl: string; serviceName?: string }
   | {
       ok: false;
-      reason: 'not_found' | 'no_contact_email' | 'no_booking_url' | 'journey_not_ready' | 'send_failed';
+      reason:
+        | 'not_found'
+        | 'no_contact_email'
+        | 'no_booking_url'
+        | 'journey_not_ready'
+        /* The owner filed this contact in a finished stage; nothing is sent. */
+        | 'relationship_ended'
+        | 'send_failed'
+        /* A stranger who emailed in: only the owner answers (OQ-14, Phase A 5a-X). */
+        | 'owner_only'
+        /* The pre-send gate stopped it: another sender works this job, or the
+           job's interval has not passed (Phase A 5b). `detail` is the gate's
+           reason (`owned_by:…`, `duplicate_within:…`). Not a failure. */
+        | 'gate_refused'
+        /* The gate could not tell who handles the job. Nothing is wrong and
+           nothing is closed: try again later (SA SR-11). */
+        | 'gate_deferred';
       /** Something the owner can act on, where there is one. */
       detail?: string;
     };
@@ -80,6 +110,23 @@ export interface SendBookingLinkOptions {
    * one-line change at the caller if that is ever the decision.
    */
   trigger: 'owner' | 'automated';
+  /**
+   * Who is sending, as the pre-send gate records it. REQUIRED, with no default
+   * (Learning Loop Phase A 5b, OQ-12): the lead chaser's queue, the agent of the
+   * run, or the owner.
+   */
+  sender: GateSender;
+  /**
+   * The job this invitation does (5b). The lead chaser and the follow-up agent
+   * answer an enquiry (`lead_enquiry`); the quiet-client agents rebook
+   * (`client_rebook`) or win back (`client_win_back`), each read from the
+   * agent's own `jobId`. One claim per job per contact across every sender.
+   */
+  jobId: JobId;
+  /** Where the send came from, stored on the decision. Ids only. */
+  origin?: SendOrigin;
+  /** One facts load per run, from a caller with many rows (`createHandlerFactsCache`). */
+  facts?: HandlerFacts;
 
   /**
    * This invitation is about the same kind of work the person came for.
@@ -134,13 +181,54 @@ export async function sendBookingLink(
    */
   const { data: contact } = await supabaseServer
     .from('crm_contacts')
-    .select('id, first_name, last_name, email, stage')
+    .select('id, first_name, last_name, email, stage, source, tags')
     .eq('id', contactId)
     .eq('user_id', userId)
     .maybeSingle();
 
   if (!contact) return { ok: false, reason: 'not_found' };
   if (!contact.email) return { ok: false, reason: 'no_contact_email' };
+
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * A STRANGER WHO EMAILED IN IS ANSWERED BY THE OWNER, OR NOT AT ALL.
+   *
+   * Owner decision OQ-14 (Learning Loop Phase A 5a-X). The receptionist files
+   * somebody who wrote to the mailbox, and they now show on Needs-you with the
+   * same Send booking link button as a website enquiry. The button is the owner
+   * acting: recorded through the gate as an `owner` row, never held. Every
+   * other caller of this function (the lead chaser's queue, the follow-up and
+   * quiet-client agents through `contacts.invite`) is automatic, and the gate's
+   * `email_enquiry` job refuses it whoever it is (`never_automatic`). The
+   * contact was read user-scoped just above, so the gate gets a real entity
+   * (SA SR-12).
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  /*
+   * ONLY WHILE THEY ARE STILL A STRANGER (SA CR5a-2). A tagged contact who has
+   * since booked, paid or been written to is a client, and the rebook and
+   * win-back agents keep writing to them as they do today. The owner's press is
+   * always recorded through the gate as `owner`, stranger or not.
+   */
+  const emailEnquiry = isStrangerEmailEnquiry({ source: contact.source as string | null, tags: contact.tags as string[] | null });
+  /* The email-enquiry answer, when this person is one: it IS the gate's
+     decision for this send, so the job gate below is not asked a second time. */
+  let enquiryDecision: GateDecision | null = null;
+  if (emailEnquiry && (options.trigger === 'owner' || (await stillAStranger(userId, contact.id)))) {
+    const decision = await preSendGate({
+      userId,
+      jobId: 'email_enquiry',
+      entity: { type: 'contact', id: contact.id },
+      contactId: contact.id,
+      sender: options.sender,
+      origin: { action: options.reminder ? 'booking_link_chase' : 'booking_link_sent', ...options.origin },
+    });
+    if (!mayProceed(decision)) {
+      log.info({ reasons: decision.reasons }, 'Not inviting: a stranger who emailed in is answered by the owner only');
+      return { ok: false, reason: 'owner_only' };
+    }
+    enquiryDecision = decision;
+  }
 
   /*
    * ───────────────────────────────────────────────────────────────────────────
@@ -242,6 +330,38 @@ export async function sendBookingLink(
   }
 
   /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * THE ONE GATE (Learning Loop Phase A 5b, S-13 to S-17, J-R2, J-R3).
+   *
+   * After every refusal of this function's own (the ever-claim above stays,
+   * SA ruling W-Q9) and before the transport. The job's current owner sends;
+   * any other automatic sender is refused `owned_by:<sender>`; inside the job's
+   * interval a second message from ANY sender is refused
+   * `duplicate_within:<job>`. The owner's press is recorded and never refused.
+   * The contact was read user-scoped above (SA SR-12).
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const gate =
+    enquiryDecision ??
+    (await preSendGate({
+      userId,
+      jobId: options.jobId,
+      entity: { type: 'contact', id: contact.id },
+      contactId: contact.id,
+      sender: options.sender,
+      origin: { action: claimType, ...options.origin },
+      ...(options.facts ? { facts: options.facts } : {}),
+    }));
+  if (gate.defer) {
+    log.info({ reasons: gate.reasons }, 'Not inviting yet: who handles this job could not be read');
+    return { ok: false, reason: 'gate_deferred', detail: refusalReason(gate) };
+  }
+  if (!mayProceed(gate)) {
+    log.info({ reasons: gate.reasons }, 'Not inviting: the gate refused this send');
+    return { ok: false, reason: 'gate_refused', detail: refusalReason(gate) };
+  }
+
+  /*
    * The RECIPIENT's language, which is the business's — they are writing to a
    * client, not to themselves. The owner-facing alert does the opposite.
    */
@@ -278,6 +398,10 @@ export async function sendBookingLink(
     html,
   });
 
+  /* A definite rejection releases the claim, so it does not block a retry
+     inside the interval (W-Q5). An unknown outcome keeps it. */
+  if (!result.sent && isDefiniteRejection(result)) await recordSendFailed(gate, userId);
+
   if (result.blocked) {
     // Not a failure to deliver. Nobody agreed to be solicited on a timer, and
     // trying again tomorrow gets the same answer.
@@ -309,6 +433,18 @@ export async function sendBookingLink(
     .then(({ error }) => {
       if (error) log.warn({ err: error }, 'Could not log the booking link send (non-blocking)');
     });
+
+  /* The owner's press went: close what the automatic senders had queued for
+     this person and job, as `sent_by_owner` (J-R8, SA SR-6). Only after the
+     send succeeded, so a failed press leaves the automation owning the job. */
+  if (options.sender === 'owner') {
+    await supersedeAfterOwnerSend({
+      userId,
+      jobId: enquiryDecision ? 'email_enquiry' : options.jobId,
+      entityId: contact.id,
+      decisionId: gate.decisionId,
+    });
+  }
 
   log.info({ provider: result.provider, serviceId: service?.id }, 'Booking link sent');
   return { ok: true, alreadySent: false, bookingUrl: serviceUrl, serviceName: service?.service_name };

@@ -15,8 +15,46 @@
 import { OPEN_REFUND_REQUEST_STATUSES } from '@/lib/repositories/RefundRequestRepository';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { appointmentDetailsBetween } from '@/lib/scheduling/appointmentFacts';
+/* Which MEETING a chase is about: one rule for every meeting gap and sender
+   (ClickUp 1gaepaw0wjg). See the module note. */
+import {
+  answersThroughBooking,
+  heldSlots,
+  isSeries,
+  liveMeetings,
+  meetingsToJudge,
+  nextUpcomingSlot,
+  pastUnansweredSlots,
+  readMeetingsForBookings,
+  readUnansweredMeetingsBetween,
+  upcomingUnansweredSlots,
+  type BookingMeetings,
+  type MeetingFact,
+} from '@/lib/scheduling/meetingFacts';
 import { createLogger } from '@/lib/logger';
 import { agentRepository } from '@/lib/repositories/AgentRepository';
+/* Learning Loop Phase A slice 7: held sends are read through their one store. */
+import { clientSendDecisionRepository } from '@/lib/repositories/ClientSendDecisionRepository';
+import { crmContactRepository } from '@/lib/repositories/CRMContactRepository';
+/* The business's own calendar date for `invoice_unpaid`'s "past due" test. */
+import { userPreferencesRepository } from '@/lib/repositories/UserPreferencesRepository';
+import {
+  businessDateKey,
+  businessInstant,
+  FALLBACK_TIMEZONE,
+  shiftBusinessDateKey,
+} from '@/lib/scheduling/businessTime';
+/* The gate's client spacing, read for the dates the card names. */
+import { nextAllowedInvoiceEmailDay } from '@/lib/payments/reminderSchedule';
+import { CADENCE_CRON } from '@/lib/business-os/automations/types';
+/* Where the chaser's window ends and the agent's begins: one rule, shared with
+   the agent's own send (owner decision 2026-12-09). */
+import {
+  AGENT_STATEMENT_CADENCE_DAYS,
+  agentStatementStartsAfter,
+  isAgentStatement,
+} from '@/lib/business-os/jobs/agentStatements';
+import { heldItemFrom } from '@/lib/business-os/held/heldItem';
 import type { GapDefinition, GapItem } from './types';
 import { CLIENT_CANCELLED_PREFIX } from '@/lib/services/bookingCancellationReason';
 import { PLAN_STOPPED_STATUSES } from '@/lib/payments/planStatus';
@@ -28,6 +66,20 @@ import {
   overdueMilestones,
 } from '@/lib/payments/overdueMilestones';
 import { coveredByAgent } from './coverage';
+import {
+  ENQUIRY_CONTACT_FILTER,
+  EMAIL_ENQUIRY_VIA,
+  enquiryJobFor,
+} from '@/lib/business-os/leads/emailEnquiry';
+/* What answers an enquiry and what closes one: one definition shared with the
+   age-out and the `sales_stalled` detector (OD-9, OD-10, OD-11). */
+import {
+  ENQUIRY_ANSWER_ACTIVITIES,
+  ENQUIRY_CLOSED_STAGE_TYPES,
+  ENQUIRY_WINDOW_DAYS,
+  answeredEnquiryIds,
+  enquiryClosedByStage,
+} from '@/lib/business-os/leads/enquiryAnswered';
 /* Pass 2: the facts a card states about a row that already exists. Separate so
    no read there can add or remove a row. See the module note. */
 import {
@@ -44,13 +96,28 @@ import {
 
 const logger = createLogger({ service: 'BusinessGaps' });
 
-/** How the enquiry routes stamp somebody who filled a form. */
-const FORM_SOURCES = ['website_form', 'conversion_page'];
+/* How the enquiry routes stamp somebody who filled a form: `FORM_SOURCES`,
+   now `ENQUIRY_FORM_SOURCES` in `lib/business-os/leads/emailEnquiry.ts`, one
+   list so this gap and the email-enquiry rule cannot drift (Phase A 5a-X). */
 /** And somebody who asked what something costs. */
 const QUOTE_SOURCE = 'quote_request';
 
-/** Every way the owner can have answered an enquiry. */
-const ANSWERED_ACTIVITIES = ['booking_link_sent', 'booking_link_chase'];
+/**
+ * Every way the owner can have answered an enquiry. Exported for the age-out (one list).
+ *
+ * The list itself lives in `leads/enquiryAnswered.ts` (OD-9, 2026-12-10): an
+ * email, a call, a meeting or a quote, never an arrival row. It was only the
+ * two booking-link types, so a phone call left the enquiry on the card.
+ */
+export const ANSWERED_ACTIVITIES = ENQUIRY_ANSWER_ACTIVITIES;
+
+/**
+ * How long an unanswered enquiry stays on the card. Exported, because the
+ * enquiry that ages out of this window is RECORDED (A1-R11, SA ruling on
+ * S7-D10): the cron's age-out reads this same number, and since OD-11 the
+ * `sales_stalled` detector stops counting at the same age.
+ */
+export const ENQUIRY_UNANSWERED_DAYS = ENQUIRY_WINDOW_DAYS;
 
 /**
  * How far back the cancelled-booking scan reads. See the note at its use: this
@@ -162,20 +229,35 @@ const enquiryUnanswered: GapDefinition = {
          * an email an agent had found and filed, with no sign it came from the
          * inbox at all.
          */
-        .select('id, first_name, last_name, email, custom_fields, source_metadata, created_at')
+        /*
+         * AND THE STRANGER WHO EMAILED IN (Learning Loop Phase A 5a-X).
+         *
+         * The receptionist files somebody who wrote to the mailbox with
+         * `create_contacts` and the `email-enquiry` tag, no `source`. The old
+         * source-only filter (form sources alone) never saw them: the owner got the alert
+         * email and nothing on this card to act on. One read now selects both
+         * kinds from what is already stored, so a contact filed before this
+         * change shows too, and nothing is written or backfilled. `source` and
+         * `tags` are read to tell the two apart (`enquiryJobFor`).
+         */
+        .select('id, first_name, last_name, email, custom_fields, source, tags, source_metadata, stage, created_at')
         .eq('user_id', userId)
-        .in('source', FORM_SOURCES)
-        .gte('created_at', daysAgo(now, 14))
+        .or(ENQUIRY_CONTACT_FILTER)
+        .gte('created_at', daysAgo(now, ENQUIRY_UNANSWERED_DAYS))
         .order('created_at', { ascending: true })
         .limit(50);
 
       const rows = contacts || [];
       if (rows.length === 0) return [];
 
-      const handled = await answeredOrBooked(userId, rows.map(r => r.id));
+      const [handled, closedStages] = await Promise.all([
+        answeredOrBooked(userId, rows.map(r => ({ id: r.id as string, created_at: (r.created_at ?? null) as string | null }))),
+        enquiryClosedStageKeys(userId),
+      ]);
 
       return rows
-        .filter(r => !handled.has(r.id))
+        /* Answered (OD-9), or moved to a client, lost or archived stage (OD-10). */
+        .filter(r => !handled.has(r.id) && !enquiryClosedByStage(r.stage as string | null, closedStages))
         .map(r => {
           const custom = (r.custom_fields ?? {}) as Record<string, unknown>;
           const note =
@@ -189,6 +271,12 @@ const enquiryUnanswered: GapDefinition = {
            */
           const attribution = (r.source_metadata ?? null) as
             { via?: string; provider?: string } | null;
+          /* OQ-14: only the owner answers somebody who emailed in. The row
+             carries its own job, so no automatic sender can take it. */
+          const jobId = enquiryJobFor({
+            source: r.source as string | null,
+            tags: (r.tags ?? null) as string[] | null,
+          });
 
           /* The service they named and what they wrote, kept apart so the
              card can say each in its own place. `note` is unchanged. */
@@ -202,7 +290,11 @@ const enquiryUnanswered: GapDefinition = {
             since: r.created_at as string,
             ...(serviceInterest ? { serviceInterest } : {}),
             ...(enquiryMessage ? { enquiryMessage } : {}),
-            ...(attribution?.via ? { via: attribution.via } : {}),
+            ...(jobId === 'email_enquiry'
+              ? { via: EMAIL_ENQUIRY_VIA, jobId }
+              : attribution?.via
+                ? { via: attribution.via }
+                : {}),
             /* WHICH mailbox the agent was reading. Stored beside `via` by
                `captureEnquiry` and, like it, a key rather than a sentence. */
             ...(attribution?.provider ? { viaProvider: attribution.provider } : {}),
@@ -703,20 +795,84 @@ const intakeOutstanding: GapDefinition = {
         .order('start_time', { ascending: true })
         .limit(50);
 
-      const items: GapItem[] = (data || []).map(row => {
-        const contact = (Array.isArray(row.contact) ? row.contact[0] : row.contact) || {};
-        return {
-          contactId: row.contact_id as string,
-          name: personName(contact),
-          since: (row.intake_sent_at as string) || (row.start_time as string),
-          entityId: row.id as string,
-          /* The session the form is for, selected all along and never passed. */
-          bookingWhen: str(row.start_time),
-          intakeSentAt: str(row.intake_sent_at),
-          /* The one reminder `IntakeReminderService` sends, where it went. */
-          intakeRemindedAt: str((row as { intake_reminded_at?: unknown }).intake_reminded_at),
-        };
+      /*
+       * ── JUDGED BY THE NEXT MEETING, NOT THE BOOKING'S FIRST HOUR ────────────
+       *
+       * The form is per booking, but what it prepares for is the booking's NEXT
+       * unanswered meeting. Read off the booking's own clock, a make-up moved
+       * to next week was "in the past" and never chased, a meeting moved out of
+       * the week was chased for an hour that no longer happens, and a package
+       * (no hour on the container) was never chased at all (ClickUp
+       * 1gaepaw0wjg). So the unanswered meetings of the coming week name their
+       * bookings too, and every booking is kept only if its next unanswered
+       * meeting falls inside the week. One row per booking, as before: the
+       * chase is for the form, and there is one form.
+       *
+       * No meeting rows, or a failed read: the booking's own time, as before.
+       * ───────────────────────────────────────────────────────────────────────
+       */
+      const nowMs = now.getTime();
+      const untilMs = Date.parse(daysFromNow(now, 7));
+      const byOwnClock = (data || []).filter(row => row.contact_id);
+      const discovered = await readUnansweredMeetingsBetween(supabaseServer, userId, {
+        from: now.toISOString(),
+        to: daysFromNow(now, 7),
+        limit: 100,
+        ascending: true,
       });
+      const known = new Set(byOwnClock.map(row => row.id as string));
+      const extraIds = [...new Set(discovered.meetings.map(m => m.bookingId))].filter(id => !known.has(id));
+      const wanted = new Set(extraIds);
+      const extra: typeof byOwnClock = [];
+      await quietly('intake_outstanding', 'bookings found by meeting', async () => {
+        for (const ids of chunked(extraIds)) {
+          const { data: more, error } = await supabaseServer
+            .from('scheduling_bookings')
+            .select('id, contact_id, start_time, status, intake_sent_at, intake_completed_at, intake_reminded_at, contact:crm_contacts(first_name, last_name, email)')
+            .eq('user_id', userId)
+            .eq('status', 'confirmed')
+            .not('intake_sent_at', 'is', null)
+            .is('intake_completed_at', null)
+            .in('id', ids);
+          if (error) throw error;
+          for (const row of more || []) {
+            const id = row.id as string;
+            if (!wanted.has(id) || known.has(id) || !row.contact_id) continue;
+            if (row.status !== 'confirmed' || !row.intake_sent_at || row.intake_completed_at) continue;
+            known.add(id);
+            extra.push(row);
+          }
+        }
+      });
+
+      const candidates = [...byOwnClock, ...extra];
+      const read = await readMeetingsForBookings(supabaseServer, userId, candidates.map(row => row.id as string));
+      const facts: BookingMeetings = read.ok
+        ? read
+        : { ok: true, byBooking: groupMeetings(discovered.meetings) };
+
+      const items: GapItem[] = candidates
+        .map(row => ({ row, slot: nextUpcomingSlot(clockOf(row), facts, nowMs) }))
+        .filter(({ slot }) => slot !== null && Date.parse(slot.start) <= untilMs)
+        .sort((a, b) => Date.parse(a.slot!.start) - Date.parse(b.slot!.start))
+        .slice(0, 50)
+        .map(({ row, slot }) => {
+          const contact = (Array.isArray(row.contact) ? row.contact[0] : row.contact) || {};
+          const at = slot!.start;
+          return {
+            contactId: row.contact_id as string,
+            name: personName(contact),
+            since: (row.intake_sent_at as string) || at,
+            entityId: row.id as string,
+            /* Opens the session the form is for. Absent on a legacy booking. */
+            meetingId: slot!.meetingId ?? undefined,
+            /* The session the form is for: the next meeting, not the first hour. */
+            bookingWhen: at,
+            intakeSentAt: str(row.intake_sent_at),
+            /* The one reminder `IntakeReminderService` sends, where it went. */
+            intakeRemindedAt: str((row as { intake_reminded_at?: unknown }).intake_reminded_at),
+          };
+        });
       /* Whether the session is paid. */
       await addBookingPaid(userId, items, item => item.entityId);
       return items;
@@ -775,7 +931,19 @@ const invoiceUnpaid: GapDefinition = {
        * issue date is how the early chases started.
        * ───────────────────────────────────────────────────────────────────────
        */
-      const todayKey = new Date(now).toISOString().slice(0, 10);
+      /*
+       * TODAY ON THE BUSINESS'S CALENDAR, not in UTC. `due_date` is a calendar
+       * date the owner gave their client, so "is it past" has to be asked on
+       * the owner's clock: in UTC the day turns two or three hours away from
+       * Israel's midnight, so for those hours an invoice read as late (or not
+       * yet late) a day out of step with the owner's own calendar.
+       *
+       * `user_preferences.timezone` is the authority (CLAUDE.md § Currency &
+       * Timezone). Not set, unreadable or not a zone `Intl` knows: UTC, which
+       * is exactly what this compared before (`businessDateKey` validates it).
+       */
+      const zone = await userPreferencesRepository.findTimezone(userId);
+      const todayKey = businessDateKey(new Date(now), zone.data ?? FALLBACK_TIMEZONE);
 
       const owing = (data || []).filter(row => {
         if (!row.contact_id) return false;
@@ -816,20 +984,38 @@ const invoiceUnpaid: GapDefinition = {
       /*
        * The business's own milestone list, for the second test below.
        * `overdueMilestones` owns the default and the fallback — see its note on
-       * why this must not be a third copy of `[1,3,7]`.
+       * why this must not be a third copy of the default. (The default
+       * schedule, owner decision 2026-12-09: the chaser writes 3 days before,
+       * on the due day, then 3 and 7 days overdue; the collection agent from
+       * day 8; never two invoice emails to one client within 3 days.)
        */
       const { data: reminderProfile } = await supabaseServer
         .from('business_profiles')
-        /* `payment_reminder_enabled` so the card can tell "the chaser will get
-           to this on the 4th" from "the chaser is switched off, so nothing
-           will". Both read "no reminder queued" without it. */
-        .select('payment_overdue_reminder_days, payment_reminder_enabled')
+        /*
+         * The switch, so the card can tell "the chaser will get to this on the
+         * 4th" from "the chaser is switched off, so nothing will". Both read
+         * "no reminder queued" without it.
+         *
+         * `chase_invoices_enabled`, THE COLUMN THE SENDER READS (Learning Loop
+         * Phase A, SA finding F-1). This read `payment_reminder_enabled`, which
+         * defaults TRUE, has no UI and has gated nothing since 2026-11-09
+         * (`f9acad90`): `chase_invoices_enabled` gates every reminder type. So
+         * a business with the invoice chaser off was told its overdue
+         * reminders would go (by default on days 3 and 7) and none went out.
+         */
+        .select('payment_overdue_reminder_days, chase_invoices_enabled')
         .eq('user_id', userId)
         .maybeSingle();
       const milestones = (reminderProfile?.payment_overdue_reminder_days ?? null) as
         | number[]
         | null;
-      const chaseOn = reminderProfile?.payment_reminder_enabled !== false;
+      /*
+       * `=== true`, not `!== false`: the column defaults to false, and a
+       * missing row or an unreadable one must not promise a reminder. The
+       * honest failure is "nothing is coming", which leaves the owner the
+       * button; the other way round is a promise nobody keeps.
+       */
+      const chaseOn = reminderProfile?.chase_invoices_enabled === true;
 
       const queued = new Set<string>();
       /*
@@ -901,10 +1087,19 @@ const invoiceUnpaid: GapDefinition = {
        * really go out depends on the last send of every kind.
        */
       const lastSentAt = new Map<string, number>();
+      /* When the AGENT's own last statement named each invoice
+         (`isAgentStatement`), for its weekly cadence on the card. */
+      const agentLastAt = new Map<string, number>();
+      /* When the OWNER last pressed "send a reminder" on each invoice. The
+         chase writes `metadata.askedByAPerson` for exactly this: so the card
+         can say "you reminded them today" instead of crediting the platform
+         and recommending the chase the owner has just made. */
+      const ownerLastAt = new Map<string, number>();
+      const ownerCount = new Map<string, number>();
       for (const ids of chunked(invoiceIds)) {
         const { data: sentRows } = await supabaseServer
           .from('payment_reminders')
-          .select('invoice_id, status, sent_at')
+          .select('invoice_id, status, sent_at, metadata')
           .eq('user_id', userId)
           .eq('status', 'sent')
           .in('invoice_id', ids);
@@ -914,6 +1109,9 @@ const invoiceUnpaid: GapDefinition = {
           const at = Date.parse(String(reminder.sent_at ?? ''));
           if (!Number.isFinite(at)) continue;
           lastSentAt.set(invoiceId, Math.max(lastSentAt.get(invoiceId) ?? 0, at));
+          if (isAgentStatement(reminder.metadata as Record<string, unknown> | null)) {
+            agentLastAt.set(invoiceId, Math.max(agentLastAt.get(invoiceId) ?? 0, at));
+          }
           /*
            * AND THE CARD'S COUNT, FROM THIS READ RATHER THAN THE OVERDUE ONE.
            *
@@ -932,10 +1130,50 @@ const invoiceUnpaid: GapDefinition = {
           const list = sentOn.get(invoiceId) ?? [];
           list.push(at);
           sentOn.set(invoiceId, list);
+
+          if ((reminder.metadata as { askedByAPerson?: boolean } | null)?.askedByAPerson) {
+            ownerLastAt.set(invoiceId, Math.max(ownerLastAt.get(invoiceId) ?? 0, at));
+            ownerCount.set(invoiceId, (ownerCount.get(invoiceId) ?? 0) + 1);
+          }
         }
       }
 
-      /* Who is still working each invoice. See `GapItem.handledBy`. */
+      /*
+       * WHEN THE OWNER LAST WROTE TO THEM PERSONALLY, from this card.
+       *
+       * Once the chaser has finished, the card offers "Write to them
+       * yourself", and the note goes out as an `email` activity on the
+       * invoice (`gaps/reply`, action `write`). Read back so the card opens on
+       * "you wrote to them" after a reload instead of an empty box. Within a
+       * week only: after that the owner may well want to write again.
+       */
+      const ownerWroteAt = new Map<string, string>();
+      if (invoiceIds.length) {
+        const weekAgo = new Date(new Date(now).getTime() - 7 * 86_400_000).toISOString();
+        for (const ids of chunked(invoiceIds)) {
+          const { data: notes } = await supabaseServer
+            .from('crm_activities')
+            .select('source_entity_id, created_at')
+            .eq('user_id', userId)
+            .eq('activity_type', 'email')
+            .eq('source_capability', 'needs_you_card')
+            .in('source_entity_id', ids)
+            .gte('created_at', weekAgo);
+          for (const note of notes || []) {
+            const invoiceId = note.source_entity_id as string | null;
+            const at = note.created_at as string | null;
+            if (!invoiceId || !at) continue;
+            const held = ownerWroteAt.get(invoiceId);
+            if (!held || at > held) ownerWroteAt.set(invoiceId, at);
+          }
+        }
+      }
+
+      /* Who is still working each invoice. See `GapItem.handledBy`.
+         An INPUT to the "who handles this" resolver, not the answer (J-R4,
+         Learning Loop Phase A slice 4): this says which sender still has work
+         on the invoice; the gaps route asks `whoHandles` whether that sender
+         can act (switched on, not gated) before the card says "handled". */
       const handledBy = new Map<string, 'chaser' | 'agent'>();
       const agentStoppedAt = new Map<string, { lastDay: number; overdueDays: number }>();
 
@@ -943,6 +1181,40 @@ const invoiceUnpaid: GapDefinition = {
          gap in a pass measures from the same instant — and so this is testable
          against a fixed date. */
       const nowMs = new Date(now).getTime();
+      /* Days past due after which an invoice is the agent's, not the chaser's. */
+      const agentStartsAfter = agentStatementStartsAfter(milestones);
+
+      /*
+       * ── PER CLIENT: THE LAST INVOICE EMAIL OF ANYONE, AND THE AGENT'S OWN ───
+       *
+       * Owner decision 2026-12-09: the chaser works each invoice on its own
+       * days; after the chaser's last overdue day the agent sends ONE weekly
+       * statement per client listing every late invoice; and no client gets
+       * two invoice emails within 3 calendar days (the pre-send gate). Both
+       * dates on the card are therefore held by the CLIENT's history: the
+       * spacing by anyone's last invoice email to them, the agent's cadence by
+       * its own last statement. From the all-types read above, over this
+       * client's late invoices.
+       */
+      const businessZone = zone.data ?? FALLBACK_TIMEZONE;
+      const clientOf = (row: { contact_id?: unknown; id?: unknown }) =>
+        (row.contact_id as string | null) ?? (row.id as string);
+      const lastAnyToClient = new Map<string, number>();
+      const agentLastToClient = new Map<string, number>();
+      for (const row of owing) {
+        const client = clientOf(row);
+        const any = lastSentAt.get(row.id as string);
+        if (any !== undefined) lastAnyToClient.set(client, Math.max(lastAnyToClient.get(client) ?? 0, any));
+        const own = agentLastAt.get(row.id as string);
+        if (own !== undefined) agentLastToClient.set(client, Math.max(agentLastToClient.get(client) ?? 0, own));
+      }
+      /* The first business day another invoice email may reach this client,
+         by the gate's own helper; null when today is already allowed. */
+      const spacingDayFor = (client: string): string | null => {
+        const last = lastAnyToClient.get(client);
+        if (last === undefined) return null;
+        return nextAllowedInvoiceEmailDay(businessDateKey(new Date(last), businessZone), todayKey);
+      };
 
       for (const row of owing) {
         const id = row.id as string;
@@ -977,7 +1249,21 @@ const invoiceUnpaid: GapDefinition = {
          * ─────────────────────────────────────────────────────────────────────
          */
         const overdueDays = invoiceAgeDays(row.due_date as string | null, nowMs);
-        if (coveredByAgent(coverage, 'invoice_unpaid', overdueDays)) {
+        /*
+         * ONLY AFTER THE CHASER'S LAST OVERDUE DAY (owner decision 2026-12-09).
+         * `coveredByAgent` bounds the agent's END only, so every invoice from
+         * day 1 up to the agent's stop day read "your agent is chasing this",
+         * days 3 and 5 included, which are the chaser's (reported on a live
+         * card: four invoices, all "agent"). The agent's start is the one rule
+         * in `jobs/agentStatements.ts`, max(this business's last overdue
+         * milestone, AGENT_TAIL_STARTS_AFTER_DAYS); inside it the invoice falls
+         * through to the chaser test below, exactly as before.
+         */
+        if (
+          Number.isFinite(overdueDays) &&
+          overdueDays > agentStartsAfter &&
+          coveredByAgent(coverage, 'invoice_unpaid', overdueDays)
+        ) {
           handledBy.set(id, 'agent');
           continue;
         }
@@ -1014,7 +1300,7 @@ const invoiceUnpaid: GapDefinition = {
          *
          * `processOverdueItems` sends only when the day count EQUALS a
          * milestone. Switch the chaser on while an invoice sits at day 13 with
-         * milestones {1,3,7} and no milestone will ever equal 13 again — the
+         * overdue milestones {3,7} and no milestone will ever equal 13 again — the
          * invoice is uncovered permanently, in silence.
          *
          * Before this, such an invoice had no reminders at all, so it was not
@@ -1098,10 +1384,19 @@ const invoiceUnpaid: GapDefinition = {
        * The milestone chaser queues its reminders, so `nextReminderAt` has a
        * date for it. The chasing agent queues nothing: it decides on each run.
        * So a Hebrew card under the agent said "your agent is on it" with no
-       * next date, where an English card under the chaser named one. Its next
-       * chase is its next run, held back by its seven-day cooldown, which is
-       * keyed on the CLIENT (InsightActionDispatchService), so the latest send
-       * to any of that client's invoices counts.
+       * next date, where an English card under the chaser named one.
+       *
+       * ── THE RULE (owner decision 2026-12-09) ─────────────────────────────────
+       * The first agent run on or after ALL of:
+       *   - this invoice's agent window opening (due + agent start + 1 day): an
+       *     invoice joins the client's statement only once its own window opens
+       *   - the agent's OWN last statement to this client + 7 days
+       *   - anyone's last invoice email to this client + 3 calendar days, from
+       *     08:00 business time on that day (the gate's spacing)
+       * It counted every send to the client toward the 7 days, so the owner's
+       * own press on Dec 6 dated every invoice Dec 13. One date per client is
+       * right by design: one weekly statement lists everything owed.
+       * ─────────────────────────────────────────────────────────────────────────
        */
       const agentNextChase = new Map<string, number>();
       if ([...handledBy.values()].includes('agent')) {
@@ -1117,18 +1412,22 @@ const invoiceUnpaid: GapDefinition = {
           const nextRun = chaser?.next_run;
           const nextRunMs = nextRun ? Date.parse(String(nextRun)) : NaN;
           if (Number.isFinite(nextRunMs)) {
-            const lastToClient = new Map<string, number>();
-            for (const row of owing) {
-              const sent = lastSentAt.get(row.id as string);
-              const client = (row.contact_id as string | null) ?? (row.id as string);
-              if (sent !== undefined) lastToClient.set(client, Math.max(lastToClient.get(client) ?? 0, sent));
-            }
+            const stepMs = runStepMs(chaser?.schedule_cron ?? null);
             const lastDay = coverage.get('invoice_unpaid');
             for (const row of owing) {
               if (handledBy.get(row.id as string) !== 'agent') continue;
-              const client = (row.contact_id as string | null) ?? (row.id as string);
-              const sent = lastToClient.get(client);
-              const at = Math.max(nextRunMs, sent === undefined ? 0 : sent + 7 * 86_400_000, nowMs);
+              const client = clientOf(row);
+              const dueKey = String(row.due_date ?? '').slice(0, 10);
+              const opensMs = dueKey
+                ? businessInstant(shiftBusinessDateKey(dueKey, agentStartsAfter + 1), '00:00', businessZone).getTime()
+                : 0;
+              const ownLast = agentLastToClient.get(client);
+              const cadenceMs =
+                ownLast === undefined ? 0 : ownLast + AGENT_STATEMENT_CADENCE_DAYS * 86_400_000;
+              const spacingDay = spacingDayFor(client);
+              const spacingMs = spacingDay ? businessInstant(spacingDay, '08:00', businessZone).getTime() : 0;
+              const earliest = Math.max(opensMs, cadenceMs, spacingMs, nowMs);
+              const at = firstRunOnOrAfter(nextRunMs, stepMs, earliest);
               /* Past its last day by then: it will not chase, so no date. */
               const lateThen = invoiceAgeDays(row.due_date as string | null, at);
               if (lastDay !== undefined && Number.isFinite(lateThen) && lateThen > lastDay) continue;
@@ -1188,6 +1487,14 @@ const invoiceUnpaid: GapDefinition = {
           return str(first?.description) || undefined;
         })(),
         remindersSent: (sentOn.get(row.id as string) ?? []).length || undefined,
+        /* How many of those the owner sent by hand, and when the last one went. */
+        ownerReminders: ownerCount.get(row.id as string) || undefined,
+        lastOwnerReminderAt: ownerLastAt.has(row.id as string)
+          ? new Date(ownerLastAt.get(row.id as string) as number).toISOString()
+          : undefined,
+        /* When the owner last wrote to them personally about this invoice
+           from the card, within the week. See `ownerWroteAt` above. */
+        answeredAt: ownerWroteAt.get(row.id as string),
         reminderDates: (() => {
           const list = sentOn.get(row.id as string);
           if (!list || list.length === 0) return undefined;
@@ -1233,15 +1540,28 @@ const invoiceUnpaid: GapDefinition = {
           );
           if (milestone === null) return undefined;
 
-          /* Midday on the milestone day, not midnight: `due_date` is a DATE,
-             and a bare date parses as UTC midnight, which renders as the day
-             before in any timezone behind UTC. The hour is never shown. */
-          const at = new Date(`${String(due).slice(0, 10)}T12:00:00Z`);
-          at.setUTCDate(at.getUTCDate() + milestone);
-          return at.toISOString();
+          /*
+           * And the client spacing (owner decision 2026-12-09): no two invoice
+           * emails to one client within 3 calendar days. A milestone that
+           * lands inside that window goes on the first allowed day, so the
+           * card names the day it will really go, by the gate's own helper.
+           */
+          const milestoneKey = shiftBusinessDateKey(String(due).slice(0, 10), milestone);
+          const lastToClient = lastAnyToClient.get(clientOf(row));
+          const pushedTo =
+            lastToClient === undefined
+              ? null
+              : nextAllowedInvoiceEmailDay(businessDateKey(new Date(lastToClient), businessZone), milestoneKey);
+          const dayKey = pushedTo && pushedTo > milestoneKey ? pushedTo : milestoneKey;
+
+          /* Midday on that day, not midnight: `due_date` is a DATE, and a bare
+             date parses as UTC midnight, which renders as the day before in
+             any timezone behind UTC. The hour is never shown. */
+          return new Date(`${dayKey}T12:00:00Z`).toISOString();
         })(),
         /* The owner's own schedule, so the card can state it rather than imply
-           it: "your reminders go on days 1, 3 and 7 after the due date". */
+           it: by default "3 and 7 days after the due date" (with the courtesy
+           3 days before and on the due day; the agent from day 8). */
         chaseDays: chaseOn ? overdueMilestones(milestones) : undefined,
         /*
          * ─────────────────────────────────────────────────────────────────────
@@ -1330,7 +1650,60 @@ const meetingUpcoming: GapDefinition = {
         .order('start_time', { ascending: true })
         .limit(50);
 
-      const upcoming = (data || []).filter(row => row.contact_id && row.start_time);
+      const nowMs = new Date(now).getTime();
+      const byOwnClock = (data || []).filter(row => row.contact_id && row.start_time);
+
+      /*
+       * ── EVERY UPCOMING MEETING, NOT THE BOOKING'S FIRST HOUR ────────────────
+       *
+       * The query above finds a booking by its own start time, so a make-up
+       * session moved to Dec 10 on a booking made for Nov 26 never appeared,
+       * nor did a package's sessions (the container has no hour), nor session
+       * two of anything (ClickUp 1gaepaw0wjg). The upcoming unanswered MEETINGS
+       * name their bookings too, and each meeting is its own row with its own
+       * `eventAt` and `meetingId`.
+       *
+       * The automation sweep reads these rows to schedule reminders, and since
+       * this change it queues one per MEETING (`meetingQueue.ts`), so two
+       * sessions of one booking no longer collapse into one reminder.
+       * ───────────────────────────────────────────────────────────────────────
+       */
+      const discovered = await readUnansweredMeetingsBetween(supabaseServer, userId, {
+        from: new Date(nowMs).toISOString(),
+        limit: 50,
+        ascending: true,
+      });
+      const known = new Set(byOwnClock.map(row => row.id as string));
+      const extraIds = [...new Set(discovered.meetings.map(m => m.bookingId))].filter(id => !known.has(id));
+      const wanted = new Set(extraIds);
+      const extra: typeof byOwnClock = [];
+      await quietly('meeting_upcoming', 'bookings found by meeting', async () => {
+        for (const ids of chunked(extraIds)) {
+          const { data: more, error } = await supabaseServer
+            .from('scheduling_bookings')
+            .select('id, contact_id, start_time, created_at, status, payment_status, meeting_status, service:scheduling_services(service_name), contact:crm_contacts(first_name, last_name, email)')
+            .eq('user_id', userId)
+            .eq('status', 'confirmed')
+            .is('meeting_status', null)
+            .in('id', ids);
+          if (error) throw error;
+          for (const row of more || []) {
+            const id = row.id as string;
+            if (!wanted.has(id) || known.has(id) || !row.contact_id) continue;
+            /* CONFIRMED ONLY and still unsettled, said again in memory. */
+            if (row.status !== 'confirmed') continue;
+            if (row.meeting_status !== null && row.meeting_status !== undefined) continue;
+            known.add(id);
+            extra.push(row);
+          }
+        }
+      });
+
+      const upcoming = [...byOwnClock, ...extra];
+      const read = await readMeetingsForBookings(supabaseServer, userId, upcoming.map(row => row.id as string));
+      const facts: BookingMeetings = read.ok
+        ? read
+        : { ok: true, byBooking: groupMeetings(discovered.meetings) };
 
       /*
        * HOLD the reminder for a booking that has been refunded in full.
@@ -1356,21 +1729,31 @@ const meetingUpcoming: GapDefinition = {
 
       const items: GapItem[] = upcoming
         .filter(row => row.payment_status !== 'refunded' || kept.has(row.id as string))
-        .map(row => {
+        .flatMap(row => {
           const contact = (row as { contact?: { first_name?: string; last_name?: string; email?: string } | null }).contact;
           const service = (row as { service?: { service_name?: string } | null }).service;
-          return {
+          const clock = clockOf(row);
+          const series = isSeries(clock, facts);
+          /* One row per upcoming unanswered meeting; the booking's own time for
+             a booking with no meeting rows (or a failed read), as before. */
+          return upcomingUnansweredSlots(clock, facts, nowMs).map(slot => ({
             contactId: row.contact_id as string,
             name: [contact?.first_name, contact?.last_name].filter(Boolean).join(' ').trim()
               || contact?.email
               || 'Someone',
             note: service?.service_name ?? undefined,
-            since: (row.created_at as string) ?? (row.start_time as string),
-            eventAt: row.start_time as string,
+            since: (row.created_at as string) ?? slot.start,
+            eventAt: slot.start,
             entityId: row.id as string,
+            meetingId: slot.meetingId ?? undefined,
+            sessionNumber: series && typeof slot.sessionNumber === 'number' ? slot.sessionNumber : undefined,
             bookedAt: str(row.created_at),
-          };
-        });
+          }));
+        })
+        /* Soonest first, as the query ordered them: the sweep reads the first
+           few, and the nearest appointment is the one a reminder is due for. */
+        .sort((a, b) => Date.parse(a.eventAt) - Date.parse(b.eventAt))
+        .slice(0, 50);
 
       /* Whether it is ready: reminders already sent, and the intake form. */
       await quietly('meeting_upcoming', 'reminders and intake', async () => {
@@ -2182,6 +2565,10 @@ const bookingCancelled: GapDefinition = {
         rows.map(row => row.id as string)
       );
 
+      /* The meetings of the cancelled bookings themselves, for the freed-hour
+         test below. Never throws; a failed read is the old behaviour. */
+      const cancelledFacts = await readMeetingsForBookings(supabaseServer, userId, bookingIds);
+
       const rebooked = new Set<string>();
       /* A row this gap is reporting on can never be its own answer. Held
          separately from the status test below because it is a different
@@ -2194,10 +2581,34 @@ const bookingCancelled: GapDefinition = {
       for (const ids of chunked(cancelledContactIds)) {
         const { data: upcoming } = await supabaseServer
           .from('scheduling_bookings')
-          .select('id, contact_id, status, start_time')
+          .select('id, contact_id, status, start_time, meeting_status')
           .eq('user_id', userId)
           .in('contact_id', ids);
+        /*
+         * "An hour ahead of them" is a MEETING still ahead (ClickUp 1gaepaw0wjg).
+         * A package container has no `start_time`, and a booking made for last
+         * month can hold a make-up next week; read off the booking's own clock
+         * both looked like nothing booked, and the owner was told to send a
+         * link to a client already in the diary. No meeting rows, or a failed
+         * read: the booking's own time, exactly as the test below always read.
+         */
+        const otherFacts = await readMeetingsForBookings(
+          supabaseServer,
+          userId,
+          (upcoming || [])
+            .filter(row => !cancelledIds.has(row.id as string))
+            .map(row => row.id as string)
+        );
         for (const row of upcoming || []) {
+          const meetings = meetingsToJudge(clockOf(row), otherFacts);
+          if (meetings) {
+            const contactId = row.contact_id as string | null;
+            if (!contactId || cancelledIds.has(row.id as string)) continue;
+            const status = row.status as string | null;
+            if (status === 'cancelled' || status === 'no_show') continue;
+            if (nextUpcomingSlot(clockOf(row), otherFacts, nowMs)) rebooked.add(contactId);
+            continue;
+          }
           /*
            * The three conditions are applied HERE rather than as PostgREST
            * filters, and deliberately.
@@ -2256,6 +2667,22 @@ const bookingCancelled: GapDefinition = {
             (row.updated_at as string) || (row.created_at as string) || ''
           );
           if (Number.isFinite(cancelledAt) && nowMs - cancelledAt < REBOOK_GRACE_MS) return false;
+          /*
+           * The FREED hour is a meeting the cancellation called off (or one it
+           * left unanswered), not the booking's first hour (ClickUp
+           * 1gaepaw0wjg). A make-up moved to next week and then cancelled
+           * freed next week; a package freed every session still to come. Any
+           * of them still ahead keeps the row. Legacy and failed reads: the
+           * booking's own time, as before.
+           */
+          const meetings = meetingsToJudge(clockOf(row), cancelledFacts);
+          if (meetings) {
+            return liveMeetings(meetings).some(
+              meeting =>
+                (meeting.status === 'cancelled' || meeting.status === null) &&
+                Date.parse(meeting.start) > nowMs
+            );
+          }
           return row.start_time ? new Date(row.start_time as string).getTime() > nowMs : false;
         })
         .map(row => {
@@ -2824,7 +3251,7 @@ const meetingUnmarked: GapDefinition = {
   blocksOn: 'owner',
   staleAfterHours: 2,
   action: 'mark_meeting',
-  find: userId =>
+  find: (userId, now) =>
     safely('meeting_unmarked', async () => {
       const { data: bookings } = await supabaseServer
         .from('scheduling_bookings')
@@ -2860,7 +3287,62 @@ const meetingUnmarked: GapDefinition = {
         .order('start_time', { ascending: false })
         .limit(UNMARKED_SCAN_LIMIT);
 
-      const rows = (bookings || []).filter(row => row.contact_id);
+      /* The pass's own clock (`findGaps` injects it), so every gap in one pass
+         agrees about when "now" is and a test can fix it. */
+      const nowMs = now.getTime();
+      const fromMs = nowMs - UNMARKED_MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
+      const byOwnClock = (bookings || []).filter(row => row.contact_id);
+
+      /*
+       * ── AND THE BOOKINGS WHOSE OWN CLOCK SAYS NOTHING ABOUT THE MEETING ──────
+       *
+       * The query above finds a booking by ITS start time. A package container
+       * has none (its hours are its sessions), and a series that began four
+       * months ago is outside the window however recent its last session was.
+       * Neither was ever asked about here, so a package session nobody marked
+       * was asked about nowhere (ClickUp 1gaepaw0wjg).
+       *
+       * So the unanswered MEETINGS in the same window name their bookings too,
+       * and the window applies to the meeting's time. Same statuses, and the
+       * booking's own `meeting_status` must still be null: the mirror keeps it
+       * null while any session is open, and a non-null one is an answer given
+       * at the booking, which this gap must not ask again.
+       * ─────────────────────────────────────────────────────────────────────────
+       */
+      const discovered = await readUnansweredMeetingsBetween(supabaseServer, userId, {
+        from: new Date(fromMs).toISOString(),
+        to: new Date(nowMs).toISOString(),
+        limit: UNMARKED_SCAN_LIMIT,
+        ascending: false,
+      });
+      const known = new Set(byOwnClock.map(row => row.id as string));
+      const extraIds = [...new Set(discovered.meetings.map(m => m.bookingId))].filter(id => !known.has(id));
+      const wanted = new Set(extraIds);
+      const extra: typeof byOwnClock = [];
+      await quietly('meeting_unmarked', 'bookings found by meeting', async () => {
+        for (const ids of chunked(extraIds)) {
+          const { data: more, error } = await supabaseServer
+            .from('scheduling_bookings')
+            .select('id, contact_id, start_time, end_time, status, meeting_status, created_at, service:scheduling_services(service_name, sale_mode)')
+            .eq('user_id', userId)
+            .in('status', ['confirmed', 'pending'])
+            .is('meeting_status', null)
+            .in('id', ids);
+          if (error) throw error;
+          /* Said again in memory: a filter that silently stopped matching would
+             ask about a cancelled job or an answered one. */
+          for (const row of more || []) {
+            const id = row.id as string;
+            if (!wanted.has(id) || known.has(id) || !row.contact_id) continue;
+            if (row.status !== 'confirmed' && row.status !== 'pending') continue;
+            if (row.meeting_status !== null && row.meeting_status !== undefined) continue;
+            known.add(id);
+            extra.push(row);
+          }
+        }
+      });
+
+      const rows = [...byOwnClock, ...extra];
       if (rows.length === 0) return [];
 
       const { data: contacts } = await supabaseServer
@@ -2872,36 +3354,83 @@ const meetingUnmarked: GapDefinition = {
       const nameById = new Map((contacts || []).map(c => [c.id as string, personName(c)]));
 
       /*
-       * One row per MEETING. Two unmarked sessions with the same client are two
-       * answers the owner owes, and they may differ — one held, one missed.
+       * ── THE HOURS BEING ASKED ABOUT ARE THE MEETINGS, NOT THE BOOKING ────────
+       *
+       * `start_time` on the booking is the FIRST hour it was made for. When the
+       * owner moves the appointment, the new hour is written as a meeting and
+       * the booking's `meeting_status` is re-derived from the meetings (null:
+       * something is still to come), but the booking's own time stays where it
+       * was. Read alone, the pair then says "an hour 13 days ago, nobody marked
+       * it", and the card asked "Did it happen?" about an appointment the owner
+       * had just moved to next week (ClickUp 1gaepaw0wjg).
+       *
+       * So where the booking has meetings, EVERY unanswered meeting that has
+       * started inside the window is its own row (owner decision for series:
+       * sessions 2 and 3 unmarked are two rows, and they may differ, one held
+       * and one missed). A moved row is never asked about. Each row's `since`
+       * is its meeting's start and `staleFrom` its end, so a meeting still in
+       * progress is held back by the same window as any other.
+       *
+       * A booking with no meeting rows keeps the booking's own time: the old
+       * behaviour. A failed meeting read falls back to it too (the rows found
+       * by meeting still describe their own bookings), never hiding a question.
+       * ─────────────────────────────────────────────────────────────────────────
        */
+      const read = await readMeetingsForBookings(supabaseServer, userId, rows.map(row => row.id as string));
+      const facts: BookingMeetings = read.ok
+        ? read
+        : { ok: true, byBooking: groupMeetings(discovered.meetings) };
+
       /* Quote-priced services: marking the meeting is what lets the quote move. */
       const quoted = new Set<string>();
-      const items: GapItem[] = rows.map(row => {
+      const items: GapItem[] = [];
+      for (const row of rows) {
         const service = Array.isArray(row.service) ? row.service[0] : row.service;
         if ((service as { sale_mode?: string } | null)?.sale_mode === 'proposal') {
           quoted.add(row.id as string);
         }
-        return {
-          contactId: row.contact_id as string,
-          name: nameById.get(row.contact_id as string) || 'Someone',
-          bookedAt: str(row.created_at),
-          // The service, so the row says which meeting it is asking about.
-          note: str((service as { service_name?: string } | null)?.service_name),
-          /*
-           * The START, not the end: it is what the owner recognises ("the 10am
-           * on Tuesday"), and it is what the staleness window measures from.
-           */
-          since: row.start_time as string,
-          /*
-           * The wait runs from the END. Falls back to the start for a booking
-           * with no end recorded, which is the old behaviour for that row
-           * rather than a meeting that can never become stale.
-           */
-          staleFrom: (row.end_time as string | null) ?? (row.start_time as string),
-          entityId: row.id as string,
-        };
-      });
+        const clock = clockOf(row);
+        const series = isSeries(clock, facts);
+        for (const slot of pastUnansweredSlots(clock, facts, nowMs, fromMs)) {
+          items.push({
+            contactId: row.contact_id as string,
+            name: nameById.get(row.contact_id as string) || 'Someone',
+            bookedAt: str(row.created_at),
+            // The service, so the row says which meeting it is asking about.
+            note: str((service as { service_name?: string } | null)?.service_name),
+            /*
+             * The START, not the end: it is what the owner recognises ("the 10am
+             * on Tuesday"), and it is what the staleness window measures from.
+             */
+            since: slot.start,
+            /*
+             * The wait runs from the END. Falls back to the start for a meeting
+             * with no end recorded, which is the old behaviour for that row
+             * rather than a meeting that can never become stale.
+             */
+            staleFrom: slot.end ?? slot.start,
+            entityId: row.id as string,
+            /* Which session, so two rows for one booking stay two rows and the
+               link opens the session asked about. Absent on a legacy booking. */
+            meetingId: slot.meetingId ?? undefined,
+            sessionNumber: series && typeof slot.sessionNumber === 'number' ? slot.sessionNumber : undefined,
+            /* Whether the card's booking-level buttons answer THIS meeting (SA B1). */
+            /* Only on a full read: from the partial list a failed read leaves,
+               "the one latest attempt" cannot be judged, and false is safe (the
+               card opens the drawer instead). */
+            answersThroughBooking: slot.meetingId
+              ? read.ok && answersThroughBooking(
+                  { id: slot.meetingId, start: slot.start, sessionNumber: slot.sessionNumber },
+                  clock.start_time,
+                  meetingsToJudge(clock, facts)
+                )
+              : undefined,
+          });
+        }
+      }
+      /* Newest first, as the query always ordered them, and the same ceiling. */
+      items.sort((a, b) => Date.parse(b.since) - Date.parse(a.since));
+      items.splice(UNMARKED_SCAN_LIMIT);
 
       /*
        * WHAT WAITS ON THE ANSWER, AND WHAT MONEY IS HELD.
@@ -3004,12 +3533,13 @@ const meetingAutoCompleted: GapDefinition = {
         )
         .eq('user_id', userId)
         /*
-         * Still marked HELD, which is `meeting_status` — the column the
-         * automation's answer now lives in. `complete()` stopped writing
-         * `status: 'completed'`, so against the old filter this gap matched
-         * nothing the automation had marked and quietly stopped asking.
+         * NOT filtered on the booking's `meeting_status` any more. The
+         * automation now answers ONE MEETING (`completeMeeting`, ClickUp
+         * 1gaepaw0wjg), and on a package the booking's status is the mirror of
+         * its next unsettled session: null while sessions remain, though the
+         * session the clock closed reads held. The booking-level test below
+         * still applies to bookings with no meeting rows, exactly as before.
          */
-        .eq('meeting_status', 'held')
         .in('id', [...markedAt.keys()]);
 
       /*
@@ -3029,16 +3559,48 @@ const meetingAutoCompleted: GapDefinition = {
        * 20261078: `'system'` is the clock; `'owner'` and `'client'` are
        * people, and a person's answer ends the question.
        */
-      const rows = (bookings || []).filter(
-        row =>
-          row.contact_id &&
-          /* Both halves of "still the automation's answer", in memory. The
-             status is named in the query above as well; said twice because a
-             filter that silently stopped matching would put this question back
-             in front of owners who had already answered it. */
-          row.meeting_status === 'held' &&
-          row.outcome_by === 'system'
+      /* Both halves of "still the automation's answer", for the BOOKING. */
+      const bookingStillMachines = (row: { meeting_status?: unknown; outcome_by?: unknown }) =>
+        row.meeting_status === 'held' && row.outcome_by === 'system';
+
+      const candidates = (bookings || []).filter(row => row.contact_id);
+      if (candidates.length === 0) return [];
+
+      /*
+       * ── WHICH MEETINGS THE CLOCK CLOSED ─────────────────────────────────────
+       *
+       * The automation writes `held` with `outcome_by: 'system'` on the meeting
+       * it closed (directly, or through the booking's sync on a single
+       * appointment), plus the `booking_auto_completed` marker keyed on the
+       * booking. So the meetings still carrying the machine's answer, closed
+       * inside the triage week, are the rows: each with its OWN time, which on
+       * a package or a make-up is not the booking's first hour.
+       *
+       * Where the booking has meeting rows and none of them carries it, an
+       * owner has answered at the meeting, unless the sync failed. The booking
+       * test is the fallback for that, and for no meeting rows or a failed
+       * read: the old behaviour, never a hidden question.
+       * ───────────────────────────────────────────────────────────────────────
+       */
+      const facts = await readMeetingsForBookings(
+        supabaseServer,
+        userId,
+        candidates.map(row => row.id as string)
       );
+      const sinceMs = Date.parse(since);
+      const closed = new Map<string, MeetingFact[]>();
+      for (const row of candidates) {
+        const meetings = meetingsToJudge(clockOf(row), facts);
+        if (!meetings) continue;
+        const byClock = liveMeetings(meetings).filter(meeting => {
+          if (meeting.status !== 'held' || meeting.outcomeBy !== 'system') return false;
+          const at = meeting.outcomeAt ? Date.parse(meeting.outcomeAt) : NaN;
+          return !Number.isFinite(at) || at >= sinceMs;
+        });
+        if (byClock.length > 0) closed.set(row.id as string, byClock);
+      }
+
+      const rows = candidates.filter(row => closed.has(row.id as string) || bookingStillMachines(row));
       if (rows.length === 0) return [];
 
       const { data: contacts } = await supabaseServer
@@ -3049,20 +3611,38 @@ const meetingAutoCompleted: GapDefinition = {
 
       const nameById = new Map((contacts || []).map(c => [c.id as string, personName(c)]));
 
-      const items: GapItem[] = rows.map(row => {
+      const items: GapItem[] = rows.flatMap(row => {
         const service = Array.isArray(row.service) ? row.service[0] : row.service;
-        return {
+        const base = {
           contactId: row.contact_id as string,
           name: nameById.get(row.contact_id as string) || 'Someone',
           note: str((service as { service_name?: string } | null)?.service_name),
-          /* The MEETING's own time, not the moment it was marked: "the 10am on
-             Tuesday" is what the owner recognises, here as everywhere else. */
-          since: row.start_time as string,
           entityId: row.id as string,
           bookedAt: str(row.created_at),
-          /* When the clock marked it. */
-          heldAt: markedAt.get(row.id as string),
         };
+        const meetings = closed.get(row.id as string);
+        if (!meetings) {
+          return [{
+            ...base,
+            /* The MEETING's own time, not the moment it was marked: "the 10am on
+               Tuesday" is what the owner recognises, here as everywhere else. */
+            since: row.start_time as string,
+            /* When the clock marked it. */
+            heldAt: markedAt.get(row.id as string),
+          }];
+        }
+        const series = isSeries(clockOf(row), facts);
+        /* One row per meeting the clock closed, each at its own hour. */
+        const all = meetingsToJudge(clockOf(row), facts);
+        return meetings.map(meeting => ({
+          ...base,
+          since: meeting.start,
+          heldAt: meeting.outcomeAt ?? markedAt.get(row.id as string),
+          meetingId: meeting.id,
+          sessionNumber: series && typeof meeting.sessionNumber === 'number' ? meeting.sessionNumber : undefined,
+          /* Whether the card's confirm / no-show answer THIS meeting (SA B1). */
+          answersThroughBooking: answersThroughBooking(meeting, row.start_time as string | null, all),
+        }));
       });
 
       /* What it triggered: paid so far, and whether an invoice exists. */
@@ -3191,7 +3771,22 @@ const quoteExpired: GapDefinition = {
 
 const quoteDeadlineUnanswered: GapDefinition = {
   id: 'quote_deadline_unanswered',
-  blocksOn: 'owner',
+  /*
+   * THE CLIENT'S MOVE, LIKE EVERY OTHER QUOTE WAITING ON AN ANSWER.
+   *
+   * It was `owner`, on the reasoning that an offer which expires is the
+   * owner's. But the owner's move here was only ever "chase it", which is the
+   * quote chaser's job, so the card asked the owner to do by hand what a
+   * switched-on chaser exists to do. Reported from a live account, where the
+   * press was then refused by the weekly reminder limit. The owner asked:
+   * why deal with it at all if there are chasers?
+   *
+   * Now it follows the chaser (`chase_quotes`, `alsoGapIds`): hidden while the
+   * chaser is on, back on the card when it is off. When the date passes the
+   * quote moves to `quote_expired`, which IS the owner's: only they can put
+   * the offer back with a new date.
+   */
+  blocksOn: 'client',
   /* The same three days the client gets before anybody is told to act. */
   staleAfterHours: 72,
   action: 'chase_quote',
@@ -3372,6 +3967,26 @@ const bookingUnbilled: GapDefinition = {
 
       const nowMs = new Date(now).getTime();
 
+      /*
+       * ── THE HELD MEETING'S HOUR, NOT THE BOOKING'S FIRST ────────────────────
+       *
+       * The money is per booking and stays so. But "its hour has passed" and the
+       * date the card shows belong to the meeting that was HELD, which after a
+       * make-up or on a series is not `start_time` (ClickUp 1gaepaw0wjg): a
+       * no-show on Nov 26 made up and held on Dec 10 said "held Nov 26". The
+       * latest held meeting is the one asked about. No meeting rows, none
+       * marked held (a sync that failed), or a failed read: the booking's own
+       * time and `outcome_at`, as before.
+       * ───────────────────────────────────────────────────────────────────────
+       */
+      const heldFacts = await readMeetingsForBookings(supabaseServer, userId, bookingIds);
+      const heldSlotOf = new Map<string, ReturnType<typeof heldSlots>[number]>();
+      for (const row of held) {
+        const slots = heldSlots(clockOf(row), heldFacts);
+        const latest = slots[slots.length - 1];
+        if (latest) heldSlotOf.set(row.id as string, latest);
+      }
+
       const items: GapItem[] = held
         .filter(row => {
           if (settled.has(row.id as string)) return false;
@@ -3388,8 +4003,10 @@ const bookingUnbilled: GapDefinition = {
           if (!service?.price || Number(service.price) <= 0) return false;
           /* Its hour has to have passed. `meeting_status` can be written early
              behind the testing flag, and billing for an hour still ahead is
-             the one mistake this must never prompt. */
-          const start = row.start_time ? new Date(row.start_time as string).getTime() : NaN;
+             the one mistake this must never prompt. The held MEETING's hour
+             where there is one. */
+          const heldAt = heldSlotOf.get(row.id as string)?.start ?? (row.start_time as string | null);
+          const start = heldAt ? new Date(heldAt).getTime() : NaN;
           return !Number.isFinite(start) || start <= nowMs;
         })
         .map(row => {
@@ -3398,20 +4015,25 @@ const bookingUnbilled: GapDefinition = {
             | undefined;
           const contact = ((Array.isArray(row.contact) ? row.contact[0] : row.contact) ||
             {}) as { first_name?: string; last_name?: string };
+          const slot = heldSlotOf.get(row.id as string);
           return {
             contactId: row.contact_id as string,
             name: personName(contact),
             note: str(service?.service_name),
-            since: (row.start_time as string) || (row.created_at as string),
+            since: slot?.start || (row.start_time as string) || (row.created_at as string),
             entityId: row.id as string,
             bookingId: row.id as string,
+            /* The held session, so "Open the booking" lands on it. */
+            meetingId: slot?.meetingId ?? undefined,
             value: Number(service?.price) || undefined,
             /* The price's own currency. `scheduling_services.currency` is the
                authority for what a client is charged (CLAUDE.md). */
             currency: str(service?.currency),
             bookedAt: str(row.created_at),
-            /* When it was marked held. */
-            heldAt: str(row.outcome_at) ?? str(row.start_time),
+            /* When it was marked held: the held meeting's own answer first. */
+            heldAt: (slot?.meetingId ? str(slot.outcomeAt) ?? str(slot.start) : undefined)
+              ?? str(row.outcome_at)
+              ?? str(row.start_time),
           };
         });
 
@@ -3647,13 +4269,22 @@ const deliveryUnconfirmed: GapDefinition = {
  * So the agent reports the closure itself. On a later run it reads the last
  * thing sent to that client, concludes `already_handled`, and records
  * `reply_handled`. That is what this find excludes, exactly as
- * `enquiry_unanswered` excludes `ANSWERED_ACTIVITIES`.
+ * `enquiry_unanswered` excludes the answers in `ANSWERED_ACTIVITIES`.
  *
  * The consequence worth stating: switch the agent off and these cards stop
  * clearing, because nothing else is watching the mailbox. The fourteen-day
  * window is the backstop for that, and for an owner who went on holiday.
  * ─────────────────────────────────────────────────────────────────────────────
  */
+/**
+ * How long a client's waiting reply stays on the card (the window below).
+ *
+ * Exported, because the row that ages out of this window is RECORDED, not
+ * dropped in silence (A1-R11): the lead-response cron's age-out step reads this
+ * same number, so the fourteen days have one definition (SA SR-5, slice 7).
+ */
+export const CLIENT_REPLY_WAITING_DAYS = 14;
+
 const clientReplyWaiting: GapDefinition = {
   id: 'client_reply_waiting',
   blocksOn: 'owner',
@@ -3665,10 +4296,10 @@ const clientReplyWaiting: GapDefinition = {
     safely('client_reply_waiting', async () => {
       const { data: raised } = await supabaseServer
         .from('crm_activities')
-        .select('contact_id, title, description, activity_date, created_at, source_capability, source_thread_id, draft_body, source_draft_id')
+        .select('contact_id, activity_type, title, description, activity_date, created_at, source_capability, source_thread_id, draft_body, source_draft_id')
         .eq('user_id', userId)
         .in('activity_type', ['reply_drafted', 'reply_needs_owner'])
-        .gte('created_at', daysAgo(now, 14))
+        .gte('created_at', daysAgo(now, CLIENT_REPLY_WAITING_DAYS))
         .order('created_at', { ascending: true })
         .limit(50);
 
@@ -3935,6 +4566,13 @@ const clientReplyWaiting: GapDefinition = {
           draftBody: str(r.draft_body) || undefined,
           draftId: str(r.source_draft_id) || undefined,
           /*
+           * Whether the agent ANSWERED (a `reply_drafted` row) or handed the
+           * message over (`reply_needs_owner`). A handed-over row can still carry
+           * a holding reply in `draft_body`, so the draft alone cannot tell the
+           * card which headline is true.
+           */
+          agentDrafted: r.activity_type === 'reply_drafted' || undefined,
+          /*
            * When the owner last answered this person FROM THE CARD. The row
            * stays either way; this is what stops it looking untouched.
            */
@@ -4144,6 +4782,42 @@ const clientNeedsAWord: GapDefinition = {
     }),
 };
 
+/**
+ * A message to a client the pre-send gate held for the owner's OK
+ * (Learning Loop Phase A slice 7, A2-R4, D-3, OQ-8).
+ *
+ * Read from the one store (`client_send_decisions`, `decision = 'hold'`), never
+ * a second list: every live hold, and every expired one the briefing has not
+ * named yet and that expired under a day ago. The contact names come in one
+ * user-scoped read. Stale the moment it exists: the owner is the only one who
+ * can answer, and the clock is three days.
+ *
+ * Takes no coverage argument: no agent works a held send (`findGaps` then
+ * applies coverage centrally, and no agent declares this gap).
+ */
+const heldForApproval: GapDefinition = {
+  id: 'held_for_approval',
+  blocksOn: 'owner',
+  staleAfterHours: 0,
+  action: null,
+  find: (userId, now) =>
+    safely('held_for_approval', async () => {
+      const { data: rows, error } = await clientSendDecisionRepository.listForNeedsYou(userId, now);
+      if (error) throw error;
+      if (!rows || rows.length === 0) return [];
+
+      const contactIds = [...new Set(rows.map(row => row.contact_id).filter((id): id is string => Boolean(id)))];
+      const { data: people } = contactIds.length
+        ? await crmContactRepository.listBasic(userId, { ids: contactIds })
+        : { data: [] };
+      const named = new Map((people ?? []).map(person => [person.id, personName(person)]));
+
+      return rows
+        .map(row => heldItemFrom(row, row.contact_id ? named.get(row.contact_id) : null))
+        .filter((item): item is GapItem => item !== null);
+    }),
+};
+
 export const GAP_DEFINITIONS: GapDefinition[] = [
   enquiryUnanswered,
   clientReplyWaiting,
@@ -4169,6 +4843,8 @@ export const GAP_DEFINITIONS: GapDefinition[] = [
   deliveryUnconfirmed,
   /* The only row here about the CLIENT's conduct rather than the owner's. */
   clientNeedsAWord,
+  /* Slice 7: a send the gate held for the owner's OK (A2-R4). */
+  heldForApproval,
 ];
 
 /* ------------------------------------------------------------------ helpers */
@@ -4182,6 +4858,65 @@ export const GAP_DEFINITIONS: GapDefinition[] = [
  * into an EMPTY one, so the busiest accounts would be the ones told nothing is
  * outstanding. Chunking costs a round trip and removes the ceiling.
  */
+/**
+ * How far apart an agent's runs are, from its cron, for the cadences the
+ * catalogue offers (`CADENCE_CRON`). Null for any other cron: the card then
+ * names the earliest allowed moment rather than guessing a run.
+ */
+function runStepMs(cron: string | null): number | null {
+  const DAY = 86_400_000;
+  const steps: Record<string, number> = {
+    [CADENCE_CRON.daily]: DAY,
+    [CADENCE_CRON.every_3_days]: 3 * DAY,
+    [CADENCE_CRON.weekly]: 7 * DAY,
+    [CADENCE_CRON.fortnightly]: 14 * DAY,
+    [CADENCE_CRON.monthly]: 30 * DAY,
+  };
+  return cron && steps[cron] !== undefined ? steps[cron] : null;
+}
+
+/** The first run at or after `earliest`: `nextRun`, or the run after it. */
+function firstRunOnOrAfter(nextRunMs: number, stepMs: number | null, earliestMs: number): number {
+  if (earliestMs <= nextRunMs) return nextRunMs;
+  if (!stepMs) return earliestMs;
+  return nextRunMs + Math.ceil((earliestMs - nextRunMs) / stepMs) * stepMs;
+}
+
+/**
+ * The booking columns `meetingFacts` falls back to, from a row whatever its
+ * inferred type. Explicit, so a select that stops naming a column shows here
+ * as a missing value rather than a silent `undefined` deep in a helper.
+ */
+function clockOf(row: Record<string, unknown>): {
+  id: string;
+  start_time: string | null;
+  end_time: string | null;
+  meeting_status: string | null;
+  outcome_by: string | null;
+  outcome_at: string | null;
+} {
+  return {
+    id: row.id as string,
+    start_time: (row.start_time as string | null | undefined) ?? null,
+    end_time: (row.end_time as string | null | undefined) ?? null,
+    meeting_status: (row.meeting_status as string | null | undefined) ?? null,
+    outcome_by: (row.outcome_by as string | null | undefined) ?? null,
+    outcome_at: (row.outcome_at as string | null | undefined) ?? null,
+  };
+}
+
+/** Meetings already in hand, grouped as `readMeetingsForBookings` would. */
+function groupMeetings(meetings: MeetingFact[]): Map<string, MeetingFact[]> {
+  const out = new Map<string, MeetingFact[]>();
+  for (const meeting of meetings) {
+    const list = out.get(meeting.bookingId) ?? [];
+    list.push(meeting);
+    out.set(meeting.bookingId, list);
+  }
+  for (const list of out.values()) list.sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  return out;
+}
+
 function chunked(ids: string[], size = 50): string[][] {
   const out: string[][] = [];
   for (let i = 0; i < ids.length; i += size) out.push(ids.slice(i, i + size));
@@ -4250,28 +4985,69 @@ async function keptAfterRefund(userId: string, bookingIds: string[]): Promise<Se
   return new Set((data || []).map(row => row.source_entity_id as string).filter(Boolean));
 }
 
-/** Who has already been replied to or has booked. Both mean "not waiting". */
-async function answeredOrBooked(userId: string, contactIds: string[]): Promise<Set<string>> {
-  if (contactIds.length === 0) return new Set();
+/**
+ * Who has already been answered or has booked. Both mean "not waiting".
+ *
+ * The verdict is `answeredEnquiryIds` (OD-9): the same function the age-out
+ * and `sales_stalled` use, so the three cannot disagree about one person. Only
+ * answer types are read, so an arrival row cannot reach it.
+ */
+async function answeredOrBooked(
+  userId: string,
+  enquiries: Array<{ id: string; created_at: string | null }>
+): Promise<Set<string>> {
+  if (enquiries.length === 0) return new Set();
+  const contactIds = enquiries.map(e => e.id);
 
   const [replied, booked] = await Promise.all([
     supabaseServer
       .from('crm_activities')
-      .select('contact_id')
+      .select('contact_id, activity_type, activity_date')
       .eq('user_id', userId)
       .in('contact_id', contactIds)
-      .in('activity_type', ANSWERED_ACTIVITIES),
+      .in('activity_type', [...ANSWERED_ACTIVITIES])
+      .limit(1000),
     supabaseServer
       .from('scheduling_bookings')
       .select('contact_id')
       .eq('user_id', userId)
-      .in('contact_id', contactIds),
+      .in('contact_id', contactIds)
+      .limit(1000),
   ]);
 
-  return new Set<string>([
-    ...(replied.data || []).map(r => r.contact_id as string),
-    ...(booked.data || []).map(r => r.contact_id as string),
-  ]);
+  /* Logged, as `enquiryClosedStageKeys` does. An unreadable answer read clears
+     nobody, so the card can only over-report (SA F-2a comment 3). */
+  if (replied.error) {
+    logger.warn({ err: replied.error, userId }, 'Could not read enquiry answers; treating none as answered');
+  }
+  if (booked.error) {
+    logger.warn({ err: booked.error, userId }, 'Could not read enquiry bookings; treating none as booked');
+  }
+
+  return answeredEnquiryIds(
+    enquiries,
+    (replied.data || []) as Array<{ contact_id: string | null; activity_type: string | null; activity_date: string | null }>,
+    (booked.data || []).map(r => r.contact_id as string).filter(Boolean)
+  );
+}
+
+/**
+ * This owner's stage keys whose type closes an enquiry (OD-10).
+ *
+ * An unreadable stage list is an empty one: nobody is dropped, so the card can
+ * only over-report, never hide a person still waiting.
+ */
+async function enquiryClosedStageKeys(userId: string): Promise<Set<string>> {
+  const { data, error } = await supabaseServer
+    .from('crm_pipeline_stages')
+    .select('stage_key')
+    .eq('user_id', userId)
+    .in('stage_type', [...ENQUIRY_CLOSED_STAGE_TYPES]);
+  if (error) {
+    logger.warn({ err: error, userId }, 'Could not read stage types for unanswered enquiries; dropping none');
+    return new Set();
+  }
+  return new Set((data || []).map(r => String(r.stage_key)));
 }
 
 function str(value: unknown): string | undefined {

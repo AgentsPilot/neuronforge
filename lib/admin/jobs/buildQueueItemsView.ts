@@ -104,6 +104,8 @@ export const QUEUE_ITEM_KIND_LABELS: Readonly<Record<BosQueueId, string | Readon
     // addressed to somebody who has not bought anything, which is why its
     // copy asks rather than chases.
     quote_chase: 'Quote follow-up to a client',
+    // The day before a dated quote runs out, if the client still has not answered.
+    quote_last_call: 'Quote last call to a client',
   },
   insight_actions: {
     chase_invoice: 'Invoice chase',

@@ -1,6 +1,8 @@
 # Business OS Insight — The Heart
 
-> **Last Updated**: 2026-10-07
+> **Last Updated**: 2026-12-07
+>
+> **Where it went next:** the learning loop (the owner's reactions feed the ranking, an approval step in front of the riskiest automatic sends, one owner per client job) is [BUSINESS_OS_LEARNING_LOOP_PHASE_A_REQUIREMENT.md](/docs/requirements/BUSINESS_OS_LEARNING_LOOP_PHASE_A_REQUIREMENT.md), built slice by slice in [its workplan](/docs/workplans/BUSINESS_OS_LEARNING_LOOP_PHASE_A_WORKPLAN.md). Counts below are as of the 2026-10-06 audit; the current detector count lives in [BUSINESS_OS_INSIGHTS_MODULE.md](/docs/architecture/BUSINESS_OS_INSIGHTS_MODULE.md), with its date.
 
 ## Overview
 
@@ -36,7 +38,8 @@ them out of order produces the failures catalogued in
 
 ## The finding this is all built on
 
-An audit on 2026-10-06 measured the catalogue: **46 detectors run, 18
+An audit on 2026-10-06 measured the catalogue (46 then; 50 registered on
+2026-12-07, see the module doc): **46 detectors run, 18
 maturity-gated, 3 fire, 0 throw** — and **35 of 46 use an absolute threshold**,
 reporting a *state* the owner can read off her own screens rather than a
 *change*.
@@ -59,7 +62,7 @@ possible.
 
 | | Layer | What it does | State |
 |---|---|---|---|
-| 1 | **Sense** | One typed snapshot per run — funnel, money, calendar, clients, owner behaviour, surfaces — that detectors read instead of querying | `businessHealth` is half of it, read by nothing |
+| 1 | **Sense** | One typed snapshot per run — funnel, money, calendar, clients, owner behaviour, surfaces — that detectors read instead of querying | ~~`businessHealth` is half of it, read by nothing~~ Corrected 2026-12-07: `buildBusinessState` (`insight/state/`) is built once per user in the detect cron and IS read, by detectors and by the prioritizer (`state.learned`, Learning Loop Phase A slice 1) |
 | 2 | **Reference** | `self-over-time`, `self-across-segments`, `declared goal`, behind one interface returning the strongest honest one or nothing | ✅ segments built · goal missing |
 | 3 | **Expect** | A forecast of the next period. The thing deviations are measured *against* | ⬜ missing |
 | 4 | **Judge** | Expected value of telling her: distance from plan × cost × actionability × will-she-act × does-she-already-know | a priority score exists |
@@ -229,4 +232,5 @@ businesses like yours and been reversed twice"* is a reason to say yes;
 
 | Date | Change | Details |
 |------|--------|---------|
+| 2026-12-07 | Corrected two stale facts; pointer to the learning loop | A0-R18 (Learning Loop Phase A slice 2). The detector count is 50 on 2026-12-07, not 46 (the audit figures stay as dated history). The business state is no longer "read by nothing": `buildBusinessState` feeds the detectors and the prioritizer. Added a pointer to the Phase A requirement and workplan |
 | 2026-10-07 | Created | Consolidates the 2026-10-06 audit, the heart architecture and the agreed build order into a standing plan. Compare and Learn are built; state snapshots are the next build, because the measurement loop is live and can see 2 of 11 metrics |

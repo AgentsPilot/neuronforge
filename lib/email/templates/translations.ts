@@ -290,7 +290,7 @@ export const emailTranslations = {
     subject: {
       en: (serviceName: string) => `Please complete your intake form - ${serviceName}`,
       es: (serviceName: string) => `Por favor completa tu formulario de admisión - ${serviceName}`,
-      he: (serviceName: string) => `אנא השלם את טופס הקבלה שלך - ${serviceName}`
+      he: (serviceName: string) => `נא להשלים את טופס הקבלה - ${serviceName}`
     },
     /*
      * The second ask, a day before.
@@ -304,10 +304,36 @@ export const emailTranslations = {
       es: (serviceName: string) => `Mañana: tu formulario para ${serviceName}`,
       he: (serviceName: string) => `מחר: הטופס שלך ל${serviceName}`
     },
+    /*
+     * The reminder named "tomorrow" whatever the day (SA audit M3): the chase
+     * opens up to 7 days before the meeting, and the day-before reminder can
+     * go the same day. So the subject and greeting follow the meeting's day on
+     * the business calendar. No em dash; Hebrew gender-neutral.
+     */
+    reminderSubjectToday: {
+      en: (serviceName: string) => `Today: your form for ${serviceName}`,
+      es: (serviceName: string) => `Hoy: tu formulario para ${serviceName}`,
+      he: (serviceName: string) => `היום: הטופס ל${serviceName}`
+    },
+    reminderSubjectLater: {
+      en: (serviceName: string, date: string) => `Before ${date}: your form for ${serviceName}`,
+      es: (serviceName: string, date: string) => `Antes del ${date}: tu formulario para ${serviceName}`,
+      he: (serviceName: string, date: string) => `לפני ${date}: הטופס ל${serviceName}`
+    },
     reminderGreeting: {
-      en: 'Your appointment is tomorrow — one thing left',
+      en: 'Your appointment is tomorrow. One thing left',
       es: 'Tu cita es mañana: falta una cosa',
-      he: 'הפגישה שלכם מחר — נשאר דבר אחד'
+      he: 'הפגישה מחר. נשאר עוד דבר אחד'
+    },
+    reminderGreetingToday: {
+      en: 'Your appointment is today. One thing left',
+      es: 'Tu cita es hoy: falta una cosa',
+      he: 'הפגישה היום. נשאר עוד דבר אחד'
+    },
+    reminderGreetingLater: {
+      en: (date: string) => `Your appointment is on ${date}. One thing left`,
+      es: (date: string) => `Tu cita es el ${date}: falta una cosa`,
+      he: (date: string) => `הפגישה ב-${date}. נשאר עוד דבר אחד`
     },
     greeting: {
       en: 'One more step before your appointment!',
@@ -1302,6 +1328,9 @@ export const emailTranslations = {
     interestLabel: { en: 'Interested in', es: 'Le interesa', he: 'מתעניין/ת ב' },
     referralLabel: { en: 'Found you via', es: 'Te encontró por', he: 'הגיע/ה דרך' },
     pageLabel: { en: 'From page', es: 'Desde la página', he: 'מהעמוד' },
+    /* Learning Loop Phase A, A4: the email-enquiry alert's one extra row. */
+    sourceLabel: { en: 'Source', es: 'Origen', he: 'מקור' },
+    sourceEmail: { en: 'Email enquiry', es: 'Consulta por email', he: 'פנייה במייל' },
     viewContact: {
       en: 'Open their details',
       es: 'Ver sus datos',
@@ -1538,6 +1567,25 @@ export const emailTranslations = {
       en: 'The quote we sent you for {title} had passed its date. We have extended it, so the same offer is open to you again.',
       es: 'El presupuesto que te enviamos para {title} había vencido. Lo hemos ampliado, así que la misma oferta vuelve a estar disponible para ti.',
       he: 'הצעת המחיר ששלחנו לך עבור {title} פג תוקפה. הארכנו אותה, כך שאותה הצעה פתוחה בפניך שוב.',
+    },
+    /*
+     * THE LAST CALL, the day before a dated quote runs out. Says the date
+     * plainly and nothing more: no discount, no pressure beyond the fact.
+     */
+    lastCallSubject: {
+      en: 'Your quote for {title} runs out tomorrow',
+      es: 'Tu presupuesto para {title} vence mañana',
+      he: 'הצעת המחיר עבור {title} מסתיימת מחר',
+    },
+    lastCallIntro: {
+      en: 'A quick note: the quote we sent you for {title} is open until tomorrow.',
+      es: 'Una nota rápida: el presupuesto que te enviamos para {title} es válido hasta mañana.',
+      he: 'רק תזכורת קצרה: הצעת המחיר ששלחנו עבור {title} בתוקף עד מחר.',
+    },
+    lastCallAsk: {
+      en: 'If you would like to go ahead, you can accept it from the link below. If you need more time or have a question, just reply to this email.',
+      es: 'Si quieres seguir adelante, puedes aceptarlo desde el enlace de abajo. Si necesitas más tiempo o tienes alguna pregunta, responde a este correo.',
+      he: 'אפשר לאשר את ההצעה בקישור למטה. אם צריך עוד זמן או שיש שאלה, אפשר פשוט להשיב למייל הזה.',
     },
     extendedAsk: {
       en: 'If you have any questions or would like anything changed, just reply to this email.',
@@ -2457,7 +2505,35 @@ export const emailTranslations = {
       es: (invoiceNumber: string, money: string) =>
         `La factura ${invoiceNumber} de ${money} sigue pendiente y te agradecería que la liquidaras.`,
       he: (invoiceNumber: string, money: string) =>
-        `חשבונית ${invoiceNumber} על סך ${money} עדיין פתוחה, ואשמח אם תוכל להסדיר אותה.`
+        `חשבונית ${invoiceNumber} על סך ${money} עדיין פתוחה, ואשמח להסדרה שלה.`
+    },
+    /*
+     * BEFORE THE DUE DATE (SA impact audit M1). The day -3 note used `askFriendly`
+     * ("still showing as unpaid") and `dueOn` ("It was due on…"), both past
+     * tense: three days early, the client was told they were already late.
+     */
+    askFriendlyUpcoming: {
+      en: (invoiceNumber: string, money: string) =>
+        `A friendly note that invoice ${invoiceNumber} for ${money} is coming up for payment.`,
+      es: (invoiceNumber: string, money: string) =>
+        `Un recordatorio amistoso: la factura ${invoiceNumber} de ${money} vence pronto.`,
+      he: (invoiceNumber: string, money: string) =>
+        `תזכורת ידידותית: חשבונית ${invoiceNumber} על סך ${money} מגיעה בקרוב למועד התשלום.`
+    },
+    askFirmUpcoming: {
+      en: (invoiceNumber: string, money: string) => `Invoice ${invoiceNumber} for ${money} is due soon.`,
+      es: (invoiceNumber: string, money: string) => `La factura ${invoiceNumber} de ${money} vence pronto.`,
+      he: (invoiceNumber: string, money: string) => `חשבונית ${invoiceNumber} על סך ${money} מגיעה בקרוב למועד התשלום.`
+    },
+    dueOnUpcoming: {
+      en: (date: string) => `It is due on ${date}.`,
+      es: (date: string) => `Vence el ${date}.`,
+      he: (date: string) => `מועד התשלום הוא ${date}.`
+    },
+    dueToday: {
+      en: (date: string) => `It is due today, ${date}.`,
+      es: (date: string) => `Vence hoy, ${date}.`,
+      he: (date: string) => `מועד התשלום הוא היום, ${date}.`
     },
     dueOn: {
       en: (date: string) => `It was due on ${date}.`,

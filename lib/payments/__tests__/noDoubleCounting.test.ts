@@ -190,6 +190,26 @@ describe('a plan with no entry at all', () => {
     expect(items[0].method).toBe('plan');
   });
 
+  it('leads with the booking\'s client name, like every other order (ClickUp 1gaepaw0qzw)', () => {
+    const named = buildMoneyItems({
+      bookings: [{ ...booking, clientName: 'Tal Omer' }],
+      invoices: [],
+      transactions: [],
+      plansByBookingId: {
+        'bk-1': {
+          id: 'plan-1', installmentCount: 1, periodsPaid: 0, status: 'active',
+          periods: [period({ invoiceId: null })] as never,
+        },
+      } as never,
+    });
+    expect(named[0].method).toBe('plan');
+    expect(named[0].contactName).toBe('Tal Omer');
+
+    /* A booking that does not know the name still says so: null, not ''. */
+    const unnamed = build({ periods: [period({ invoiceId: null })] });
+    expect(unnamed[0].contactName).toBeNull();
+  });
+
   it('counts its money', () => {
     const items = build({ periods: [period({ invoiceId: null })] });
     expect(items[0].amount).toBe(800);

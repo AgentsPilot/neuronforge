@@ -48,6 +48,8 @@ import {
   type Alternative,
   type Understanding,
 } from '@/lib/business-os/bizql/render/describePlan';
+import { describeAsk, describeDeadEnd } from '@/lib/business-os/bizql/render/describeAsk';
+import { askKey } from '@/lib/business-os/bizql/planner/askDescriptor';
 import { applyAlternative } from '@/lib/business-os/bizql/render/applyAlternative';
 import { defaultScopeFor } from '@/lib/business-os/bizql/defaultScope';
 import { explainEmptyTotal, siblingCounts } from '@/lib/business-os/bizql/render/siblingCounts';
@@ -305,6 +307,16 @@ interface ChatV4Response {
   /** Set when the request was too ambiguous to plan — ask, never guess. */
   clarification?: string;
   /**
+   * The values a clarification offers, when there are few enough to show.
+   *
+   * Additive: a clarification without them renders exactly as it always has, as
+   * a plain message. With them it renders through the same chip component the
+   * "did you mean" and "which David" flows already use, and a tap sends the
+   * LABEL back as an ordinary message — so the transcript stays in one language
+   * and the reply resolves through the pending question like any other answer.
+   */
+  clarificationOptions?: Array<{ value: string; label: string }>;
+  /**
    * What the query actually did, and how to correct it in one tap.
    *
    * Present only when it earns its place — there is something to correct, the
@@ -375,6 +387,18 @@ interface ChatV4Response {
     /** Which layer answered: exact / semantic / miss. */
     cache: CacheLayer;
     plan?: unknown;
+    /**
+     * The plan a clarification suppressed. Development only, and never `plan`.
+     *
+     * The eval harness reads `debug.plan` as the plan that SHIPPED, so putting a
+     * suppressed plan there would be asserted as though it had run and would
+     * invert every scenario that expects a question. It lives in its own field
+     * for one consumer: the false-ask measurement, which compares it against the
+     * scenario's own expectation to see whether the question was worth asking.
+     */
+    suppressedPlan?: unknown;
+    /** Which family asked, so the false-ask figure can be read per family. */
+    askClass?: string;
   };
 }
 
@@ -1614,13 +1638,130 @@ async function handleChatTurn(
           }
         : undefined;
 
-    // The planner may decline to guess — that is a feature, not a failure.
+    /*
+     * A deterministic check found a guess, so the turn asks instead of answering.
+     *
+     * The question is BUILT here, from the descriptor the validator produced and
+     * the catalog's labels in this owner's language. What used to happen is that
+     * the raw problem string became the clarification and was then stored as the
+     * pending question, so the owner read the software's note to itself and the
+     * next prompt was told we had asked them that. The string stays in the log
+     * line and in `debug`, which is the only place it is useful.
+     */
+    if (outcome.ask) {
+      const ask = outcome.ask;
+
+      /*
+       * The labels the PLANNER already loaded for this turn.
+       *
+       * This used to read the table again here, for the one entity the question
+       * is about, which was a second query for a map the turn already had: the
+       * planner loads it in its own `Promise.all` to build the prompt and now
+       * carries it on the ask. Still only ever needed for a field whose values
+       * are the business's own; everything else is labelled in the catalog.
+       */
+      const rendered = describeAsk(ask, { language, enumLabels: ask.userEnumLabels });
+
+      requestLogger.warn(
+        {
+          userId: user.id,
+          askClass: ask.descriptor.askClass,
+          entity: ask.descriptor.entity,
+          field: ask.descriptor.field,
+          exhausted: ask.exhausted,
+          offered: rendered.options.length,
+          // Kept for diagnosis, and this is where it belongs (AC-4).
+          problem: ask.descriptor.problem,
+        },
+        'Asked the user instead of answering on a value they never said'
+      );
+
+      await remember(
+        // The SUMMARY as well as the pending question: the summary is rendered
+        // into the next prompt too, so a problem string here would re-enter the
+        // conversation by the back door.
+        rendered.question,
+        {
+          /*
+           * An exhausted ask is a STATEMENT, not a question, so nothing is
+           * pending: storing it would make the owner's next message read as an
+           * answer to a dead end.
+           */
+          pendingQuestion: ask.exhausted ? undefined : rendered.question,
+          /*
+           * Recorded once. An exhausted ask is one whose key is already in the
+           * list, so appending it again would burn a slot of a capped field on a
+           * key that is already there.
+           */
+          asked: context.asked?.includes(askKey(ask.descriptor))
+            ? context.asked
+            : [...(context.asked ?? []), askKey(ask.descriptor)],
+        }
+      );
+
+      return NextResponse.json({
+        success: true,
+        clarification: rendered.question,
+        clarificationOptions: rendered.options.length > 0 ? rendered.options : undefined,
+        debug: debug
+          ? {
+              ...debug,
+              suppressedPlan: ask.suppressedSteps,
+              askClass: ask.descriptor.askClass,
+            }
+          : undefined,
+      });
+    }
+
+    /*
+     * The planner may decline to guess — that is a feature, not a failure.
+     *
+     * This is the MODEL's own question, in its own words, and it is left alone:
+     * it is already owner-facing prose. What it gained is the two things the
+     * deterministic channel had and it did not. A key, so decision 8's
+     * never-the-same-question-twice covers it — several of the new checks name
+     * `clarification` as a legal move, so this path is now a likely outcome of
+     * them, and without a key the model could ask the same thing every turn. And
+     * a class name in `debug`, so the false-ask counts have a line for the
+     * channel rather than being blind to it.
+     */
     if (clarification) {
+      if (outcome.modelAskRepeated) {
+        /*
+         * Asked and answered already, and still asking. A dead end the owner can
+         * act on beats the same question a third time.
+         */
+        const deadEnd = describeDeadEnd(language);
+
+        requestLogger.warn(
+          { userId: user.id, askClass: 'model' },
+          'The model repeated a question it had already asked; naming the dead end instead'
+        );
+
+        await remember(deadEnd, { pendingQuestion: undefined });
+
+        return NextResponse.json({
+          success: true,
+          clarification: deadEnd,
+          debug: debug ? { ...debug, askClass: 'model' } : undefined,
+        });
+      }
+
       // Record the question. Without this the user's reply arrives as a fresh,
       // context-free request and the assistant asks the same thing again —
       // exactly the loop that made this unusable.
-      await remember(`asked: ${clarification}`, { pendingQuestion: clarification });
-      return NextResponse.json({ success: true, clarification, debug });
+      await remember(`asked: ${clarification}`, {
+        pendingQuestion: clarification,
+        asked: outcome.modelAskKey
+          ? [...(context.asked ?? []), outcome.modelAskKey]
+          : context.asked,
+      });
+
+      return NextResponse.json({
+        success: true,
+        clarification,
+        debug: debug ? { ...debug, askClass: 'model' } : undefined,
+      });
     }
 
     if (!plan) {
@@ -2007,6 +2148,18 @@ async function handleChatTurn(
         .join(', '),
       {
         pendingQuestion: undefined,
+        /*
+         * And the questions already asked, cleared for the same reason.
+         *
+         * `remember` spreads the loaded context first, so a field survives until
+         * something overwrites it: without this line an owner who asked,
+         * answered and got a correct answer would be handed "open the invoices
+         * page" the next time that class legitimately fired, for up to the
+         * 30-minute life of the context. A turn that produced an ANSWER ends the
+         * chain; a turn that produced no answer deliberately does not, which is
+         * what keeps the never-ask-twice rule intact.
+         */
+        asked: undefined,
         /*
          * The plan behind this answer, so a tapped correction costs no model
          * call. Reads only — ConversationMemory strips writes on the way in,

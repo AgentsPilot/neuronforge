@@ -2,19 +2,20 @@
  * The days past due on which a business chases an unpaid invoice.
  *
  * ─────────────────────────────────────────────────────────────────────────────
- * ONE SOURCE, BECAUSE TWO DEFAULTS DISAGREE AND THE COPY QUOTES A THIRD.
+ * ONE SOURCE. THE DEFAULT LIVES IN `reminderSchedule`, BESIDE THE BEFORE-DUE ONE.
  *
- * The list lives in three places: this module's default, the column default
- * `{1,3,7}` from `20260723_enhance_payments.sql`, and owner-facing copy that
- * states "days 1, 3 and 7" as a fact.
+ * This note used to record that the defaults disagreed: this module's
+ * fallback, the column default `{1,3,7}` every profile carried, and copy that
+ * quoted the column. Because the service reads the column first, the column
+ * won, and clients were chased on day -1, day 0 and day +1.
  *
- * The two defaults do NOT agree — the service's was `[3,7,14]`. That has cost
- * nothing so far because every profile on the platform carries the column value
- * `{1,3,7}`, which is what the copy quotes. The harm is latent: the first
- * account created without that column would be shown a schedule it is not on.
- * Worth closing by making the two defaults the same; left alone here because
- * changing a send cadence is a behaviour change and this module is not the
- * place to smuggle one in.
+ * Closed on 2026-12-09 at the owner's decision: one schedule for every business
+ * (-3, 0, +3, +7; the chaser stops, the collection agent takes over from day 8,
+ * and any two invoice emails to one client stay three days apart at the
+ * pre-send gate). `DEFAULT_OVERDUE_DAYS` is re-exported from
+ * `lib/payments/reminderSchedule.ts`, migration 20261157 sets the column default
+ * and the rows that still held the old default to the same list, and
+ * `reminderScheduleIsOneSchedule.guard.test.ts` fails if they drift again.
  *
  * ─────────────────────────────────────────────────────────────────────────────
  * WHY ITS OWN MODULE, AND NOT A FUNCTION ON THE SERVICE
@@ -26,8 +27,10 @@
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
-/** Five touches over seventeen days, never two inside three. */
-export const DEFAULT_OVERDUE_DAYS = [3, 7, 14];
+import { DEFAULT_OVERDUE_DAYS } from '@/lib/payments/reminderSchedule';
+
+/** Days 3 and 7: four touches over ten days with the two before, never two inside three. Owned by `reminderSchedule`. */
+export { DEFAULT_OVERDUE_DAYS };
 
 /** This business's milestones, lowest first. Empty or absent means the default. */
 export function overdueMilestones(fromProfile: number[] | null | undefined): number[] {
@@ -63,8 +66,8 @@ export function chaserCanStillReach(
  * day 0 and day +1 all through: three mornings in a row, one entry from each
  * list. It was then widened to 72 hours across every list.
  *
- * 72 hours was wider than the owner's own schedule. The column default is
- * `{1,3,7}`, and day 1 to day 3 is 48 hours, so with the floor at 72 the day-3
+ * 72 hours was wider than the owner's own schedule. The column default was
+ * `{1,3,7}` (until 20261157), and day 1 to day 3 is 48 hours, so with the floor at 72 the day-3
  * step could never follow a day-1 send: it was skipped, silently, on every
  * invoice. Measured 2026-11-30: three invoices chased on day 1 (28 Nov) were
  * refused their day-3 send, and three more had day 1 refused because a
@@ -73,6 +76,11 @@ export function chaserCanStillReach(
  * Under 48 hours, so that sends at the same hour on two different days are never
  * a few seconds short: the cron runs hourly and its minute drifts. Over 24, so
  * the three-mornings-in-a-row case stays blocked.
+ *
+ * PER INVOICE, AT SCHEDULING TIME. The per-CLIENT rule is separate and wider:
+ * no two invoice emails to one client within three calendar days, whichever
+ * sender, held at send time by the pre-send gate
+ * (`CLIENT_INVOICE_EMAIL_SPACING_DAYS` in `reminderSchedule`).
  * ─────────────────────────────────────────────────────────────────────────────
  */
 export const MIN_HOURS_BETWEEN_REMINDERS = 40;
