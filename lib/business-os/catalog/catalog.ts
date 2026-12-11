@@ -488,10 +488,36 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
        * ───────────────────────────────────────────────────────────────────────
        */
       send_portal_door: {
+        /*
+         * THE DOOR LIST IS IN THE LABEL, AND IT HAS TO BE.
+         *
+         * `req=contact_id+door` told the planner that `door` is required and
+         * nothing about it being a CLOSED list, because an action parameter is
+         * not a catalog field and has nowhere to declare enum values. For as
+         * long as the `a:` line was keys only that cost nothing — nobody found
+         * this action. The moment labels were rendered, "שלח לטל עומר את טופס
+         * הקליטה" planned it with `door: "טופס קליטה"`, free text where one of
+         * seven tokens belongs.
+         *
+         * `COPY[data.door]` is undefined for an invented door, so nothing is
+         * sent — but this action is `requiresConfirmation: false` at `send`
+         * risk, which makes a plan nobody reviews the wrong place to discover
+         * that. Naming the values is the smallest fix that uses a mechanism
+         * already here rather than adding a schema member.
+         *
+         * `action-labels-reach-the-prompt.test.ts` asserts every door in
+         * `portal-door.ts` appears here, so the list cannot drift from the type.
+         */
         labels: {
-          en: 'send a client a link to do it themselves',
-          he: 'שליחת קישור ללקוח לביצוע עצמי',
-          es: 'enviar al cliente un enlace para hacerlo por su cuenta',
+          en:
+            'send a client a link to do it themselves. door is one of: ' +
+            'book, reschedule, cancel, pay, intake, quote, refund',
+          he:
+            'שליחת קישור ללקוח לביצוע עצמי. door הוא אחד מתוך: ' +
+            'book, reschedule, cancel, pay, intake, quote, refund',
+          es:
+            'enviar al cliente un enlace para hacerlo por su cuenta. door es uno de: ' +
+            'book, reschedule, cancel, pay, intake, quote, refund',
         },
         /*
          * ─────────────────────────────────────────────────────────────────────
@@ -611,10 +637,25 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
       },
 
       invite: {
+        /*
+         * THE WORD AN OWNER ACTUALLY USES IS "LINK".
+         *
+         * Measured 2026-12-10: "envía a Tal Omer un enlace para reservar" and
+         * "send Tal Omer a link to book a time" both reached for a `links`
+         * entity — the tracking-link table — and one of them invented a
+         * relation `links.contact` to hang the client off. This action IS that
+         * capability: it sends the booking-invite email, whose whole content is
+         * a link to the owner's diary.
+         *
+         * Once the `a:` line started rendering labels, the label became the
+         * thing the model matches on, and "invitación"/"הזמנה" is not what
+         * anybody types. So the label now says both — the link and the invite.
+         * Preferring to make the right door findable over adding a new one.
+         */
         labels: {
-          en: 'send a booking invite',
-          he: 'שליחת הזמנה לקביעת תור',
-          es: 'enviar una invitación para reservar',
+          en: 'send a link to book a time: a booking invite',
+          he: 'שליחת קישור לקביעת תור, הזמנה לקבוע פגישה',
+          es: 'enviar un enlace para reservar: una invitación a reservar',
         },
         risk: 'send',
         requiresConfirmation: true,
@@ -2049,11 +2090,17 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
    * ─────────────────────────────────────────────────────────────────────────
    */
   installments: {
+    /* The second paragraph tells it from `transactions` — see the note on
+       `transactions.meaning`. The first is unchanged: the owed-money route
+       depends on it, and on `invoices.meaning` saying the same thing. */
     meaning:
       'money owed under a payment plan — one row per scheduled period, whether or not it ' +
       'has been collected. The OTHER half of what a client owes: nothing is invoiced for ' +
       'these, so an unpaid period appears on no invoice. "How much do they owe" sums the ' +
-      'unpaid ones here AND the unpaid invoices, added together.',
+      'unpaid ones here AND the unpaid invoices, added together. ' +
+      'ONE ROW IS ONE SCHEDULED PERIOD of one client\'s payment plan ' +
+      '(`plan_subscriptions`), carrying the date it falls due — NOT a payment that arrived, ' +
+      'which is `transactions`, and NOT the plan being sold, which is `plans`.',
     table: 'payment_plan_installments',
     /*
      * The Hebrew names both entities and one alias apart.
@@ -3329,7 +3376,27 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
    * and how far through, is the subscription.
    */
   plans: {
-    meaning: 'the instalment offers this business sells — the shape of the deal, not who is on it',
+    /*
+     * ONE ROW IS AN OFFER, AND THE MEANING LINE NOW SAYS SO.
+     *
+     * Measured 2026-12-10: "what is the total of my payment plans?" answered
+     * $90.00, which is `sum(installment_amount)` over `plan_subscriptions` —
+     * the per-period figure of the three clients who happen to be on a plan,
+     * not the value of anything this business sells. The Hebrew and Spanish
+     * forms of the same question went the same way, and the reverse direction
+     * ("כמה תשלומי תוכנית יש לי?") was refused by the answer/step count check.
+     *
+     * Neither line was wrong; neither said what ONE ROW IS, or what totalling
+     * it gives, and those are the two things that tell these two entities
+     * apart. So both now say both, and each names the other.
+     */
+    meaning:
+      'a payment plan this business OFFERS for sale — its price, how many instalments and ' +
+      'how often. ONE ROW IS ONE OFFER, like an entry in a price list: nobody is on it and ' +
+      'no money has ever been charged through it. "My payment plans" and "the total of my ' +
+      'payment plans" are this entity and its total_amount. WHO IS ACTUALLY ON a plan is ' +
+      '`plan_subscriptions`, and the individual scheduled charges are `installments`; ' +
+      'totalling either of those answers a different question with a smaller number.',
     table: 'payment_plans',
     labels: {
       one: { en: 'payment plan', he: 'תוכנית תשלומים', es: 'plan de pagos' },
@@ -3421,7 +3488,17 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
    * not the arrangement they belong to.
    */
   plan_subscriptions: {
-    meaning: 'clients part-way through a payment plan — the live arrangement, not the offer',
+    /* One row is one CLIENT on a plan. See the note on `plans.meaning` for the
+       measurement that made both lines say what a row is. */
+    meaning:
+      'ONE CLIENT enrolled on a payment plan this business offers (`plans`) — the live ' +
+      'arrangement, never the offer. ONE ROW IS ONE CLIENT ON A PLAN: how far through they ' +
+      'are, when the next charge falls due, whose card last failed. A business with two ' +
+      'offers and ten clients has 2 `plans` and 10 rows here. Totalling this does NOT total ' +
+      'the plans the business sells — "the total of my payment plans" is `plans.total_amount` ' +
+      '— and the individual scheduled charges are `installments`. NEVER ADD A TOTAL OF THIS ' +
+      'TO A TOTAL OF `plans`: one is a price list and the other is a set of clients, so their ' +
+      'sum is not a figure about anything.',
     table: 'payment_plan_subscriptions',
     labels: {
       one: { en: 'plan subscription', he: 'מנוי לתוכנית תשלומים', es: 'suscripción a plan' },
@@ -3718,7 +3795,22 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
   // TRANSACTIONS  (read-only: money movement is recorded by Stripe, not chat)
   // ===========================================================================
   transactions: {
-    meaning: 'money that actually MOVED — payments received and refunds returned',
+    /*
+     * A PAYMENT THAT ARRIVED, versus an INSTALMENT THAT IS DUE.
+     *
+     * Measured 2026-12-10: "כמה תשלומים יש לי?" was planned as a count of
+     * `transactions` under a sentence counting `installments`, and refused by
+     * the answer/step check — in both directions across the sweep. The Hebrew
+     * labels were separated already; what was missing was the DISTINCTION, so
+     * both meaning lines now carry it: money that moved, against a date money
+     * is expected on.
+     */
+    meaning:
+      'money that actually MOVED — ONE ROW IS ONE payment received or refund returned, on ' +
+      'the date it happened. A "payment" in the sense of money that ARRIVED. Not ' +
+      '`installments`, which are the scheduled periods of a payment plan and are mostly ' +
+      'money that has NOT moved yet; counting or totalling one in place of the other is a ' +
+      'confident wrong figure.',
     table: 'payment_transactions',
     labels: {
       one: { en: 'payment', he: 'תשלום', es: 'pago' },
@@ -4087,9 +4179,12 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
       'arrived, an invoice went out, a booking moved), so "what happened this week" and ' +
       '"recent activity" are answered from here',
     table: 'crm_activities',
+    /* `many.en` was "activity", so every generated probe read "how many
+       activity do I have?" — ungrammatical, and the sweep excluded this entity
+       rather than ask it. The Hebrew and Spanish plurals were right all along. */
     labels: {
       one: { en: 'activity', he: 'פעילות', es: 'actividad' },
-      many: { en: 'activity', he: 'פעילויות', es: 'actividades' },
+      many: { en: 'activities', he: 'פעילויות', es: 'actividades' },
     },
     aliases: ['notes', 'history', 'פעילויות', 'היסטוריה'],
     userScope: { kind: 'column', column: 'user_id' },
@@ -5535,10 +5630,34 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
   channel_connections: {
     table: 'channel_connections',
     meaning: 'the marketing accounts connected to this business, and the health of their data sync',
+    /*
+     * THE HEBREW NAME HAD TO STOP BEING A WORD FOR "BILLS".
+     *
+     * Measured 2026-12-10, twice: "הצג לי את החשבונות מחוברים שלי" planned
+     * `find:invoices` and listed Tal Omer's unpaid bills, and "כמה חשבונות
+     * מחוברים היו לי בחודש שעבר?" answered "2" from invoices under a sentence
+     * about connected accounts. `חשבונות` is both "accounts" and "bills", and
+     * `invoices` claims it as an alias — correctly, it IS what a Hebrew speaker
+     * calls a bill.
+     *
+     * Entity choice is made from the header line, which renders the ENGLISH
+     * labels plus the aliases. So for a Hebrew reader this entity's line read
+     * "connected account/connected accounts" and carried no Hebrew at all,
+     * while `invoices` carried `חשבונות`, `חוב` and `חובות`. There was only one
+     * Hebrew candidate in the prompt and it was the wrong one. (`מחובר` even
+     * contains `חוב`, so the singular collided too.)
+     *
+     * So the label is now built on `ערוץ` — channel — which no other entity
+     * claims, and the words an owner would actually type are declared as
+     * ALIASES, where the header line will show them. `חשבונות מחוברים` is
+     * strictly more specific than `חשבונות`, so it never steals a question
+     * about bills.
+     */
     labels: {
-      one: { en: 'connected account', he: 'חשבון מחובר', es: 'cuenta conectada' },
-      many: { en: 'connected accounts', he: 'חשבונות מחוברים', es: 'cuentas conectadas' },
+      one: { en: 'connected account', he: 'ערוץ שיווק מחובר', es: 'cuenta conectada' },
+      many: { en: 'connected accounts', he: 'ערוצי שיווק מחוברים', es: 'cuentas conectadas' },
     },
+    aliases: ['חשבונות מחוברים', 'חשבון מחובר', 'ערוצים מחוברים'],
     userScope: { kind: 'column', column: 'user_id' },
     labelField: 'account_name',
     displayFields: ['account_name', 'platform', 'last_synced_at', 'insights_enabled'],

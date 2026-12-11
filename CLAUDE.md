@@ -11,6 +11,19 @@ Users describe what they want (e.g. *"Summarize my last 10 Gmail emails and save
 > **Agents:** Read this file fully before starting any task.
 > Key sections: [Mandatory Rules](#mandatory-rules-all-contributors--human-and-ai) · [Security Rules](#security-rules-non-negotiable) · [Agent Team](#agent-team)
 
+## Answering the user
+
+Keep replies **short and in plain English**. Lead with the answer or the finding, then stop. No long preambles, no restating the question, no exhaustive option lists.
+
+- A few sentences or a small table beats paragraphs.
+- One finding per line. Put detail in a file or a doc and link it, rather than in the reply.
+- Say what you did and what it means. Leave out what you considered and rejected unless asked.
+- Plain words over jargon: "the chat guessed a value nobody said", not "ungrounded enum literal".
+
+This is a standing requirement, not a style preference.
+
+---
+
 > **Maintaining this file:** it holds rules that don't change and pointers to docs — **never counts, statuses, PR numbers or "as of" dates**. Those belong in the linked doc, which is their single source of truth. If a change to the codebase would force an edit here, the detail is in the wrong place.
 
 ---
