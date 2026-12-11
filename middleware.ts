@@ -104,6 +104,30 @@ function carriesASecretInTheUrl(pathname: string): boolean {
   )
 }
 
+/**
+ * The admin console: exactly `/admin`, or a path under `/admin/`.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Why the admin console skips the onboarding redirect.
+ *
+ * The onboarding verdict asks whether the signed-in user's BUSINESS has finished
+ * onboarding. On production the admin is the platform account, which has no
+ * business and must never get one, so the verdict is always "onboard" and the
+ * redirect locked the only admin out of `/admin` (found 2026-12-11, first
+ * production deploy). Staging hid it: every admin there also owns a business.
+ *
+ * Skipping the redirect grants nothing. `app/admin/layout.tsx` runs
+ * `requireAdminPage` on every admin page, against `admin_users`; an anonymous
+ * visitor or a non-admin is refused there exactly as before.
+ *
+ * Exact segment match on purpose: `/administrator` or `/admin-foo` is not the
+ * admin console and keeps the onboarding check.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+function isAdminConsolePath(pathname: string): boolean {
+  return pathname === '/admin' || pathname.startsWith('/admin/')
+}
+
 export async function middleware(request: NextRequest) {
   warnOnceIfAppAddressIsNotConfigured()
 
@@ -238,9 +262,11 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/contact') ||
     pathname.startsWith('/use-cases') ||
     pathname.startsWith('/test-plugins-v2') ||
-    pathname.startsWith('/test-business-os')
+    pathname.startsWith('/test-business-os') ||
+    // The admin console: its own gate decides access. See `isAdminConsolePath`.
+    isAdminConsolePath(pathname)
 
-  // IMPORTANT: /v2, /admin, and / are NOT in the skip list
+  // IMPORTANT: /v2 and / are NOT in the skip list
   // They need to check onboarding status
 
   if (skipOnboardingCheck) {
