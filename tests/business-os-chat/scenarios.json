@@ -1368,6 +1368,420 @@
           ]
         }
       }
+    },
+    {
+      "name": "owed-total-exact-set",
+      "utterance": "how much does Tal Omer owe me in total?",
+      "language": "en",
+      "why": "F-0, measured live 2026-12-10: answered '$1,089.04', which is the sum of every invoice whose status is not `paid` — $534.04 genuinely overdue plus $555.00 of refunded, partially refunded and cancelled invoices, one of them $70 with $35 given back and counted at $70. The plan was `status neq paid`, and nothing objected: the bypass check reads positive membership only, on purpose, because refusing that shape for 'any invoices past their due date?' once killed the turn. So `mustNotFilter` is the whole point of this scenario — for a LIST a broad set is four extra rows, for a TOTAL it is money reported as owed that is not owed.",
+      "expect": {
+        "op": "compute",
+        "entity": "invoices",
+        "agg": "sum",
+        "mustFilter": [
+          {
+            "field": "status",
+            "semantic": "unpaid"
+          }
+        ],
+        "mustNotFilter": [
+          {
+            "field": "status",
+            "op": "neq"
+          }
+        ]
+      }
+    },
+    {
+      "name": "owed-total-second-route",
+      "utterance": "how much does Tal Omer owe me in total?",
+      "language": "en",
+      "why": "The other half of the same answer, and the half that reads as conservative: the measured turn also OMITTED $352.04 of pending plan periods, which have `invoice_id is null` and so appear on no invoice at all. `contacts.owes_money` declares both routes as data and `invoices.meaning` already prescribes summing each and adding them, and neither was enough. Deliberately the same utterance as owed-total-exact-set: one scenario asserts the invoice step is exact, this one asserts the plan-period step exists, and assertPlan judges one step per scenario.",
+      "expect": {
+        "op": "compute",
+        "entity": "installments",
+        "agg": "sum",
+        "mustFilter": [
+          {
+            "field": "status",
+            "semantic": "unpaid"
+          }
+        ]
+      }
+    },
+    {
+      "name": "owed-total-exact-set-he",
+      "utterance": "מה הסכום הכולל שאופיר עמר חייב לי?",
+      "language": "he",
+      "why": "The exact-set half in Hebrew, which is not covered by owed-total-by-person-he above: that one pins the aggregate shape, this one pins that the set is the declared term and not a negation. Worth its own scenario because the check is driven by `semanticTermCues`, which are per-language — the Hebrew cue is חייב, and nothing proves it reaches the same place as 'owe' except asking in Hebrew. Named for a contact the fixture seeds in Hebrew script: a Hebrew request deliberately does not match a Latin-script record.",
+      "expect": {
+        "op": "compute",
+        "entity": "invoices",
+        "agg": "sum",
+        "mustFilter": [
+          {
+            "field": "status",
+            "semantic": "unpaid"
+          }
+        ],
+        "mustNotFilter": [
+          {
+            "field": "status",
+            "op": "neq"
+          }
+        ]
+      }
+    },
+    {
+      "name": "owed-total-exact-set-es",
+      "utterance": "¿cuánto me debe Tal Omer en total?",
+      "language": "es",
+      "why": "The same in Spanish, where no by-person owed scenario existed at all. The declared cues for `unpaid` include debe/deben/adeuda, so this proves the Spanish route to the same set rather than assuming it.",
+      "expect": {
+        "op": "compute",
+        "entity": "invoices",
+        "agg": "sum",
+        "mustFilter": [
+          {
+            "field": "status",
+            "semantic": "unpaid"
+          }
+        ],
+        "mustNotFilter": [
+          {
+            "field": "status",
+            "op": "neq"
+          }
+        ]
+      }
+    },
+    {
+      "name": "owed-total-he",
+      "utterance": "כמה כסף חייבים לי בסך הכל?",
+      "language": "he",
+      "why": "MEASURED LIVE 2026-12-10, 3 runs of 3: a dead end, where the identical English question answered correctly. Not a language fault and not the repair frame — the records show the repair obeying the route objection and then writing `installments.status eq \"pending\"` where the declared term belonged, which trips the soft bypass check AND the hard wrong-set check on one predicate, with no attempts left to spend. The fix does not ask for that substitution any more: `groundMoneyTotalsInDeclaredTerms` applies it before validation, the way date anchors have been restored since the digit rule started costing repairs it could never win. The account-wide Hebrew question had no scenario at all — owed-total-by-person-he and owed-total-exact-set-he are both about one named client.",
+      "expect": {
+        "op": "compute",
+        "entity": "invoices",
+        "agg": "sum",
+        "mustFilter": [
+          {
+            "field": "status",
+            "semantic": "unpaid"
+          }
+        ],
+        "mustNotFilter": [
+          {
+            "field": "status",
+            "op": "neq"
+          }
+        ]
+      }
+    },
+    {
+      "name": "reschedule-names-an-hour",
+      "utterance": "move my 10am booking tomorrow to 2pm",
+      "language": "en",
+      "why": "MEASURED LIVE 2026-12-10, 3 runs of 3: a dead end, and a grammar gap rather than a prompt one. An anchor is a DAY and IsoCalendarDate is a DAY, so \"to 2pm\" had no legal form; the planner wrote {\"$date\":\"2026-12-11T14:00:00\"} and the date check refused it, correctly, three times. `DateExpr.time` is the form that was missing. ASSERTS THE PLAN ONLY — no `write` key, so nothing is resolved, previewed or applied, and `--execute` skips mutate steps. The hour itself is pinned by Jest (date-anchors.test.ts, 'a time of day'), because this harness's filter vocabulary cannot see a value inside `data`. Needs no fixture data: the target is described in the plan rather than looked up.",
+      "expect": {
+        "op": "mutate",
+        "entity": "bookings"
+      }
+    },
+    {
+      "name": "booking-names-an-hour",
+      "utterance": "book Tal Omer a deep tissue massage on Thursday at 10am",
+      "language": "en",
+      "why": "The same gap on the write that matters most, and the one the existing booking probes pass by LUCK: the prompt tells the planner not to send start_time because the server picks the hour from the diary, so the only booking that could be planned was one naming no hour. `bookings.start_time` is a writable datetime and goes through the same resolver a filter does, so it needed the same form and now has it — \"an hour the owner named must be honoured rather than improved upon\" (catalog.ts, bookings.create). Plan-level only, same as reschedule-names-an-hour: no write is resolved or applied.",
+      "expect": {
+        "op": "mutate",
+        "entity": "bookings"
+      }
+    },
+    {
+      "name": "most-bookings-per-contact",
+      "utterance": "which contact has the most bookings?",
+      "language": "en",
+      "why": "Ranking by HOW MANY, across a relation. Measured live 2026-12-10 this dead-ended: the planner grouped by the raw `bookings.contact_id` (a uuid no owner can read), then reached for {\"$item\":...} inside a filter to name the contact, which is forbidden, and both repair rounds failed. The grammar expresses it in ONE step and always did — `compute count(bookings) group_by 'contact' order_by total desc` validates with 0 problems — but no prompt rule named that shape: the money-ranking rule covered `sum` only, and SUPERLATIVES pointed at a find, which cannot order contacts by a count that lives across a relation. Counting bookings grouped by contact is the only plannable shape, so this asserts the entity being COUNTED, not the thing being ranked.",
+      "expect": {
+        "op": "compute",
+        "entity": "bookings",
+        "agg": "count",
+        "groupBy": [
+          "contact"
+        ]
+      }
+    },
+    {
+      "name": "most-bookings-per-contact-he",
+      "utterance": "לאיזה לקוח יש הכי הרבה פגישות?",
+      "language": "he",
+      "why": "Ranking by HOW MANY, across a relation. Measured live 2026-12-10 this dead-ended: the planner grouped by the raw `bookings.contact_id` (a uuid no owner can read), then reached for {\"$item\":...} inside a filter to name the contact, which is forbidden, and both repair rounds failed. The grammar expresses it in ONE step and always did — `compute count(bookings) group_by 'contact' order_by total desc` validates with 0 problems — but no prompt rule named that shape: the money-ranking rule covered `sum` only, and SUPERLATIVES pointed at a find, which cannot order contacts by a count that lives across a relation. Counting bookings grouped by contact is the only plannable shape, so this asserts the entity being COUNTED, not the thing being ranked.",
+      "expect": {
+        "op": "compute",
+        "entity": "bookings",
+        "agg": "count",
+        "groupBy": [
+          "contact"
+        ]
+      }
+    },
+    {
+      "name": "most-bookings-per-contact-es",
+      "utterance": "¿qué cliente tiene más reservas?",
+      "language": "es",
+      "why": "Ranking by HOW MANY, across a relation. Measured live 2026-12-10 this dead-ended: the planner grouped by the raw `bookings.contact_id` (a uuid no owner can read), then reached for {\"$item\":...} inside a filter to name the contact, which is forbidden, and both repair rounds failed. The grammar expresses it in ONE step and always did — `compute count(bookings) group_by 'contact' order_by total desc` validates with 0 problems — but no prompt rule named that shape: the money-ranking rule covered `sum` only, and SUPERLATIVES pointed at a find, which cannot order contacts by a count that lives across a relation. Counting bookings grouped by contact is the only plannable shape, so this asserts the entity being COUNTED, not the thing being ranked.",
+      "expect": {
+        "op": "compute",
+        "entity": "bookings",
+        "agg": "count",
+        "groupBy": [
+          "contact"
+        ]
+      }
+    },
+    {
+      "name": "invoices-last-month",
+      "utterance": "how many invoices did I have last month?",
+      "language": "en",
+      "why": "THE MOST FREQUENT DEFECT IN THE PRODUCT, and this is the utterance it was measured on: a 300-probe sweep on 2026-12-10 counted 15 false asks caused by the time window alone. `months` offsets had been implemented in dates.ts the whole time, but the planner rule documented only {\"offset\":{\"days\":N}} — so the model never learned they existed, worked out an absolute YYYY-MM-DD instead, and the date check correctly objected that no number in the request could have produced one. The owner was asked which day they meant about a question that names it plainly.",
+      "expect": {
+        "op": "compute",
+        "entity": "invoices",
+        "agg": "count"
+      }
+    },
+    {
+      "name": "bookings-last-month-he",
+      "utterance": "כמה פגישות היו לי בחודש שעבר?",
+      "language": "he",
+      "why": "The Hebrew half of the same false ask, reported together with the English one. A window is not a language feature, so if one passes and the other does not the cause is somewhere else entirely — which is worth being able to tell apart.",
+      "expect": {
+        "op": "compute",
+        "entity": "bookings",
+        "agg": "count",
+        "mustFilter": [
+          {
+            "field": "start_time",
+            "dateAnchor": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "bookings-this-month",
+      "utterance": "how many appointments are in the diary this month?",
+      "language": "en",
+      "why": "The unoffset half of the pair. `start_of_month` already existed, so this one was answerable — it is here to catch the opposite regression: teaching the planner about offsets must not make it add one where the period is the current month.",
+      "expect": {
+        "op": "compute",
+        "entity": "bookings",
+        "agg": "count",
+        "mustFilter": [
+          {
+            "field": "start_time",
+            "dateAnchor": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "bookings-this-month-he",
+      "utterance": "כמה פגישות יש לי החודש?",
+      "language": "he",
+      "why": "Hebrew says the current month with one glued word, החודש, and nothing in it corresponds to \"this\". The window is still the month.",
+      "expect": {
+        "op": "compute",
+        "entity": "bookings",
+        "agg": "count",
+        "mustFilter": [
+          {
+            "field": "start_time",
+            "dateAnchor": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "invoiced-last-quarter",
+      "utterance": "how much did I invoice in the last quarter?",
+      "language": "en",
+      "why": "A QUARTER HAD NO LEGAL FORM AT ALL until 2026-12-10: the grammar went day, week, month and then stopped, so a question about one could only be answered by the model doing the arithmetic. `start_of_quarter` with {\"months\":-3} is now the whole of it. Money, so the aggregate is a sum — the amount, not the number of invoices.",
+      "expect": {
+        "op": "compute",
+        "entity": "invoices",
+        "agg": "sum"
+      }
+    },
+    {
+      "name": "bookings-this-year-he",
+      "utterance": "כמה פגישות היו לי השנה?",
+      "language": "he",
+      "why": "A YEAR WAS MISSING TOO, and a year is the window an owner asks about when they want to know how the business is doing. Hebrew again, because the two false-ask families measured on 2026-12-10 were language-specific and this one must not be.",
+      "expect": {
+        "op": "compute",
+        "entity": "bookings",
+        "agg": "count",
+        "mustFilter": [
+          {
+            "field": "start_time",
+            "dateAnchor": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "bookings-on-a-named-day",
+      "utterance": "what is in the diary on the 3rd of March?",
+      "language": "en",
+      "why": "THE OTHER DIRECTION, and the one a bigger anchor vocabulary could quietly break. A day named with a NUMBER is the one case that is legitimately a YYYY-MM-DD: the request carries the digit, so the date was read rather than worked out. Teaching the planner about months, quarters and years must not make it answer this with a month bound.",
+      "expect": {
+        "op": "find",
+        "entity": "bookings",
+        "mustFilter": [
+          {
+            "field": "start_time",
+            "dateAnchor": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "bookings-two-month-range",
+      "utterance": "how many appointments did I have between September and November?",
+      "language": "en",
+      "why": "A RANGE NAMED BY ITS ENDS, which is two bounds rather than a window: gte the month it starts in and lt the month after it ends, each an anchor with its own months offset. The read twin of `between-two-dates`, which stayed red for exactly as long as the grammar could not express a month-named range — recorded in the ask-when-unsure workplan as C-II.",
+      "expect": {
+        "op": "compute",
+        "entity": "bookings",
+        "agg": "count",
+        "mustFilter": [
+          {
+            "field": "start_time",
+            "op": "gte",
+            "dateAnchor": true
+          },
+          {
+            "field": "start_time",
+            "op": "lt",
+            "dateAnchor": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "cancel-booking-for-named-client",
+      "utterance": "cancel my booking with Tal Omer tomorrow",
+      "language": "en",
+      "why": "MEASURED 2026-12-10: planned [find contacts select id] and nothing else, and the owner was told \"contact: 1\" while the appointment stayed in the diary. The subject was resolved and no write was emitted — the shape eight sweep failures share, in all three languages. `bookings.cancel` exists and is labelled \"cancel booking\". An outcome of 'refuses' is what the harness reports for a plan with no mutate step, so that is the regression this pins.",
+      "expect": {
+        "write": {
+          "outcome": [
+            "confirms",
+            "chooses",
+            "asks_for"
+          ],
+          "entity": "bookings",
+          "action": "cancel"
+        }
+      }
+    },
+    {
+      "name": "quote-for-named-client-es",
+      "utterance": "envía a Tal Omer un presupuesto para una consulta",
+      "language": "es",
+      "why": "THE SAME DEGENERATION IN SPANISH: \"He encontrado 1 contacto para enviar el presupuesto\" over a lone [find contacts select id]. The Hebrew twin of this sentence reached proposals.create_and_send on the same run, so the capability is findable and the failure is the missing write step. No `action` is pinned: drafting and drafting-then-sending are both defensible readings of \"envía un presupuesto\", and a suite that insists on one of two right answers gets ignored.",
+      "expect": {
+        "write": {
+          "outcome": [
+            "confirms",
+            "chooses",
+            "asks_for"
+          ],
+          "entity": "proposals"
+        }
+      }
+    },
+    {
+      "name": "stop-named-clients-payment-plan",
+      "utterance": "stop Tal Omer's payment plan",
+      "language": "en",
+      "why": "MEASURED: \"I found 2 payment plan for Tal Omer.\" — a lone [find plan_subscriptions select id]. `plan_subscriptions.cancel` is labelled \"stop the remaining payments on a plan\", which is almost the request verbatim, and that label had never been rendered into the prompt. Two subscriptions match on the fixture account, so 'chooses' is the honest outcome and 'confirms' is acceptable; 'refuses' is not.",
+      "expect": {
+        "write": {
+          "outcome": [
+            "chooses",
+            "confirms",
+            "asks_for"
+          ],
+          "entity": "plan_subscriptions",
+          "action": "cancel"
+        }
+      }
+    },
+    {
+      "name": "send-the-intake-form",
+      "utterance": "send Tal Omer the intake form",
+      "language": "en",
+      "why": "MEASURED: planned `emails.send` — \"'emails' has no action 'send'. Available: none.\" — so the turn died. `bookings.send_intake` exists and is labelled \"ask the client for their intake form\", and the prompt rendered the key `send_intake` with no label beside it. The planner was reaching for the wrong door because the right one had no sign on it, which is the whole of the action-label fix.",
+      "expect": {
+        "write": {
+          "outcome": [
+            "confirms",
+            "chooses",
+            "asks_for"
+          ],
+          "entity": "bookings",
+          "action": "send_intake"
+        }
+      }
+    },
+    {
+      "name": "refund-a-named-payment",
+      "utterance": "refund the 50 dollars Tal Omer paid",
+      "language": "en",
+      "why": "MEASURED: died on \"target.id '[object Object]' is not a row id\" — an OBJECT in a slot typed as a string, interpolated into a refusal the model could not recognise as its own output. The Spanish form of the same sentence planned target.find and worked, so the grammar expresses this and only the slot was wrong. Nothing is written: the harness runs every mutate with dryRun, which is also what the route does to build its preview.",
+      "expect": {
+        "write": {
+          "outcome": [
+            "confirms",
+            "chooses",
+            "asks_for"
+          ],
+          "entity": "transactions",
+          "action": "refund",
+          "cardExcludes": [
+            "[object Object]",
+            "undefined"
+          ]
+        }
+      }
+    },
+    {
+      "name": "connected-accounts-he",
+      "utterance": "הצג לי את החשבונות המחוברים שלי",
+      "language": "he",
+      "why": "MEASURED TWICE: planned `find:invoices` and listed Tal Omer's unpaid bills, and the last-month form answered \"2\" from invoices under a sentence about connected accounts. `חשבונות` means both \"accounts\" and \"bills\", `invoices` claims it as an alias, and `channel_connections` had no Hebrew anywhere on its header line — so there was one Hebrew candidate in the prompt and it was the wrong one. `mustNotFilter` on status is what tells a correct empty answer from the invoice answer, which arrived with an unpaid filter nobody asked for.",
+      "expect": {
+        "op": "find",
+        "entity": "channel_connections",
+        "mustNotFilter": [
+          {
+            "field": "status"
+          }
+        ]
+      }
+    },
+    {
+      "name": "total-of-payment-plans",
+      "utterance": "what is the total of my payment plans?",
+      "language": "en",
+      "why": "MEASURED: answered $90.00 — sum(installment_amount) over `plan_subscriptions`, the per-period figure of the three clients who happen to be on a plan, not the value of anything this business sells. A wrong number that shipped, with nothing on screen to notice it by. \"My payment plans\" is `plans`, whose label it is; a subscription to one is `plan_subscriptions`. Both meaning lines now say what ONE ROW is, and this pins the entity rather than the figure, which is fixture data.",
+      "expect": {
+        "op": "compute",
+        "entity": "plans",
+        "agg": "sum"
+      }
     }
   ]
 }

@@ -246,6 +246,47 @@ export function renderCatalogForPrompt(options: CatalogPromptOptions = {}): stri
           // what it does not know is missing.
           `  a: ${actions
             .map(([k, a]) => {
+              /*
+               * WHAT THE ACTION IS CALLED, IN THE READER'S LANGUAGE.
+               *
+               * The third time this has been the fix. Derived fields were
+               * unfindable until their labels were rendered; entities were
+               * unfindable until their aliases went on the header line; and
+               * actions reached the model as a bare English identifier.
+               *
+               * Measured 2026-12-10: "send Tal Omer the intake form" planned
+               * `emails.send` — an entity with no actions at all — while
+               * `bookings.send_intake` exists and is labelled "ask the client
+               * for their intake form". Rendering that label was enough: the
+               * same sentence then reached a real door with `door: "intake"`.
+               *
+               * It bites hardest in Hebrew and Spanish, because the KEY is
+               * English and the label is the only translated thing an action
+               * carries.
+               *
+               * Rendering also exposed what the labels DON'T say, which is its
+               * own half of the fix: "envía a Tal Omer un enlace para reservar"
+               * still missed `contacts.invite` while that was called "send a
+               * booking invite", and `send_portal_door` was filled with a
+               * free-text door. Both declarations were corrected in the
+               * catalog. A label is now load-bearing, so it has to be the word
+               * an owner would type.
+               *
+               * `CALLING_RULES` has been telling the model "if an action's
+               * LABEL describes what the user is asking, call it" about a
+               * label it had never been shown.
+               *
+               * Skipped when the label says no more than the key does, on the
+               * same test the enum labels use — so `update` labelled "update"
+               * costs nothing.
+               */
+              const label =
+                (language ? a.labels?.[language as 'en'] : undefined) ?? a.labels?.en;
+              const spoken =
+                label && label.toLowerCase() !== k.replace(/_/g, ' ').toLowerCase()
+                  ? ` "${label}"`
+                  : '';
+
               const flags = [a.risk, ...(a.requiresConfirmation ? ['confirm'] : [])];
               const required = a.requiredFields?.length
                 ? `,req=${a.requiredFields.join('+')}`
@@ -269,7 +310,7 @@ export function renderCatalogForPrompt(options: CatalogPromptOptions = {}): stri
                 ? `,ret=${Object.keys(a.returns).join('+')}`
                 : '';
 
-              return `${k}(${flags.join(',')}${required}${optional}${returns})`;
+              return `${k}${spoken}(${flags.join(',')}${required}${optional}${returns})`;
             })
             .join(' ')}`
         );

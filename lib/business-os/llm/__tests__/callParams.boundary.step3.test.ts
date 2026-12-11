@@ -507,6 +507,46 @@ describe('T3-S: the request each Step 3 call site puts on the wire (AC-2)', () =
      * catalog is part of this prompt. +844 characters, about 2.4%, on every
      * planner turn.
      *
+     * Updated 2026-12-10, from 36,386 characters to 37,576: rule 10 was
+     * generalised from "RANKING BY MONEY EARNED" to "RANKING ACROSS A
+     * RELATION", covering a count as well as a sum, and SUPERLATIVES was
+     * narrowed to say its find-order-limit shape is for a measure that is a
+     * field on the entity itself. Neither named the counted shape, so "which
+     * contact has the most bookings" reached for `$item` in a filter and
+     * dead-ended. +1,190 characters, about 3.3%, on every planner turn.
+     * The golden set was re-run cold as this comment requires: 93 scenarios x 3,
+     * attempts 222/270 -> 234/270 on the unchanged 90, repairs per 100 plans
+     * 78.6 -> 74.7.
+     *
+     * Updated 2026-12-10, from 36,386 to 37,273: the planner's date rule now
+     * documents the `weeks`, `months` and `years` offsets — `months` had been
+     * implemented in `dates.ts` the whole time and never mentioned, which a
+     * 300-probe sweep that day measured as 15 false asks, the most frequent
+     * defect in the product — plus the two-bound form of a period and the four
+     * new `start_of_quarter` / `end_of_quarter` / `start_of_year` /
+     * `end_of_year` anchors. +887 characters, about 2.4%, on every planner
+     * turn, all of it prompt.
+     *
+     * The figure in THIS entry is the `len` of the system message recorded
+     * below, which is the prompt plus the compressed catalog. The 2026-12-04
+     * entry above counted something 45 characters smaller; naming the measure
+     * is the only way the next reader can compare one entry with the next.
+     *
+     * Three other lines of the snapshot moved with it, all expected and all
+     * from the same edit: `prompt_cache_key` is `plannerVersion()`, which
+     * hashes the prompt AND the tool schema, and the predicate `value`
+     * description grows 822 -> 880 because the four anchor names are listed in
+     * it — twice, since `where` and `target.find.where` share the schema. The
+     * cache key moving means every stored plan is invalidated, so the chat
+     * golden set has to be re-run with `--no-cache` for any before-and-after:
+     * a warm run after this would be comparing a cold suite with a warm one.
+     *
+     * Updated 2026-12-10, BATCHED: the four fixes above plus the action-label
+     * rendering landed together on one branch, so neither figure above is the
+     * length any more and the digest below was regenerated ONCE for the
+     * combination rather than merged. The two entries are kept because each
+     * records why its own edit was made; only the arithmetic is superseded.
+     *
      * A diff here is only ever one of two things. Either somebody widened what
      * the planner can be asked about — in which case the figure above moves and
      * the chat golden set must be re-run with `--no-cache`, because the catalog

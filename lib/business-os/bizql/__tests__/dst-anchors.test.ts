@@ -97,6 +97,65 @@ describe.each(MOMENTS)('$name', ({ zone, now }) => {
     const yesterday = resolveDateExpr({ $date: 'yesterday' } as DateExpr, zone, 'date');
     expect(daysBetween(yesterday, today)).toBe(1);
   });
+
+  /*
+   * The two units added on 2026-12-10, held to the same standard.
+   *
+   * A quarter is where this bites hardest: every one of them contains a
+   * transition in some zone, so a quarter bound worked out by adding hours
+   * lands in the neighbouring day — and "last quarter" would then either
+   * double-count the 1st or lose it, which is invisible in the figure returned.
+   */
+  it('starts the quarter on the first of a month', () => {
+    const start = resolveDateExpr({ $date: 'start_of_quarter' } as DateExpr, zone, 'date');
+    expect(start.slice(-2)).toBe('01');
+    expect(Number(start.slice(5, 7)) % 3).toBe(1); // January, April, July or October
+  });
+
+  it('closes the quarter on the first of the next one, exactly three months on', () => {
+    const start = resolveDateExpr({ $date: 'start_of_quarter' } as DateExpr, zone, 'date');
+    const end = resolveDateExpr({ $date: 'end_of_quarter' } as DateExpr, zone, 'date');
+
+    expect(end.slice(-2)).toBe('01');
+    // 90 to 92 days, depending on which quarter and whether the year is a leap
+    // year. A span outside that means the arithmetic crossed a transition and
+    // slipped a day.
+    expect(daysBetween(start, end)).toBeGreaterThanOrEqual(90);
+    expect(daysBetween(start, end)).toBeLessThanOrEqual(92);
+  });
+
+  it('makes "last quarter" end exactly where this one starts', () => {
+    const thisStart = resolveDateExpr({ $date: 'start_of_quarter' } as DateExpr, zone, 'date');
+    const lastStart = resolveDateExpr(
+      { $date: 'start_of_quarter', offset: { months: -3 } } as DateExpr, zone, 'date'
+    );
+
+    expect(lastStart.slice(-2)).toBe('01');
+    expect(daysBetween(lastStart, thisStart)).toBeGreaterThanOrEqual(90);
+    expect(daysBetween(lastStart, thisStart)).toBeLessThanOrEqual(92);
+  });
+
+  it('starts the year on 1 January and closes it on the next one', () => {
+    const start = resolveDateExpr({ $date: 'start_of_year' } as DateExpr, zone, 'date');
+    const end = resolveDateExpr({ $date: 'end_of_year' } as DateExpr, zone, 'date');
+
+    expect(start.slice(4)).toBe('-01-01');
+    expect(end.slice(4)).toBe('-01-01');
+    expect(Number(end.slice(0, 4))).toBe(Number(start.slice(0, 4)) + 1);
+  });
+
+  it('keeps a year lookback a whole year, not a year and a day', () => {
+    // The `weeks: -4` case above is the four-week version of this: a span of
+    // 365 days crosses at least one transition in every zone that has them.
+    const start = resolveDateExpr({ $date: 'start_of_year' } as DateExpr, zone, 'date');
+    const lastStart = resolveDateExpr(
+      { $date: 'start_of_year', offset: { years: -1 } } as DateExpr, zone, 'date'
+    );
+
+    expect(lastStart.slice(4)).toBe('-01-01');
+    expect(Number(start.slice(0, 4)) - Number(lastStart.slice(0, 4))).toBe(1);
+    expect([365, 366]).toContain(daysBetween(lastStart, start));
+  });
 });
 
 /**

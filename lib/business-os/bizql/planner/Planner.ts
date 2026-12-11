@@ -42,6 +42,7 @@ import { CATALOG, CATALOG_VERSION } from '@/lib/business-os/catalog';
 import { anchorizeInventedDates } from '../dates';
 import type { ComputeQuery, FindQuery, Query } from '../types';
 import {
+  groundMoneyTotalsInDeclaredTerms,
   isSoftProblem,
   normalizePlan,
   shouldAskInstead,
@@ -262,19 +263,52 @@ function coerceSteps(raw: unknown): {
  * `salvagedAnswer` above makes — a misplacement we can see and undo, where
  * rejecting the plan costs the owner the work and teaches the model nothing.
  *
- * Only `$find` objects move, and only into a slot that is empty. A key the
+ * Only a DESCRIBED VALUE moves, and only into a slot that is empty. A key the
  * model deliberately put in `data` is never overwritten by one found nested.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * AND A `$date` IS ONE OF THOSE, WHICH COST AN HOUR NOBODY NOTICED.
+ *
+ * This moved `$find` values only. Measured 2026-12-10, on the first run of
+ * "book Tal Omer a deep tissue massage on Thursday at 10am" once an hour was
+ * expressible at all:
+ *
+ *   "data": { "contact_id": { "$find": {…},
+ *                             "start_time": { "$date": "2026-12-15",
+ *                                             "time": "10:00" } },
+ *             "service_id": { "$find": {…} } }
+ *
+ * The same brace closed one place early, with a date inside it instead of a
+ * reference. `data.start_time` therefore did not exist, `bookings.create` found
+ * no hour, and the handler picked one from the diary and emailed the client
+ * about it — so an appointment the owner asked for at ten could be confirmed for
+ * another hour entirely, silently. A dropped reference asks a question; a
+ * dropped hour does not.
+ *
+ * `{$date}` and `{$find}` are the two shapes `resolveWriteValue` understands, so
+ * both are lifted and the "empty slot only" rule is unchanged. A lifted key that
+ * is not a writable field is refused by `mapWritableData` as it would have been
+ * had the model placed it correctly, which is a repair round rather than a
+ * booking at the wrong time.
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * Exported for the test: the shape is a measured artefact of a model call, so
+ * asserting the undo must not need one.
  */
-function liftNestedReferences(step: Record<string, unknown>): void {
+const isDescribedValue = (value: unknown): boolean =>
+  Boolean(value) && typeof value === 'object' && ('$find' in value! || '$date' in value!);
+
+export function liftNestedReferences(step: Record<string, unknown>): void {
   const data = step.data as Record<string, unknown> | undefined;
   if (!data || typeof data !== 'object') return;
 
   for (const [key, value] of Object.entries(data)) {
+    // Only a `$find` NESTS things: it is the member with a brace of its own.
     if (!value || typeof value !== 'object' || !('$find' in value)) continue;
 
     for (const [inner, nested] of Object.entries(value as Record<string, unknown>)) {
       if (inner === '$find') continue;
-      if (!nested || typeof nested !== 'object' || !('$find' in nested)) continue;
+      if (!isDescribedValue(nested)) continue;
       if (data[inner] !== undefined) continue;
 
       data[inner] = nested;
@@ -283,6 +317,72 @@ function liftNestedReferences(step: Record<string, unknown>): void {
 
     void key;
   }
+}
+
+/**
+ * A REPAIR IS A WHOLE PLAN, NOT A PATCH — AND NOBODY HAD SAID SO.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE FAILURE. "how much does Tal Omer owe me in total?" answered correctly in
+ * English on 2026-12-10 and died in Hebrew and Spanish with "I didn't quite
+ * follow that". The plan that came back after the repairs had ONE step where
+ * the first attempt's objection had asked for a second — a money total
+ * covering one of the two routes the catalog declares — so the turn failed on
+ * the problem it had been told how to fix, in two languages out of three.
+ *
+ * THE REPRODUCTION, AND WHAT IT SHOWED. The repair round is replayable: the
+ * real prompt, the first attempt's plan, the problem strings recorded verbatim.
+ * Replayed with the SINGLE route objection, the repair lands 17 times out of 18
+ * — every language, both frames. Replayed with the TWO objections the measured
+ * plan actually drew (its filter was `status neq "paid"`, which trips the
+ * declared-set check as well), the old frame drops the second step in 8 runs of
+ * 9, in English as readily as in Hebrew:
+ *
+ *                     old frame          new frame
+ *     en            1 step × 3         2 steps × 3
+ *     he            1 step × 2         2 steps × 3
+ *     es            1 step × 3         2 steps × 3
+ *
+ * So this is not a language defect and the sweep's English pass was luck. It is
+ * what a model does with TWO objections at once: it fixes the one it can edit
+ * in place and quietly drops the step the other was about. The frame invited
+ * exactly that — "Fix these problems and call emit_plan again" never says that
+ * `emit_plan` REPLACES the plan.
+ *
+ * NOT EVERYTHING IS EXPLAINED. The measured he and es failures ALSO arrived
+ * with no `answer.text`; every run above kept its sentence. The dropped step is
+ * reproduced and fixed, the missing sentence is not, so that half stays an open
+ * question rather than a claim.
+ *
+ * Both frames carry it. A soft repair is the missing-sentence class, and a
+ * "patch" there is a sentence with the steps it cites deleted.
+ *
+ * Exported so the sentence can be asserted without a model call: this is a
+ * prompt, and a prompt's only testable surface is its text.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export const REPAIR_WANTS_THE_WHOLE_PLAN =
+  `emit_plan REPLACES the plan — it is not a patch. Send the COMPLETE plan: every step ` +
+  `you already emitted that was not objected to, unchanged and with its id, plus the ` +
+  `change, plus answer.text as one sentence in the user's own language citing every ` +
+  `step. Dropping a step or the sentence while fixing something else is a new defect, ` +
+  `not a repair.`;
+
+/**
+ * The repair turn's user message.
+ *
+ * `soft` distinguishes a plan that CANNOT RUN from one that may not be what was
+ * asked: asserting invalidity about a correct plan teaches the loop to change a
+ * plan that was right.
+ */
+export function repairInstruction(problems: string[], soft: boolean): string {
+  return soft
+    ? `That plan may not be what was asked:\n- ${problems.join('\n- ')}\n\n` +
+        `Address these and call emit_plan again, or use \`clarification\` to ask the ` +
+        `user what they meant. Use only catalog names.\n\n${REPAIR_WANTS_THE_WHOLE_PLAN}`
+    : `That plan is invalid:\n- ${problems.join('\n- ')}\n\n` +
+        `Fix these problems and call emit_plan again. Use only catalog ` +
+        `names.\n\n${REPAIR_WANTS_THE_WHOLE_PLAN}`;
 }
 
 export class BizQLPlanner {
@@ -906,6 +1006,29 @@ export class BizQLPlanner {
         logger.info({ anchored, userId: request.userId }, 'Restored date anchors in a plan');
       }
 
+      /*
+       * Put the declared term behind a money total built from the wrong rows.
+       *
+       * The same judgement as the line above, for the same reason: the problem
+       * string this replaces names the one legal predicate outright, so asking
+       * the model to retype it is a round trip that can fail — and on
+       * "כמה כסף חייבים לי בסך הכל?" it failed 3 runs of 3, after the repair had
+       * already got the hard half right. See
+       * `groundMoneyTotalsInDeclaredTerms` for the gate, which is the hard
+       * check's own.
+       *
+       * Inside the attempt loop, not before it: the measured failure was a
+       * REPAIR writing a stored value where the term belonged, so a pass that
+       * ran once on the first attempt would have missed it.
+       */
+      const groundedTotals = groundMoneyTotalsInDeclaredTerms(plan, request.message);
+      if (groundedTotals > 0) {
+        logger.info(
+          { groundedTotals, attempt, userId: request.userId },
+          'Grounded a money total in the term the catalog declares'
+        );
+      }
+
       const { problems, asks } = validatePlanWithAsks(
         plan,
         groundingRequestFor(request, userEnumLabels)
@@ -1044,17 +1167,13 @@ export class BizQLPlanner {
          * teaches the loop to change a plan that was right. The problems
          * themselves are unchanged; only the frame around them distinguishes the
          * two kinds now.
+         *
+         * Both frames live in `repairInstruction`, which also asks for the
+         * whole plan back — see its own note for the measurement.
          */
-        const soft = problems.every(isSoftProblem);
-
         messages.push({
           role: 'user',
-          content: soft
-            ? `That plan may not be what was asked:\n- ${problems.join('\n- ')}\n\n` +
-              `Address these and call emit_plan again, or use \`clarification\` to ask the ` +
-              `user what they meant. Use only catalog names.`
-            : `That plan is invalid:\n- ${problems.join('\n- ')}\n\n` +
-              `Fix these problems and call emit_plan again. Use only catalog names.`,
+          content: repairInstruction(problems, problems.every(isSoftProblem)),
         });
         continue;
       }

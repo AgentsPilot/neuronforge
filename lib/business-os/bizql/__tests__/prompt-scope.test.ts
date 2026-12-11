@@ -63,7 +63,11 @@ describe('the instructions', () => {
       '1. Call emit_plan exactly once',
       '6. For anything relative in time',
       '8. Choose the op by what is being asked',
-      '10. RANKING BY MONEY EARNED',
+      // Renamed 2026-12-10 from "RANKING BY MONEY EARNED": the rule now covers
+      // ranking by how MANY as well as how much, since neither it nor
+      // SUPERLATIVES named the count shape and "which contact has the most
+      // bookings" dead-ended as a result.
+      '10. RANKING ACROSS A RELATION',
       '11. Derived fields',
       '14. WHEN THE ANSWER IS A RELATIONSHIP',
       '15. A QUESTION ABOUT CHANGE',

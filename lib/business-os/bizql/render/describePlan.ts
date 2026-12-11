@@ -129,6 +129,8 @@ const WORDS: Record<string, Record<string, string>> = {
   hasNo: { en: 'has no', he: 'אין לו', es: 'no tiene' },
   and: { en: 'and', he: 'וגם', es: 'y' },
   or: { en: 'or', he: 'או', es: 'o' },
+  // Joins a day to the hour on it: "tomorrow at 14:00", "מחר בשעה 14:00".
+  at: { en: 'at', he: 'בשעה', es: 'a las' },
 };
 
 function word(key: string, language: Lang): string {
@@ -186,9 +188,18 @@ export function valueLabel(
   }
 
   if (typeof raw === 'object' && '$date' in (raw as object)) {
-    const expr = raw as { $date: string; offset?: Record<string, number> };
+    const expr = raw as { $date: string; offset?: Record<string, number>; time?: string };
     const named = ANCHOR_WORDS[expr.$date]?.[language] ?? ANCHOR_WORDS[expr.$date]?.en;
-    return named ?? expr.$date;
+    const day = named ?? expr.$date;
+
+    /*
+     * The hour, said beside the day.
+     *
+     * The sentence exists so the owner can CHECK what was understood, and a
+     * reschedule whose whole point is the hour would otherwise read "move the
+     * booking tomorrow" — identical to the plan that moves it to midnight.
+     */
+    return expr.time ? `${day} ${word('at', language)} ${expr.time}` : day;
   }
 
   if (Array.isArray(raw)) {

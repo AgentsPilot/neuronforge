@@ -16,6 +16,7 @@
  */
 
 import { normalizePlan, validatePlan } from '@/lib/business-os/bizql/planner/validatePlan';
+import { liftNestedReferences } from '@/lib/business-os/bizql/planner/Planner';
 
 describe('malformed array shapes never crash validation', () => {
   it('wraps a lone object where an array is expected', () => {
@@ -43,6 +44,92 @@ describe('malformed array shapes never crash validation', () => {
     normalizePlan(plan);
     expect(() => validatePlan(plan)).not.toThrow();
     expect(validatePlan(plan)).toEqual([]);
+  });
+});
+
+/**
+ * A brace closed one place early, and the hour that went missing inside it.
+ *
+ * `liftNestedReferences` has undone this slip for `$find` values since
+ * 2026-11-24, when a booking asked the owner for a service they had just named.
+ * Measured 2026-12-10, on the first run of "book Tal Omer a deep tissue massage
+ * on Thursday at 10am" once an hour was expressible at all, the same slip
+ * arrived with a DATE inside the brace instead of a reference — and that one
+ * fails worse: `data.start_time` does not exist, so the handler picks an hour
+ * from the diary and emails the client about it. A dropped reference asks a
+ * question; a dropped hour books a different appointment.
+ */
+describe('a described value the model nested inside its neighbour', () => {
+  it('lifts an hour out of the reference it was folded into', () => {
+    const step: Record<string, unknown> = {
+      id: 's1',
+      op: 'mutate',
+      entity: 'bookings',
+      action: 'create',
+      data: {
+        contact_id: {
+          $find: { where: [{ field: 'first_name', op: 'eq', value: 'Tal' }] },
+          start_time: { $date: '2026-12-15', time: '10:00' },
+        },
+        service_id: { $find: { where: [{ field: 'service_name', op: 'eq', value: 'massage' }] } },
+      },
+    };
+
+    liftNestedReferences(step);
+
+    const data = step.data as Record<string, unknown>;
+    expect(data.start_time).toEqual({ $date: '2026-12-15', time: '10:00' });
+    expect(data.contact_id).toEqual({
+      $find: { where: [{ field: 'first_name', op: 'eq', value: 'Tal' }] },
+    });
+  });
+
+  it('still lifts a nested reference, which is what it was written for', () => {
+    const step: Record<string, unknown> = {
+      data: {
+        contact_id: {
+          $find: { where: [{ field: 'first_name', op: 'eq', value: 'Tal' }] },
+          service_id: { $find: { where: [{ field: 'service_name', op: 'eq', value: 'massage' }] } },
+        },
+      },
+    };
+
+    liftNestedReferences(step);
+    expect((step.data as Record<string, unknown>).service_id).toEqual({
+      $find: { where: [{ field: 'service_name', op: 'eq', value: 'massage' }] },
+    });
+  });
+
+  it('never overwrites a slot the model filled deliberately', () => {
+    const deliberate = { $date: 'tomorrow', time: '09:00' };
+    const step: Record<string, unknown> = {
+      data: {
+        start_time: deliberate,
+        contact_id: {
+          $find: { where: [{ field: 'first_name', op: 'eq', value: 'Tal' }] },
+          start_time: { $date: '2026-12-15', time: '10:00' },
+        },
+      },
+    };
+
+    liftNestedReferences(step);
+    expect((step.data as Record<string, unknown>).start_time).toBe(deliberate);
+  });
+
+  it('leaves a plain value where it found it', () => {
+    // Only the two shapes `resolveWriteValue` understands move. A stray string
+    // is not a misplaced described value, and guessing at one would invent data.
+    const step: Record<string, unknown> = {
+      data: {
+        contact_id: {
+          $find: { where: [{ field: 'first_name', op: 'eq', value: 'Tal' }] },
+          notes: 'bring the oil',
+        },
+      },
+    };
+
+    liftNestedReferences(step);
+    expect((step.data as Record<string, unknown>).notes).toBeUndefined();
   });
 });
 
