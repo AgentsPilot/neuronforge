@@ -32,7 +32,13 @@
  * WHAT IS DELIBERATELY NOT WEAKENED
  *
  * The redirect. A user who has not finished onboarding is still sent to
- * `/onboarding-chat`, and `/v2`, `/admin` and `/` still reach the check.
+ * `/onboarding-chat`, and `/v2` and `/` still reach the check.
+ *
+ * `/admin` left the check on 2026-12-11 (production hotfix): the platform admin
+ * has no business by design, so the redirect locked it out of the console. Its
+ * access is decided by `requireAdminPage`, not by onboarding. The behaviour,
+ * the exact-segment match included, is pinned in
+ * `app/admin/__tests__/middleware.adminSkipsOnboarding.test.ts`.
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
@@ -74,7 +80,7 @@ describe('requests that cannot act on the answer never ask for it', () => {
   });
 
   it('still protects the paths it is there for', () => {
-    expect(mw).toMatch(/IMPORTANT: \/v2, \/admin, and \/ are NOT in the skip list/);
+    expect(mw).toMatch(/IMPORTANT: \/v2 and \/ are NOT in the skip list/);
     expect(mw).toMatch(/url\.pathname = '\/onboarding-chat'/);
   });
 
