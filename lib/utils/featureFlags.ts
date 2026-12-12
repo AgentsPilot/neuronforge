@@ -39,9 +39,9 @@ import { parseBooleanFlag } from '@/lib/utils/parseBooleanFlag';
 // since at least February 2026 (the V14 workplan already recorded "code
 // doesn't check it"); its only consumers were getFeatureFlags() and tests. The
 // Review UI was archived and Pipeline B left the V2 UI on 2026-05-20 (P6).
-// The compile-with-decisions route has since been removed; the
-// generate-semantic-grounded and generate-ir-semantic routes remain, marked
-// @deprecated. Retiring it changes no behaviour.
+// The compile-with-decisions route has since been removed, and
+// generate-ir-semantic was deleted on 2026-12-12; generate-semantic-grounded
+// remains, marked @deprecated. Retiring it changes no behaviour.
 // See docs/workplans/retire-always-on-feature-flags-workplan.md § Part 2.
 
 // Retired 2026-05-20 (P6): NEXT_PUBLIC_USE_V6_PIPELINE_A flag + useV6PipelineA()

@@ -57,8 +57,8 @@ const logger = clientLogger.child({ module: 'V2AgentBuilderPage' })
 
 /**
  * V6 API Response structure from /api/v6/generate-ir-intent-contract.
- * (Same shape was previously returned by the now-retired Pipeline B endpoint
- * /api/v6/generate-ir-semantic — both endpoints share the response contract.)
+ * (Same shape was previously returned by the Pipeline B endpoint
+ * /api/v6/generate-ir-semantic, deleted on 2026-12-12.)
  */
 interface V6GenerateResponse {
   success: boolean
@@ -1285,9 +1285,11 @@ function V2AgentBuilderContent() {
       // P6 (2026-05-20): the previous dual-pipeline branching (Pipeline A
       // vs Pipeline B / `useV6PipelineA()` flag) was retired after Pipeline
       // A landed end-to-end across 3 regression scenarios. The Pipeline B
-      // endpoints (`/api/v6/generate-ir-semantic` et al.) remain in code
-      // and continue to back the diagnostic test pages, but the V2 UI no
-      // longer uses them. See docs/v6/V6_PIPELINE_A_MIGRATION.md § P6.
+      // endpoints (`/api/v6/generate-ir-semantic` et al.) were deleted on
+      // 2026-12-12 — they had no caller and no auth gate
+      // (docs/workplans/V6_UNAUTHENTICATED_ROUTES_WORKPLAN.md). Only the
+      // gated generate-semantic-grounded remains. See
+      // docs/v6/V6_PIPELINE_A_MIGRATION.md § P6.
       // ================================================================
       logger.debug('Using V6 (IntentContract pipeline)')
 

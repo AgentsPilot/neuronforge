@@ -37,6 +37,7 @@ const SUITES = [
   'app/api/plugins/__tests__/plugin-definition-egress.guard.test.ts',
   'app/api/plugins/__tests__/dead-plugin-routes-removed.guard.test.ts',
   'app/api/agents/__tests__/identitySource.guard.test.ts',
+  'app/api/v6/__tests__/routeAuthGate.guard.test.ts',
 ];
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');

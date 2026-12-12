@@ -243,7 +243,9 @@ export async function POST(request: NextRequest) {
       requestLogger.info('Using FAST PATH - skipping Semantic Plan + Grounding (known APIs with fixed schemas)')
 
       // Return minimal response that signals to skip to formalization
-      // The client will call formalize-to-ir directly with enhanced_prompt
+      // The client used to call formalize-to-ir next; that route was deleted on
+      // 2026-12-12 (docs/workplans/V6_UNAUTHENTICATED_ROUTES_WORKPLAN.md), so this
+      // response has no follow-on step any more.
       return NextResponse.json({
         success: true,
         pathway: 'fast',
