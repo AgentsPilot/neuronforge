@@ -220,7 +220,7 @@ I ran the guard: 21/21 green. I also fed it hand-written sources through `checkR
 
 ### Other questions from the Dev
 
-- **`publicEndpointsAreThrottled.guard.test.ts` failure: unrelated.** It fails three cases, all naming `app\api\book\…` / `app\api\public\…` with backslashes. That is the guard comparing a Windows path against its POSIX allow-list. This diff touches nothing under `app/api/book`, `app/api/public` or `lib/security`. It is pre-existing and Windows-only; CI runs on Linux.
+- **`publicEndpointsAreThrottled.guard.test.ts` failure: unrelated.** It fails three cases, all naming `app/api/book/…` / `app/api/public/…` with Windows backslashes. That is the guard comparing a Windows path against its POSIX allow-list. This diff touches nothing under `app/api/book`, `app/api/public` or `lib/security`. It is pre-existing and Windows-only; CI runs on Linux.
 - **The `tsc` result** is still owed. Filter it to the touched files: the guard, the three commented files and `security-guards.mjs`. A deleted route can only surface as an import error elsewhere. I found no importer, but the `tsc` run is the proof.
 
 ### Optimisation Suggestions
@@ -251,7 +251,7 @@ I ran the guard: 21/21 green. I also fed it hand-written sources through `checkR
 | Guard fails when a surviving route loses its gate | ✅ | Pass | In `compile-workflow/route.ts` I replaced `const user = await getUser()` with `const user = null as any`. The guard failed 1/26: `"app/api/v6/compile-workflow/route.ts — POST: no auth gate in the handler's own body"`. After `git checkout -- <file>`, `git diff` on the file is empty. |
 | No dangling references | ✅ | Pass | I grepped the whole tree, excluding `node_modules`, `.next`, `.git`, `docs/` and `archive/`, for each of the eight route names. Every hit is a comment: `generate-semantic-grounded/route.ts:62,246`, `generate-ir-intent-contract/route.ts:15`, `app/v2/agents/new/page.tsx:61,1288`, `lib/utils/featureFlags.ts:38,43`. There are no imports and no `fetch` calls. The only dynamic `v6/${…}` URL is the exchange-rate API in `CurrencyService.ts`. |
 | Ship drill step 1: `npm run build` | ✅ | Pass | Exit 0. "Compiled successfully", 323/323 static pages, "Collecting build traces" finished. No OOM. The route table lists exactly the 11 surviving `/api/v6/*` routes and none of the eight. See N-2 for the env setup. |
-| Jest gate picks up the guard | ✅ | Pass | `npx jest --config jest.gate.config.js --listTests` lists `app\api\v6\__tests__\routeAuthGate.guard.test.ts`. No config or quarantine list names it. |
+| Jest gate picks up the guard | ✅ | Pass | `npx jest --config jest.gate.config.js --listTests` lists `app/api/v6/__tests__/routeAuthGate.guard.test.ts`. No config or quarantine list names it. |
 
 ### Issues Found
 
@@ -262,8 +262,8 @@ None.
 None.
 
 #### Edge Cases / Notes
-1. **N-1: the `publicEndpointsAreThrottled.guard.test.ts` failure is not caused by this change.** It fails 3 cases, all naming `app\api\book\manage\[token]\calendar`, `app\api\public\consent-copy` and `app\api\public\invoice\[id]\pay`. The test scans only `app/api/book/manage`, `app/api/public`, `app/api/proposal` and `app/api/contact`, and it compares `path.relative()` output (backslashes on Windows) against POSIX keys. `git diff HEAD -- app/api/book app/api/public lib/security` is empty. So running it here runs `origin/main`'s exact code and inputs, and this run is the baseline. The failure is Windows-only, and CI runs on Linux.
-2. **N-2: a plain local build fails in this worktree for env reasons.** The worktree has no `.env.local`, so the first `npm run build` compiled cleanly but then failed at "Collecting page data". First it was `/api/admin/chat-usage` (supabaseUrl is required), then `/api/cron/process-queue` (QSTASH_CURRENT_SIGNING_KEY). Neither route is touched. I re-ran with placeholder values for those env names only, with no real secrets and no file written to the repo (script: `C:\Users\Barak\AppData\Local\Temp\claude\s\195941945856\scratchpad\placeholder-env.sh`), and the build passed. Vercel and CI supply the real env.
+1. **N-1: the `publicEndpointsAreThrottled.guard.test.ts` failure is not caused by this change.** It fails 3 cases, all naming `app/api/book/manage/[token]/calendar`, `app/api/public/consent-copy` and `app/api/public/invoice/[id]/pay` (with Windows backslashes). The test scans only `app/api/book/manage`, `app/api/public`, `app/api/proposal` and `app/api/contact`, and it compares `path.relative()` output (backslashes on Windows) against POSIX keys. `git diff HEAD -- app/api/book app/api/public lib/security` is empty. So running it here runs `origin/main`'s exact code and inputs, and this run is the baseline. The failure is Windows-only, and CI runs on Linux.
+2. **N-2: a plain local build fails in this worktree for env reasons.** The worktree has no `.env.local`, so the first `npm run build` compiled cleanly but then failed at "Collecting page data". First it was `/api/admin/chat-usage` (supabaseUrl is required), then `/api/cron/process-queue` (QSTASH_CURRENT_SIGNING_KEY). Neither route is touched. I re-ran with placeholder values for those env names only, with no real secrets and no file written to the repo (a throwaway script in the session scratch folder), and the build passed. Vercel and CI supply the real env.
 
 ### Test Outputs / Logs
 
