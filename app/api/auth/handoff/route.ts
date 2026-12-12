@@ -22,6 +22,7 @@ import { createClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { marketingOrigin } from '@/lib/utils/origins';
+import { corsHeaders, corsPreflight, isAllowedOrigin, type CorsPolicy } from '@/lib/security/cors';
 
 const logger = createLogger({ module: 'AuthHandoffAPI' });
 
@@ -30,35 +31,32 @@ const CODE_TTL_SECONDS = 60;
 
 /*
  * Exactly one origin may call this, and it is resolved rather than written —
- * `*` would let any page on the internet mint a sign-in from a token it had
- * somehow obtained, and a hardcoded origin would be the sixth domain literal
- * this codebase had to untangle.
+ * a wildcard would let any page on the internet mint a sign-in from a token it
+ * had somehow obtained, and a hardcoded origin would be the sixth domain literal
+ * this codebase had to untangle. The headers come from the shared CORS helper,
+ * which leaves the allow-origin header off for any other origin.
  */
-function corsHeaders(request: NextRequest): Record<string, string> {
-  const allowed = marketingOrigin();
-  const origin = request.headers.get('origin');
-
+function corsPolicy(): CorsPolicy {
   return {
-    'Access-Control-Allow-Origin': origin === allowed ? allowed : 'null',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'authorization, content-type, x-correlation-id',
-    'Access-Control-Max-Age': '600',
-    Vary: 'Origin',
+    allowedOrigins: [marketingOrigin()],
+    methods: 'POST, OPTIONS',
+    allowHeaders: 'authorization, content-type, x-correlation-id',
+    maxAgeSeconds: 600,
   };
 }
 
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, { status: 204, headers: corsHeaders(request) });
+  return corsPreflight(request, corsPolicy());
 }
 
 export async function POST(request: NextRequest) {
   const correlationId = request.headers.get('x-correlation-id') || crypto.randomUUID();
   const requestLogger = logger.child({ correlationId });
-  const headers = corsHeaders(request);
+  const policy = corsPolicy();
+  const headers = corsHeaders(request, policy);
 
   try {
-    const origin = request.headers.get('origin');
-    if (origin && origin !== marketingOrigin()) {
+    if (!isAllowedOrigin(request, policy)) {
       requestLogger.warn('Handoff requested from an unexpected origin');
       return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403, headers });
     }
