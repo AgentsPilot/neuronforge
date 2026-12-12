@@ -529,7 +529,7 @@ The script inserts it by replacing the whole `Created` row with that row, CRLF, 
 - ✅ 6. Dev runs the AC-4 script: `AC-4 OK` (and the R-4 negative test fails closed). Dev also ran W-0 and W-3 step a, read-only, as a dry check (see [Dev Implementation](#dev-implementation)); RM reruns both for the approval
 - ✅ 7. Dev updates the requirement (§0 R5.1 status, Change History) with Edit
 - ✅ 8. SA code review of the docs diff; QA (read-backs re-run read-only, AC-4 script, release-notes guard, public-repo grep); Barak sees the diff
-- ⬜ 9. RM commits (the requirement as its own commit), pushes, opens the PR with `--label internal` on Barak's OK, replaces `#TBD`; AC-1 to AC-4 ticked in the requirement
+- ✅ 9. RM commits (the requirement as its own commit), pushes, opens the PR with `--label internal` on Barak's OK, replaces `#TBD`; AC-1 to AC-4 ticked in the requirement
 
 ---
 
@@ -664,7 +664,13 @@ No rollback was needed. **Verdict: pass.**
 
 ## Commit Info
 
-*(RM populates this section.)*
+Branch `feature/r5-github-issues-setup`, PR #795 (label `internal`), opened 2026-12-12 on Barak's OK.
+
+| Commit | What |
+|---|---|
+| f8ad2077 | `docs(requirements): R5 GitHub Issues setup requirement`, on its own |
+| d2af0f0d | `docs(lifecycle): R5.1 issue labels`, the lifecycle edits E-1 to E-5 and this workplan |
+| Follow-up | `#TBD` replaced with #795 in the lifecycle R5 row and the requirement; task 9 and this section filled |
 
 ---
 
@@ -672,6 +678,7 @@ No rollback was needed. **Verdict: pass.**
 
 | Date | Change | Details |
 |---|---|---|
+| 2026-12-12 | PR #795 opened | RM committed and pushed, opened PR #795 with `--label internal`, filled `#TBD`; task 9 ticked |
 | 2026-12-12 | Writes run; QA pass | Barak approved and ran W-1, W-2a to W-2e and W-3: 33 labels, final read-back exact. QA: AC-4 OK, release-notes guard 6/6, public-repo grep clean. Tasks 2 to 4, 7 and 8 ticked |
 | 2026-12-12 | SA code review (docs) | Code Approved. E-1 to E-5 match the approved blocks (+5 −4, CRLF, 377 lines, 14 areas, links resolve); R-1 to R-4 folded as required; 11 bash blocks pass `bash -n`; AC-4 OK re-run by SA; nothing private. Condition: Dev does task 7 (requirement §0 status and Change History row) before QA |
 | 2026-12-12 | R-1 to R-4 folded; lifecycle edited | Dev. R-1 one approval (step a before it, a list comparison in step b); R-2 W-2 and W-3 step b open with the previous read-back; R-3 W-2 rollback recreates only absent labels; R-4 AC-4 fails on an unparsed map entry (negative test fails closed). E-1 to E-5 applied: +5 −4, CRLF kept, 377 lines. AC-4 OK; W-0 OK; W-3 step a: `enhancement` on 3 issues (#782, #783, #784), 0 PRs. No commit, no GitHub write. Status: Code Complete for the docs; the writes await Barak's approval |

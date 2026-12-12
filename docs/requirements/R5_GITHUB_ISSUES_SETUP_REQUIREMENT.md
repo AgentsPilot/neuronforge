@@ -4,7 +4,7 @@
 
 **Created by:** BA
 **Date:** 2026-12-12
-**Status:** SA review APPROVED WITH CHANGES (C-1 to C-11, folded into the body by Dev on 2026-12-12; see [SA Requirement Review](#sa-requirement-review)). Barak answered B-1 to B-5 on 2026-12-12 ("Approve all five"). Slices R5.1 to R5.4 approved; **R5.1 done** (labels live 2026-12-12, PR #TBD); R5.2's PR and R5.4 wait on R1 (C-1)
+**Status:** SA review APPROVED WITH CHANGES (C-1 to C-11, folded into the body by Dev on 2026-12-12; see [SA Requirement Review](#sa-requirement-review)). Barak answered B-1 to B-5 on 2026-12-12 ("Approve all five"). Slices R5.1 to R5.4 approved; **R5.1 done** (labels live 2026-12-12, PR #795); R5.2's PR and R5.4 wait on R1 (C-1)
 **Tracks:** [DEVELOPMENT_LIFECYCLE.md](/docs/DEVELOPMENT_LIFECYCLE.md) R5 (PROD-4, ClickUp: New)
 
 ## Overview
@@ -34,7 +34,7 @@ R5 builds the place where bugs and incidents live once the repository is private
 
 | Slice | Scope | Status |
 |---|---|---|
-| R5.1 | The issue labels (§8.3): `incident`, `sev:*`, `env:*`, `source:*`, the 14 `area:*` of B-1; the six default labels deleted per B-2; §8.3's Area row made concrete; AC-1 to AC-4. May be applied before R1 (C-1) | ✅ Done: Barak approved and ran W-1 to W-3 on 2026-12-12; final read-back 33 labels, exact; QA pass ([r5-1-labels-workplan.md](/docs/workplans/r5-1-labels-workplan.md)); docs in PR #TBD |
+| R5.1 | The issue labels (§8.3): `incident`, `sev:*`, `env:*`, `source:*`, the 14 `area:*` of B-1; the six default labels deleted per B-2; §8.3's Area row made concrete; AC-1 to AC-4. May be applied before R1 (C-1) | ✅ Done: Barak approved and ran W-1 to W-3 on 2026-12-12; final read-back 33 labels, exact; QA pass ([r5-1-labels-workplan.md](/docs/workplans/r5-1-labels-workplan.md)); docs in PR #795 |
 | R5.2 | `.github/ISSUE_TEMPLATE/bug.yml`, `incident.yml`, `config.yml` (one PR, never `config.yml` alone); the C-7 Jest guard; §8.2 updated; AC-5 to AC-9 | ⬜ Not started. Written, SA-reviewed, QA'd, shown to Barak and committed on its branch now; **its PR is not opened until the repo reads private** (C-1, AC-13) |
 | R5.3 | The Project board (org-owned, private, issues only, C-8): Status options = the §8.4 columns, the built-in workflows (C-3), Barak's read-back (C-10); §8.4 gains "how it moves" (C-4, C-5, C-6); AC-10 to AC-12. May be built and switched on before R1 (C-1) | ⬜ Not started |
 | R5.4 | Go-live after R1: the forms PR opened, checked and merged as its first step (C-1), the live form check (C-7), two probe issues through the board (C-10), the first real fix, the existing issues, `gh` read access to Projects (C-9); AC-13 to AC-17 | ⬜ Waits on R1 |
