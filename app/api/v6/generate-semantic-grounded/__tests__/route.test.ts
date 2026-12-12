@@ -58,7 +58,9 @@ jest.mock('@/lib/logger', () => {
 
 import { NextRequest } from 'next/server';
 
-import { POST, OPTIONS } from '@/app/api/v6/generate-semantic-grounded/route';
+import * as groundedRoute from '@/app/api/v6/generate-semantic-grounded/route';
+
+const { POST } = groundedRoute;
 
 const SESSION_USER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const OTHER_USER_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -170,9 +172,10 @@ describe('POST /api/v6/generate-semantic-grounded: identity is the session user'
     expect(typeof devJson.stack).toBe('string');
   });
 
-  it('T4: the CORS preflight no longer advertises an x-user-id header', async () => {
-    const res = await OPTIONS(new NextRequest('http://localhost/api/v6/generate-semantic-grounded', { method: 'OPTIONS' }));
-
-    expect(res.headers.get('Access-Control-Allow-Headers')).not.toMatch(/x-user-id/i);
+  it('T4: the route exports no OPTIONS handler, so it grants no cross-origin access', () => {
+    // It used to answer preflights with a wildcard origin (and once advertised an
+    // x-user-id header). Nobody calls it cross-origin, so the handler is gone and
+    // Next answers OPTIONS itself, with no CORS headers.
+    expect((groundedRoute as Record<string, unknown>).OPTIONS).toBeUndefined();
   });
 });

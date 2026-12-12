@@ -93,16 +93,17 @@ import * as testAudit from '@/app/api/plugins/test-audit/route';
 
 type Handler = (request: NextRequest) => Promise<Response>;
 
-const HANDLERS: Array<[string, Handler, 'GET' | 'POST' | 'OPTIONS']> = [
+const HANDLERS: Array<[string, Handler, 'GET' | 'POST']> = [
   ['T-3 POST /api/test/analyze-prompt', analyzePrompt.POST as Handler, 'POST'],
   ['T-4 POST /api/test/generate-agent-v5-test-wrapper', v5Wrapper.POST as Handler, 'POST'],
   ['T-7 GET /api/v2/debug/data-check', dataCheck.GET as Handler, 'GET'],
   ['T-8 POST /api/v6/execute-test', executeTest.POST as Handler, 'POST'],
-  ['T-8 OPTIONS /api/v6/execute-test', executeTest.OPTIONS as Handler, 'OPTIONS'],
+  // T-8 had an OPTIONS row too. That handler only served a wildcard CORS preflight
+  // and was deleted (V6_CORS_WILDCARD_REMOVAL_WORKPLAN); Next now answers OPTIONS itself.
   ['T-10 POST /api/plugins/test-audit', testAudit.POST as Handler, 'POST'],
 ];
 
-const request = (method: 'GET' | 'POST' | 'OPTIONS') =>
+const request = (method: 'GET' | 'POST') =>
   new NextRequest('http://localhost/api/x', {
     method,
     ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: '{}' } : {}),
