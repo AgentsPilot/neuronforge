@@ -175,20 +175,15 @@ use `console.*`: `generate-ir-semantic` (93), `formalize-to-ir` (18),
 Converting ~134 calls in V6 pipeline routes would swamp a security diff, so the
 proposal was a separate follow-up PR — flagged to Barak for a decision.
 
-**Decision (Barak, 2026-12-12): convert now, in this PR, as its own commit.** Barak approved the CORS diff as reviewed and chose "Approve, convert now". The conversion is commit 2 on this branch, reviewed by SA and QA separately and shown to Barak before it is committed. See §6.
+**Decision (Barak, 2026-12-12):** first "convert now", later superseded by "drop it" when the routes were approved for deletion — see §6.
 
 ---
 
-## 6. Logging conversion (commit 2)
+## 6. Logging conversion — dropped
 
-| # | Task | Status |
-|---|---|---|
-| L1 | Convert every `console.*` in the five files to `createLogger({ module })`; request-scoped child logger with `correlationId` (CLAUDE.md rule 3); context first, message second; errors as `{ err }` | ⬜ |
-| L2 | No behaviour change: same control flow, same responses; no secrets, prompts or user text logged at info | ⬜ |
-| L3 | Source guard: zero `console.` in the five files | ⬜ |
-| L4 | SA review, QA, diff to Barak | ⬜ |
+Barak first chose to convert the five files' `console.*` calls in this PR (see §5). The conversion was written (134 calls → 0, plus a guard), but before it was reviewed, the follow-up session `add-auth-to-six-unauthen` (workplan `V6_UNAUTHENTICATED_ROUTES_WORKPLAN.md`, branch `fix/v6-unauthenticated-routes`) had SA approval to **delete** all five routes, as they have no login check and no live caller. Converting files that are about to be deleted is wasted review, so **Barak decided on 2026-12-12 to drop the conversion** and ship this PR with the CORS fix only. The unreviewed patch is kept outside the repo, in the side-session notes folder, as `v6-pino-conversion.patch`.
 
-Note: session `add-auth-to-six-unauthen` is adding auth gates to six of these routes in its own branch; it was told about this overlap.
+Merge note: this PR deletes the `OPTIONS` handler from those files, and the auth PR deletes the files. Whichever merges second hits a modify/delete conflict and **keeps the deletion**.
 
 ---
 
@@ -316,4 +311,5 @@ Fix finding 1 (no SA re-review needed; QA confirms G1 now scans `lib/security/co
 | Date | Change | Details |
 |---|---|---|
 | 2026-12-12 | Created | Findings, design, guard, tasks |
-| 2026-12-12 | Barak approved CORS diff | Committed as commit 1; logging conversion chosen for this PR (§6) |
+| 2026-12-12 | Barak approved CORS diff | Committed as commit 1 |
+| 2026-12-12 | Logging conversion dropped | The five routes are being deleted by the auth follow-up (§6) |
