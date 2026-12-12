@@ -213,28 +213,3 @@ export async function POST(request: NextRequest) {
     )
   }
 }
-
-// ============================================================================
-// OPTIONS Handler (for CORS)
-// ============================================================================
-
-export async function OPTIONS(request: NextRequest) {
-  const correlationId = request.headers.get('x-correlation-id') || randomUUID()
-  // PROD-1c A-1: first. A 404 for anyone but an admin, on every deployment
-  // (lib/security/testSurfaceGate.ts; F-2).
-  const gate = await testSurfaceRouteGate(logger.child({ correlationId }))
-  if (gate) return gate
-
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      // Retained as-is from before the gate was added: changing CORS is a separate
-      // decision with its own blast radius. It grants nothing by itself — a browser
-      // will not attach cookies to a cross-origin request under `*`, so a cross-site
-      // caller cannot satisfy requireAdmin().
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization'
-    }
-  })
-}
