@@ -12,7 +12,8 @@
  *   3. IR conversion to v4.0 (deterministic via `IntentToIRConverter`)
  *   4. PILOT DSL compilation (shared `ExecutionGraphCompiler` with Pipeline B)
  *
- * Returns the same response envelope as Pipeline B (`/api/v6/generate-ir-semantic`)
+ * Returns the same response envelope Pipeline B's `/api/v6/generate-ir-semantic` did
+ * (that route was deleted on 2026-12-12)
  * so the V2 UI's existing `mapV6ResponseToAgent` consumer works unchanged.
  * See `docs/v6/V6_PIPELINE_A_MIGRATION.md` for the full contract.
  *
