@@ -2,6 +2,8 @@
 
 > **Start here** - This document provides a high-level introduction to the V6 system.
 
+> ⚠️ **Removed 2026-12-12:** `generate-ir-semantic`, `generate-semantic-plan`, `ground-semantic-plan`, `formalize-to-ir`, `generate-ir-fast-path`, `generate-workflow-validated`, `update-workflow-plan` and `requirements-lineage` no longer exist — they had no caller and no auth gate. Sections below that describe them are historical. See [V6_UNAUTHENTICATED_ROUTES_WORKPLAN.md](/docs/workplans/V6_UNAUTHENTICATED_ROUTES_WORKPLAN.md).
+
 ## Documentation Guide
 
 This documentation set covers the V6 Agent Generation System. Read in order:
