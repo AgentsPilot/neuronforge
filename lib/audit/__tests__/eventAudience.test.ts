@@ -112,11 +112,13 @@ describe('AUDIT_EVENT_AUDIENCE is exhaustive over the catalogue', () => {
   //    (SA SB-2), an advisor type going quiet and the owner's answer (2026-12-09).
   // +1 Business OS (BOS_ADVISOR_QUIET_UNDONE): Learning Loop Phase B slice B-6 (SB-2 undo),
   //    the owner's Show again on a hidden kind of advice (2026-12-09).
-  it('pins the split: 93 Business OS, 83 shared, 84 AgentsPilot', () => {
-    expect(registered).toHaveLength(260);
+  // +1 AgentsPilot (ORCHESTRATION_CONFIG_UPDATED): orchestration config save safety, one
+  //    entry per admin-changed key with before → after (2026-12-12).
+  it('pins the split: 93 Business OS, 83 shared, 85 AgentsPilot', () => {
+    expect(registered).toHaveLength(261);
     expect(eventsTagged('bos')).toHaveLength(93);
     expect(eventsTagged('shared')).toHaveLength(83);
-    expect(eventsTagged('agentspilot')).toHaveLength(84);
+    expect(eventsTagged('agentspilot')).toHaveLength(85);
   });
 });
 
