@@ -22,91 +22,17 @@ import {
   User
 } from 'lucide-react';
 import { clientLogger } from '@/lib/logger/client';
+import {
+  MEMORY_CONFIG_DEFAULTS,
+  MEMORY_CONFIG_FIELDS,
+  changesToBody,
+  diffMemoryConfig,
+  formatValue,
+  getField,
+  type MemoryConfig,
+} from '@/lib/admin/memoryConfig/mapping';
 
 const logger = clientLogger.child({ module: 'AdminMemoryConfigPage' });
-
-interface MemoryConfig {
-  global: {
-    enabled: boolean;
-  };
-  injection: {
-    max_tokens: number;
-    min_recent_runs: number;
-    max_recent_runs: number;
-    semantic_search_limit: number;
-    semantic_threshold: number;
-  };
-  summarization: {
-    model: string;
-    temperature: number;
-    max_tokens: number;
-    input_truncate_chars: number;
-    output_truncate_chars: number;
-    recent_history_count: number;
-    recent_history_summary_chars: number;
-  };
-  embedding: {
-    model: string;
-    batch_size: number;
-    dimensions: number;
-  };
-  importance: {
-    base_score: number;
-    error_bonus: number;
-    pattern_bonus: number;
-    user_feedback_bonus: number;
-    first_run_bonus: number;
-    milestone_bonus: number;
-  };
-  retention: {
-    run_memories_days: number;
-    low_importance_days: number;
-    consolidation_threshold: number;
-    consolidation_frequency_days: number;
-  };
-  user_extraction: {
-    model: string;
-    temperature: number;
-    max_tokens: number;
-    confidence_threshold: number;
-  };
-  // Insights/Learning Configuration
-  baseline: {
-    enabled: boolean;
-    min_samples: number;
-    zscore_threshold: number;
-    zscore_warning: number;
-    zscore_critical: number;
-    step_deviation_threshold: number;
-    retry_deviation_threshold: number;
-    duration_spike_factor: number;
-  };
-  error_learning: {
-    enabled: boolean;
-    min_occurrences: number;
-    min_success_rate: number;
-    min_attempts_for_evaluation: number;
-  };
-  plugin_performance: {
-    enabled: boolean;
-    min_executions_agent: number;
-    min_executions_userwide: number;
-    success_drop_factor: number;
-    duration_spike_factor: number;
-    duration_critical_factor: number;
-    error_rate_threshold: number;
-  };
-  pattern_learning: {
-    enabled: boolean;
-    min_executions: number;
-    min_success_rate: number;
-  };
-  intent_examples: {
-    enabled: boolean;
-    default_limit: number;
-    max_limit: number;
-  };
-}
 
 export default function MemoryConfigPage() {
   const [activeTab, setActiveTab] = useState<'memory' | 'insights'>('memory');
@@ -129,88 +55,17 @@ export default function MemoryConfigPage() {
   const [patternLearningExpanded, setPatternLearningExpanded] = useState(false);
   const [intentExamplesExpanded, setIntentExamplesExpanded] = useState(false);
 
-  const [config, setConfig] = useState<MemoryConfig>({
-    global: {
-      enabled: true
-    },
-    injection: {
-      max_tokens: 4000,
-      min_recent_runs: 2,
-      max_recent_runs: 5,
-      semantic_search_limit: 10,
-      semantic_threshold: 0.7
-    },
-    summarization: {
-      model: 'gpt-4o-mini',
-      temperature: 0.3,
-      max_tokens: 1000,
-      input_truncate_chars: 300,
-      output_truncate_chars: 400,
-      recent_history_count: 2,
-      recent_history_summary_chars: 100
-    },
-    embedding: {
-      model: 'text-embedding-3-small',
-      batch_size: 100,
-      dimensions: 1536
-    },
-    importance: {
-      base_score: 0.5,
-      error_bonus: 0.3,
-      pattern_bonus: 0.2,
-      user_feedback_bonus: 0.4,
-      first_run_bonus: 0.1,
-      milestone_bonus: 0.15
-    },
-    retention: {
-      run_memories_days: 90,
-      low_importance_days: 30,
-      consolidation_threshold: 100,
-      consolidation_frequency_days: 7
-    },
-    user_extraction: {
-      model: 'gpt-4o-mini',
-      temperature: 0.3,
-      max_tokens: 1000,
-      confidence_threshold: 0.7
-    },
-    // Insights defaults
-    baseline: {
-      enabled: true,
-      min_samples: 5,
-      zscore_threshold: 2.0,
-      zscore_warning: 2.5,
-      zscore_critical: 4.0,
-      step_deviation_threshold: 50,
-      retry_deviation_threshold: 100,
-      duration_spike_factor: 2.0
-    },
-    error_learning: {
-      enabled: true,
-      min_occurrences: 3,
-      min_success_rate: 0.5,
-      min_attempts_for_evaluation: 5
-    },
-    plugin_performance: {
-      enabled: true,
-      min_executions_agent: 10,
-      min_executions_userwide: 20,
-      success_drop_factor: 0.7,
-      duration_spike_factor: 2.0,
-      duration_critical_factor: 3.0,
-      error_rate_threshold: 0.1
-    },
-    pattern_learning: {
-      enabled: true,
-      min_executions: 10,
-      min_success_rate: 0.7
-    },
-    intent_examples: {
-      enabled: true,
-      default_limit: 3,
-      max_limit: 10
-    }
-  });
+  // What the page shows. Starts at the defaults only so the form can render;
+  // Save stays disabled until a load succeeds (`loaded`).
+  const [config, setConfig] = useState<MemoryConfig>(
+    () => JSON.parse(JSON.stringify(MEMORY_CONFIG_DEFAULTS)) as MemoryConfig
+  );
+  // The last values read from the database. Save sends only the fields that
+  // differ from this — never the whole page (incident 2026-12-12).
+  const [loaded, setLoaded] = useState<MemoryConfig | null>(null);
+  // Rows the database holds in a form that could not be read; the page shows
+  // a stand-in for them (flags: off, as the runtime reads them).
+  const [unreadableKeys, setUnreadableKeys] = useState<string[]>([]);
 
   useEffect(() => {
     fetchConfig();
@@ -230,6 +85,8 @@ export default function MemoryConfigPage() {
 
       if (data.success && data.config) {
         setConfig(data.config);
+        setLoaded(data.config);
+        setUnreadableKeys(Array.isArray(data.unreadableKeys) ? data.unreadableKeys : []);
       }
     } catch (err) {
       logger.error({ err }, 'Error fetching memory config');
@@ -240,6 +97,44 @@ export default function MemoryConfigPage() {
   };
 
   const handleSave = async () => {
+    if (!loaded) {
+      setError('Settings did not load, so nothing can be saved. Reload the page.');
+      return;
+    }
+
+    const changes = diffMemoryConfig(loaded, config);
+    // Rows stored in an unreadable form are rewritten with the value shown,
+    // even if the admin did not touch them, so Save repairs them.
+    for (const key of unreadableKeys) {
+      const spec = MEMORY_CONFIG_FIELDS.find((f) => f.key === key);
+      if (spec && !changes.some((c) => c.spec.key === key)) {
+        const shown = getField(config, spec);
+        changes.push({ spec, from: shown, to: shown });
+      }
+    }
+    if (changes.length === 0) {
+      setError(null);
+      setSuccess('No changes to save.');
+      setTimeout(() => setSuccess(null), 5000);
+      return;
+    }
+
+    const notANumber = changes.find((c) => typeof c.to === 'number' && !Number.isFinite(c.to));
+    if (notANumber) {
+      setSuccess(null);
+      setError(`${notANumber.spec.label} needs a number.`);
+      return;
+    }
+
+    // Say exactly what will be written. Turning the memory system off is
+    // called out on its own line: it applies to every user at once.
+    const lines = changes.map((c) => `• ${c.spec.label}: ${formatValue(c.from)} → ${formatValue(c.to)}`);
+    const turnsMemoryOff = changes.some((c) => c.spec.key === 'memory_global_enabled' && c.to === false);
+    const message =
+      `Save ${changes.length} change${changes.length === 1 ? '' : 's'}?\n\n${lines.join('\n')}` +
+      (turnsMemoryOff ? '\n\nThis turns the memory system OFF for every user.' : '');
+    if (!window.confirm(message)) return;
+
     try {
       setSaving(true);
       setError(null);
@@ -248,7 +143,7 @@ export default function MemoryConfigPage() {
       const response = await fetch('/api/admin/memory-config', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ config })
+        body: JSON.stringify(changesToBody(changes))
       });
 
       const data = await response.json();
@@ -257,7 +152,14 @@ export default function MemoryConfigPage() {
         throw new Error(data.error || 'Failed to save configuration');
       }
 
-      setSuccess('✅ Memory configuration saved successfully!');
+      // Re-read, so the page shows what the database now holds.
+      await fetchConfig();
+      const writtenCount = Array.isArray(data.written) ? data.written.length : 0;
+      setSuccess(
+        writtenCount === 0
+          ? 'Nothing needed saving — the database already held these values.'
+          : `✅ Saved ${writtenCount} change${writtenCount === 1 ? '' : 's'}.`
+      );
       setTimeout(() => setSuccess(null), 5000);
     } catch (err) {
       logger.error({ err }, 'Error saving memory config');
@@ -297,7 +199,8 @@ export default function MemoryConfigPage() {
             </button>
             <button
               onClick={handleSave}
-              disabled={saving}
+              disabled={saving || !loaded}
+              title={!loaded ? 'Settings did not load — reload the page before saving' : undefined}
               className="px-4 py-2 bg-purple-500 hover:bg-purple-600 text-white rounded-lg font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
             >
               {saving ? (
@@ -359,6 +262,19 @@ export default function MemoryConfigPage() {
             <p className="text-red-300 text-sm">{error}</p>
           </div>
         </motion.div>
+      )}
+
+      {unreadableKeys.length > 0 && (
+        <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-4 flex items-start gap-3">
+          <AlertTriangle className="w-5 h-5 text-amber-400 flex-shrink-0 mt-0.5" />
+          <div>
+            <p className="text-amber-400 font-medium">Some stored values could not be read</p>
+            <p className="text-amber-300 text-sm">
+              {unreadableKeys.join(', ')} — shown as off (switches) or the default (other fields).
+              Save rewrites them in the correct form.
+            </p>
+          </div>
+        </div>
       )}
 
       {success && (
