@@ -818,6 +818,7 @@ export const AUDIT_EVENTS = {
   PILOT_STEP_RETRIED: 'PILOT_STEP_RETRIED', // Step retried after failure
   PILOT_DISABLED: 'PILOT_DISABLED', // Pilot disabled - execution blocked
   PILOT_CONFIG_UPDATED: 'PILOT_CONFIG_UPDATED', // Pilot settings changed
+  ORCHESTRATION_CONFIG_UPDATED: 'ORCHESTRATION_CONFIG_UPDATED', // One /admin/orchestration-config key changed (before → after)
   PILOT_STRUCTURAL_REPAIR_APPLIED: 'PILOT_STRUCTURAL_REPAIR_APPLIED', // Pre-execution auto-repair fired — indicates a generator bug
 
   // Subscription and boost-pack billing (the Stripe routes)
@@ -1926,6 +1927,11 @@ export const EVENT_METADATA: Record<string, EventMetadata> = {
     severity: 'warning',
     complianceFlags: ['SOC2'],
     description: 'Intelligent routing configuration updated',
+  },
+  [AUDIT_EVENTS.ORCHESTRATION_CONFIG_UPDATED]: {
+    severity: 'warning',
+    complianceFlags: ['SOC2'],
+    description: 'Orchestration / Pilot / AgentKit system setting changed by an admin',
   },
   [AUDIT_EVENTS.AI_PRICING_CREATED]: {
     severity: 'warning',
