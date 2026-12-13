@@ -34,6 +34,7 @@ const ALLOWED_FILES: Record<string, string> = {
   'lib/archiving/config.ts': 'archive source configuration, not a read',
   'lib/business-os/purge/descriptors.ts': 'purge descriptor, not an owner read',
   'hooks/useLatestArchiveCutoff.ts': 'an archive source key sent to an admin route, not a read',
+  'lib/repositories/AdminIssueReportsRepository.ts': 'an ADMIN read (service role, cross-account), not an owner read: the "by {name}" lines of the admin Issue reports drawer; its only callers are app/api/admin/** behind requireAdmin, pinned by its own source guard (issue reporting admin side, SA Q-S6)',
   'lib/business-os/credits/aiActivity.ts': 'an archive source key passed to ArchiveRepository for the cutoff, not a read; its only caller is app/api/admin/business-os/ai-activity behind requireAdmin (admin AI Activity B1b)',
 };
 

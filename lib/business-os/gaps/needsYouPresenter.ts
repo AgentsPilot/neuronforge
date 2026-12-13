@@ -153,6 +153,12 @@ export interface PresentedCard {
   verdict?: string;
   because?: string;
   reply?: { title: string; draft: string; hint: string };
+  /**
+   * The one next step, as a sentence, shown under the figure. Guided-steps
+   * style: what happened and what to do now. Absent on cards that do not set
+   * it, which render exactly as before.
+   */
+  nextStep?: string;
   nothingToSend?: string;
   /**
    * One standing line, shown with a robot, saying an agent can take this kind
@@ -237,6 +243,10 @@ export interface PresentableItem {
   draftBody?: string | null;
   /** A `reply_drafted` row: the agent answered rather than handing it over. */
   agentDrafted?: boolean | null;
+  /** The client's whole message, verbatim (`GapItem.clientMessage`). */
+  clientMessage?: string | null;
+  /** When the agent drafted a reply or handed the message over. */
+  agentActedAt?: string | null;
   concerns?: Array<{ key: string; count: number; of?: number }> | null;
   /* Pass 2: read after the row exists, by `itemEnrichment.ts`. Each one is
      absent where it could not be read, and the fact it feeds is then omitted. */
@@ -2735,13 +2745,92 @@ function describeGap(
       const agentNote = item.note?.trim();
       const hasAgentNote =
         Boolean(agentNote) && agentNote !== item.subject?.trim() && agentNote !== item.quote?.trim();
+      /*
+       * ─────────────────────────────────────────────────────────────────────
+       * THE WHOLE STORY AND THE ONE NEXT STEP (ClickUp 1gaepaw148e).
+       *
+       * Three states, read in this order, each with one sentence saying what
+       * to do now:
+       *
+       *   answered   the owner replied from the card; only closing is left
+       *   drafted    the agent wrote a reply that waits for one check
+       *   handed     the agent could not answer and said why
+       *
+       * A row with none of these (no agent behind it, nothing sent) keeps the
+       * card it always had: no next-step line.
+       * ─────────────────────────────────────────────────────────────────────
+       */
+      const draftWaiting = Boolean(item.agentDrafted) && Boolean(item.draftBody?.trim());
+      /* The agent's reason without its own full stop, so the sentence around it has one. */
+      const reasonClause = hasAgentNote ? (agentNote as string).replace(/[.!?。\s]+$/u, '') : '';
+      const nextStep = item.answeredAt
+        ? say(
+            'gaps.card.next.replied',
+            'You replied {date}. Mark it handled when the conversation is done.'
+          ).replace('{date}', day(item.answeredAt))
+        : draftWaiting
+          ? say(
+              'gaps.card.next.agent_drafted',
+              'The agent wrote a reply to {name}. Check it and send it.'
+            ).replace('{name}', first)
+          : /* A drafted row with no stored draft (filed before `draft_body`)
+               is NOT a hand-over, so it gets no "could not answer" line. */
+            fromAgent && !item.agentDrafted
+            ? reasonClause
+              ? say(
+                  'gaps.card.next.agent_handed_over_reason',
+                  'The agent could not answer this. {reason}. Reply to {name} yourself.'
+                )
+                  .replace('{reason}', reasonClause)
+                  .replace('{name}', first)
+              : say(
+                  'gaps.card.next.agent_handed_over',
+                  'The agent could not answer this. Reply to {name} yourself.'
+                ).replace('{name}', first)
+            : undefined;
+      /*
+       * The story from real dates, only the steps that happened. Named where
+       * the name is known; the old "they wrote" otherwise.
+       */
+      const wroteStep = first
+        ? item.since
+          ? say('gaps.card.story.name_wrote', '{name} wrote {date}')
+              .replace('{name}', first)
+              .replace('{date}', day(item.since))
+          : null
+        : step('gaps.card.story.they_wrote', 'they wrote {date}', item.since);
+      const agentStep = fromAgent
+        ? item.agentDrafted
+          ? step('gaps.card.story.agent_drafted', 'the agent drafted a reply {date}', item.agentActedAt)
+          : step('gaps.card.story.agent_handed_over', 'the agent passed it to you {date}', item.agentActedAt)
+        : null;
       return {
-        kind: say('gaps.card.kind.client_reply_waiting', 'Client wrote back'),
+        /*
+         * ─────────────────────────────────────────────────────────────────────
+         * THE HEADLINE IS THE STATE, NOT THE EVENT THAT STARTED IT.
+         *
+         * "Client wrote back" is what put the card here, and it stayed as the
+         * headline after the owner answered — so a card whose own next line
+         * read "you replied on the 13th" was still announcing an unanswered
+         * message. Reported on 2026-12-13: "the title what does it mean? the
+         * client replied — we responded already."
+         *
+         * Sending deliberately does not clear the row (see the definition),
+         * so the card has a second state and needs a second headline: what is
+         * left to do is close the conversation.
+         * ─────────────────────────────────────────────────────────────────────
+         */
+        kind: item.answeredAt
+          ? say('gaps.card.kind.client_reply_answered', 'Waiting to be closed')
+          : say('gaps.card.kind.client_reply_waiting', 'Client wrote back'),
         how: whenAgo(say('gaps.card.arrived', 'arrived'), waiting, say),
         iconPath: CARD_ICON.mail,
         figure: waiting,
         figureOf: say('gaps.card.since_wrote_back', 'since {who} wrote back').replace('{who}', who),
-        words: item.quote ?? undefined,
+        nextStep,
+        /* What they actually wrote, verbatim, where the agent stored it; the
+           model's optional quote on older rows. */
+        words: item.clientMessage?.trim() || item.quote || undefined,
         why: item.subject ?? undefined,
         primaryLabel: say('gaps.card.send_the_reply', 'Send the reply'),
         primaryAction: 'answer_client',
@@ -2797,10 +2886,15 @@ function describeGap(
             : []),
         ],
         story: storyOf(
-          step('gaps.card.story.they_wrote', 'they wrote {date}', item.since),
+          wroteStep,
+          agentStep,
           item.answeredAt
             ? step('gaps.card.story.you_answered', 'you answered {date}', item.answeredAt)
-            : say('gaps.card.story.still_waiting', 'still waiting')
+            : /* "still waiting" only where nothing else happened, so the
+                 story always has two steps and never pads one that did. */
+              agentStep
+              ? null
+              : say('gaps.card.story.still_waiting', 'still waiting')
         ),
         /* Only where the agent read it: that is the fact the verdict reports. */
         verdict: fromAgent
@@ -2814,10 +2908,32 @@ function describeGap(
         reply: {
           title: say('gaps.card.reply_to_name', 'Your reply to {name}').replace('{name}', first),
           draft: '',
-          /* "A suggested start" only where something was suggested. */
-          hint: item.draftBody
-            ? say('gaps.card.suggested', 'A suggested start · check it before sending.')
-            : '',
+          /*
+           * Say what the text in the box IS. The agent's own reply is not "a
+           * suggested start": that wording belongs to the holding reply on a
+           * handed-over message.
+           *
+           * ───────────────────────────────────────────────────────────────────
+           * AND NOTHING AT ALL ONCE THE REPLY HAS GONE.
+           *
+           * This read the draft alone, so after the owner answered the box
+           * collapsed to "you replied 3 minutes ago" with "check it before
+           * sending" printed directly underneath it — the card contradicting
+           * itself about a message that was already with the client. Seen live
+           * on 2026-12-13. The draft is still on the row (sending does not
+           * delete it), which is why its presence cannot be the test.
+           * ───────────────────────────────────────────────────────────────────
+           */
+          hint: item.answeredAt
+            ? ''
+            : draftWaiting
+              ? say(
+                  'gaps.card.agent_draft_hint',
+                  'Written by the agent from your service list. Check it before sending.'
+                )
+              : item.draftBody
+                ? say('gaps.card.suggested', 'A suggested start · check it before sending.')
+                : '',
         },
       };
     }
@@ -3052,6 +3168,63 @@ function describeGap(
         factsTitle: say('held.facts', 'What would have gone out'),
         facts,
         nothingToSend: say('held.in_app_only', 'You decide here, in the app. Nothing goes out until you do.'),
+      };
+    }
+
+    case 'refund_not_completed': {
+      /*
+       * Money fix B #6A. Report only: no button moves money from here (SA Q-4).
+       * The figure is this refund's own amount in its own currency. The line
+       * under it says which end it came to; the next step names where to act.
+       */
+      const unconfirmed = item.contextKey === 'gaps.context.refund_unconfirmed';
+      return {
+        kind: say('gaps.card.kind.refund_not_completed', 'Refund not completed'),
+        how: whenAgo(say('gaps.card.refund_asked', 'asked'), waiting, say),
+        iconPath: CARD_ICON.undo,
+        figure: cash(item, deps),
+        figureOf: unconfirmed
+          ? say('gaps.card.refund_unconfirmed', 'to {who}, not confirmed by Stripe yet').replace('{who}', who)
+          : say('gaps.card.refund_failed', 'to {who}, did not go through').replace('{who}', who),
+        nextStep: unconfirmed
+          ? say(
+              'gaps.card.refund_unconfirmed_next',
+              'Do not refund again yet. Check the payment in your Stripe dashboard, then open the payment here.'
+            )
+          : say(
+              'gaps.card.refund_failed_next',
+              'The money is still with you. Open the payment to refund again, or tell the client.'
+            ),
+        primaryLabel: say('gaps.open', 'Open it'),
+        primaryAction: 'open',
+        secondaries: [],
+        factsTitle: say('gaps.card.facts.detail', 'Detail'),
+        facts: moneyFacts(item, deps),
+      };
+    }
+
+    case 'plan_ended_unclear': {
+      /*
+       * Money fix A-F3. Two answers: "Keep billing" here (lifts the biller's
+       * hold, SA code review finding 1), or close it with Stop plan on the
+       * booking. The figure is what is still open on this plan, in its own
+       * currency. Worded so it is true whatever Stripe said (finding 6).
+       */
+      return {
+        kind: say('gaps.card.kind.plan_ended_unclear', 'Payment plan ended in Stripe'),
+        how: whenAgo(say('gaps.card.plan_ended', 'ended'), waiting, say),
+        iconPath: CARD_ICON.undo,
+        figure: cash(item, deps),
+        figureOf: say('gaps.card.plan_ended_unclear', "still unpaid on {who}'s plan").replace('{who}', who),
+        nextStep: say(
+          'gaps.card.plan_ended_unclear_next',
+          'Stripe stopped this plan and we cannot tell whether you meant to. Nothing is billed or closed until you decide: keep billing, or open the booking and stop the plan to close what is left.'
+        ),
+        primaryLabel: say('gaps.card.plan_keep_billing', 'Keep billing'),
+        primaryAction: 'keep_billing',
+        secondaries: [],
+        factsTitle: say('gaps.card.facts.detail', 'Detail'),
+        facts: moneyFacts(item, deps),
       };
     }
 

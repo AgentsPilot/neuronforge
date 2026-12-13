@@ -942,6 +942,44 @@ exports[`Stripe webhook, CF-5 PR 0: arms the repository moves will touch X7. the
     {
       "chain": [
         [
+          "select",
+          "user_id, booking_id, contact_id",
+        ],
+        [
+          "eq",
+          "user_id",
+          "owner-a",
+        ],
+        [
+          "eq",
+          "subscription_id",
+          "plan-1",
+        ],
+        [
+          "eq",
+          "installment_number",
+          3,
+        ],
+        [
+          "order",
+          "created_at",
+          {
+            "ascending": true,
+          },
+        ],
+        [
+          "limit",
+          1,
+        ],
+      ],
+      "operation": "select",
+      "table": "payment_plan_installments",
+      "terminal": "maybeSingle",
+      "type": "db",
+    },
+    {
+      "chain": [
+        [
           "insert",
           {
             "account_resolution": "recorded",
@@ -1010,6 +1048,44 @@ exports[`Stripe webhook, CF-5 PR 0: arms the repository moves will touch X7. the
       "operation": "update",
       "table": "payment_plan_installments",
       "terminal": "await",
+      "type": "db",
+    },
+    {
+      "chain": [
+        [
+          "select",
+          "user_id, booking_id, contact_id",
+        ],
+        [
+          "eq",
+          "user_id",
+          "owner-a",
+        ],
+        [
+          "eq",
+          "subscription_id",
+          "plan-1",
+        ],
+        [
+          "eq",
+          "installment_number",
+          3,
+        ],
+        [
+          "order",
+          "created_at",
+          {
+            "ascending": true,
+          },
+        ],
+        [
+          "limit",
+          1,
+        ],
+      ],
+      "operation": "select",
+      "table": "payment_plan_installments",
+      "terminal": "maybeSingle",
       "type": "db",
     },
     {
@@ -10897,7 +10973,9 @@ exports[`Stripe webhook, Connect path characterisation (P-0 baseline) 8. custome
         [
           "update",
           {
+            "cancel_reason": "ended_at_stripe_unclear",
             "cancelled_at": "<NOW>",
+            "cancelled_by": "system",
             "status": "cancelled",
             "updated_at": "<NOW>",
           },
@@ -10910,38 +10988,6 @@ exports[`Stripe webhook, Connect path characterisation (P-0 baseline) 8. custome
       ],
       "operation": "update",
       "table": "payment_plan_subscriptions",
-      "terminal": "await",
-      "type": "db",
-    },
-    {
-      "chain": [
-        [
-          "update",
-          {
-            "next_retry_at": null,
-            "status": "cancelled",
-            "updated_at": "<NOW>",
-          },
-        ],
-        [
-          "eq",
-          "user_id",
-          "owner-a",
-        ],
-        [
-          "eq",
-          "subscription_id",
-          "sub_plan_1",
-        ],
-        [
-          "not",
-          "status",
-          "in",
-          "(paid,cancelled)",
-        ],
-      ],
-      "operation": "update",
-      "table": "payment_plan_installments",
       "terminal": "await",
       "type": "db",
     },

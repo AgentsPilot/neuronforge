@@ -37,6 +37,14 @@
 // header. `area` is the safe summary of the page. Outside development no
 // response carries a repository or caught error's text.
 //
+// User side (workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_5_WORKPLAN.md, SA RC-3,
+// RC-8, Q-S3): after the session, an account outside the M1 pilot list gets the
+// same 404 as the switch off (step 2a); the 429 names its window in an additive
+// `window` field (same `code`), so the form picks the hourly or daily banner;
+// the optional `context` is kept only when M2 is open for the account, its
+// server half is stamped and it is redacted again (step 6a). A failed context
+// read never fails the report.
+//
 // No backslash escape appears in this file: app/ is scanned by Tailwind.
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -48,6 +56,11 @@ import { isIssueReportingEnabled } from '@/lib/utils/featureFlags';
 import { rateLimitAccount, type AccountRateLimitOutcome } from '@/lib/security/rateLimit';
 import { issueReportRepository } from '@/lib/repositories/IssueReportRepository';
 import { issueReportAreaOf } from '@/lib/business-os/issue-reports/issueReportArea';
+import { isIssueReportContextOpenFor, isIssueReportingOpenFor } from '@/lib/business-os/issue-reports/issueReportAccess';
+import { buildIssueReportStoredContext } from '@/lib/business-os/issue-reports/issueReportServerContext';
+import { normaliseIssueReportPath } from '@/lib/business-os/issue-reports/issueReportRedact';
+import { ISSUE_REPORT_PAGE_MAX_LENGTH } from '@/lib/business-os/issue-reports/issueReportModel';
+import type { IssueReportStoredContext } from '@/lib/business-os/issue-reports/issueReportContext';
 import {
   ISSUE_REPORT_RATE_LIMIT_ROUTE,
   ISSUE_REPORT_RATE_LIMITS,
@@ -117,12 +130,17 @@ function invalidInput(details: unknown): NextResponse {
   );
 }
 
-/** The route's own 429 (SR-8): a stable code and the wait, never the shared fixed-English body. */
-function rateLimited(outcome: AccountRateLimitOutcome): NextResponse {
+/**
+ * The route's own 429 (SR-8): a stable code and the wait, never the shared
+ * fixed-English body. `window` (SA RC-3) says which limit was hit; the form
+ * reads it, never `retryAfterSeconds`.
+ */
+function rateLimited(outcome: AccountRateLimitOutcome, window: IssueReportRateWindow): NextResponse {
   return json(
     {
       success: false,
       code: CODES.RATE_LIMITED,
+      window,
       error: 'Too many reports in a short time. Please try again later.',
       retryAfterSeconds: outcome.retryAfterSeconds,
     },
@@ -150,6 +168,12 @@ export async function POST(request: NextRequest) {
     }
     const userId = user.id;
 
+    // 2a. Outside the M1 pilot list: the same 404 as the switch off (SA Q-S3).
+    if (!isIssueReportingOpenFor(userId)) {
+      requestLogger.info({ userId, code: CODES.NOT_FOUND }, 'Issue report refused: account not on the pilot list');
+      return json({ success: false, code: CODES.NOT_FOUND, error: 'Not found' }, 404);
+    }
+
     // 3. Raw size, then JSON.
     const body = await readBody(request);
     if (!body.ok) {
@@ -167,7 +191,10 @@ export async function POST(request: NextRequest) {
       requestLogger.info({ userId, code: CODES.INVALID_INPUT }, 'Issue report refused: invalid input');
       return invalidInput(parsed.error.flatten());
     }
-    const { message, page } = parsed.data;
+    const { message } = parsed.data;
+    // D-5, task A.8 server pass (SA code review 3): ids in the path become
+    // `:id` here too, so a client that sends a raw id never stores it.
+    const page = normaliseIssueReportPath(parsed.data.page, ISSUE_REPORT_PAGE_MAX_LENGTH);
     const categoryHint = parsed.data.categoryHint ?? null;
 
     // 5. Per account: hourly first, daily only if the hourly window allowed (SA Q3 b).
@@ -183,7 +210,7 @@ export async function POST(request: NextRequest) {
           { userId, code: CODES.RATE_LIMITED, window, hits: outcome.hits, limit: rule.limit },
           'Issue report refused: rate limit'
         );
-        return rateLimited(outcome);
+        return rateLimited(outcome, window);
       }
     }
 
@@ -191,10 +218,31 @@ export async function POST(request: NextRequest) {
     const area = issueReportAreaOf(page);
     const environment = issueReportEnvironment();
 
+    // 6a. M2 context: only when open for this account; stamped and redacted
+    // again on the server; null when it must be dropped (RC-8). Never throws
+    // for a failed read, so the report is never put at risk by it.
+    let context: IssueReportStoredContext | null = null;
+    if (parsed.data.context && isIssueReportContextOpenFor(userId)) {
+      try {
+        context = await buildIssueReportStoredContext({ userId, browser: parsed.data.context, logger: requestLogger });
+      } catch (error) {
+        requestLogger.warn({ userId, err: error, code: 'issue_report_context_failed' }, 'Issue report context failed; the report is stored without it');
+        context = null;
+      }
+    }
+
     // 7. Store first (CR-6): the report and its support-email outbox row in one
     // transaction. The repository sets p_user_id from `userId` and builds the
     // RPC payload field by field.
-    const created = await issueReportRepository.createWithSupportEmail({ userId, message, categoryHint, page, area, environment });
+    const created = await issueReportRepository.createWithSupportEmail({
+      userId,
+      message,
+      categoryHint,
+      page,
+      area,
+      environment,
+      ...(context ? { context } : {}),
+    });
     if (created.error || !created.data) {
       const errorCode = (created.error as (Error & { code?: string }) | null)?.code ?? null;
       requestLogger.error({ userId, code: CODES.NOT_STORED, errorCode }, 'Issue report could not be stored');
@@ -234,6 +282,7 @@ export async function POST(request: NextRequest) {
         area,
         environment,
         categoryHint,
+        hasContext: context !== null,
         durationMs: Date.now() - startTime,
       },
       'Issue report submitted'

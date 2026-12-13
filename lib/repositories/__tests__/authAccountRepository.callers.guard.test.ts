@@ -109,6 +109,13 @@ const ALLOWED = new Set(
     // log or an audit row. Its test replaces the instance.
     'lib/business-os/issue-reports/issueReportOutboxDrain.ts',
     'lib/business-os/issue-reports/__tests__/issueReportOutboxDrain.test.ts',
+    // Issue reporting admin side (workplan BUSINESS_OS_ISSUE_REPORTING_ADMIN_SIDE_WORKPLAN.md
+    // D-7): the admin report detail reads ONE reporter's live email
+    // (`findUserIdentity`), after `requireAdmin`, keyed on the user_id of the
+    // report row the route read (never request data). The address goes to the
+    // admin's response only, never a log or an audit row.
+    'app/api/admin/issue-reports/[reference]/route.ts',
+    'app/api/admin/issue-reports/__tests__/detail.route.test.ts',
   ].map((file) => file.split('/').join(sep))
 );
 

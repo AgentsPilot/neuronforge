@@ -1032,11 +1032,26 @@ const USER_MEDIA_EXPORT: TableExportClassification = {
  * exported), and the two operator fields: the link to the internal problem
  * record and the reviewer's reason for closing (SA Q7). The export module is
  * switched off until M1 reaches customers (SA Q4; requirement 1.5).
+ *
+ * Issue reporting user side (workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_5_WORKPLAN.md
+ * F.5, SA Q-S7; migration 20261160): the four screenshot columns are IN, so the
+ * person can see a picture was sent, whether they hid their details, whether
+ * they drew on it, and when it was stored or deleted. The picture file itself
+ * is never exported (its bucket is `exclude`), and `screenshot_path` stays out.
+ *
+ * Issue reporting admin side (workplan BUSINESS_OS_ISSUE_REPORTING_ADMIN_SIDE_WORKPLAN.md
+ * A.6; requirement CR-19, OQ-B13; SA Q-S7; migration 20261162): `category` (the
+ * category the customer is shown in My reports) and `status_changed_at` are IN.
+ * `closed_reason` stays out (operator data).
  */
 const ISSUE_REPORTS_EXPORT: TableExportClassification = {
   kind: 'include',
   section: 'issue_reports',
-  columns: ['id', 'reference', 'created_at', 'status', 'category_hint', 'message', 'page', 'area', 'environment', 'context', 'updated_at'],
+  columns: [
+    'id', 'reference', 'created_at', 'status', 'category_hint', 'message', 'page', 'area', 'environment', 'context', 'updated_at',
+    'screenshot_hidden', 'screenshot_drawn', 'screenshot_uploaded_at', 'screenshot_deleted_at',
+    'category', 'status_changed_at',
+  ],
   excludedColumns: {
     user_id: EXPORT_COLUMN_REASON.OWNER_ID,
     screenshot_path: EXPORT_COLUMN_REASON.DOCUMENT_STORAGE,
@@ -1665,6 +1680,13 @@ export const STORAGE_DESCRIPTORS: readonly StorageDescriptor[] = [
   { bucket: 'website-images', level: 'reset', pathPrefix: '{user_id}/', purpose: 'Website images. ALSO backs user_media — confirmed at T4, which is why no fourth bucket descriptor is needed.', export: { kind: 'exclude', reason: FILES_NOT_EXPORTED } },
   { bucket: 'business-purge-snapshots', level: 'never', pathPrefix: '{user_id}/', purpose: 'The pre-purge snapshot itself. NEVER emptied by a purge — deleting the forensic artefact as part of the act it records would defeat its purpose. Private, no RLS policy granting authenticated anything (AC-36).',
     export: { kind: 'exclude', reason: 'an internal copy taken before a purge, not the live data' } },
+  // Issue reporting user side (workplan F.5, SA RC-1, RC-9, Q-S7; migration 20261160): the report
+  // screenshots. `never`, like `issue_reports`: a business Reset must not erase support history or leave
+  // rows pointing at a deleted picture, and only an admin deletes a picture (B-20). Account deletion still
+  // reaches it: the cleanup and anonymise function lists every bucket here (20261161, SA RC-2).
+  { bucket: 'issue-report-screenshots', level: 'never', pathPrefix: '{user_id}/',
+    purpose: 'Screenshots attached to problem reports, one per report at {user_id}/{report_id}/screenshot.jpg. NEVER emptied by a Reset or Purge: support history, deleted only by an admin or with the account. Private, no storage policy for anon or authenticated (SA RC-9).',
+    export: { kind: 'exclude', reason: FILES_NOT_EXPORTED } },
   // The DE-8a bucket business-data-exports was removed in MX-7 (deleted in the
   // dashboard after migration 20261135; it was empty since MX-3.1).
 ];

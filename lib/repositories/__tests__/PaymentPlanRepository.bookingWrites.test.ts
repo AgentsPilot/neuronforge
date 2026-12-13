@@ -109,12 +109,53 @@ describe('PaymentPlanRepository.stampFirstPeriodInvoice', () => {
     expect(numbers).toEqual([['installment_number', 1]]);
   });
 
-  it('touches updated_at and nothing else', async () => {
+  it('touches the status and updated_at and nothing else', async () => {
     const { client, calls } = mockSupabase();
 
     await new PaymentPlanRepository(client).stampFirstPeriodInvoice('p', 'b', 'u', 'inv-9');
 
-    expect(Object.keys(calls.payload!).sort()).toEqual(['invoice_id', 'updated_at']);
+    expect(Object.keys(calls.payload!).sort()).toEqual(['invoice_id', 'status', 'updated_at']);
+  });
+
+  /*
+   * Money audit 2026-12-11, item #9. Stamped and left `pending`, period 1 was
+   * still "unpaid" to the chat (`installments.status unpaid = pending,overdue`)
+   * while its invoice was ALSO unpaid: "how much does X owe" counted the first
+   * payment twice. Every other billing writer already marks the period billed
+   * (`PaymentStageBillingService`, `ProposalAcceptanceService`,
+   * `linkPeriodToExistingBill`).
+   */
+  it('marks period 1 billed, and only while it is still pending', async () => {
+    const { client, calls } = mockSupabase();
+
+    await new PaymentPlanRepository(client).stampFirstPeriodInvoice('p', 'b', 'u', 'inv-9');
+
+    expect(calls.payload).toMatchObject({ invoice_id: 'inv-9', status: 'billed' });
+    // A period already paid or cancelled is never knocked back to billed.
+    expect(calls.eqs).toContainEqual(['status', 'pending']);
+  });
+
+  /*
+   * SA, Fix C final review. With the `status = pending` condition a period that
+   * is no longer pending matches nothing, and that was a SILENT success: period
+   * 1 stayed unlinked from its invoice and the caller's "may be billed twice"
+   * error never fired. Zero rows changed is now an error the caller logs.
+   */
+  it('reports an error when no period was stamped (period 1 no longer pending)', async () => {
+    const { client, calls } = mockSupabase([]);
+
+    const { error } = await new PaymentPlanRepository(client).stampFirstPeriodInvoice('p', 'b', 'u', 'i');
+
+    expect(calls.select).toBe('id');
+    expect(error).toBeInstanceOf(Error);
+  });
+
+  it('and no error when period 1 was stamped', async () => {
+    const { client } = mockSupabase([{ id: 'period-1' }]);
+
+    const { error } = await new PaymentPlanRepository(client).stampFirstPeriodInvoice('p', 'b', 'u', 'i');
+
+    expect(error).toBeNull();
   });
 
   it('reports a failure instead of throwing, so the invoice still stands', async () => {

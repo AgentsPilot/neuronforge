@@ -138,6 +138,12 @@ export interface GapItemView {
    */
   draftBody?: string | null;
   draftId?: string | null;
+  /** A `reply_drafted` row: the agent answered. See `GapItem.agentDrafted`. */
+  agentDrafted?: boolean | null;
+  /** The client's whole message, verbatim. See `GapItem.clientMessage`. */
+  clientMessage?: string | null;
+  /** When the agent drafted or handed over. See `GapItem.agentActedAt`. */
+  agentActedAt?: string | null;
   /** Which mailbox this came from; only Gmail can send from the card today. */
   viaProviderForReply?: string | null;
   /**
@@ -1674,6 +1680,13 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
       case 'cancel_booking':
         return item.entityId ? `/api/scheduling/bookings/${item.entityId}/cancel` : null;
       /*
+       * Money fix A-F3: the owner's "keep billing" answer to a plan Stripe
+       * ended without a clear reason. Lifts the hold; the biller does the rest.
+       * The other answer, close, is Stop plan on the booking.
+       */
+      case 'keep_billing':
+        return item.entityId ? `/api/business-os/payment-plans/${item.entityId}/keep-billing` : null;
+      /*
        * No `refund` case on purpose: `act` opens `RefundModal` before reaching
        * here, because refunding needs answers a fire-and-forget POST cannot
        * give — stop the plan, tell the client, was this even a Stripe payment.
@@ -2340,12 +2353,34 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
       /* The business's own clock, never the browser's. CLAUDE.md § Timezone. */
       /* In the reader's language, never the browser's: a Hebrew card printed
          "Nov 17" because `undefined` takes the browser locale. */
+      /*
+       * ───────────────────────────────────────────────────────────────────────
+       * EXCEPT A DATE-ONLY VALUE, WHICH IS NOT AN INSTANT AT ALL.
+       *
+       * The same bug `onDay` already documents and guards against, in the dep
+       * every card's dates go through. `new Date('2026-10-15')` is UTC
+       * midnight, and the business clock here is America/New_York, so an
+       * invoice due on the 15th printed "14 באוק׳" on the client-reply card
+       * while the invoice itself said the 15th. Reported 2026-12-13.
+       *
+       * `timeZoneOptions` puts its own `timeZone` last on purpose, so this
+       * cannot be expressed by passing one — the escape hatch its comment
+       * names is formatting directly, which is what this does. Every real
+       * timestamp keeps the owner's zone, which is right for them.
+       * ───────────────────────────────────────────────────────────────────────
+       */
       day: iso =>
         iso
-          ? new Date(iso).toLocaleString(
-              localeFor(language),
-              timeZoneOptions({ day: 'numeric', month: 'short' })
-            )
+          ? DATE_ONLY.test(iso)
+            ? new Date(iso).toLocaleString(localeFor(language), {
+                day: 'numeric',
+                month: 'short',
+                timeZone: 'UTC',
+              })
+            : new Date(iso).toLocaleString(
+                localeFor(language),
+                timeZoneOptions({ day: 'numeric', month: 'short' })
+              )
           : '',
       /*
        * `waitedFor`, NOT `agoOf`.
@@ -2554,7 +2589,24 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
      * written, within the week, the box says so and the primary steps aside.
      */
     const ownerMayWrite = invoiceAwaitsOwnerNote(gap, item);
+    /*
+     * A REPLY THE AGENT WROTE, WAITING FOR ONE CHECK (ClickUp 1gaepaw148e).
+     *
+     * `answer_client` has no button of its own because the reply box sends.
+     * But when the agent already wrote the reply, the owner must see that a
+     * draft is waiting, so "Send the reply" comes back as the primary. It does
+     * not send blind: it brings the reply band into view, where the draft
+     * sits open (`replyAlwaysOpen`) and the box's own send goes.
+     */
+    const draftWaiting =
+      gap.id === 'client_reply_waiting' &&
+      Boolean(item.agentDrafted) &&
+      Boolean(item.draftBody?.trim()) &&
+      !item.answeredAt &&
+      Boolean(replySlot);
+    const replyBandId = `needs-you-reply-${key}`;
     const hasPrimary =
+      draftWaiting ||
       hostPrimary ||
       (Boolean(realAction) &&
         !THE_REPLY_BOX_DOES_THIS.has(realAction as string) &&
@@ -2591,6 +2643,11 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
     const onPrimary = () => {
       if (ownerMayWrite) {
         setOpenCard(rowKey(gap, item));
+        return;
+      }
+      if (draftWaiting) {
+        setOpenCard(key);
+        document.getElementById(replyBandId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         return;
       }
       if (gap.id === 'refund_requested') {
@@ -2828,15 +2885,46 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
       Boolean(realAction) &&
       !THE_REPLY_BOX_DOES_THIS.has(realAction as string);
 
+    /*
+     * ───────────────────────────────────────────────────────────────────────
+     * THE HEADLINE STOPS ASKING ONCE THE OWNER HAS DONE IT.
+     *
+     * Owner rule, 2026-12-13: "any card that the user can or needs to take
+     * action on, and he did, and it is not closing the card, we need to
+     * update the title." Several cards deliberately survive the press — a
+     * chased invoice is still unpaid, a chased quote is still out — and the
+     * card acknowledged that everywhere EXCEPT the one line read first. It
+     * drops the action, says "You reminded them today" lower down, and keeps
+     * a headline written for the moment before.
+     *
+     * The test is the one the card already makes: these three are precisely
+     * the states in which the action is no longer offered (see `hasPrimary`).
+     * Where the card still asks, the headline still asks with it, so this
+     * cannot silence a row that genuinely needs something. `platformChasing`
+     * is deliberately not here: the owner did not do that one, and
+     * `handledNote` already says who did.
+     *
+     * `client_reply_waiting` carries its own answered headline in the
+     * presenter, where `answeredAt` alone decides it and no window is needed.
+     * ───────────────────────────────────────────────────────────────────────
+     */
+    /* No `|| card.kind` fallback: `t` answers a missing key with the key
+       itself, so one would never fire and would read as a safety net that
+       is not there. The guard test pins the key into all three tables
+       instead, which is the thing that actually has to hold. */
+    const kind =
+      chasedThisWeek || ownerChasedToday ? t('gaps.card.kind.chased_waiting') : card.kind;
+
     return (
       <NeedsYouItemCard
-        kind={card.kind}
+        kind={kind}
         how={card.how}
         iconPath={card.iconPath}
         who={item.name}
         whoEmail={item.contactEmail ?? undefined}
         figure={card.figure}
         figureOf={card.figureOf}
+        nextStep={card.nextStep}
         words={card.words}
         why={card.why}
         handledNote={handledNote}
@@ -2844,7 +2932,13 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
           hasPrimary
             ? ownerMayWrite
               ? t('gaps.action.write_yourself')
-              : primaryLabel
+              : draftWaiting
+                ? /* It opens the draft, it does not send it (SA review), so it
+                     does not say "Send". */
+                  t('gaps.card.check_and_send') !== 'gaps.card.check_and_send'
+                  ? t('gaps.card.check_and_send')
+                  : 'Check and send'
+                : primaryLabel
             : undefined
         }
         onPrimary={hasPrimary ? onPrimary : undefined}
@@ -2952,7 +3046,10 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         }
         /* The band the owner should look at next. Set only once the message
            exists, which is the moment the work moves down there. */
-        replyAccent={declining && Boolean(draftHeld)}
+        replyAccent={(declining && Boolean(draftHeld)) || draftWaiting}
+        /* The agent's draft is the next step, so it stays visible. */
+        replyAlwaysOpen={draftWaiting}
+        replyId={replyBandId}
         secondaries={[...card.secondaries.filter(s => canRun(s.action)).map(s => ({
           label: s.label,
           /* THIS row is working, not the card. `answerRefund` fetches the
@@ -3889,23 +3986,50 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         task already being answered automatically — the list is the card, and a
         control offering to hide it would leave the card blank.
       */}
+      {/*
+        ─────────────────────────────────────────────────────────────────────
+        THE WAY INTO THE REST OF THE LIST, DRAWN AS A CONTROL.
+
+        Owner, 2026-12-13: Needs-you is how the day gets managed, so the one
+        line that opens the other twenty-five has to be findable. It was set
+        in the same muted grey as the captions around it, with a bare arrow at
+        the far edge, and read as a caption rather than something to press.
+
+        The words carry the accent and the arrow sits in a chip of it, so the
+        row is the brightest thing below the fold without becoming a second
+        filled button competing with the task's own answer. The collapse
+        direction stays quiet: closing a list the owner opened is not a thing
+        to advertise.
+        ─────────────────────────────────────────────────────────────────────
+      */}
       {lead && total > 1 && (
         <button
           type="button"
           onClick={() => setExpanded(v => !v)}
-          className="w-full flex items-center justify-between text-[13px] mt-3 pt-3"
+          className="group w-full flex items-center justify-between gap-3 text-[13px] mt-3 pt-3 font-semibold transition-colors"
           style={{
             borderTop: '1px solid color-mix(in srgb, var(--v2-border) 50%, transparent)',
-            color: 'var(--v2-text-secondary)',
+            color: expanded ? 'var(--v2-text-secondary)' : 'var(--v2-primary)',
             background: 'transparent',
           }}
         >
-          <span>
+          <span className="group-hover:underline">
             {expanded
               ? t('gaps.lead.collapse')
               : t('gaps.lead.more').replace('{n}', String(total - 1))}
           </span>
-          <span aria-hidden="true" className="text-[var(--v2-text-muted)]">
+          <span
+            aria-hidden="true"
+            className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full text-[13px] transition-transform group-hover:translate-x-0 group-active:scale-95"
+            style={
+              expanded
+                ? { color: 'var(--v2-text-muted)' }
+                : {
+                    color: 'var(--v2-primary)',
+                    background: 'color-mix(in srgb, var(--v2-primary) 16%, transparent)',
+                  }
+            }
+          >
             {expanded ? '×' : (isRTL ? '←' : '→')}
           </span>
         </button>

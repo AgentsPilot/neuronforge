@@ -1049,7 +1049,41 @@ export function RefundModal({
       const data = await response.json();
 
       if (!response.ok || !data.success) {
-        throw new Error(data.error || 'Failed to process refund');
+        /*
+         * Money fix B #5: when the owner also asked to cancel the booking or
+         * stop the plan, the server ran neither because the refund did not all
+         * go through. Say which, so nobody believes the booking is off.
+         */
+        const followUps: string | undefined = data.data?.follow_ups ?? data.follow_ups;
+        const what = stopPlan && deleteBooking ? 'both' : stopPlan ? 'plan' : 'booking';
+        const followUpLine =
+          followUps === 'not_run_refund_incomplete'
+            ? t(`payments.refund.follow_ups_not_run_${what}`)
+            : followUps === 'waiting_for_refund'
+              ? t(`payments.refund.follow_ups_waiting_${what}`)
+              : '';
+        /*
+         * SA CR-2: the server's #7a refusals come with a structured reason, so
+         * the most important line is said in the owner's language. The
+         * server's English text is the fallback for any reason not known here.
+         */
+        const refusal = data.refusal as
+          | { kind?: string; amount?: number; currency?: string; date?: string }
+          | undefined;
+        const refusalKey = refusal?.kind ? `payments.refund.refusal.${refusal.kind}` : null;
+        const refusalText =
+          refusalKey && t(refusalKey) !== refusalKey
+            ? t(refusalKey, {
+                amount:
+                  typeof refusal?.amount === 'number' && refusal.currency
+                    ? formatMoney(refusal.amount, refusal.currency)
+                    : '',
+                date: refusal?.date ?? '',
+              })
+            : null;
+        throw new Error(
+          [refusalText || data.error || 'Failed to process refund', followUpLine].filter(Boolean).join(' ')
+        );
       }
 
       /*

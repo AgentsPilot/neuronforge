@@ -102,9 +102,11 @@ describe('called-off money has rows', () => {
 
 describe('each list states the figure it is made of', () => {
   it('computed from the same functions the tiles use', () => {
-    expect(section).toContain('const groupTotal = rows.reduce((sum, item) => {');
-    expect(section).toContain('const flow = itemFlow(item);');
-    expect(section).toContain('return sum + outstandingOf(item);');
+    /* Per currency since the money audit (2026-12-11, #8), through
+       `groupTotalsByCurrency`, which reads each row's `itemFlow`: the same
+       function the tiles use. `flow.outstanding` is `outstandingOf`. */
+    expect(section).toContain('const groupTotal = groupTotalsByCurrency(rows, flow =>');
+    expect(section).toContain(': flow.outstanding');
   });
 
   it('never by summing the rows a second way', () => {
@@ -127,7 +129,7 @@ describe('each list states the figure it is made of', () => {
      * is the whole agreement: Tal's read "$1,363.10 received" under a $713.03
      * header, $650.07 of it plan payments never made. Measured 2026-11-26.
      */
-    expect(section).toContain(".replace('{amount}', formatCurrency(groupTotal, rows[0].currency))");
+    expect(section).toContain(".replace('{amount}', groupTotal)");
     expect(section).not.toMatch(/sum \+ \(Number\(i\.amount\) \|\| 0\) - \(Number\(i\.refunded\) \|\| 0\)/);
   });
 });
@@ -154,7 +156,7 @@ describe('the tiles read as a sum, and cancelled is kept out of them', () => {
   });
 
   it('kept is the net figure, by that name', () => {
-    expect(section).toContain("['kept', totals.collected, STATUS_TONE.paid]");
+    expect(section).toContain("['kept', totals.collected, STATUS_TONE.paid, (c: MoneyCurrencyTotals) => c.collected]");
   });
 
   it('the refunded tile shows the subtraction it stands for', () => {

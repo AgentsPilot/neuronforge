@@ -159,7 +159,12 @@ import { authAccountRepository } from '@/lib/repositories/AuthAccountRepository'
 import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
 import { userPreferencesRepository } from '@/lib/repositories/UserPreferencesRepository';
 import type { IssueReport, IssueReportOutboxRow } from '@/lib/repositories/types';
-import { issueReportAccountEmailState, renderIssueReportSupportEmail } from '@/lib/email/templates/issue-report-support';
+import {
+  issueReportAccountEmailState,
+  issueReportAdminPath,
+  renderIssueReportSupportEmail,
+} from '@/lib/email/templates/issue-report-support';
+import { platformUrl } from '@/lib/utils/origins';
 import {
   issueReportAcknowledgementLanguageFor,
   renderIssueReportAcknowledgementEmail,
@@ -493,7 +498,15 @@ async function deliverSupportEmail(
   }
 
   const emailState = issueReportAccountEmailState(identity.data.email);
-  const email = renderIssueReportSupportEmail({ report: emailReportOf(report.data), accountEmail: identity.data.email });
+  // Admin side D-21: the one link, to this report on the admin page, built from
+  // the reference alone so it is the same on every attempt of this row. The
+  // origin is `platformUrl`, which already feeds the logo (see the payload note
+  // at the top): change it only while this queue has no row between attempts.
+  const email = renderIssueReportSupportEmail({
+    report: emailReportOf(report.data),
+    accountEmail: identity.data.email,
+    adminReportUrl: platformUrl(issueReportAdminPath(report.data.reference)),
+  });
 
   const sendResult = await sendEmail({
     kind: 'transactional',

@@ -61,7 +61,9 @@ describe('the contact money summary renders every independent bucket', () => {
   it('formats the cancelled figure as money in the contact currency', () => {
     // Printing a raw number here would read as a count of cancelled bookings
     // rather than the sum they were worth.
-    expect(section).toMatch(/formatCurrency\(totals\.cancelled, moneyItems\[0\]\.currency\)/);
+    // One figure per currency since the money audit (2026-12-11, #8): the
+    // first row's currency labelled a sum of every currency.
+    expect(section).toMatch(/fig\(c => c\.cancelled\)/);
   });
 
   it('labels it with a translated key', () => {

@@ -33,7 +33,7 @@ import {
   type TriggerableProcess,
 } from '@/lib/business-os/insight/kernel/TriggerableProcesses';
 import { DEFAULT_OVERDUE_DAYS, overdueMilestones } from '@/lib/payments/overdueMilestones';
-import type { JobId, SenderId } from './jobs';
+import type { JobId } from './jobs';
 
 /** Every sender of one job, found by its `jobId` on the existing entries. */
 export interface JobSenders {
@@ -80,14 +80,11 @@ export function sendersForJob(jobId: JobId): JobSenders {
  */
 export const AGENT_TAIL_STARTS_AFTER_DAYS = Math.max(...DEFAULT_OVERDUE_DAYS);
 
-/** One sender's stretch of an invoice's life, in days past due. */
-export interface SenderWindow {
-  sender: SenderId;
-  /** Exclusive lower bound; `null` means from before the due date. */
-  afterDay: number | null;
-  /** Inclusive upper bound; `null` means no end. */
-  throughDay: number | null;
-}
+/* `SenderWindow` and `windowForDay` live in `./senderWindow` (pure, so the
+   browser can use them too) and are re-exported here unchanged. */
+import type { SenderWindow } from './senderWindow';
+export { windowForDay } from './senderWindow';
+export type { SenderWindow } from './senderWindow';
 
 export interface InvoiceOrderFacts {
   /** The owner's `payment_overdue_reminder_days`, raw; null means default. */
@@ -138,20 +135,6 @@ export function invoiceChaseOrder(facts: InvoiceOrderFacts): SenderWindow[] {
   return windows;
 }
 
-/**
- * The window holding this day, or null when no automatic sender reaches it
- * (the owner's). A day we cannot read is the owner's: an item we cannot place
- * in time is one we must not hide.
- */
-export function windowForDay(windows: readonly SenderWindow[], ageDays: number): SenderWindow | null {
-  if (!Number.isFinite(ageDays)) return null;
-  for (const window of windows) {
-    const afterStart = window.afterDay === null || ageDays > window.afterDay;
-    const beforeEnd = window.throughDay === null || ageDays <= window.throughDay;
-    if (afterStart && beforeEnd) return window;
-  }
-  return null;
-}
 
 /**
  * Is the job's gating chaser switched off?

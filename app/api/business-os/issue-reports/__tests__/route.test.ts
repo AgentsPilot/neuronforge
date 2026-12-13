@@ -37,6 +37,19 @@ jest.mock('@/lib/auth', () => ({ getUser: () => mockGetUser() }));
 const mockFlag = jest.fn();
 jest.mock('@/lib/utils/featureFlags', () => ({ isIssueReportingEnabled: () => mockFlag() }));
 
+// User side (workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_5_WORKPLAN.md, SA Q-S3,
+// RC-8): the pilot lists and the context builder, mocked at their modules.
+const mockOpenFor = jest.fn();
+const mockContextOpenFor = jest.fn();
+jest.mock('@/lib/business-os/issue-reports/issueReportAccess', () => ({
+  isIssueReportingOpenFor: (...a: unknown[]) => mockOpenFor(...a),
+  isIssueReportContextOpenFor: (...a: unknown[]) => mockContextOpenFor(...a),
+}));
+const mockBuildContext = jest.fn();
+jest.mock('@/lib/business-os/issue-reports/issueReportServerContext', () => ({
+  buildIssueReportStoredContext: (...a: unknown[]) => mockBuildContext(...a),
+}));
+
 const mockRateLimitAccount = jest.fn();
 jest.mock('@/lib/security/rateLimit', () => ({
   rateLimitAccount: (...a: unknown[]) => mockRateLimitAccount(...a),
@@ -146,6 +159,9 @@ beforeEach(() => {
   mockRateLimitAccount.mockResolvedValue(allowed());
   mockStore.mockImplementation(async (input: Record<string, unknown>) => ({ data: storedRow(input), error: null }));
   mockLogAndFlush.mockResolvedValue(undefined);
+  mockOpenFor.mockReturnValue(true);
+  mockContextOpenFor.mockReturnValue(true);
+  mockBuildContext.mockImplementation(async ({ browser }: { browser: Record<string, unknown> }) => ({ ...browser, appVersion: 'abc1234' }));
 });
 
 afterEach(() => {
@@ -343,6 +359,8 @@ describe('rate limit (CR-4, SR-8)', () => {
     expect(await read(response)).toEqual({
       success: false,
       code: 'issue_report_rate_limited',
+      // User side, SA RC-3: the additive field naming the window.
+      window: 'hourly',
       error: 'Too many reports in a short time. Please try again later.',
       retryAfterSeconds: 1834,
     });
@@ -360,6 +378,8 @@ describe('rate limit (CR-4, SR-8)', () => {
     expect(response.status).toBe(429);
     const body = await read(response);
     expect(body.code).toBe('issue_report_rate_limited');
+    // User side, SA RC-3: same code, the daily window named.
+    expect(body.window).toBe('daily');
     expect(body.retryAfterSeconds).toBe(40000);
     expect(response.headers.get('retry-after')).toBe('40000');
     expect(mockRateLimitAccount).toHaveBeenCalledTimes(2);
@@ -456,7 +476,9 @@ describe('logs, audit, area, environment, correlation id', () => {
     const line = loggerMock.__calls.find((c) => c.args[1] === 'Issue report submitted');
     expect(line?.level).toBe('info');
     const fields = line?.args[0] as Record<string, unknown>;
-    expect(Object.keys(fields).sort()).toEqual(['area', 'categoryHint', 'durationMs', 'environment', 'reference', 'reportId', 'userId']);
+    // User side: + hasContext, a boolean that carries no user content.
+    expect(Object.keys(fields).sort()).toEqual(['area', 'categoryHint', 'durationMs', 'environment', 'hasContext', 'reference', 'reportId', 'userId']);
+    expect(typeof fields.hasContext).toBe('boolean');
     expect(fields).toMatchObject({ userId: USER.id, reportId: REPORT_ID, reference: REFERENCE, area: 'crm', categoryHint: 'bug' });
   });
 
@@ -640,5 +662,122 @@ describe('slice 1.3b: invisible code points in page are refused (SA 1.3 RC-10, Â
     for (const source of [submit, template]) {
       expect(source).not.toMatch(/0x202[aAeE]|0x206[69]|0x[fF][eE][fF][fF]/);
     }
+  });
+});
+
+describe('user side: the pilot list (SA Q-S3)', () => {
+  it('an account off the M1 list: 404 not_found after the session; nothing counted or stored', async () => {
+    mockOpenFor.mockReturnValue(false);
+    const response = await POST(post(validBody()));
+    expect(response.status).toBe(404);
+    expect((await read(response)).code).toBe('not_found');
+    expect(mockGetUser).toHaveBeenCalledTimes(1);
+    expect(mockOpenFor).toHaveBeenCalledWith(USER.id);
+    expect(mockRateLimitAccount).not.toHaveBeenCalled();
+    expect(mockStore).not.toHaveBeenCalled();
+  });
+
+  it('order: switch off is 404 before the session; no session is 401 before the list', async () => {
+    mockFlag.mockReturnValue(false);
+    await POST(post(validBody()));
+    expect(mockGetUser).not.toHaveBeenCalled();
+    expect(mockOpenFor).not.toHaveBeenCalled();
+    mockFlag.mockReturnValue(true);
+    mockGetUser.mockResolvedValue(null);
+    const response = await POST(post(validBody()));
+    expect(response.status).toBe(401);
+    expect(mockOpenFor).not.toHaveBeenCalled();
+  });
+});
+
+describe('user side: the 429 names its window (SA RC-3)', () => {
+  it('the window is the only new field; retryAfterSeconds is unchanged', async () => {
+    mockRateLimitAccount.mockResolvedValueOnce(refused(10));
+    const body = await read(await POST(post(validBody())));
+    expect(Object.keys(body).sort()).toEqual(['code', 'error', 'retryAfterSeconds', 'success', 'window']);
+  });
+});
+
+describe('user side: the M2 context (D-7, D-8, SA RC-8)', () => {
+  const browserContext = {
+    device: { browser: 'Chrome', browserVersion: '131', os: 'macOS', deviceClass: 'desktop', viewport: { width: 1440, height: 900 } },
+    ui: { language: 'en', direction: 'ltr' },
+    errors: [],
+    failedRequests: [],
+  };
+
+  it('a context is built on the server and stored with the report', async () => {
+    const response = await POST(post(validBody({ context: browserContext })));
+    expect(response.status).toBe(201);
+    expect(mockContextOpenFor).toHaveBeenCalledWith(USER.id);
+    expect(mockBuildContext).toHaveBeenCalledTimes(1);
+    expect(mockBuildContext.mock.calls[0][0]).toMatchObject({ userId: USER.id, browser: browserContext });
+    expect(mockStore.mock.calls[0][0]).toMatchObject({ userId: USER.id, context: { ...browserContext, appVersion: 'abc1234' } });
+  });
+
+  it('unknown keys inside the context are stripped before the builder sees them; a client appVersion, timezone or plan is dropped', async () => {
+    await POST(post(validBody({ context: { ...browserContext, appVersion: 'forged', timezone: 'Forged/Zone', plan: 'Forged', secret: 'x' } })));
+    const seen = mockBuildContext.mock.calls[0][0].browser as Record<string, unknown>;
+    for (const key of ['appVersion', 'timezone', 'plan', 'secret']) expect(seen).not.toHaveProperty(key);
+  });
+
+  it('an unknown key at the top of the body is still a 400 (the body stays strict)', async () => {
+    const response = await POST(post(validBody({ contextExtra: {} })));
+    expect(response.status).toBe(400);
+  });
+
+  it('a context with eleven errors is a 400: the buffers are capped at ten', async () => {
+    const error = { type: 'TypeError', message: 'x', at: '2026-12-11T10:00:00.000Z' };
+    const response = await POST(post(validBody({ context: { errors: Array.from({ length: 11 }, () => error) } })));
+    expect(response.status).toBe(400);
+    expect(mockStore).not.toHaveBeenCalled();
+  });
+
+  it('M2 not open for the account: the context is ignored, the report is stored without it', async () => {
+    mockContextOpenFor.mockReturnValue(false);
+    const response = await POST(post(validBody({ context: browserContext })));
+    expect(response.status).toBe(201);
+    expect(mockBuildContext).not.toHaveBeenCalled();
+    expect(mockStore.mock.calls[0][0]).not.toHaveProperty('context');
+  });
+
+  it('the builder drops the context (null): the report is stored without it', async () => {
+    mockBuildContext.mockResolvedValue(null);
+    const response = await POST(post(validBody({ context: browserContext })));
+    expect(response.status).toBe(201);
+    expect(mockStore.mock.calls[0][0]).not.toHaveProperty('context');
+  });
+
+  it('the builder throws: the report still stands (201, stored without context, one warn)', async () => {
+    mockBuildContext.mockRejectedValue(new Error('boom'));
+    const response = await POST(post(validBody({ context: browserContext })));
+    expect(response.status).toBe(201);
+    expect(mockStore.mock.calls[0][0]).not.toHaveProperty('context');
+    expect(loggerMock.__calls.some((c) => c.level === 'warn' && (c.args[0] as Record<string, unknown>).code === 'issue_report_context_failed')).toBe(true);
+  });
+
+  it('no context in the body: the builder is never called and the store call has the six keys of before', async () => {
+    await POST(post(validBody()));
+    expect(mockBuildContext).not.toHaveBeenCalled();
+    expect(Object.keys(mockStore.mock.calls[0][0]).sort()).toEqual(['area', 'categoryHint', 'environment', 'message', 'page', 'userId']);
+  });
+
+  it('a context value never appears in a log line', async () => {
+    const sentinel = 'SENTINEL-CONTEXT-VALUE';
+    await POST(post(validBody({ context: { ...browserContext, errors: [{ type: 'TypeError', message: sentinel, at: '2026-12-11T10:00:00.000Z' }] } })));
+    expect(JSON.stringify(loggerMock.__calls)).not.toContain(sentinel);
+  });
+});
+
+describe('user side: the server pass on the page (D-5, task A.8; SA code review 3)', () => {
+  it('a raw record id in the page is stored as :id, and the area still comes from the path', async () => {
+    const response = await POST(post(validBody({ page: '/business-os/crm/contacts/3f9c1111-2222-4333-8444-55555555a12e' })));
+    expect(response.status).toBe(201);
+    expect(mockStore.mock.calls[0][0]).toMatchObject({ page: '/business-os/crm/contacts/:id', area: 'crm' });
+  });
+
+  it('an all-digit segment is replaced too; a word segment is kept', async () => {
+    await POST(post(validBody({ page: '/business-os/money/12345' })));
+    expect(mockStore.mock.calls[0][0]).toMatchObject({ page: '/business-os/money/:id' });
   });
 });

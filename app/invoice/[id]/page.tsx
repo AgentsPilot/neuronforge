@@ -219,6 +219,12 @@ export default async function InvoicePage({ params, searchParams }: PageProps) {
     profile,
   });
   const isCancelled = paymentStatus === 'cancelled';
+  /*
+   * The BILL was cancelled by the owner (money audit #3). Not the same as
+   * `isCancelled` above, which is a checkout the client abandoned. A cancelled
+   * bill is not owed: it says so and offers no way to pay it.
+   */
+  const billCancelled = invoice.status === 'cancelled' && !isPaid;
   const isOverdue = invoice.status === 'overdue';
 
   const formatAmount = (amount: number, currency: string) => {
@@ -327,7 +333,28 @@ export default async function InvoicePage({ params, searchParams }: PageProps) {
         </div>
       )}
 
-      {isCancelled && (
+      {billCancelled && (
+        <div
+          className="mb-4 flex items-center gap-3 p-4"
+          style={{
+            background: 'var(--ap-surface-2)',
+            border: '1px solid var(--ap-border)',
+            borderRadius: 'var(--ap-radius-md)',
+          }}
+        >
+          <AlertCircle className="h-5 w-5 shrink-0" style={{ color: 'var(--ap-text-muted)' }} />
+          <div>
+            <p className="font-semibold" style={{ color: 'var(--ap-text)' }}>
+              {t('billCancelled')}
+            </p>
+            <p className="text-sm" style={{ color: 'var(--ap-text-muted)' }}>
+              {t('billCancelledDesc')}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {isCancelled && !billCancelled && (
         <div
           className="mb-4 flex items-center gap-3 p-4"
           style={{
@@ -402,15 +429,22 @@ export default async function InvoicePage({ params, searchParams }: PageProps) {
                   ...labelCase,
                   ...(isPaid
                     ? { background: '#DCFCE7', color: '#166534' }
-                    : isOverdue
-                      ? { background: '#FEE2E2', color: '#991B1B' }
-                      : { background: '#FEF3C7', color: '#92400E' }),
+                    : billCancelled
+                      ? { background: 'var(--ap-surface-2)', color: 'var(--ap-text-muted)' }
+                      : isOverdue
+                        ? { background: '#FEE2E2', color: '#991B1B' }
+                        : { background: '#FEF3C7', color: '#92400E' }),
                 }}
               >
                 {isPaid ? (
                   <>
                     <CheckCircle className="h-3.5 w-3.5" />
                     {t('paid')}
+                  </>
+                ) : billCancelled ? (
+                  <>
+                    <AlertCircle className="h-3.5 w-3.5" />
+                    {t('billCancelledBadge')}
                   </>
                 ) : isOverdue ? (
                   <>
@@ -573,8 +607,10 @@ export default async function InvoicePage({ params, searchParams }: PageProps) {
           </div>
         )}
 
-        {/* Paying is what this page is for, so it is the visual climax. */}
-        {!isPaid && (
+        {/* Paying is what this page is for, so it is the visual climax.
+            Not for a bill the owner cancelled: nothing is owed on it, by card
+            or by transfer (money audit #3). */}
+        {!isPaid && !billCancelled && (
           <div
             className="p-6"
             style={{

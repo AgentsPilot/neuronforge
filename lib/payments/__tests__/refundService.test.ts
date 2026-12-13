@@ -13,12 +13,22 @@
  */
 
 const stripeRefundsCreate = jest.fn();
+/** Money fix B #7a: what `confirmPendingRefund` reads back from Stripe. */
+const stripeRefundsList = jest.fn();
 
 jest.mock('stripe', () =>
   jest.fn().mockImplementation(() => ({
-    refunds: { create: stripeRefundsCreate },
+    refunds: { create: stripeRefundsCreate, list: stripeRefundsList },
   }))
 );
+
+/*
+ * The SDK's REAL error classes (SA C-9), so the refused-or-unknown rule is
+ * tested against the shapes Stripe actually throws. `stripe` itself is mocked
+ * above, so they come from the actual module.
+ */
+const StripeErrors = (jest.requireActual('stripe') as { errors: Record<string, new (raw: Record<string, unknown>) => Error> }).errors;
+const stripeError = (name: string, raw: Record<string, unknown>) => new StripeErrors[name](raw);
 
 /** A chainable Supabase stand-in driven by a per-table script. */
 const dbState: {
@@ -116,10 +126,13 @@ jest.mock('@/lib/supabaseServer', () => ({
  * Answers `{ count: 1 }` unless a test says otherwise.
  */
 const applyStripeRefundState = jest.fn();
+/** Money fix B #7a: earlier app refunds on this payment whose outcome is unknown. */
+const listUnconfirmed = jest.fn();
 
 jest.mock('@/lib/repositories/PaymentRefundRepository', () => ({
   paymentRefundRepository: {
     applyStripeRefundState: (...args: unknown[]) => applyStripeRefundState(...args),
+    listUnconfirmed: (...args: unknown[]) => listUnconfirmed(...args),
   },
 }));
 
@@ -173,6 +186,10 @@ beforeEach(() => {
   process.env.STRIPE_SECRET_KEY = 'sk_test_x';
   applyStripeRefundState.mockReset();
   applyStripeRefundState.mockResolvedValue({ data: { count: 1 }, error: null });
+  listUnconfirmed.mockReset();
+  listUnconfirmed.mockResolvedValue({ data: [], error: null });
+  stripeRefundsList.mockReset();
+  stripeRefundsList.mockResolvedValue({ data: [], has_more: false });
   childLog.info.mockReset();
   childLog.warn.mockReset();
   childLog.error.mockReset();
@@ -454,9 +471,10 @@ describe('refundGroup', () => {
     stripeRefundsCreate
       .mockResolvedValueOnce({ id: 're_1', status: 'succeeded' })
       .mockResolvedValueOnce({ id: 're_2', status: 'succeeded' })
-      .mockRejectedValueOnce(Object.assign(new Error('insufficient funds'), {
-        code: 'balance_insufficient',
-      }));
+      // C-9: the SDK's real class, which carries the 400 Stripe answers with.
+      .mockRejectedValueOnce(
+        stripeError('StripeInvalidRequestError', { message: 'insufficient funds', statusCode: 400, code: 'balance_insufficient' })
+      );
 
     const result = await refundGroup({
       userId: 'user-1',
@@ -562,7 +580,7 @@ describe('refund — replay and failure', () => {
 
   it('leaves the ledger row failed when Stripe refuses, and reports it', async () => {
     stripeRefundsCreate.mockRejectedValue(
-      Object.assign(new Error('Insufficient funds'), { code: 'balance_insufficient' })
+      stripeError('StripeInvalidRequestError', { message: 'Insufficient funds', statusCode: 400, code: 'balance_insufficient' })
     );
 
     const result = await refund({ userId: 'user-1', transactionId: 'tx-1', source: 'app' });
@@ -672,7 +690,9 @@ describe('refund — post-reply ledger writes do not overwrite the webhook (A-4)
   });
 
   it('A4-1: the catch write goes through applyStripeRefundState too, with the same expectation', async () => {
-    stripeRefundsCreate.mockRejectedValue(Object.assign(new Error('card_declined'), { code: 'card_declined' }));
+    stripeRefundsCreate.mockRejectedValue(
+      stripeError('StripeCardError', { message: 'card_declined', statusCode: 402, code: 'card_declined' })
+    );
 
     const result = await refund({ userId: 'user-1', transactionId: 'tx-1', source: 'app', clientRequestId: 'a4-2' });
 
@@ -685,17 +705,17 @@ describe('refund — post-reply ledger writes do not overwrite the webhook (A-4)
     expect(dbState.updates).toEqual([]);
   });
 
-  it("A4-2: a lost reply does not turn the webhook's succeeded into failed (count 0 → info, no further write)", async () => {
-    // Stripe made the refund, the reply was lost, and the webhook recorded it
-    // first: the compare-and-set finds no `pending` row with a null Stripe id.
+  it("A4-2: a lost reply writes nothing, so it can never turn the webhook's succeeded into failed", async () => {
+    // Stripe made the refund, the reply was lost. Money fix B #7a: an unknown
+    // outcome is not written at all, so there is nothing to overwrite. The
+    // CAS case (a real refusal meeting the webhook's row) is kept separately
+    // under "Money fix B #7a" (SA C-9).
     stripeRefundsCreate.mockRejectedValue(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
-    applyStripeRefundState.mockResolvedValue({ data: { count: 0 }, error: null });
 
     const result = await refund({ userId: 'user-1', transactionId: 'tx-1', source: 'app', clientRequestId: 'a4-3' });
 
-    expect(result.ok).toBe(false);
-    expect(applyStripeRefundState).toHaveBeenCalledTimes(1);
-    expect(infoMessages()).toContain("Webhook already recorded Stripe's answer; keeping it");
+    expect(result).toMatchObject({ ok: false, code: 'IN_FLIGHT' });
+    expect(applyStripeRefundState).not.toHaveBeenCalled();
     expect(dbState.updates).toEqual([]);
   });
 
@@ -722,7 +742,9 @@ describe('refund — post-reply ledger writes do not overwrite the webhook (A-4)
   });
 
   it('C-2: a failed catch-path write is logged and the existing error result is returned', async () => {
-    stripeRefundsCreate.mockRejectedValue(Object.assign(new Error('Insufficient funds'), { code: 'balance_insufficient' }));
+    stripeRefundsCreate.mockRejectedValue(
+      stripeError('StripeInvalidRequestError', { message: 'Insufficient funds', statusCode: 400, code: 'balance_insufficient' })
+    );
     applyStripeRefundState.mockResolvedValue({ data: null, error: { code: 'XX000', message: 'db down' } });
 
     const result = await refund({ userId: 'user-1', transactionId: 'tx-1', source: 'app', clientRequestId: 'c2-2' });
@@ -754,6 +776,8 @@ describe('refund — what Stripe answered is what is recorded (slice 3)', () => 
         code: 'IN_FLIGHT',
         message:
           'Stripe has accepted this refund and is still processing it. It will show as refunded once Stripe confirms. Do not refund it again.',
+        // Money fix B #7a: the row this request opened.
+        refundId: 'refund-row-1',
       });
       expect(patchWritten()).toMatchObject({ status: 'pending', processor_refund_id: 're_s3' });
       // C-8: absent, not null, so a webhook's time is never blanked.
@@ -1186,5 +1210,188 @@ describe('refund — card money after the processor is gone', () => {
       refundable: true,
       recordable: false,
     });
+  });
+});
+
+/**
+ * Money fix B #7a (audit R-2), SA conditions C-3, C-4, C-5, C-9.
+ *
+ * A reply that never arrived is not a refusal: Stripe may have made the refund.
+ * The row stays `pending` (it holds its budget), the caller hears IN_FLIGHT,
+ * and a NEW refund on the same payment is refused until the earlier one is
+ * known, because the over-refund guard alone lets a second partial (40 + 40 of
+ * 100) through.
+ */
+describe('Money fix B #7a: an unknown outcome is not a failure', () => {
+  const failedPatches = () =>
+    applyStripeRefundState.mock.calls
+      .map(call => call[4] as Record<string, unknown>)
+      .filter(patch => patch.status === 'failed');
+
+  it.each([
+    ['StripeConnectionError (no reply at all)', () => stripeError('StripeConnectionError', { message: 'Request timed out' })],
+    ['StripeAPIError 500', () => stripeError('StripeAPIError', { message: 'server error', statusCode: 500 })],
+    ['StripeIdempotencyError 409 (same key still in progress)', () =>
+      stripeError('StripeIdempotencyError', { message: 'in use', statusCode: 409, code: 'idempotency_key_in_use' })],
+    ['a plain socket error carrying a Node code', () => Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })],
+  ])('%s leaves the row pending and answers IN_FLIGHT', async (_label, make) => {
+    stripeRefundsCreate.mockRejectedValue(make());
+
+    const result = await refund({ userId: 'user-1', transactionId: 'tx-1', amount: 40, source: 'app', clientRequestId: 'lost-1' });
+
+    expect(failedPatches()).toEqual([]);
+    expect(result).toMatchObject({ ok: false, code: 'IN_FLIGHT', refundId: 'refund-row-1' });
+  });
+
+  it('a real refusal (StripeCardError 402) is still recorded failed', async () => {
+    stripeRefundsCreate.mockRejectedValue(
+      stripeError('StripeCardError', { message: 'declined', statusCode: 402, code: 'card_declined' })
+    );
+
+    const result = await refund({ userId: 'user-1', transactionId: 'tx-1', source: 'app', clientRequestId: 'refused-1' });
+
+    expect(result).toMatchObject({ ok: false, code: 'PROCESSOR_ERROR' });
+    expect(failedPatches()).toHaveLength(1);
+  });
+
+  it("C-9: on a real refusal the CAS still keeps the webhook's succeeded (count 0 → info, no second write)", async () => {
+    stripeRefundsCreate.mockRejectedValue(
+      stripeError('StripeInvalidRequestError', { message: 'nope', statusCode: 400, code: 'charge_already_refunded' })
+    );
+    applyStripeRefundState.mockResolvedValue({ data: { count: 0 }, error: null });
+
+    const result = await refund({ userId: 'user-1', transactionId: 'tx-1', source: 'app', clientRequestId: 'c9-1' });
+
+    expect(result.ok).toBe(false);
+    expect(applyStripeRefundState).toHaveBeenCalledTimes(1);
+    expect(childLog.info.mock.calls.map(call => call[1])).toContain("Webhook already recorded Stripe's answer; keeping it");
+    expect(dbState.updates).toEqual([]);
+  });
+});
+
+describe('Money fix B #7a: a new refund waits for an unconfirmed one on the same payment', () => {
+  const earlier = (ageMinutes: number) => ({
+    id: 'earlier-row',
+    amount: 40,
+    currency: 'ILS',
+    created_at: new Date(Date.now() - ageMinutes * 60_000).toISOString(),
+    stripe_connect_account_id: 'acct_1',
+  });
+
+  it('refuses, and never calls Stripe, while the earlier one cannot be found yet (C-4 names it)', async () => {
+    listUnconfirmed.mockResolvedValue({ data: [earlier(3)], error: null });
+
+    const result = await refund({ userId: 'user-1', transactionId: 'tx-1', amount: 40, source: 'app', clientRequestId: 'second-1' });
+
+    expect(stripeRefundsCreate).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, code: 'IN_FLIGHT' });
+    expect((result as { message: string }).message).toMatch(/40/);
+    expect((result as { message: string }).message).toMatch(/Stripe dashboard/);
+    expect(dbState.insertedKeys).toEqual([]);
+  });
+
+  it('C-4: refuses with the same named message when Stripe cannot be reached', async () => {
+    listUnconfirmed.mockResolvedValue({ data: [earlier(30)], error: null });
+    stripeRefundsList.mockRejectedValue(stripeError('StripeConnectionError', { message: 'down' }));
+
+    const result = await refund({ userId: 'user-1', transactionId: 'tx-1', amount: 40, source: 'app', clientRequestId: 'second-2' });
+
+    expect(stripeRefundsCreate).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, code: 'IN_FLIGHT' });
+    expect((result as { message: string }).message).toMatch(/Stripe dashboard/);
+    expect(applyStripeRefundState).not.toHaveBeenCalled();
+  });
+
+  it('C-5: when the earlier one turns out to have gone through, records it and refuses this one once', async () => {
+    listUnconfirmed.mockResolvedValue({ data: [earlier(3)], error: null });
+    stripeRefundsList.mockResolvedValue({
+      data: [{ id: 're_earlier', status: 'succeeded', metadata: { [REFUND_ROW_ID_METADATA_KEY]: 'earlier-row' } }],
+      has_more: false,
+    });
+
+    const result = await refund({ userId: 'user-1', transactionId: 'tx-1', amount: 40, source: 'app', clientRequestId: 'second-3' });
+
+    expect(stripeRefundsCreate).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, code: 'NOT_REFUNDABLE' });
+    expect((result as { message: string }).message).toMatch(/went through/);
+    const [, , rowId, expected, patch] = applyStripeRefundState.mock.calls[0];
+    expect([rowId, expected]).toEqual(['earlier-row', { status: 'pending', processorRefundId: null }]);
+    expect(patch).toMatchObject({ status: 'succeeded', processor_refund_id: 're_earlier' });
+  });
+
+  it('C-5: when Stripe never made the earlier one (older than 10 min), marks it failed and carries on', async () => {
+    listUnconfirmed.mockResolvedValue({ data: [earlier(30)], error: null });
+    stripeRefundsCreate.mockResolvedValue({ id: 're_new', status: 'succeeded' });
+
+    const result = await refund({ userId: 'user-1', transactionId: 'tx-1', amount: 40, source: 'app', clientRequestId: 'second-4' });
+
+    const [, , rowId, , patch] = applyStripeRefundState.mock.calls[0];
+    expect(rowId).toBe('earlier-row');
+    expect(patch).toMatchObject({ status: 'failed', failure_code: 'not_created_at_stripe' });
+    expect(stripeRefundsCreate).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ ok: true, processorRefundId: 're_new' });
+  });
+});
+
+/**
+ * SA CR-2: the three new refusals carry a structured reason, so the dialog can
+ * say them in the owner's language. The English `message` stays for chat/logs.
+ */
+describe('Money fix B #7a: refusals the dialog can translate (CR-2)', () => {
+  const earlier = (ageMinutes: number) => ({
+    id: 'earlier-row',
+    amount: 40,
+    currency: 'ILS',
+    created_at: '2026-12-10T09:00:00.000Z',
+    stripe_connect_account_id: 'acct_1',
+    idempotency_key: 'other',
+    ...(ageMinutes < 10 ? { created_at: new Date(Date.now() - ageMinutes * 60_000).toISOString() } : {}),
+  });
+
+  it('a lost reply says kind "unconfirmed"', async () => {
+    stripeRefundsCreate.mockRejectedValue(stripeError('StripeConnectionError', { message: 'timeout' }));
+
+    const result = await refund({ userId: 'user-1', transactionId: 'tx-1', amount: 40, source: 'app', clientRequestId: 'cr2-1' });
+
+    expect(result).toMatchObject({ ok: false, refusal: { kind: 'unconfirmed' } });
+  });
+
+  it('an earlier refund that went through says kind, amount and currency', async () => {
+    listUnconfirmed.mockResolvedValue({ data: [earlier(3)], error: null });
+    stripeRefundsList.mockResolvedValue({
+      data: [{ id: 're_e', status: 'succeeded', metadata: { [REFUND_ROW_ID_METADATA_KEY]: 'earlier-row' } }],
+      has_more: false,
+    });
+
+    const result = await refund({ userId: 'user-1', transactionId: 'tx-1', amount: 40, source: 'app', clientRequestId: 'cr2-2' });
+
+    expect(result).toMatchObject({
+      ok: false,
+      refusal: { kind: 'earlier_went_through', amount: 40, currency: 'ILS' },
+    });
+  });
+
+  it('an earlier refund that cannot be checked says kind, amount, currency and date', async () => {
+    listUnconfirmed.mockResolvedValue({ data: [earlier(30)], error: null });
+    stripeRefundsList.mockRejectedValue(stripeError('StripeConnectionError', { message: 'down' }));
+
+    const result = await refund({ userId: 'user-1', transactionId: 'tx-1', amount: 40, source: 'app', clientRequestId: 'cr2-3' });
+
+    expect(result).toMatchObject({
+      ok: false,
+      refusal: { kind: 'earlier_unconfirmed', amount: 40, currency: 'ILS', date: '2026-12-10' },
+    });
+  });
+
+  it('an earlier refund Stripe is still processing says kind "earlier_processing"', async () => {
+    listUnconfirmed.mockResolvedValue({ data: [earlier(3)], error: null });
+    stripeRefundsList.mockResolvedValue({
+      data: [{ id: 're_p', status: 'pending', metadata: { [REFUND_ROW_ID_METADATA_KEY]: 'earlier-row' } }],
+      has_more: false,
+    });
+
+    const result = await refund({ userId: 'user-1', transactionId: 'tx-1', amount: 40, source: 'app', clientRequestId: 'cr2-4' });
+
+    expect(result).toMatchObject({ ok: false, refusal: { kind: 'earlier_processing', amount: 40, currency: 'ILS' } });
   });
 });

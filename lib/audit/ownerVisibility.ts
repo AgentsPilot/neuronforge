@@ -126,6 +126,11 @@ export const AUDIT_ENTITY_OWNER_VISIBILITY = {
   // be written against 'issue_report': it needs its own 'operator' entity type
   // and an owner-policy migration.
   issue_report: 'owner',
+  // Issue reporting admin side (D-11, SA RC-5; migration 20261163): the person on
+  // duty's status, category and screenshot-deletion entries, written against the
+  // owner's account (user_id = the owner, actor = the admin) like bos_queue_item,
+  // so the owner must not read them back.
+  issue_report_admin: 'operator',
 } as const satisfies Record<EntityType, AuditOwnerVisibility>;
 
 /**

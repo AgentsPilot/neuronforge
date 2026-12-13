@@ -335,8 +335,13 @@ describe('a deferred booking is not called paid before any money moves', () => {
     // when the plan has a booking. It left the webhook route for
     // `lib/payments/recordPlanPeriod.ts` so the settlement sweep could call the
     // same writer; this guard followed it rather than being relaxed.
+    //
+    // The booking is now the RESOLVED one (the plan row's, or its period's when
+    // the plan's link landed late), so a plan linked a moment after its payment
+    // still has its booking flipped. Same writer, same owner scope.
+    expect(record).toMatch(/const bookingId = links\.bookingId;/);
     expect(record).toMatch(
-      /if \(plan\.data\.booking_id\) \{\s*const \{ error: bookingError \} = await schedulingBookingRepository\.markPaidForOwner\(plan\.data\.booking_id, plan\.data\.user_id\)/
+      /if \(bookingId\) \{\s*const \{ error: bookingError \} = await schedulingBookingRepository\.markPaidForOwner\(bookingId, plan\.data\.user_id\)/
     );
     expect(record).not.toMatch(/from\(\s*['"`]scheduling_bookings['"`]\s*\)/);
 

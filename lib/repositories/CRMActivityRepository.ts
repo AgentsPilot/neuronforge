@@ -8,6 +8,7 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
 import { readAllPages } from './adminPagedRead';
+import { isMissingColumnError } from './supabaseErrorCodes';
 import type { AdminEnquiryActivityRow } from './types';
 
 const logger = createLogger({ service: 'CRMActivityRepository' });
@@ -43,6 +44,8 @@ export interface CRMActivityInsert {
   source_draft_id?: string | null;
   /** The draft as the agent wrote it, kept beside what was actually sent. */
   draft_body?: string | null;
+  /** The client's own message, verbatim from their mailbox (20261158). */
+  client_message?: string | null;
 }
 
 export interface CRMActivityRepositoryResult<T> {
@@ -149,15 +152,40 @@ export class CRMActivityRepository {
         'Creating CRM activity'
       );
 
-      const { data, error } = await this.supabase
+      const row = {
+        ...activity,
+        auto_logged: activity.auto_logged ?? false,
+        activity_date: activity.activity_date || new Date().toISOString()
+      };
+
+      let { data, error } = await this.supabase
         .from('crm_activities')
-        .insert({
-          ...activity,
-          auto_logged: activity.auto_logged ?? false,
-          activity_date: activity.activity_date || new Date().toISOString()
-        })
+        .insert(row)
         .select()
         .single();
+
+      /*
+       * RUNNING AHEAD OF 20261158 MUST NOT LOSE THE ROW.
+       *
+       * `client_message` is additive. If the code deploys before the column
+       * exists, the insert names a column PostgREST does not know and the
+       * WHOLE row is refused, which would drop every receptionist card. So
+       * that one error retries once without it; the activity is written as
+       * it would have been before this column existed.
+       */
+      if (error && 'client_message' in row && isMissingColumnError(error, 'client_message')) {
+        logger.warn(
+          { userId: activity.user_id, type: activity.activity_type },
+          'crm_activities.client_message missing; writing the activity without it'
+        );
+        const { client_message: _dropped, ...withoutMessage } = row;
+        void _dropped;
+        ({ data, error } = await this.supabase
+          .from('crm_activities')
+          .insert(withoutMessage)
+          .select()
+          .single());
+      }
 
       if (error) throw error;
 

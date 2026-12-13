@@ -74,6 +74,14 @@ export interface StripeInvoiceResult {
   status: string;
   amountDue: number;
   currency: string;
+  /**
+   * The sum of the lines before any discount, and how many lines there are.
+   * Returned by `createInvoice` only, so a caller can prove the draft carries
+   * exactly what it sent before making it payable (money audit #1).
+   * `lineCount` is absent when Stripe did not return the whole list.
+   */
+  subtotal?: number;
+  lineCount?: number;
 }
 
 export class StripeInvoiceService {
@@ -195,8 +203,19 @@ export class StripeInvoiceService {
         }
       );
 
-      // Add line items to the invoice
-      for (const item of lineItems) {
+      /*
+       * Add line items to the invoice.
+       *
+       * ONE KEY PER LINE, derived from the invoice's key (money audit #1).
+       * The create above is idempotent, so a repeat within 24 hours (a second
+       * load of the pay panel, two tabs, a retry after a failed finalise) gets
+       * the SAME draft back. These lines had no key, so every repeat added them
+       * again to that draft: INV-00045 (₪46.66) was charged ₪93.32. With a key
+       * per line, a repeat returns the line already added instead.
+       *
+       * Callers that pass no key are unchanged: no key, no derived keys.
+       */
+      for (const [index, item] of lineItems.entries()) {
         await this.stripe.invoiceItems.create(
           {
             customer: customerId,
@@ -207,7 +226,8 @@ export class StripeInvoiceService {
             currency
           },
           {
-            stripeAccount: connectAccountId
+            stripeAccount: connectAccountId,
+            ...(params.idempotencyKey ? { idempotencyKey: `${params.idempotencyKey}_line_${index}` } : {})
           }
         );
       }
@@ -233,7 +253,12 @@ export class StripeInvoiceService {
         invoicePdf: updatedInvoice.invoice_pdf,
         status: updatedInvoice.status || 'draft',
         amountDue: updatedInvoice.amount_due,
-        currency: updatedInvoice.currency
+        currency: updatedInvoice.currency,
+        subtotal: updatedInvoice.subtotal,
+        /* Only when the list is complete: a partial page would read as missing lines. */
+        ...(updatedInvoice.lines && !updatedInvoice.lines.has_more
+          ? { lineCount: updatedInvoice.lines.data.length }
+          : {})
       };
     } catch (error) {
       logger.error({ err: error, connectAccountId, customerEmail }, 'Failed to create Stripe invoice');

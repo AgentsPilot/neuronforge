@@ -23,12 +23,14 @@ const MIGRATIONS_DIR = join(process.cwd(), 'supabase', 'migrations');
 const OWNER_POLICY_ALTER = 'ALTER POLICY "Users can view their own audit logs"';
 
 // + bos_queue_item: ADMIN_BOS_CLEANUP slice 7b (SA OP-2 option 1, W7B-1; migration 20261035).
+// + issue_report_admin: issue reporting admin side (SA RC-5, RC-9; migration 20261163).
 const EXPECTED_HIDDEN = [
   'ai_action',
   'bos_queue_item',
   'business_os_account_plan',
   'business_os_credit_lot',
   'business_os_credit_period',
+  'issue_report_admin',
 ];
 
 /** SQL with `--` comment lines removed and line endings normalised. */

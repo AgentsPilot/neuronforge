@@ -18,8 +18,9 @@ import {
   type NextStep,
   type PackageProgress,
 } from '@/lib/business-os/bookingNextStep';
+import { currentAttemptOf, isPackageBooking } from '@/lib/business-os/bookingStatus';
 import { moneyInHand, moneyStateFrom } from './moneyState';
-import type { SessionCardData } from './types';
+import type { MeetingAttempt, SessionCardData } from './types';
 
 /**
  * `is_scheduled`, never a guess from the timestamp.
@@ -74,6 +75,47 @@ function packageProgressFrom(session: SessionCardData): PackageProgress | null {
   return { total: meetings.length, settled };
 }
 
+/**
+ * The attempt the header should ask about, for a single booking whose missed
+ * meeting was made up — or null, and the header reads the booking as before.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY (ClickUp 1gaepaw0wjg follow-up)
+ *
+ * `scheduling_bookings.start_time` is the FIRST hour (Nov 26 on 122bde3a) and a
+ * make-up lives only on `scheduling_meetings`. The header read the booking's
+ * clock and asked "The meeting has passed. What happened?" about Nov 26 while
+ * the client's live appointment was Dec 10.
+ *
+ * NARROW ON PURPOSE. Only when ALL hold:
+ *   · not a package session card (`parent_booking_id`) and not a package host
+ *     (`meetings`) — packages keep reading their container as before;
+ *   · `isPackageBooking` says single, on the same attempts the drawer folds;
+ *   · some attempt is a make-up (`replaces_meeting_id`). An ordinary moved
+ *     booking is left alone: its own clock follows the move.
+ *
+ * The attempt is `currentAttemptOf`: the earliest unanswered one, the rule
+ * `currentSlot` in `BookingsTab` and the Needs-you card use.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export function madeUpSingleBookingAttempt(
+  session: SessionCardData
+): { start_time: string; meeting_status: MeetingAttempt['meeting_status'] } | null {
+  const booking = session.booking;
+  if (booking.parent_booking_id) return null;
+  if ((session.meetings ?? []).length > 0) return null;
+
+  const attempts = booking.attempts ?? [];
+  if (!attempts.some(attempt => Boolean(attempt.replaces_meeting_id))) return null;
+  /* `isLegacyChild` is already false here (returned above); passed so the
+     predicate sees the same evidence every other caller gives it. */
+  if (isPackageBooking({ meetings: attempts, isLegacyChild: Boolean(booking.parent_booking_id) })) return null;
+
+  const current = currentAttemptOf(attempts);
+  if (!current || !current.start_time) return null;
+  return { start_time: current.start_time, meeting_status: current.meeting_status ?? null };
+}
+
 export function sessionNextStep(session: SessionCardData, now?: Date): NextStep {
   const booking = session.booking;
 
@@ -110,9 +152,21 @@ export function sessionNextStep(session: SessionCardData, now?: Date): NextStep 
     ? booking.attempts[booking.attempts.length - 1]
     : null;
 
+  const madeUp = madeUpSingleBookingAttempt(session);
+
   return bookingNextStep({
-    booking,
-    startTime: booking.start_time ? new Date(booking.start_time) : null,
+    /*
+     * For a single booking with a make-up, the CURRENT attempt's answer. The
+     * booking's copy now follows the make-up (`mirrorAfterMakeUp`), but rows
+     * made up before that change still read `no_show` from the missed hour,
+     * and the attempt is where the answer lives. Every other booking: unchanged.
+     */
+    booking: madeUp ? { ...booking, meeting_status: madeUp.meeting_status ?? null } : booking,
+    startTime: madeUp
+      ? new Date(madeUp.start_time)
+      : booking.start_time
+        ? new Date(booking.start_time)
+        : null,
     isUnscheduled: isUnscheduled(booking),
     isQuoted,
     proposalStatus,

@@ -209,7 +209,20 @@ export type GapId =
    * sent: you didn't get to it" until the briefing has named it once, at most
    * a day (OQ-8). `blocksOn: 'owner'` without qualification.
    */
-  | 'held_for_approval';
+  | 'held_for_approval'
+  /**
+   * A refund whose end the owner was not shown (Money fix B #6A): still
+   * unconfirmed by Stripe an hour on, or failed / canceled after the dialog
+   * closed. Report only; see `refundNotCompleted`.
+   */
+  | 'refund_not_completed'
+  /**
+   * A card plan Stripe ended before it was paid up, for a reason that could
+   * not be told (money fix A-F3). Its unpaid periods are neither billed nor
+   * closed until the owner decides: stop the plan, or bill a period. Report
+   * only; see `planEndedUnclear`.
+   */
+  | 'plan_ended_unclear';
 
 /**
  * What the owner can do about a gap, if anything.
@@ -273,6 +286,12 @@ export type GapAction =
    * recorded.
    */
   | 'mark_delivered'
+  /**
+   * Keep billing a card plan Stripe ended without a clear reason (money fix
+   * A-F3). POSTS: lifts the biller's hold on that plan's unpaid periods. The
+   * other answer, close, is the existing Stop plan on the booking.
+   */
+  | 'keep_billing'
   | null;
 
 /** One stuck thing, named the way a person would refer to it. */
@@ -329,6 +348,14 @@ export interface GapItem {
   draftBody?: string;
   /** True on a `reply_drafted` row: the agent answered rather than handing the message over. */
   agentDrafted?: boolean;
+  /**
+   * The client's whole message, as the agent fetched it from their mailbox
+   * (`crm_activities.client_message`, 20261158). Quoted thread and signature
+   * removed, capped. Absent on older rows, where the card falls back to `quote`.
+   */
+  clientMessage?: string;
+  /** When the agent drafted a reply or handed the message over (that row's `created_at`). */
+  agentActedAt?: string;
   /** The provider's draft object, so sending can delete it. */
   draftId?: string;
   /**

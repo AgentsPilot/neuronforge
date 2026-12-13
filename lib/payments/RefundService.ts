@@ -167,6 +167,27 @@ export interface RefundFailure {
   message: string;
   /** Major units still refundable, where that is known. */
   remaining?: number;
+  /**
+   * The ledger row, on `IN_FLIGHT` when this request opened one (Money fix B
+   * #7a). Optional: a refusal before the ledger has no row to name.
+   */
+  refundId?: string;
+  /**
+   * Why, in a form the dialog can say in the owner's language (Money fix B,
+   * SA CR-2). Set on the refusals #7a added; `message` stays the English text
+   * for the chat and the logs.
+   */
+  refusal?: RefundRefusal;
+}
+
+/** A structured refusal reason (Money fix B #7a, SA CR-2). */
+export interface RefundRefusal {
+  kind: 'unconfirmed' | 'earlier_went_through' | 'earlier_unconfirmed' | 'earlier_processing';
+  /** Major units of the EARLIER refund, in its own currency. Absent on `unconfirmed`. */
+  amount?: number;
+  currency?: string;
+  /** `YYYY-MM-DD` the earlier refund was asked for. */
+  date?: string;
 }
 
 export type RefundResult = RefundSuccess | RefundFailure;
@@ -220,6 +241,41 @@ const stripeTargetFor = resolveStripeRefundTarget;
  */
 const PROCESSING_AT_STRIPE_MESSAGE =
   'Stripe has accepted this refund and is still processing it. It will show as refunded once Stripe confirms. Do not refund it again.';
+
+/**
+ * The reply never came back, so nobody knows whether Stripe made the refund
+ * (Money fix B #7a). Says the one thing that matters: do not press again.
+ */
+const UNCONFIRMED_MESSAGE =
+  'We could not confirm this refund with Stripe. Do not refund again: it may already have gone through. Check the payment again in a few minutes.';
+
+/**
+ * Did Stripe ANSWER with a refusal, as opposed to not answering at all?
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Money fix B #7a (audit R-2, SA C-3). Only a 4xx reply is a refusal: Stripe
+ * looked at the request and did not make the refund. Everything else is an
+ * UNKNOWN outcome, and writing `failed` over it frees the refund budget while
+ * the money may already have moved, so a second partial refund goes out:
+ *
+ *   - no `statusCode` at all: `StripeConnectionError`, a timeout, a dropped
+ *     socket. A Node `code` such as `ECONNRESET` is not Stripe's answer, which
+ *     is why `code` is not the test;
+ *   - 409: `idempotency_key_in_use`, the same request is still being worked
+ *     on (the SDK's own retry can meet it);
+ *   - 5xx: Stripe's own failure, which it documents as indeterminate.
+ *
+ * Duck-typed on `statusCode` rather than `instanceof`, because the SDK's
+ * classes all carry it and a re-bundled SDK can break `instanceof`.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export function stripeDefinitelyRefused(error: unknown): boolean {
+  const status = (error as { statusCode?: unknown })?.statusCode;
+  return typeof status === 'number' && status >= 400 && status < 500 && status !== 409;
+}
+
+/** How long an unanswered request may still be landing at Stripe. */
+const NOT_AT_STRIPE_AFTER_MS = 10 * 60 * 1000;
 
 const NO_REFERENCE_MESSAGE =
   'This payment has no Stripe reference, so it cannot be refunded through Stripe. Return it to the client directly and record it against the booking.';
@@ -897,6 +953,143 @@ function idempotencyKeyFor(userId: string, transactionId: string, clientRequestI
   return createHash('sha256').update(`${userId}:${transactionId}:${clientRequestId}`).digest('hex');
 }
 
+/** What `confirmPendingRefund` found at Stripe for one unanswered ledger row. */
+export type PendingRefundCheck = 'succeeded' | 'failed' | 'still_pending' | 'unknown';
+
+/**
+ * Ask Stripe what became of an app refund whose reply never came back.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Money fix B #7a (SA C-4, C-5). Read-only at Stripe; the one write is the
+ * existing compare-and-set (`applyStripeRefundState`, expecting the row still
+ * `pending` with no Stripe id), so a webhook that got there first wins, as it
+ * does everywhere else. The same shape as `boostReconcilePass`: a transient
+ * error leaves the row alone.
+ *
+ * Found by our own row id in the refund's metadata, which the create call
+ * always writes. Not found after `NOT_AT_STRIPE_AFTER_MS` means the request
+ * never reached Stripe: the row is marked `failed` (`not_created_at_stripe`),
+ * which frees its budget. Not found sooner, or Stripe unreachable, settles
+ * nothing. Never throws.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export async function confirmPendingRefund(
+  userId: string,
+  tx: Pick<TransactionRow, 'id' | 'stripe_payment_intent_id' | 'stripe_charge_id'>,
+  row: { id: string; created_at: string; stripe_connect_account_id: string | null },
+  fallbackAccount: string | null,
+  log: Pick<typeof logger, 'info' | 'warn' | 'error'>
+): Promise<PendingRefundCheck> {
+  const target = resolveStripeRefundTarget(tx);
+  const account = row.stripe_connect_account_id ?? fallbackAccount;
+  if (!target || !account || !process.env.STRIPE_SECRET_KEY) return 'unknown';
+
+  let found: Stripe.Refund | undefined;
+  try {
+    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+    const page = await stripe.refunds.list({ ...target, limit: 100 }, stripeRequestOptions(account));
+    found = page.data.find(candidate => candidate.metadata?.[REFUND_ROW_ID_METADATA_KEY] === row.id);
+    if (!found && page.has_more) {
+      // More than 100 refunds on one payment is not a real case; say so rather than guess.
+      log.warn({ refundId: row.id }, 'More than 100 refunds on this payment; the unconfirmed one was not in the first page');
+      return 'unknown';
+    }
+  } catch (err) {
+    log.warn({ err, refundId: row.id }, 'Could not check an unconfirmed refund with Stripe');
+    return 'unknown';
+  }
+
+  const now = new Date().toISOString();
+  const OPENED = { status: 'pending', processorRefundId: null } as const;
+  let patch: StripeRefundStatePatch;
+  let outcome: PendingRefundCheck;
+
+  if (found) {
+    const status = mapStripeRefundStatus(found.status) ?? 'pending';
+    patch = { status, processor_refund_id: found.id, updated_at: now };
+    if (status === 'succeeded') patch.succeeded_at = now;
+    if (status === 'failed') patch.failure_code = found.failure_reason ?? null;
+    outcome = status === 'succeeded' ? 'succeeded' : status === 'pending' ? 'still_pending' : 'failed';
+  } else if (Date.now() - new Date(row.created_at).getTime() > NOT_AT_STRIPE_AFTER_MS) {
+    patch = { status: 'failed', failure_code: 'not_created_at_stripe', failure_message: null, updated_at: now };
+    outcome = 'failed';
+  } else {
+    return 'still_pending';
+  }
+
+  const { data: written, error } = await paymentRefundRepository.applyStripeRefundState(userId, tx.id, row.id, OPENED, patch);
+  if (error) {
+    log.error({ err: error, refundId: row.id }, 'Could not record what Stripe said about an unconfirmed refund');
+    return 'unknown';
+  }
+  if (written?.count === 0) {
+    // Moved underneath us (a webhook, or a parallel request). Its state stands;
+    // the caller treats this as unknown and asks the owner to look again.
+    log.info({ refundId: row.id }, 'Unconfirmed refund was settled elsewhere first');
+    return 'unknown';
+  }
+
+  log.info({ refundId: row.id, outcome, stripeRefundId: found?.id ?? null }, 'Unconfirmed refund checked with Stripe');
+  return outcome;
+}
+
+/**
+ * Refuse a new refund while an earlier one on the same payment is unknown.
+ * Returns the refusal, or null to carry on. See `confirmPendingRefund`.
+ */
+async function refuseWhileUnconfirmed(
+  userId: string,
+  tx: TransactionRow,
+  ownKey: string,
+  stripeAccount: string | null,
+  log: Pick<typeof logger, 'info' | 'warn' | 'error'>
+): Promise<RefundFailure | null> {
+  const { data: rows, error } = await paymentRefundRepository.listUnconfirmed(userId, tx.id);
+  if (error) {
+    log.error({ err: error }, 'Could not read earlier refunds on this payment; refusing to start a new one');
+    return { ok: false, code: 'PROCESSOR_ERROR', message: 'The refund could not be started.' };
+  }
+
+  for (const row of (rows ?? []).filter(r => r.idempotency_key !== ownKey)) {
+    const check = await confirmPendingRefund(userId, tx, row, stripeAccount, log);
+    if (check === 'failed') continue;
+
+    const amount = `${Number(row.amount).toFixed(2)} ${row.currency}`;
+    const day = String(row.created_at).slice(0, 10);
+    const facts = { amount: Number(row.amount), currency: row.currency, date: day };
+
+    if (check === 'succeeded') {
+      // C-5: the owner was told it was not confirmed. Sending this one straight
+      // after learning the first went through is the double refund #7 exists
+      // to prevent, so refuse once and let them look at the new figure.
+      return {
+        ok: false,
+        code: 'NOT_REFUNDABLE',
+        message: `An earlier refund of ${amount} on this payment went through. Check the amount and submit again.`,
+        refusal: { kind: 'earlier_went_through', ...facts },
+      };
+    }
+
+    // C-4: never a silent dead end. Named, logged, and louder once it is old.
+    const ageMs = Date.now() - new Date(row.created_at).getTime();
+    const context = { refundId: row.id, check, ageHours: Math.round(ageMs / 3_600_000) };
+    if (ageMs > 24 * 60 * 60 * 1000) {
+      log.error(context, 'Refund blocked by an earlier refund Stripe has not confirmed for over a day');
+    } else {
+      log.warn(context, 'Refund blocked by an earlier refund Stripe has not confirmed');
+    }
+    return {
+      ok: false,
+      code: 'IN_FLIGHT',
+      refundId: row.id,
+      refusal: { kind: check === 'still_pending' ? 'earlier_processing' : 'earlier_unconfirmed', ...facts },
+      message: `An earlier refund of ${amount} on this payment, from ${day}, ${check === 'still_pending' ? 'is still being processed by Stripe' : 'is not confirmed yet, and we could not check it with Stripe'}. Look for it in your Stripe dashboard before refunding again.`,
+    };
+  }
+
+  return null;
+}
+
 export async function refund(request: RefundRequest): Promise<RefundResult> {
   const { userId, transactionId, reason, reasonNote, source, initiatedBy } = request;
   const clientRequestId = request.clientRequestId || randomUUID();
@@ -1042,6 +1235,16 @@ export async function refund(request: RefundRequest): Promise<RefundResult> {
   }
 
   const idempotencyKey = idempotencyKeyFor(userId, transactionId, clientRequestId);
+
+  /*
+   * Money fix B #7a: an earlier refund on this payment whose outcome is
+   * unknown blocks a new one until it is known. Keeping that row `pending`
+   * alone is not enough: the guard would still let a second partial through
+   * (40 + 40 of 100). A replay of the SAME request is not blocked here; it
+   * collides on the idempotency key below and reports the original outcome.
+   */
+  const blocked = await refuseWhileUnconfirmed(userId, tx, idempotencyKey, stripeAccount, log);
+  if (blocked) return blocked;
 
   // The ledger row goes in FIRST, as `pending`.
   //
@@ -1396,6 +1599,27 @@ export async function refund(request: RefundRequest): Promise<RefundResult> {
     const stripeCode = (error as { code?: string })?.code;
     const message = error instanceof Error ? error.message : String(error);
 
+    /*
+     * Money fix B #7a: no answer is not a refusal. The row is left `pending`
+     * with no Stripe id, holding its budget, and nothing is written. The next
+     * refund on this payment checks it with Stripe first (see
+     * `confirmPendingRefund`), and a `refund.*` event, if one arrives, still
+     * finds it by `refund_row_id`.
+     */
+    if (!stripeDefinitelyRefused(error)) {
+      log.warn(
+        { err: error, refundId: ledgerRow.id, stripeCode, statusCode: (error as { statusCode?: unknown })?.statusCode },
+        'Stripe did not answer the refund; outcome unknown, row left pending'
+      );
+      return {
+        ok: false,
+        code: 'IN_FLIGHT',
+        message: UNCONFIRMED_MESSAGE,
+        refundId: ledgerRow.id,
+        refusal: { kind: 'unconfirmed' },
+      };
+    }
+
     const { data: failedWrite, error: failedWriteError } = await paymentRefundRepository.applyStripeRefundState(
       userId,
       tx.id,
@@ -1493,7 +1717,7 @@ export async function refund(request: RefundRequest): Promise<RefundResult> {
       { refundId: ledgerRow.id, stripeRefundId: stripeRefund.id, stripeStatus: stripeRefund.status },
       'Refund accepted by Stripe and still processing'
     );
-    return { ok: false, code: 'IN_FLIGHT', message: PROCESSING_AT_STRIPE_MESSAGE };
+    return { ok: false, code: 'IN_FLIGHT', message: PROCESSING_AT_STRIPE_MESSAGE, refundId: ledgerRow.id };
   }
 
   if (ledgerStatus !== 'succeeded') {

@@ -1,6 +1,6 @@
 # Business OS Issue Report: Acknowledgement Email Template
 
-> **Last Updated**: 2026-12-04
+> **Last Updated**: 2026-12-11
 
 **Created by:** BA
 **Status:** ✅ Approved by Barak 2026-12-04 as drafted (OQ-B11), with the recommended choices: W-1 no name, W-2 no submission time, W-3 keep the support address line
@@ -28,32 +28,64 @@ This is the fixed text of the "We got it" email that slice 1.4 sends after a Bus
 
 ## 2. English
 
+**Changed 2026-12-11 (Offir):** a clearer subject without the dash, and a laid-out email (a small label, a heading, the reference in a panel, numbered next steps) in place of six paragraphs. The meaning is unchanged: no name, no time, the write-to-us line kept (W-1 to W-3), and no promise of a date, fix or outcome.
+
+The text blocks below are pinned, in this order, to `ISSUE_REPORT_ACKNOWLEDGEMENT_COPY` by `lib/email/templates/__tests__/issue-report-acknowledgement.test.ts`.
+
 **Subject**
 
 ```text
-We got your report – {reference}
+We got your report ({reference})
 ```
 
-**Preheader** (optional)
+**Eyebrow**
 
 ```text
-Your reference number is {reference}. Reply to this email to add details.
+Report received
 ```
 
-**Body**
+**Heading**
 
 ```text
-Hello,
+Thanks for your report
+```
 
-Thank you for your report. We have received it, and its reference number is:
+**Intro**
 
-{reference}
+```text
+We have received it, and our team will look into it.
+```
 
-What happens next: our team will review your report. If we need more information, we will contact you at this email address.
+**Reference label**
 
-Want to add something? Simply reply to this email. Your reply goes straight to our support team. You can also write to us at {supportEmail}.
+```text
+Your reference number
+```
 
-Please keep the reference number and mention it whenever you contact us about this report. It helps us find it.
+**Reference note**
+
+```text
+Mention it whenever you write to us about this report.
+```
+
+**Next steps heading**
+
+```text
+What happens next
+```
+
+**Next steps (one per line, numbered in the email)**
+
+```text
+Our team reviews your report.
+If we need more details, we will reply to this email.
+Want to add something? Just reply to this email. It goes straight to our support team.
+```
+
+**Write to us**
+
+```text
+You can also write to us at {supportEmail}.
 ```
 
 **Sign-off**
@@ -63,41 +95,71 @@ Thanks,
 The support team
 ```
 
+*Was (approved 2026-12-04, replaced 2026-12-11):* subject "We got your report – {reference}", an optional preheader, a six-paragraph body opening "Hello," and the same sign-off. The preheader is gone: the base template has no slot for one.
+
 ---
 
 ## 3. Hebrew
 
-Right-to-left. `{reference}` and `{supportEmail}` are the only left-to-right content, each isolated as described in §1.
+**Changed 2026-12-11 (Offir):** a clearer subject without the dash, and a laid-out email (a small label, a heading, the reference in a panel, numbered next steps) in place of six paragraphs. The meaning is unchanged: no name, no time, the write-to-us line kept (W-1 to W-3), and no promise of a date, fix or outcome. Right-to-left. `{reference}` and `{supportEmail}` are the only left-to-right content, each isolated as described in §1.
 
-**Subject** (נושא)
-
-```text
-קיבלנו את הדיווח שלך – {reference}
-```
-
-**Preheader** (optional, טקסט מקדים)
+**Subject (נושא)**
 
 ```text
-מספר הדיווח שלך: {reference}. אפשר להשיב למייל הזה כדי להוסיף פרטים.
+קיבלנו את הדיווח שלך ({reference})
 ```
 
-**Body** (גוף ההודעה)
+**Eyebrow**
 
 ```text
-שלום,
-
-תודה על הדיווח. קיבלנו אותו, ומספר הדיווח הוא:
-
-{reference}
-
-מה הלאה: הצוות שלנו יבדוק את הדיווח. אם נצטרך פרטים נוספים, ניצור קשר בכתובת המייל הזו.
-
-רוצים להוסיף משהו? אפשר פשוט להשיב למייל הזה, והתשובה תגיע ישירות לצוות התמיכה שלנו. אפשר גם לכתוב לנו לכתובת {supportEmail}.
-
-כדאי לשמור את מספר הדיווח ולציין אותו בכל פנייה אלינו בנושא, כדי שנוכל למצוא אותו.
+הדיווח התקבל
 ```
 
-**Sign-off** (חתימה)
+**Heading**
+
+```text
+תודה על הדיווח
+```
+
+**Intro**
+
+```text
+קיבלנו אותו, והצוות שלנו יבדוק אותו.
+```
+
+**Reference label**
+
+```text
+מספר הדיווח
+```
+
+**Reference note**
+
+```text
+כדאי לציין אותו בכל פנייה אלינו בנושא.
+```
+
+**Next steps heading**
+
+```text
+מה הלאה
+```
+
+**Next steps (one per line, numbered in the email)**
+
+```text
+הצוות שלנו בודק את הדיווח.
+אם נצטרך פרטים נוספים, נשיב למייל הזה.
+רוצים להוסיף משהו? אפשר פשוט להשיב למייל הזה, והתשובה תגיע ישירות לצוות התמיכה.
+```
+
+**Write to us**
+
+```text
+אפשר גם לכתוב לנו לכתובת {supportEmail}.
+```
+
+**Sign-off (חתימה)**
 
 ```text
 תודה,
@@ -105,9 +167,11 @@ Right-to-left. `{reference}` and `{supportEmail}` are the only left-to-right con
 ```
 
 **Hebrew wording notes**
-- Gender-neutral throughout: no verb or adjective addressed to "you" in the singular. "Want to add" uses the plural "רוצים", the same choice as the existing account emails ("כתבו לנו"); the rest is impersonal ("אפשר", "כדאי") or speaks as "we".
+- Gender-neutral throughout: "רוצים" in the plural, the rest impersonal ("אפשר", "כדאי") or speaking as "we".
 - "מייל" rather than "דוא״ל", matching the existing Business OS emails.
-- No English inside a sentence. The brand name is not in the body; the platform branding header already shows it.
+- No English inside a sentence. The brand name is in the platform header, not the body.
+
+*Was (approved 2026-12-04, replaced 2026-12-11):* subject "קיבלנו את הדיווח שלך – {reference}", an optional preheader, a six-paragraph body opening "שלום," and the same sign-off.
 
 ---
 
@@ -146,3 +210,4 @@ Right-to-left. `{reference}` and `{supportEmail}` are the only left-to-right con
 |---|---|---|
 | 2026-12-04 | Created | BA draft of the slice 1.4 acknowledgement in English and Hebrew, under OQ-B11, for Barak's approval. Placeholders `{reference}` and `{supportEmail}`; no name and no submission time (W-1, W-2) |
 | 2026-12-04 | Approved | Barak approved both languages as drafted, with W-1 (no name), W-2 (no time) and W-3 (keep the support address line) as recommended |
+| 2026-12-11 | §2 and §3 changed (Offir) | New subject without the dash, `We got your report ({reference})` / `קיבלנו את הדיווח שלך ({reference})`, and a laid-out email: eyebrow, heading, intro, the reference in a panel with a note, three numbered next steps, the write-to-us line, the same sign-off. Preheader dropped. W-1 to W-3 and the no-promise rule unchanged. The old text is kept under each section as "Was" |

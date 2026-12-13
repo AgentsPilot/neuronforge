@@ -240,6 +240,20 @@ export interface WebhookInstallmentResult<T> {
   error: PostgrestError | null;
 }
 
+/**
+ * Who a plan period belongs to: its owner, booking and client. Read by
+ * `recordPlanPeriodPaid` when the subscription row has not been linked to its
+ * booking yet but the period has.
+ */
+export type PlanPeriodLinks = Pick<PaymentPlanInstallment, 'user_id' | 'booking_id' | 'contact_id'>;
+
+/**
+ * A period of a card plan that no bill names yet: `pending`, `invoice_id` NULL.
+ * What `findUnbilledPeriodsOfSubscription` returns, so a bill Stripe raised can
+ * be joined to the period it is for. See `lib/payments/planPeriodBill.ts`.
+ */
+export type UnbilledPlanPeriod = Pick<PaymentPlanInstallment, 'id' | 'user_id' | 'installment_number'>;
+
 /** A head-only count, as supabase-js answers it. */
 export interface ProjectedPeriodCountResult {
   count: number | null;
@@ -1168,15 +1182,36 @@ export class PaymentPlanRepository {
     invoiceId: string
   ): Promise<PaymentPlanRepositoryResult<null>> {
     try {
-      const { error } = await this.supabase
+      /*
+       * BILLED, as every other billing writer marks a period it raised an
+       * invoice for (`PaymentStageBillingService`, `ProposalAcceptanceService`,
+       * `linkPeriodToExistingBill`). Left `pending`, period 1 counted as unpaid
+       * beside its own unpaid invoice, so the chat's "how much does X owe"
+       * counted the first payment twice, and the overnight sweep moved it to
+       * `overdue` and chased it as an instalment too (money audit 2026-12-11,
+       * #9). Its money is chased through its invoice, as for any billed period.
+       *
+       * Only from `pending`: the period was written `pending` lines before
+       * this, and a period somebody already paid or cancelled is never
+       * knocked back.
+       */
+      const { data, error } = await this.supabase
         .from('payment_plan_installments')
-        .update({ invoice_id: invoiceId, updated_at: new Date().toISOString() })
+        .update({ invoice_id: invoiceId, status: 'billed', updated_at: new Date().toISOString() })
         .eq('payment_plan_id', planId)
         .eq('booking_id', bookingId)
         .eq('installment_number', 1)
-        .eq('user_id', userId);
+        .eq('user_id', userId)
+        .eq('status', 'pending')
+        .select('id');
 
       if (error) throw error;
+      /* Nothing matched (period 1 missing, or no longer pending): the invoice
+         is NOT linked to its period, so the caller's "may be billed twice"
+         error must fire rather than this reading as a success. */
+      if (!data || data.length === 0) {
+        throw new Error('No pending first plan period was stamped with its invoice');
+      }
       return { data: null, error: null };
     } catch (error) {
       return { data: null, error: error as Error };
@@ -1306,6 +1341,170 @@ export class PaymentPlanRepository {
       };
     } catch (error) {
       logger.error({ err: error, planId, contactId, userId }, 'Failed to get plan summary');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The booking and client one period of a bound plan belongs to, or `null`.
+   *
+   * Keyed the way `markPeriodPaidFromStripe` finds the period it marks paid
+   * (our plan row id and the period number), so it names the very period a
+   * payment settles.
+   *
+   * WHY IT EXISTS: the period and the subscription are linked to the booking by
+   * different writes, and Stripe's `invoice.paid` can land between them. Live
+   * case 2026-12-07: the payment was recorded from a subscription with no
+   * booking, 0.12s before the link landed, and showed on the Money page as an
+   * order of its own.
+   *
+   * An ordinary scoped read: filtered by `user_id`, so another owner's period
+   * is never found. The caller checks `user_id` on the row as well.
+   * Ordered and limited so a duplicated period answers rather than throws.
+   */
+  async findPeriodLinks(
+    userId: string,
+    planSubscriptionId: string,
+    installmentNumber: number
+  ): Promise<PaymentPlanRepositoryResult<PlanPeriodLinks>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('payment_plan_installments')
+        .select('user_id, booking_id, contact_id')
+        .eq('user_id', userId)
+        .eq('subscription_id', planSubscriptionId)
+        .eq('installment_number', installmentNumber)
+        .order('created_at', { ascending: true })
+        .limit(1)
+        .maybeSingle<PlanPeriodLinks>();
+
+      if (error) throw error;
+      return { data: data ?? null, error: null };
+    } catch (error) {
+      logger.error(
+        { err: error, planSubscriptionId, installmentNumber },
+        'Could not read the booking of a plan period'
+      );
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The periods of one card plan that no bill names yet, lowest number first.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHY IT EXISTS: Stripe raises a card plan's later bills itself, and
+   * `mirrorPlanBill` wrote the local row without saying which period it was
+   * for. The period stayed `pending` with no `invoice_id`, and when the
+   * subscription later ended the dated-stage billing saw an unbilled period on
+   * a plan that could no longer charge and raised a SECOND invoice for it.
+   * Live case 2026-11-25/26 (test mode): five bookings on one account.
+   *
+   * `pending` only. A `billed` period with no `invoice_id` is a `billStage`
+   * claim still in flight, and joining a bill to it would race the invoice that
+   * claim is about to write.
+   * ───────────────────────────────────────────────────────────────────────────
+   *
+   * An ordinary scoped read: `user_id` and our own plan row's id.
+   */
+  async findUnbilledPeriodsOfSubscription(
+    userId: string,
+    planSubscriptionId: string
+  ): Promise<PaymentPlanRepositoryResult<UnbilledPlanPeriod[]>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('payment_plan_installments')
+        .select('id, user_id, installment_number')
+        .eq('user_id', userId)
+        .eq('subscription_id', planSubscriptionId)
+        .eq('status', 'pending')
+        .is('invoice_id', null)
+        .order('installment_number', { ascending: true });
+
+      if (error) throw error;
+      return { data: (data ?? []) as UnbilledPlanPeriod[], error: null };
+    } catch (error) {
+      logger.error(
+        { err: error, planSubscriptionId },
+        'Could not read the unbilled periods of a plan'
+      );
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Join one period to a bill that already exists, and mark it `billed`.
+   *
+   * CONDITIONAL, so it can never clobber: only while the period names no bill
+   * and is still in `expectStatus`. `pending` is the mirror's case (a period
+   * nothing has touched); `billed` is `billStage`'s, whose own claim has just
+   * moved the row and is holding it.
+   *
+   * `stripe_invoice_id` is deliberately NOT written. It is the dedupe key of
+   * `recordPlanPeriodPaid`, and filling it here would make the payment of this
+   * very bill read as already recorded, and be skipped.
+   *
+   * Scoped by `user_id`; the payload is built here, field by field.
+   *
+   * @returns `true` when this call joined the period, `false` when the row had
+   *   already moved on (another writer got there first).
+   */
+  async linkPeriodToExistingBill(
+    userId: string,
+    periodId: string,
+    invoiceId: string,
+    expectStatus: 'pending' | 'billed'
+  ): Promise<PaymentPlanRepositoryResult<boolean>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('payment_plan_installments')
+        .update({ invoice_id: invoiceId, status: 'billed', updated_at: new Date().toISOString() })
+        .eq('id', periodId)
+        .eq('user_id', userId)
+        .eq('status', expectStatus)
+        .is('invoice_id', null)
+        .select('id');
+
+      if (error) throw error;
+      return { data: (data?.length ?? 0) > 0, error: null };
+    } catch (error) {
+      logger.error(
+        { err: error, periodId, invoiceId },
+        'Could not join a plan period to its bill'
+      );
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Of these invoices, the ones a period of this owner already names.
+   *
+   * Used to tell a bill that is already some period's from one still free to
+   * be joined, so one bill is never claimed by two periods. Scoped by
+   * `user_id`; an empty list asks nothing.
+   */
+  async findInvoiceIdsNamedByPeriods(
+    userId: string,
+    invoiceIds: string[]
+  ): Promise<PaymentPlanRepositoryResult<string[]>> {
+    if (invoiceIds.length === 0) return { data: [], error: null };
+
+    try {
+      const { data, error } = await this.supabase
+        .from('payment_plan_installments')
+        .select('invoice_id')
+        .eq('user_id', userId)
+        .in('invoice_id', invoiceIds);
+
+      if (error) throw error;
+      return {
+        data: (data ?? [])
+          .map((row: { invoice_id: string | null }) => row.invoice_id)
+          .filter((id): id is string => Boolean(id)),
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error }, 'Could not read which bills the plan periods already name');
       return { data: null, error: error as Error };
     }
   }
@@ -1497,10 +1696,11 @@ export class PaymentPlanRepository {
    * counting as owed. Scoped to the plan's owner (proved by `accountOwns`).
    *
    * `subscriptionId` is compared with `payment_plan_installments.subscription_id`,
-   * which is our plan row's UUID. The webhook passes Stripe's `sub_…` id here
-   * today, so this matches no row (F-3, reported for a business decision and
-   * pinned by the harness). The query is kept exactly as it was; do not fix it
-   * here.
+   * which is our plan row's UUID: pass `plan.id`, never Stripe's `sub_…` id.
+   * The webhook passed the Stripe id until money fix A-F3 (F-3), so this
+   * matched no row; it now passes `plan.id`, and only when Stripe says the
+   * owner cancelled early (`lib/payments/planEndedAtStripe.ts`). Same write as
+   * `cancelPlan`'s `closeLocally`.
    */
   async cancelOpenPeriodsForEndedPlan(userId: string, subscriptionId: string): Promise<WebhookInstallmentResult<null>> {
     const { error } = await this.supabase

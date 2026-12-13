@@ -468,6 +468,12 @@ export interface SessionPaymentPlan {
     transactionId?: string | null;
     dueDate: string | null;
     /**
+     * The hourly biller is holding this period: Stripe ended its card plan
+     * without a clear reason and the owner has not answered in Needs-you yet
+     * (money fix A-F3). The dialog must not say it bills itself.
+     */
+    held?: boolean;
+    /**
      * When the money actually arrived.
      *
      * The row could say a stage was paid and never when, which is the first

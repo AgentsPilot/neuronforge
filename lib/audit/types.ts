@@ -150,6 +150,11 @@ export const AUDIT_ENTITY_TYPES = [
   // is NEVER written against this type. It needs its own 'operator' entity
   // type and an owner-policy migration.
   'issue_report',
+  // Issue reporting admin side (workplan BUSINESS_OS_ISSUE_REPORTING_ADMIN_SIDE_WORKPLAN.md
+  // D-11, SA RC-5): a person on duty's handling of a report (status, category,
+  // screenshot deletion), written against the owner's account and hidden from
+  // the owner ('operator', migration 20261163).
+  'issue_report_admin',
 ] as const;
 
 export type EntityType = (typeof AUDIT_ENTITY_TYPES)[number];

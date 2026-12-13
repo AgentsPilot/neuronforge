@@ -79,9 +79,11 @@ const cardPlanService = {
   installment_frequency: 'weekly',
 };
 
+/* Period 1 names the invoice being paid: only that invoice may start the plan
+   (money audit #2, `aCardPlanSubscriptionNeverRepeatsAPeriod.test.ts`). */
 const twoPeriods = [
-  { installment_number: 1, amount: 400, due_date: '2026-11-12', subscription_id: null, payment_plan_id: 'plan-1' },
-  { installment_number: 2, amount: 400, due_date: '2026-11-19', subscription_id: null, payment_plan_id: 'plan-1' },
+  { installment_number: 1, amount: 400, due_date: '2026-11-12', subscription_id: null, payment_plan_id: 'plan-1', status: 'pending', invoice_id: 'inv-local-1' },
+  { installment_number: 2, amount: 400, due_date: '2026-11-19', subscription_id: null, payment_plan_id: 'plan-1', status: 'pending', invoice_id: null },
 ];
 
 const raise = () =>

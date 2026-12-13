@@ -25,6 +25,7 @@
 import type { PostgrestError, SupabaseClient } from '@supabase/supabase-js';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { PLAN_STOPPED_STATUSES } from '@/lib/payments/planStatus';
+import { PLAN_ENDED_OWNER_KEPT_BILLING, PLAN_ENDED_UNCLEAR } from '@/lib/payments/planEndedAtStripe';
 import type { CancelledBy } from '@/lib/business-os/cancellationReasons';
 import { createLogger } from '@/lib/logger';
 
@@ -270,6 +271,138 @@ export class PaymentPlanSubscriptionRepository {
   }
 
   /**
+   * The due date of a plan's LAST open (not paid, not cancelled) period, or
+   * null when none is open. Our own bound for a plan Stripe ended (money fix
+   * A-F3, SA code review finding 2): "the owner cancelled" must be well before
+   * it. Scoped to the plan's owner, proved by the webhook's `accountOwns`.
+   *
+   * Errors are returned, not logged or caught: the webhook throws on them so
+   * Stripe redelivers (finding 3).
+   */
+  async findLastOpenPeriodDue(
+    userId: string,
+    planId: string
+  ): Promise<{ data: string | null; error: unknown }> {
+    const { data, error } = await this.supabase
+      .from('payment_plan_installments')
+      .select('due_date')
+      .eq('user_id', userId)
+      .eq('subscription_id', planId)
+      .not('status', 'in', '(paid,cancelled)')
+      .order('due_date', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    return { data: (data as { due_date: string | null } | null)?.due_date ?? null, error };
+  }
+
+  /**
+   * The owner's "keep billing" answer for a plan Stripe ended with an unclear
+   * reason (money fix A-F3, SA code review finding 1): the hold marker is
+   * replaced with her decision, so the hourly biller invoices the periods.
+   *
+   * CONDITIONAL on `user_id`, `status = 'cancelled'` and the hold marker still
+   * being there, so it only ever lifts a hold that exists on her own plan.
+   * `null` data means nothing matched (not hers, or already answered).
+   */
+  async releaseEndedUnclearHold(
+    planId: string,
+    userId: string
+  ): Promise<PlanSubscriptionResult<{ id: string; contact_id: string | null } | null>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('payment_plan_subscriptions')
+        .update({ cancel_reason: PLAN_ENDED_OWNER_KEPT_BILLING, updated_at: new Date().toISOString() })
+        .eq('id', planId)
+        .eq('user_id', userId)
+        .eq('status', 'cancelled')
+        .eq('cancel_reason', PLAN_ENDED_UNCLEAR)
+        .select('id, contact_id')
+        .maybeSingle();
+
+      if (error) throw error;
+      return { data: (data as { id: string; contact_id: string | null } | null) ?? null, error: null };
+    } catch (error) {
+      logger.error({ err: error, planId, userId }, 'Could not lift the hold on a plan Stripe ended');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * Plans Stripe ended for a reason that could not be told, that still have
+   * unpaid periods: the owner has to say "keep billing or close" (money fix
+   * A-F3, `lib/payments/planEndedAtStripe.ts`). The biller holds these periods
+   * meanwhile. Each plan comes with what is still open on it, in its own
+   * currency. User-scoped.
+   *
+   * Closes on its own: once the owner stops the plan (periods `cancelled`) or
+   * the periods are billed and paid, no open period is left and the plan drops
+   * out.
+   */
+  async listEndedUnclearWithOpenPeriods(
+    userId: string,
+    marker: string
+  ): Promise<PlanSubscriptionResult<Array<{
+    id: string;
+    contact_id: string | null;
+    booking_id: string | null;
+    currency: string | null;
+    cancelled_at: string | null;
+    open_periods: number;
+    open_amount: number;
+  }>>> {
+    try {
+      const { data: plans, error } = await this.supabase
+        .from('payment_plan_subscriptions')
+        .select('id, contact_id, booking_id, currency, cancelled_at')
+        .eq('user_id', userId)
+        .eq('status', 'cancelled')
+        .eq('cancel_reason', marker);
+
+      if (error) throw error;
+      const rows = (plans ?? []) as Array<{
+        id: string;
+        contact_id: string | null;
+        booking_id: string | null;
+        currency: string | null;
+        cancelled_at: string | null;
+      }>;
+      if (rows.length === 0) return { data: [], error: null };
+
+      /* Unsettled, the same rule as every close: not `paid`, not `cancelled`. */
+      const { data: periods, error: periodError } = await this.supabase
+        .from('payment_plan_installments')
+        .select('subscription_id, amount')
+        .eq('user_id', userId)
+        .in('subscription_id', rows.map(row => row.id))
+        .not('status', 'in', '(paid,cancelled)');
+
+      if (periodError) throw periodError;
+
+      const open = new Map<string, { count: number; amount: number }>();
+      for (const period of (periods ?? []) as Array<{ subscription_id: string; amount: number | string | null }>) {
+        const tally = open.get(period.subscription_id) ?? { count: 0, amount: 0 };
+        tally.count += 1;
+        tally.amount += Number(period.amount ?? 0);
+        open.set(period.subscription_id, tally);
+      }
+
+      return {
+        data: rows
+          .filter(row => open.has(row.id))
+          .map(row => ({
+            ...row,
+            open_periods: open.get(row.id)!.count,
+            open_amount: Math.round(open.get(row.id)!.amount * 100) / 100,
+          })),
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Could not read the plans Stripe ended for an unclear reason');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
    * Is ANY plan row attached to this booking, live or finished?
    *
    * ───────────────────────────────────────────────────────────────────────────
@@ -491,12 +624,25 @@ export class PaymentPlanSubscriptionRepository {
    * Owner check relied on: the row was found by `findEndStateBySubscriptionId`
    * and proved owned (`accountOwns`) before this write; the id is that row's.
    */
-  async endFromStripe(id: string, outcome: WebhookPlanOutcome): Promise<WebhookPlanSubscriptionResult<null>> {
+  async endFromStripe(
+    id: string,
+    outcome: WebhookPlanOutcome,
+    /*
+     * Why Stripe ended it, when that decides what happens to the periods
+     * (money fix A-F3, `lib/payments/planEndedAtStripe.ts`). Written to the
+     * existing reason columns only for a cancelled plan, and only when given,
+     * so every other end writes exactly what it always did.
+     */
+    stop?: { cancelReason: string; cancelledBy: 'owner' | 'system' }
+  ): Promise<WebhookPlanSubscriptionResult<null>> {
     const { error } = await this.supabase
       .from('payment_plan_subscriptions')
       .update({
         status: outcome,
         [outcome === 'completed' ? 'completed_at' : 'cancelled_at']: new Date().toISOString(),
+        ...(outcome === 'cancelled' && stop
+          ? { cancel_reason: stop.cancelReason, cancelled_by: stop.cancelledBy }
+          : {}),
         updated_at: new Date().toISOString(),
       })
       .eq('id', id);

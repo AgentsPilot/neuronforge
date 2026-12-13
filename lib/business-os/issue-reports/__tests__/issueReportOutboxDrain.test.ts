@@ -327,10 +327,11 @@ beforeEach(() => {
 // or the subject (QA 1.3c EC-3: the reference alone may be logged, the subject line never).
 // 1.3d RC-4: every captured line is scanned, the resolver's included, and the setting's
 // fallback address is a sentinel too.
-const SUBJECT = 'Problem report R-7K3M9Q2T (bug)';
+// Changed 2026-12-11 (Offir): the support subject is `[Bug] Issue report R-...`.
+const SUBJECT = '[Bug] Issue report R-7K3M9Q2T';
 // 1.4b A-10: the second account's address and the acknowledgement's subject and body words too.
 const SECOND_LOGIN = 'customer-two@example.test';
-const ACK_WORDS = ['We got your report', 'Thank you for your report', 'קיבלנו את הדיווח', 'תודה על הדיווח'];
+const ACK_WORDS = ['We got your report', 'Thanks for your report', 'קיבלנו את הדיווח', 'תודה על הדיווח'];
 afterEach(() => {
   const text = JSON.stringify(logged);
   for (const sentinel of [
@@ -342,7 +343,7 @@ afterEach(() => {
     'support-desk',
     DEFAULT_SUPPORT_EMAIL,
     SUBJECT,
-    'Problem report R-',
+    'Issue report R-',
     ...ACK_WORDS,
   ]) {
     expect(text).not.toContain(sentinel);
@@ -730,7 +731,7 @@ describe('D-7: the transport options, exactly', () => {
       idempotencyKey: row.idempotency_key,
       timeoutMs: ISSUE_REPORT_DRAIN_SEND_TIMEOUT_MS,
       redactRecipientInLogs: true,
-      subject: 'Problem report R-7K3M9Q2T (bug)',
+      subject: '[Bug] Issue report R-7K3M9Q2T',
     });
     expect('ownerUserId' in params).toBe(false);
     expect(mockQueue.get(row.id)).toMatchObject({ status: 'sent', external_ref: 'msg_1' });
@@ -1205,7 +1206,7 @@ describe('A-2: the language (RC-6, D-6, Q-B2)', () => {
     mockFindLanguage.mockResolvedValue({ data: 'es', error: null });
     await runOne();
     expect(htmlLang()).toEqual({ he: false, rtl: false });
-    expect(sendParams().subject).toBe(`We got your report – ${REFERENCE}`);
+    expect(sendParams().subject).toBe(`We got your report (${REFERENCE})`);
     expect(sentLine()).toMatchObject({ language: 'en', languageResolved: 'es', languageSource: 'business_profiles' });
   });
 
@@ -1682,5 +1683,20 @@ describe('A-13 (RC-11): the dispatch is exhaustive', () => {
     expect(mockSend).not.toHaveBeenCalled();
     expect(mockQueue.get(row.id).status).toBe('processing');
     expect(logged.some((entry) => entry[2] === 'Issue report outbox row threw; leaving it to the reaper')).toBe(true);
+  });
+});
+
+// Admin side workplan D-21, F.1: the one link to the admin report page.
+describe('D-9: the admin report link (D-21)', () => {
+  it('the support email links to this report on the admin page, by reference only, the same on every attempt', async () => {
+    const row = newRow();
+    mockQueue.add(row);
+    await drainIssueReportOutbox();
+    const params = mockSend.mock.calls[0][0] as Record<string, unknown>;
+    const line = (params.text as string).split('\n').find((text) => text.startsWith(`${ISSUE_REPORT_SUPPORT_COPY.openReport}: `));
+    expect(line).toBeDefined();
+    expect(line?.endsWith('/admin/issue-reports?report=' + REFERENCE)).toBe(true);
+    expect(line).not.toMatch(/token|signed|user_id|report_id/i);
+    expect((params.html as string).match(/<a /g)).toHaveLength(1);
   });
 });

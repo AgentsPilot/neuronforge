@@ -129,6 +129,21 @@ export async function GET(
       return NextResponse.json({ success: false, error: 'refunded' }, { status: 409 });
     }
     /*
+     * A BILL THE OWNER CANCELLED IS NOT OWED (money audit #3).
+     *
+     * Before anything below can raise it: with no Stripe id it would be raised
+     * on the spot, and once cancelling had voided it at Stripe, the void
+     * re-raise further down would raise it AGAIN. The older `pay` route
+     * already refuses it.
+     *
+     * `cancelled` only. A `draft` row can be a real debt whose "mark sent"
+     * write failed after the client was given the link, so it stays payable.
+     */
+    if (invoice.status === 'cancelled') {
+      log.info({}, 'Refused a payment secret for a cancelled invoice');
+      return NextResponse.json({ success: false, error: 'cancelled' }, { status: 409 });
+    }
+    /*
      * ─────────────────────────────────────────────────────────────────────────
      * RAISE IT IF IT IS NOT THERE YET.
      *

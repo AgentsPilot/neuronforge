@@ -20,6 +20,7 @@ import {
   buildIssueReportSupportSubject,
   formatIssueReportTime,
   issueReportAccountEmailState,
+  issueReportAdminPath,
   renderIssueReportSupportEmail,
   type IssueReportSupportEmailData,
   type IssueReportSupportEmailReport,
@@ -59,17 +60,23 @@ afterEach(() => {
 });
 
 describe('E-1 the subject (CR-7, SR-9)', () => {
-  const PATTERN = /^Problem report R-[0-9A-HJKMNP-TV-Z]{8}( [(](bug|support|feature)[)])?$/;
+  // Changed 2026-12-11 (Offir): `[Bug] Issue report R-XXXXXXXX`, the type first; no tag without a hint.
+  // QA S-2: no character class can hold a closing bracket without a backslash (lib/ is scanned
+  // by Tailwind), so the optional tag is stripped by its known words and the rest is a pattern.
+  const TAGS = ['[Bug] ', '[Question] ', '[Idea] '];
+  const PATTERN = /^Issue report R-[0-9A-HJKMNP-TV-Z]{8}$/;
+  const withoutTag = (subject: string) => TAGS.reduce((rest, tag) => (rest.startsWith(tag) ? rest.slice(tag.length) : rest), subject);
 
   it.each([
-    ['bug', 'Problem report R-7K3M9Q2X (bug)'],
-    ['support', 'Problem report R-7K3M9Q2X (support)'],
-    ['feature', 'Problem report R-7K3M9Q2X (feature)'],
-    [null, 'Problem report R-7K3M9Q2X'],
+    ['bug', '[Bug] Issue report R-7K3M9Q2X'],
+    ['support', '[Question] Issue report R-7K3M9Q2X'],
+    ['feature', '[Idea] Issue report R-7K3M9Q2X'],
+    [null, 'Issue report R-7K3M9Q2X'],
   ] as const)('hint %p: %s', (hint, expected) => {
     const { subject } = render({ category_hint: hint });
     expect(subject).toBe(expected);
-    expect(subject).toMatch(PATTERN);
+    expect(withoutTag(subject)).toMatch(PATTERN);
+    expect(subject.startsWith('[')).toBe(hint !== null);
   });
 
   it('a message, page or email never reaches it, and it fits the 50 characters the transport logs', () => {
@@ -97,19 +104,25 @@ describe('E-1 the subject (CR-7, SR-9)', () => {
 });
 
 describe('E-2 every row, and owner text escaped (CR-17, SR-10)', () => {
-  it('every row of §14.3 is present in the HTML and the text', () => {
+  it('every row of §14.3 is present in the HTML and the text (layout changed 2026-12-11, Offir)', () => {
     const { html, text } = render();
-    for (const label of Object.values(COPY.labels)) {
+    // The reference moved into the heading and the type into the label above it (HTML) and the
+    // first line (text); every other label is a row in both.
+    const { reference: _reference, categoryHint: _type, ...rowLabels } = COPY.labels;
+    for (const label of Object.values(rowLabels)) {
       expect([label, html.includes(label)]).toEqual([label, true]);
       expect([label, text.includes(`${label}:`)]).toEqual([label, true]);
     }
-    expect(text).toContain('Reference: R-7K3M9Q2X');
+    expect(text.split(LF)[0]).toBe('Issue report R-7K3M9Q2X (Type: Bug)');
+    expect(html).toContain('Issue report <span dir="ltr">R-7K3M9Q2X</span>');
+    expect(html).toContain('>Bug<');
+    expect(html).not.toContain('>Reference<');
     expect(text).toContain(`Account ID: ${USER_ID}`);
     expect(text).toContain(`Account email: ${LOGIN}`);
     expect(text).toContain(`Page: ${PAGE}`);
     expect(text).toContain('Area: payments');
     expect(text).toContain('Environment: staging');
-    expect(text).toContain('Category hint: bug');
+    expect(text).toContain('What they wrote:');
     expect(text).toContain('Time: 2026-11-29 09:05 UTC');
     expect(text).toContain(MESSAGE);
     expect(html).toContain(USER_ID);
@@ -117,12 +130,18 @@ describe('E-2 every row, and owner text escaped (CR-17, SR-10)', () => {
     expect(html).toContain('2026-11-29 09:05 UTC');
   });
 
-  it('no area reads Not mapped; no hint reads None', () => {
+  it('no area reads Not mapped; no hint reads Not chosen', () => {
     const { html, text } = render({ area: null, category_hint: null });
     expect(text).toContain('Area: Not mapped');
-    expect(text).toContain('Category hint: None');
+    expect(text).toContain('(Type: Not chosen)');
     expect(html).toContain('Not mapped');
-    expect(html).toContain('None');
+    expect(html).toContain('Not chosen');
+  });
+
+  it('the customer words come first in both parts: before the details table and the rows (2026-12-11 layout)', () => {
+    const { html, text } = render();
+    expect(text.indexOf(MESSAGE)).toBeLessThan(text.indexOf('Account email:'));
+    expect(html.indexOf(COPY.labels.message)).toBeLessThan(html.indexOf(COPY.labels.accountEmail));
   });
 
   it('<script>, quotes and & in the message, page and email come out escaped in the HTML', () => {
@@ -195,7 +214,7 @@ describe('E-5 platform branding', () => {
   });
 });
 
-describe('E-6 no link of any kind', () => {
+describe('E-6 no link of any kind without the admin link', () => {
   it('no href and no URL scheme anywhere in the HTML or the text', () => {
     process.env.NEXT_PUBLIC_APP_URL = 'https://app.platform.example';
     for (const email of [render(), render({}, null), render({}, 'deleted-1@deleted.invalid')]) {
@@ -285,5 +304,88 @@ describe('E-8 deterministic (RC-4)', () => {
       .join(LF);
     expect(code).not.toMatch(/Date[.]now|new Date[(][)]|Math[.]random|randomUUID|getRandomValues|attempt/);
     expect(source.includes(String.fromCharCode(92))).toBe(false);
+  });
+});
+
+// Issue reporting user side (Offir's slim support email, B-21; SA code review 10): the captured
+// context never reaches the support email. Two halves: the drain hands the template an explicit
+// field list (emailReportOf), and the template renders only those fields.
+describe('the slim support email carries no captured context (B-21)', () => {
+  const SENTINELS = ['SENTINEL-BROWSER', 'SENTINEL-ERROR-MESSAGE', 'SENTINEL-PLAN', 'Asia/SENTINEL', '/api/SENTINEL-REQUEST'];
+  const context = {
+    device: { browser: SENTINELS[0], browserVersion: '1', os: 'macOS', deviceClass: 'desktop', viewport: { width: 1, height: 1 } },
+    errors: [{ type: 'TypeError', message: SENTINELS[1], at: 'x' }],
+    plan: SENTINELS[2],
+    timezone: SENTINELS[3],
+    failedRequests: [{ method: 'GET', path: SENTINELS[4], otherOrigin: false, status: 500, correlationId: null, at: 'x' }],
+  };
+
+  it('a report object that also holds a full context renders none of its values', () => {
+    const out = renderIssueReportSupportEmail({ report: { ...report(), context } as IssueReportSupportEmailReport, accountEmail: LOGIN });
+    for (const sentinel of SENTINELS) {
+      expect(out.html).not.toContain(sentinel);
+      expect(out.text).not.toContain(sentinel);
+      expect(out.subject).not.toContain(sentinel);
+    }
+  });
+
+  it('the drain passes an explicit field list that leaves context out (source pin)', () => {
+    const drain = readFileSync(join(process.cwd(), 'lib/business-os/issue-reports/issueReportOutboxDrain.ts'), 'utf8');
+    const start = drain.indexOf('function emailReportOf(');
+    const body = drain.slice(start, drain.indexOf(String.fromCharCode(10) + '}', start));
+    expect(start).toBeGreaterThan(-1);
+    expect(body).not.toContain('context');
+    expect(body).not.toContain('...report');
+  });
+});
+
+// Admin side workplan D-21, F.1: the one link, to the admin report page.
+describe('E-9 the admin report link (D-21)', () => {
+  const URL_OK = 'https://app.platform.example/admin/issue-reports?report=R-7K3M9Q2X';
+  const withLink = (adminReportUrl: string | null, accountEmail: string | null = LOGIN) =>
+    renderIssueReportSupportEmail({ report: report(), accountEmail, adminReportUrl });
+
+  it('the path holds the reference only, and refuses anything else', () => {
+    expect(issueReportAdminPath('R-7K3M9Q2X')).toBe('/admin/issue-reports?report=R-7K3M9Q2X');
+    expect(() => issueReportAdminPath('R-7K3M9Q2X&x=1')).toThrow();
+  });
+
+  it('adds exactly one link row, escaped, in the HTML and the text', () => {
+    const email = withLink(URL_OK);
+    expect(email.html.match(/<a /g)).toHaveLength(1);
+    expect(email.html).toContain('href="https://app.platform.example/admin/issue-reports?report=R-7K3M9Q2X"');
+    expect(email.html).toContain('Open this report');
+    expect(email.text).toContain(`Open this report: ${URL_OK}`);
+  });
+
+  it('keeps the subject and every other line as they were', () => {
+    const before = render();
+    const after = withLink(URL_OK);
+    expect(after.subject).toBe(before.subject);
+    expect(after.text.split('\n').filter((line) => !line.startsWith('Open this report: '))).toEqual(before.text.split('\n'));
+  });
+
+  it('ignores a link that is not this report, not http(s), or empty', () => {
+    const plain = render();
+    for (const bad of [
+      'https://app.platform.example/admin/issue-reports?report=R-0000000X',
+      'javascript:alert(1)//admin/issue-reports?report=R-7K3M9Q2X',
+      'https://app.platform.example/admin/issue-reports?report=R-7K3M9Q2X&token=secret',
+      '',
+      null,
+    ]) {
+      expect(withLink(bad)).toEqual(plain);
+    }
+  });
+
+  it('carries no signed URL, screenshot or captured context', () => {
+    const email = withLink(URL_OK);
+    for (const word of ['token', 'signed', 'screenshot', 'Browser', 'Time zone', 'Plan']) {
+      expect(email.text).not.toContain(word);
+    }
+  });
+
+  it('is deterministic with the link too (RC-4)', () => {
+    expect(withLink(URL_OK)).toEqual(withLink(URL_OK));
   });
 });

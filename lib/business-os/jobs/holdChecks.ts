@@ -34,7 +34,7 @@
  */
 
 import type { JobId } from './jobs';
-import { evaluateMoneyChecks } from './sendChecks';
+import { BOOKING_PAID_ON_ANOTHER_INVOICE, evaluateMoneyChecks } from './sendChecks';
 import { loadMoneyCheckFacts } from './sendCheckFacts';
 
 /** How long a held send waits for the owner before it expires, nothing sent (D-4). */
@@ -71,13 +71,38 @@ export const moneyCheck: HoldCheck = async input => {
   /* Every named amount, each in its own currency (CR8-1); one amount when the message names one. */
   const amounts =
     input.amounts && input.amounts.length > 0 ? input.amounts : [{ amount: input.amount ?? null, currency: input.currency ?? null }];
+  /*
+   * Money audit #11: a reminder about ONE invoice also asks whether its
+   * booking was already paid on another, identical invoice. `invoice_chase`
+   * only, and never for an instalment key (`installment:<id>`), which names no
+   * invoice. Run inside this check, not as a second registry entry, so the
+   * registry still reads `invoice_chase: moneyCheck`.
+   */
+  const invoiceId = input.jobId === 'invoice_chase' && !input.entityId.includes(':') ? input.entityId : null;
   const facts = await loadMoneyCheckFacts({
     userId: input.userId,
     contactId: input.contactId,
     currencies: amounts.map(item => item.currency),
+    ...(invoiceId ? { invoiceId } : {}),
   });
   const result = evaluateMoneyChecks({ amount: input.amount, currency: input.currency, amounts, ...facts });
-  return { reasons: result.reasons, inputs: { ...result.inputs } };
+
+  /* `string[]`, the shape a hold check returns: the duplicate-bill reason is
+     decided from reads, not by the pure checks, so it is not a `SendCheckReason`. */
+  const reasons: string[] = [...result.reasons];
+  if (facts.bookingPaidElsewhere === true) {
+    reasons.push(BOOKING_PAID_ON_ANOTHER_INVOICE);
+  } else if (facts.bookingPaidElsewhere === 'unreadable' && !reasons.includes('check_unreadable')) {
+    reasons.push('check_unreadable');
+  }
+
+  return {
+    reasons,
+    inputs: {
+      ...result.inputs,
+      ...(facts.duplicateOfInvoiceId ? { duplicateOfInvoiceId: facts.duplicateOfInvoiceId } : {}),
+    },
+  };
 };
 
 /** The money jobs only (OQ-5). Every other job has no check in Phase A. */

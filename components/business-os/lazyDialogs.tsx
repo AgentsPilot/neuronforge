@@ -47,6 +47,7 @@ import type { ConfigurationDialog as ConfigurationDialogComponent } from '@/comp
 import type { SchedulingDialog as SchedulingDialogComponent } from '@/components/business-os/SchedulingDialog';
 import type { StandaloneUpgradeModalProps } from '@/components/business-os/settings/StandaloneUpgradeModal';
 import type { PresenceTourProps } from '@/components/business-os/presence-tour';
+import type { IssueReportDrawer as IssueReportDrawerComponent } from '@/components/business-os/issue-report/IssueReportDrawer';
 import { createLazyDialog } from '@/components/business-os/lazyDialogLoader';
 
 type ConfigurationDialogProps = ComponentProps<typeof ConfigurationDialogComponent>;
@@ -99,5 +100,23 @@ export const LazyPresenceTour = createLazyDialog<PresenceTourProps>(
   () =>
     import('@/components/business-os/presence-tour').then(
       (mod): ComponentType<PresenceTourProps> => mod.PresenceTour
+    )
+);
+
+/*
+ * "Report an issue" (user side workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_5_WORKPLAN.md
+ * task A.5; SA RC-1, OQ-S19 a): the drawer, rendered closed by the header on
+ * every page when the feature is open for the account. Its chunk loads after
+ * the page paints; opening it makes no API request until Send (§9).
+ *
+ * `import type` above, never a value import (`__tests__/lazyDialogs.guard.test.ts`).
+ */
+type IssueReportDrawerProps = ComponentProps<typeof IssueReportDrawerComponent>;
+
+export const LazyIssueReportDrawer = createLazyDialog<IssueReportDrawerProps>(
+  'IssueReportDrawer',
+  () =>
+    import('@/components/business-os/issue-report/IssueReportDrawer').then(
+      (mod): ComponentType<IssueReportDrawerProps> => mod.IssueReportDrawer
     )
 );

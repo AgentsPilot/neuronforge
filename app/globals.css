@@ -73,10 +73,56 @@
    * ───────────────────────────────────────────────────────────────────────────
    */
   color-scheme: light;
+
+  /* Money order card (Option B): INK for text and outlines, which must read
+     on white (4.5:1 text, 3:1 outline). Fills keep the mockup's colours in
+     both themes; see components/business-os/money/MoneyOrderStory.tsx. */
+  --money-story-paid-ink: #047857;
+  --money-story-late-ink: #b91c1c;
+  --money-story-hollow: #64748b;
+  --money-story-due-ink: #b45309;
+  --money-story-answer-ink: #92400e;
+  --money-story-line: var(--v2-border, #e5e7eb);
+  --money-story-cell: #f8fafc;
+  --money-story-pill-calm-bg: #d1fae5;
+  --money-story-pill-calm-fg: #065f46;
+  --money-story-pill-late-bg: #fee2e2;
+  --money-story-pill-late-fg: #991b1b;
+  --money-story-pill-answer-bg: #fef3c7;
+  --money-story-pill-answer-fg: #92400e;
+  --money-story-pill-done-bg: #e2e8f0;
+  --money-story-pill-done-fg: #334155;
+  --money-story-band-late-bg: #fef2f2;
+  --money-story-band-late-border: #fecaca;
+  --money-story-band-answer-bg: #fffbeb;
+  --money-story-band-answer-border: #fde68a;
+  --money-story-band-calm-bg: #f1f5f9;
 }
 
 .dark {
   color-scheme: dark;
+
+  /* The mockup's values, tuned for dark. */
+  --money-story-paid-ink: #34d3a6;
+  --money-story-late-ink: #ff8a80;
+  --money-story-hollow: #9aa4b5;
+  --money-story-due-ink: #f5a623;
+  --money-story-answer-ink: #ffb74d;
+  --money-story-line: #2c3648;
+  --money-story-cell: #222b3b;
+  --money-story-pill-calm-bg: #1f3f38;
+  --money-story-pill-calm-fg: #9ff0d4;
+  --money-story-pill-late-bg: #4a2328;
+  --money-story-pill-late-fg: #ffb3ad;
+  --money-story-pill-answer-bg: #4a3a22;
+  --money-story-pill-answer-fg: #ffd699;
+  --money-story-pill-done-bg: #2c3648;
+  --money-story-pill-done-fg: #cbd5e1;
+  --money-story-band-late-bg: #2a2029;
+  --money-story-band-late-border: #5a2e35;
+  --money-story-band-answer-bg: #2b2722;
+  --money-story-band-answer-border: #5a4628;
+  --money-story-band-calm-bg: #252f40;
 }
 
 @theme inline {

@@ -129,7 +129,9 @@ describe('PaymentInvoiceRepository.findSettlementStateById', () => {
      * and `payment_invoices` rows carry the client's address and the whole
      * line-item payload.
      */
-    expect(calls.select).toBe('id, status, amount, refunded_amount, currency');
+    /* `paid_at` added for the card-plan scan (money audit #2, SA code review 1):
+       `isSettledInvoice` reads it as settled on its own. */
+    expect(calls.select).toBe('id, status, amount, refunded_amount, currency, paid_at');
   });
 
   it('returns currency as a typed column rather than a cast', async () => {

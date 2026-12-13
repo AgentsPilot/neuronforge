@@ -662,6 +662,82 @@ describe('GmailPluginExecutor — Phase 1 actions', () => {
   });
 
   // ─── send_draft (3) ──────────────────────────────────────────────────────
+  describe('reply_to_email by thread (ClickUp 1gaepaw148e)', () => {
+    const original = (from: string) => ({
+      body: {
+        threadId: 'thread-1',
+        payload: {
+          headers: [
+            { name: 'Message-ID', value: '<client@mail.gmail.com>' },
+            { name: 'Subject', value: 'Offering for cleaning' },
+            { name: 'From', value: from },
+          ],
+        },
+      },
+    });
+
+    it('answers the client, never the agent draft filed in the same thread', async () => {
+      mockFetchSequence([
+        {
+          body: {
+            messages: [
+              { id: 'msg-client', labelIds: ['INBOX', 'UNREAD'] },
+              { id: 'msg-draft', labelIds: ['DRAFT'] },
+            ],
+          },
+        },
+        original('client@example.com'),
+        { body: { id: 'msg-reply', threadId: 'thread-1' } },
+      ]);
+
+      const result = await executor.executeAction(USER_ID, 'reply_to_email', {
+        thread_id: 'thread-1',
+        content: { body: 'Thanks for your message.' },
+      });
+
+      expectSuccessResult(result);
+      const metaCall = getAllFetchCalls().find((c) => c.url.includes('/messages/') && c.url.includes('format=metadata'));
+      expect(metaCall?.url).toContain('/messages/msg-client');
+      const sendCall = getAllFetchCalls().find((c) => c.url.includes('/messages/send'));
+      expect(decodeRawMessage(bodyOf(sendCall).raw)).toContain('To: client@example.com');
+    });
+
+    it('skips the owner own sent reply and answers the client message before it', async () => {
+      mockFetchSequence([
+        {
+          body: {
+            messages: [
+              { id: 'msg-client', labelIds: ['INBOX'] },
+              { id: 'msg-owner', labelIds: ['SENT'] },
+            ],
+          },
+        },
+        original('client@example.com'),
+        { body: { id: 'msg-reply', threadId: 'thread-1' } },
+      ]);
+
+      await executor.executeAction(USER_ID, 'reply_to_email', {
+        thread_id: 'thread-1',
+        content: { body: 'Following up.' },
+      });
+
+      const metaCall = getAllFetchCalls().find((c) => c.url.includes('format=metadata'));
+      expect(metaCall?.url).toContain('/messages/msg-client');
+    });
+
+    it('a thread holding only a draft has nothing to answer', async () => {
+      mockFetchSequence([{ body: { messages: [{ id: 'msg-draft', labelIds: ['DRAFT'] }] } }]);
+
+      const result = await executor.executeAction(USER_ID, 'reply_to_email', {
+        thread_id: 'thread-1',
+        content: { body: 'Hello' },
+      });
+
+      expectErrorResult(result);
+      expect(getAllFetchCalls().some((c) => c.url.includes('/messages/send'))).toBe(false);
+    });
+  });
+
   describe('send_draft', () => {
     // PROD-1b (SA condition 2): send_draft is refused whenever the guard is on, so these run as
     // production with the allow-list absent (guard off).

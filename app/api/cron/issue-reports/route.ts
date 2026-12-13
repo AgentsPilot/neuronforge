@@ -16,6 +16,12 @@
  *
  * The response and the log carry counts only. A throw is a 500 with a fixed
  * message and no details.
+ *
+ * Daily branch (issue reporting user side, workplan Phase I, SA RC-13): after
+ * the drain, during one UTC hour a day, one bounded batch clears the captured
+ * context of reports older than 90 days. It never throws and never changes
+ * the response, so the drain's answer is unchanged. Screenshots are never
+ * touched (kept until an admin deletes them).
  */
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -23,6 +29,7 @@ import { createLogger } from '@/lib/logger';
 import { isAuthorizedCronRequest } from '@/lib/cron/cronAuth';
 import { withCronRunRecord } from '@/lib/cron/cronRunRecorder';
 import { drainIssueReportOutbox } from '@/lib/business-os/issue-reports/issueReportOutboxDrain';
+import { runIssueReportContextRetention } from '@/lib/business-os/issue-reports/issueReportRetention';
 
 const logger = createLogger({ module: 'IssueReportsCron' });
 
@@ -45,6 +52,9 @@ async function runJob(request: NextRequest) {
     // Logged at info even when nothing happened: a queue that silently stops
     // draining looks identical to a queue with nothing in it.
     requestLogger.info({ ...result, durationMs: Date.now() - startTime }, 'Issue report outbox drained');
+
+    // Daily branch: never throws, never changes the response.
+    await runIssueReportContextRetention(requestLogger);
     return NextResponse.json({ success: true, ...result });
   } catch (error) {
     requestLogger.error({ err: error, durationMs: Date.now() - startTime }, 'Issue report outbox drain failed');

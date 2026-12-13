@@ -119,3 +119,46 @@ export function generateIssueReportReference(
   }
   return `${ISSUE_REPORT_REFERENCE_PREFIX}${body}`;
 }
+
+/**
+ * The customer's word for a report's status (requirement section 7, slice 3.2;
+ * SA RC-R9, OQ-B13; admin side workplan D-17). One pure, exhaustive mapping:
+ * a status added to ISSUE_REPORT_STATUSES without a label here fails to compile.
+ * Returns a label id; the words live in the three dictionaries under
+ * `issueReport.status.*`. `actioned` (never written) reads "In review".
+ */
+export const ISSUE_REPORT_CUSTOMER_STATUS_LABELS = [
+  'submitted',
+  'inReview',
+  'inReviewBug',
+  'inReviewQuestion',
+  'inReviewIdea',
+  'resolved',
+  'closed',
+] as const;
+export type IssueReportCustomerStatusLabel = (typeof ISSUE_REPORT_CUSTOMER_STATUS_LABELS)[number];
+
+const CLASSIFIED_LABEL = {
+  bug: 'inReviewBug',
+  support: 'inReviewQuestion',
+  feature: 'inReviewIdea',
+} as const satisfies Record<IssueReportCategoryHint, IssueReportCustomerStatusLabel>;
+
+const STATUS_LABEL = {
+  submitted: () => 'submitted',
+  in_review: () => 'inReview',
+  classified: (category) => (category ? CLASSIFIED_LABEL[category] : 'inReview'),
+  actioned: () => 'inReview',
+  resolved: () => 'resolved',
+  closed: () => 'closed',
+} as const satisfies Record<
+  IssueReportStatus,
+  (category: IssueReportCategoryHint | null) => IssueReportCustomerStatusLabel
+>;
+
+export function issueReportCustomerStatus(
+  status: IssueReportStatus,
+  category: IssueReportCategoryHint | null,
+): IssueReportCustomerStatusLabel {
+  return STATUS_LABEL[status](category);
+}

@@ -57,12 +57,13 @@ describe('listOwnerEntries', () => {
     expect(result.data).toEqual({ logs: rows, total: 1, page: 1, limit: 1000, hasMore: false });
     expect(calls).toContainEqual(['from', 'audit_trail']);
     expect(calls).toContainEqual(['eq', 'user_id', OWNER]);
-    // BD-26: every owner-hidden entity type, in one NOT IN. ADMIN_BOS_CLEANUP slice 7b added bos_queue_item (migration 20261035).
+    // BD-26: every owner-hidden entity type, in one NOT IN. ADMIN_BOS_CLEANUP slice 7b added bos_queue_item (migration 20261035);
+    // issue reporting admin side added issue_report_admin (migration 20261163).
     expect(calls).toContainEqual([
       'not',
       'entity_type',
       'in',
-      '(ai_action,bos_queue_item,business_os_account_plan,business_os_credit_lot,business_os_credit_period)',
+      '(ai_action,bos_queue_item,business_os_account_plan,business_os_credit_lot,business_os_credit_period,issue_report_admin)',
     ]);
     expect(calls.some((c) => c[0] === 'neq')).toBe(false);
     expect(calls).toContainEqual(['not', 'action', 'like', 'BUSINESS_AI_ACTION_%']);

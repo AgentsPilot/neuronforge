@@ -58,6 +58,20 @@ import { PAGE_CONTAINER } from '@/lib/business-os/pageContainer';
 import { REPORTS_COLORS } from '@/lib/business-os/reports/constants';
 import { businessDayFor } from '@/lib/business-os/businessDay';
 import { itemFlow, type MoneyEntry, type MoneyItem, type MoneyTotals } from '@/lib/payments/moneyItems';
+import { currencyCount, formatByCurrency } from '@/lib/payments/figuresByCurrency';
+import { notInBooking, NOT_IN_BOOKING_KEY } from '@/lib/payments/moneyRowOrigin';
+/* The expanded card's story: steps, figures, the next step. Built once, pure,
+   and drawn by `MoneyOrderStory`. Null means "draw the old body". */
+import {
+  buildMoneyStory,
+  orderValueOf,
+  PART_COLOURS,
+  rowSummary,
+  sayPhrase,
+  type MoneyPartKind,
+  type StoryReminders,
+} from '@/lib/payments/moneyStory';
+import { StoryBody, StoryHeader } from './MoneyOrderStory';
 /*
   REUSED FROM THE ORDERS PAGE, NOT REBUILT.
 
@@ -91,7 +105,7 @@ import { STATUS_INK, STATUS_TONE, chipGround, scheduleTone } from '@/lib/payment
 /* `scheduleOf` lives with the drawer, which is the other surface that draws
    it. The contact record needs it too and must not import a whole page to
    get it. */
-import { MoneyOrderDrawer, refundNoteFor, scheduleOf } from './MoneyOrderDrawer';
+import { MoneyOrderDrawer, refundNoteFor, scheduleOf, undatedWhen } from './MoneyOrderDrawer';
 
 /** The four states money can be in, and the one colour each gets everywhere. */
 /**
@@ -210,7 +224,7 @@ export function MoneyFlowPage({
   openCreate?: boolean;
   openInvoice?: { invoiceId: string; contactId?: string | null };
 } = {}) {
-  const { t, language, isRTL, timeZoneOptions } = useLanguage();
+  const { t, language, isRTL, timeZoneOptions, timezone } = useLanguage();
   const router = useRouter();
 
   /*
@@ -296,6 +310,9 @@ export function MoneyFlowPage({
    */
   const [truncated, setTruncated] = useState(false);
   const [periodTotals, setPeriodTotals] = useState<PeriodTotals | null>(null);
+  /** The business's reminder schedule, for the order timeline. Null: unknown,
+      and the timeline leaves its reminder and agent steps out. */
+  const [reminders, setReminders] = useState<StoryReminders | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
@@ -414,6 +431,7 @@ export function MoneyFlowPage({
       setTotals(body.data.totals ?? null);
       setTruncated(Boolean(body.data.truncated));
       setPeriodTotals(body.data.periodTotals ?? null);
+      setReminders(body.data.reminders ?? null);
     } catch {
       /* Soft: a page that shows nothing and says why beats one that throws. */
       setFailed(true);
@@ -616,17 +634,26 @@ export function MoneyFlowPage({
    */
   const money = useCallback(
     (pick: (c: { collected: number; outstanding: number; refunded: number; cancelled: number; overdue: number }) => number) => {
-      if (!shown) return formatCurrency(0, 'ILS');
-      const codes = Object.keys(shown.byCurrency);
-      if (codes.length === 0) return formatCurrency(0, 'ILS');
-      return codes.map(code => formatCurrency(pick(shown.byCurrency[code]), code)).join('  ·  ');
+      /* The shared rule (`lib/payments/figuresByCurrency`), unchanged in
+         behaviour: one figure per currency, ILS zero when there is nothing. */
+      return formatByCurrency(shown?.byCurrency, pick, formatCurrency);
     },
     [shown, formatCurrency]
   );
 
-  /** The primary currency, for the figures drawn as a single number. */
-  const primary = useMemo(() => Object.keys(shown?.byCurrency ?? {})[0] ?? 'ILS', [shown]);
-  const asMoney = useCallback((n: number) => formatCurrency(n, primary), [formatCurrency, primary]);
+  /*
+   * NO FIGURE ON THIS PAGE IS PRINTED FROM A FLAT TOTAL (money audit
+   * 2026-12-11, #8). The old single-currency formatter printed `shown.collected`
+   * and friends, which `totalMoney` sums ACROSS currencies, in the first
+   * currency: ₪5,000 and $100 read "₪5,100". Every figure now goes through
+   * `money(pick)`, which with one currency prints exactly what it printed.
+   *
+   * The flat numbers below stay, for the checks only ("is anything late",
+   * band widths on a one-currency bar): a sum of non-negative buckets is above
+   * zero exactly when some currency is.
+   */
+  /** Several currencies: a proportional bar would compare ₪ with $, so it is not drawn. */
+  const oneCurrency = currencyCount(shown?.byCurrency) <= 1;
 
   const collected = shown?.collected ?? 0;
   const outstanding = shown?.outstanding ?? 0;
@@ -889,7 +916,7 @@ export function MoneyFlowPage({
           {t('money.came_in') || 'Actually came in'}
         </p>
         <p className="m-0 text-[52px] font-extrabold leading-none tracking-tight text-[var(--v2-text-primary)] max-sm:text-[40px]">
-          {loading ? '—' : asMoney(collected)}
+          {loading ? '—' : money(c => c.collected)}
         </p>
         {/*
           AGAINST THE SAME TOTAL THE BAR DRAWS.
@@ -901,7 +928,7 @@ export function MoneyFlowPage({
           sight, which is worse than either being wrong.
         */}
         <p className="m-0 mt-2.5 text-[13.5px] leading-relaxed text-[var(--v2-text-muted)]">
-          {(t('money.of_book') || 'out of {total} ever asked for').replace('{total}', asMoney(everything))}
+          {(t('money.of_book') || 'out of {total} ever asked for').replace('{total}', money(c => c.collected + c.refunded + c.outstanding + c.cancelled))}
         </p>
 
         {/*
@@ -929,10 +956,15 @@ export function MoneyFlowPage({
         */}
         {everything > 0 && (
           <>
+            {/* One currency only: the bands are proportional, and a ₪ band
+                beside a $ band would compare amounts that cannot be compared.
+                With several currencies the key below carries one figure per
+                currency instead (money audit 2026-12-11, #8). */}
+            {oneCurrency && (
             <div
               className="mt-5 flex h-10 gap-0.5 overflow-hidden rounded-[10px] bg-[var(--v2-border)]"
               role="group"
-              aria-label={`${asMoney(everything)} ${t('money.everything') || 'billed in total'}: ${asMoney(collected)} ${t('payments.collected') || 'collected'}, ${asMoney(outstanding)} ${t('payments.outstanding') || 'outstanding'}, ${asMoney(refunded)} ${t('payments.refunded') || 'refunded'}, ${asMoney(cancelled)} ${t('payments.cancelled_total') || 'cancelled'}`}
+              aria-label={`${money(c => c.collected + c.refunded + c.outstanding + c.cancelled)} ${t('money.everything') || 'billed in total'}: ${money(c => c.collected)} ${t('payments.collected') || 'collected'}, ${money(c => c.outstanding)} ${t('payments.outstanding') || 'outstanding'}, ${money(c => c.refunded)} ${t('payments.refunded') || 'refunded'}, ${money(c => c.cancelled)} ${t('payments.cancelled_total') || 'cancelled'}`}
             >
               {/*
                 `minWidth` on every band, because a band that rounds to nothing
@@ -946,7 +978,7 @@ export function MoneyFlowPage({
                 <Band
                   tone={TONE.in}
                   amount={collected}
-                  title={`${asMoney(collected)} ${t('payments.collected') || 'Collected'}`}
+                  title={`${money(c => c.collected)} ${t('payments.collected') || 'Collected'}`}
                   onPick={() => pickState('paid')}
                 />
               )}
@@ -956,7 +988,7 @@ export function MoneyFlowPage({
                     <Band
                       tone={TONE.wait}
                       amount={notYetDue}
-                      title={`${asMoney(notYetDue)} ${t('payments.outstanding') || 'Outstanding'}`}
+                      title={`${money(c => Math.max(0, c.outstanding - c.overdue))} ${t('payments.outstanding') || 'Outstanding'}`}
                       onPick={() => pickState('unpaid')}
                     />
                   )}
@@ -964,7 +996,7 @@ export function MoneyFlowPage({
                     <Band
                       tone={TONE.late}
                       amount={overdue}
-                      title={`${asMoney(overdue)} ${t('payments.overdue_total') || 'Overdue'}`}
+                      title={`${money(c => c.overdue)} ${t('payments.overdue_total') || 'Overdue'}`}
                       onPick={() => pickState('overdue')}
                     />
                   )}
@@ -977,7 +1009,7 @@ export function MoneyFlowPage({
                 <Band
                   tone={TONE.back}
                   amount={refunded}
-                  title={`${asMoney(refunded)} ${t('payments.refunded') || 'Refunded'}`}
+                  title={`${money(c => c.refunded)} ${t('payments.refunded') || 'Refunded'}`}
                   onPick={() => pickState('refunded')}
                 />
               )}
@@ -985,16 +1017,17 @@ export function MoneyFlowPage({
                 <Band
                   tone={TONE.lost}
                   amount={cancelled}
-                  title={`${asMoney(cancelled)} ${t('payments.cancelled_total') || 'Cancelled'}`}
+                  title={`${money(c => c.cancelled)} ${t('payments.cancelled_total') || 'Cancelled'}`}
                   onPick={() => pickState('cancelled')}
                 />
               )}
             </div>
+            )}
 
             <div className="mt-3.5 flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px]">
               <span className="inline-flex items-center gap-2 text-[var(--v2-text-muted)]">
                 {t('money.everything') || 'Billed in total'}
-                <b className="font-extrabold text-[var(--v2-text-primary)]">{asMoney(everything)}</b>
+                <b className="font-extrabold text-[var(--v2-text-primary)]">{money(c => c.collected + c.refunded + c.outstanding + c.cancelled)}</b>
               </span>
               {/* Separates the total from its parts. Hidden once the row wraps,
                   where a rule between lines 1 and 2 divides nothing. */}
@@ -1002,7 +1035,7 @@ export function MoneyFlowPage({
               <Key
                 tone={TONE.in}
                 label={t('payments.collected') || 'Collected'}
-                value={asMoney(collected)}
+                value={money(c => c.collected)}
                 onPick={() => pickState('paid')}
                 picked={filter === 'paid'}
               />
@@ -1015,7 +1048,7 @@ export function MoneyFlowPage({
               <Key
                 tone={TONE.wait}
                 label={t('payments.outstanding') || 'Outstanding'}
-                value={asMoney(notYetDue)}
+                value={money(c => Math.max(0, c.outstanding - c.overdue))}
                 onPick={() => pickState('unpaid')}
                 picked={filter === 'unpaid'}
               />
@@ -1023,7 +1056,7 @@ export function MoneyFlowPage({
                 <Key
                   tone={TONE.late}
                   label={t('payments.overdue_total') || 'Overdue'}
-                  value={asMoney(overdue)}
+                  value={money(c => c.overdue)}
                   onPick={() => pickState('overdue')}
                   picked={filter === 'overdue'}
                 />
@@ -1032,7 +1065,7 @@ export function MoneyFlowPage({
                 <Key
                   tone={TONE.back}
                   label={t('payments.refunded') || 'Refunded'}
-                  value={asMoney(refunded)}
+                  value={money(c => c.refunded)}
                   onPick={() => pickState('refunded')}
                   picked={filter === 'refunded'}
                 />
@@ -1041,7 +1074,7 @@ export function MoneyFlowPage({
                 <Key
                   tone={TONE.lost}
                   label={t('payments.cancelled_total') || 'Cancelled'}
-                  value={asMoney(cancelled)}
+                  value={money(c => c.cancelled)}
                   onPick={() => pickState('cancelled')}
                   picked={filter === 'cancelled'}
                 />
@@ -1105,7 +1138,7 @@ export function MoneyFlowPage({
             className="m-0 text-[30px] font-extrabold tracking-tight"
             style={{ color: overdue > 0 ? TONE.late : 'var(--v2-text-primary)' }}
           >
-            {asMoney(overdue)}
+            {money(c => c.overdue)}
           </p>
           <p className="m-0 mt-2 text-[13px] leading-relaxed text-[var(--v2-text-muted)]">
             {t('money.late_note') || 'Past its due date. Not part of Outstanding above.'}
@@ -1118,7 +1151,7 @@ export function MoneyFlowPage({
             {t('money.not_due_yet') || 'Not due yet'}
           </p>
           <p className="m-0 text-[30px] font-extrabold tracking-tight text-[var(--v2-text-primary)]">
-            {asMoney(notYetDue)}
+            {money(c => Math.max(0, c.outstanding - c.overdue))}
           </p>
           <p className="m-0 mt-2 text-[13px] leading-relaxed text-[var(--v2-text-muted)]">
             {t('money.not_due_note') || 'Agreed, with the date still ahead. Nothing to do about it today.'}
@@ -1138,7 +1171,7 @@ export function MoneyFlowPage({
                 pale surface it washes out. The dots in this card keep the
                 fill. */}
             <span className="text-[14px] font-bold" style={{ color: INK.lost }}>
-              {asMoney((shown?.cancelled ?? 0) + (shown?.refunded ?? 0))}
+              {money(c => c.cancelled + c.refunded)}
             </span>
           </div>
           {/*
@@ -1292,6 +1325,8 @@ export function MoneyFlowPage({
               onOpenBooking={openBooking}
               formatCurrency={formatCurrency}
               formatDate={formatDate}
+              reminders={reminders}
+              timeZone={timezone}
               t={t}
             />
           )}
@@ -1509,6 +1544,8 @@ function Section({
   onOpenBooking,
   formatCurrency,
   formatDate,
+  reminders = null,
+  timeZone,
   t,
   setApart = false,
 }: {
@@ -1528,6 +1565,10 @@ function Section({
   formatCurrency: (amount: number, currency: string) => string;
   /** The business's clock, built once by the page. See its definition. */
   formatDate: (date: string) => string;
+  /** For the expanded card's timeline. */
+  reminders?: StoryReminders | null;
+  /** The business's clock, so "in N days" matches the date beside it. */
+  timeZone?: string;
   t: (key: string) => string;
   setApart?: boolean;
 }) {
@@ -1599,6 +1640,8 @@ function Section({
             }}
             formatCurrency={formatCurrency}
             formatDate={formatDate}
+            reminders={reminders}
+            timeZone={timeZone}
             t={t}
           />
         ))}
@@ -1723,6 +1766,8 @@ function OrderCard({
   onPick,
   formatCurrency,
   formatDate,
+  reminders = null,
+  timeZone,
   t,
 }: {
   item: MoneyItem;
@@ -1737,6 +1782,8 @@ function OrderCard({
   onPick: () => void;
   formatCurrency: (amount: number, currency: string) => string;
   formatDate: (date: string) => string;
+  reminders?: StoryReminders | null;
+  timeZone?: string;
   t: (key: string) => string;
 }) {
   const flow = itemFlow(item);
@@ -1755,7 +1802,10 @@ function OrderCard({
    */
   const whole = flow.collected + flow.refunded + flow.outstanding + flow.cancelled;
 
-  const amount = formatCurrency(item.amount, item.currency);
+  /* The ORDER VALUE the open card prints (`orderValueOf`): `item.amount`,
+     less a separate bill raised beside a plan, which is not part of the deal
+     (owner, booking 6caf0b33). Equal to `item.amount` on every other order. */
+  const amount = formatCurrency(orderValueOf(item), item.currency);
 
   /**
    * What this row is, in one line a reader can act on.
@@ -1825,7 +1875,12 @@ function OrderCard({
 
     const parts: Array<{ tone: string; amount: number; label: string }> = [
       { tone: TONE.late, amount: flow.overdue, label: t('payments.overdue_total') || 'Overdue' },
-      { tone: TONE.wait, amount: waiting, label: t('payments.awaiting_collection') || 'Still to collect' },
+      /* NOT YET DUE, not `payments.awaiting_collection`. That key's copy is
+         "Still to collect, late included" and belongs to the strip's figure,
+         which IS the whole outstanding. `waiting` here is outstanding minus
+         overdue, so it read "late included" on a plan where nothing was late
+         (seen live, 2026-12-11). */
+      { tone: TONE.wait, amount: waiting, label: t('payments.not_yet_due') || 'Not yet due' },
       { tone: TONE.in, amount: flow.collected, label: t('payments.paid_one') || 'Paid' },
       { tone: TONE.back, amount: flow.refunded, label: t('payments.refunded') || 'Refunded' },
       { tone: TONE.lost, amount: flow.cancelled, label: t('money.never_collected') || 'never collected' },
@@ -1876,6 +1931,21 @@ function OrderCard({
   const under = item.contactName ? described : null;
 
   /*
+    NOT PART OF A BOOKING, SAID ON THE ROW.
+
+    A standalone invoice led with the client's name and the service, exactly
+    like a booking order, and was read as one. This line says it is not. None
+    for anything that belongs to a booking. See `moneyRowOrigin`.
+  */
+  const origin = notInBooking(item);
+  const originText =
+    origin === 'invoice'
+      ? t(NOT_IN_BOOKING_KEY.invoice) || 'Invoice · not part of a booking'
+      : origin === 'plan'
+        ? t(NOT_IN_BOOKING_KEY.plan) || 'Payment plan · not part of a booking'
+        : null;
+
+  /*
     WHAT NESTS INSIDE THE ROW.
 
     A plan's SCHEDULE, when there is one, not the entries. The two are not the
@@ -1887,6 +1957,61 @@ function OrderCard({
     Entries otherwise — money that settled no plan is only ever itself.
   */
   const nested = scheduleOf(item, t);
+
+  /*
+    THE STORY, when the card is open and the order is one it can tell.
+
+    Built only while open: it is the expanded body, and a closed list of ten
+    rows has no use for ten timelines. Every order with something in it now
+    has a story (drafts, several bills, a bill beside a plan included); null
+    is left for an empty order, and the card then draws the body it always
+    had below, never a blank.
+  */
+  /* Guarded: a throw (a malformed date, say) must cost THIS row its story,
+     never the whole Money page. Null draws the old body. */
+  const story = (() => {
+    if (!open) return null;
+    try {
+      return buildMoneyStory(item, {
+        reminders,
+        money: formatCurrency,
+        date: formatDate,
+        invoiceWord: t('payments.invoice') || 'Invoice',
+        clientWord: sayPhrase({ key: 'money.story.the_client', fallback: 'The client' }, t),
+        timeZone,
+      });
+    } catch {
+      return null;
+    }
+  })();
+
+  /*
+    THE CLOSED ROW, IN THE DRAWER'S WORDS AND COLOURS.
+
+    Owner, 2026-12-11: closed, open and drawer must agree. `rowSummary` splits
+    the money the way the drawer's bar does (collected, overdue, outstanding,
+    plus "not billed yet" for a per-meeting payment nobody has been asked for)
+    and `PART_COLOURS` is the drawer's palette. `TONE` above is untouched: the
+    summary strip and the chips still use it.
+
+    Guarded: a throw falls back to the row's old bar and line, never a broken
+    page.
+  */
+  const summary = (() => {
+    try {
+      return rowSummary(item, { date: formatDate, money: formatCurrency });
+    } catch {
+      return null;
+    }
+  })();
+  const partLabel: Record<MoneyPartKind, string> = {
+    collected: t('payments.collected') || 'Collected',
+    overdue: t('payments.overdue_total') || 'Overdue',
+    outstanding: t('payments.outstanding') || 'Outstanding',
+    not_billed: sayPhrase({ key: 'money.story.fig_not_billed', fallback: 'Not billed yet' }, t),
+    refunded: t('payments.refunded') || 'Refunded',
+    cancelled: t('payments.cancelled_total') || 'Cancelled',
+  };
 
   return (
     <li
@@ -1913,8 +2038,12 @@ function OrderCard({
         which stayed the base colour and read as a seam down the edge of every
         card. One element wraps both, so one tint covers both.
       */}
-      <div className="flex items-start transition-colors hover:bg-[rgba(255,255,255,.025)]">
-        <label className="flex cursor-pointer items-center self-stretch ps-4 pt-4">
+      <div
+        className={`flex ${story ? 'items-center' : 'items-start'} transition-colors hover:bg-[rgba(255,255,255,.025)]`}
+      >
+        <label
+          className={`flex cursor-pointer self-stretch ps-4 ${story ? 'items-center sm:ps-6' : 'items-center pt-4'}`}
+        >
           <input
             type="checkbox"
             checked={picked}
@@ -1927,16 +2056,32 @@ function OrderCard({
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        className="flex w-full items-start gap-3 bg-transparent p-4 text-start"
+        className={`flex w-full gap-3 bg-transparent text-start ${
+          story ? 'items-center px-4 py-[22px] sm:pe-6' : 'items-start p-4'
+        }`}
       >
         <ChevronDown
           className={`mt-0.5 h-4 w-4 flex-none text-[var(--v2-text-muted)] transition-transform ${open ? 'rotate-180' : ''}`}
           aria-hidden="true"
         />
+        {/* The story's own header while it is open: name, what for, and the
+            three figures. Closed, the row is exactly as it was. */}
+        {story ? (
+          <StoryHeader
+            story={story}
+            lead={lead}
+            subtitle={[under, sayPhrase(story.count, t)].filter(Boolean).join(' · ')}
+            originText={originText}
+            formatCurrency={formatCurrency}
+            t={t}
+          />
+        ) : (
         <span className="min-w-0 flex-1">
           <span className="flex items-start justify-between gap-3.5">
             <b className="text-[16px] font-bold text-[var(--v2-text-primary)]">{lead}</b>
             <span className="whitespace-nowrap text-end text-[16px] font-extrabold text-[var(--v2-text-primary)]">
+              {/* ALWAYS the order's full value, every state (owner,
+                  2026-12-11): what was kept moves to the end of the words line. */}
               {amount}
               {/*
                 WHAT THIS FIGURE IS, SAID ON THE CARD.
@@ -1962,17 +2107,60 @@ function OrderCard({
           {under && (
             <span className="mt-0.5 block text-[13px] text-[var(--v2-text-muted)]">{under}</span>
           )}
+          {originText && (
+            <span
+              data-testid="money-row-not-in-booking"
+              className="mt-0.5 block text-[12px] font-semibold text-[var(--v2-text-muted)]"
+            >
+              {originText}
+            </span>
+          )}
 
+          {summary ? (
+            <>
+              {/* The DRAWER's bar, at row scale: same parts, same colours,
+                  same `minWidth` so a small share never rounds away. */}
+              {summary.bar.length > 0 && (
+                <span
+                  data-testid="money-row-bar"
+                  className="my-2.5 flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-[var(--v2-border)]"
+                >
+                  {summary.bar.map(part => (
+                    <i key={part.kind} style={{ flex: part.amount, minWidth: 3, background: PART_COLOURS[part.kind] }} />
+                  ))}
+                </span>
+              )}
+              {/* "● Collected $30.00  ● Outstanding $30.00 · 1/2 paid · next due Dec 16" */}
+              <span
+                data-testid="money-row-words"
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[var(--v2-text-muted)]"
+              >
+                {summary.lead && (
+                  <b className="font-bold text-[var(--v2-text-primary)]">{sayPhrase(summary.lead, t)} ·</b>
+                )}
+                {summary.words.map(part => (
+                  <span key={`${part.kind}-${part.currency}`} className="inline-flex items-center gap-1.5">
+                    <i className="h-2 w-2 flex-none rounded-full" style={{ background: PART_COLOURS[part.kind] }} aria-hidden="true" />
+                    {partLabel[part.kind]}
+                    <b className="font-bold text-[var(--v2-text-primary)]">{formatCurrency(part.amount, part.currency)}</b>
+                  </span>
+                ))}
+                {summary.paidOf && <span>· {sayPhrase(summary.paidOf, t)}</span>}
+                {summary.tail && <span>· {sayPhrase(summary.tail, t)}</span>}
+                {summary.kept && <span data-testid="money-row-kept">· {sayPhrase(summary.kept, t)}</span>}
+              </span>
+            </>
+          ) : (
+            <>
           {/* The hero's bar, at row scale. Same idea, same colours, and the
               same `minWidth`: this one is 1.5px tall inside a card that is
-              half a phone wide, so a small share rounds away soonest here. */}
+              half a phone wide, so a small share rounds away soonest here.
+              The fallback when `rowSummary` cannot run. */}
           {whole > 0 && (
             <span className="my-2.5 flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-[var(--v2-border)]">
               {flow.collected > 0 && (
                 <i style={{ flex: flow.collected, minWidth: 3, background: TONE.in }} />
               )}
-              {/* Next to collected, because it IS collected money that left
-                  again — the same adjacency the summary strip uses. */}
               {flow.refunded > 0 && (
                 <i style={{ flex: flow.refunded, minWidth: 3, background: TONE.back }} />
               )}
@@ -1996,11 +2184,25 @@ function OrderCard({
               </>
             )}
           </span>
+            </>
+          )}
         </span>
+        )}
       </button>
       </div>
 
-      {open && (
+      {open && story && (
+        <StoryBody
+          item={item}
+          story={story}
+          onOpenDetail={onOpenDetail}
+          onOpenBooking={onOpenBooking}
+          t={t}
+        />
+      )}
+
+      {/* THE BODY IT ALWAYS HAD, for any order the story cannot tell. */}
+      {open && !story && (
         <div className="border-t border-[var(--v2-border)] px-4 pb-4 pt-4">
           <p className="m-0 mb-2.5 text-[12px] tracking-wide text-[var(--v2-text-muted)]">
             {t('money.entries_title') || 'The payments in this order'}
@@ -2073,8 +2275,14 @@ function OrderCard({
                   </span>
                   {/* `dateKind` says WHICH date this is — an unlabelled one is worse than none. */}
                   <em className="mt-px block text-[12px] not-italic text-[var(--v2-text-muted)]">
-                    {t(`payments.date_${row.dateKind}`) || row.dateKind} ·{' '}
-                    {row.date ? formatDate(row.date) : '—'}
+                    {/* "after meeting 1" for a period with no date of its own,
+                        where this printed "Due · —". See `undatedWhen`. */}
+                    {undatedWhen(row, t) ?? (
+                      <>
+                        {t(`payments.date_${row.dateKind}`) || row.dateKind} ·{' '}
+                        {row.date ? formatDate(row.date) : '—'}
+                      </>
+                    )}
                     {/*
                       AND WHAT CAME BACK, if anything did — see `refundNoteFor`.
 
