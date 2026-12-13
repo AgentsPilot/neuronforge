@@ -27,6 +27,7 @@ import type {
   IRoutingService,
 } from './types';
 import { createLogger } from '@/lib/logger';
+import { numberOrDefault } from '@/lib/utils/numberOrDefault';
 
 const logger = createLogger({ service: 'RoutingService' });
 
@@ -206,9 +207,11 @@ export class RoutingService implements IRoutingService {
       if (strategyData && strategyData.length > 0) {
         try {
           const strategyWeights = JSON.parse(strategyData[0].value);
+          // A weight of 0 is a real choice (route on step complexity only, or
+          // on AIS only); `|| 0.6` used to turn it back into the default.
           config.routingStrategy = {
-            aisWeight: strategyWeights.aisWeight || 0.6,
-            stepWeight: strategyWeights.stepWeight || 0.4,
+            aisWeight: numberOrDefault(strategyWeights?.aisWeight, 0.6),
+            stepWeight: numberOrDefault(strategyWeights?.stepWeight, 0.4),
           };
         } catch (parseError) {
           logger.warn({ err: parseError }, 'Failed to parse routing strategy');
@@ -734,8 +737,10 @@ export class RoutingService implements IRoutingService {
       });
 
       this.tierThresholds = {
-        fast: parseFloat(config['orchestration_routing_fast_tier_max_score'] || '3.0'),
-        balanced: parseFloat(config['orchestration_routing_balanced_tier_max_score'] || '6.5'),
+        // `|| '3.0'` only kept a 0 when it was stored as the string "0"; a
+        // jsonb number 0 became the default and "abc" became NaN.
+        fast: numberOrDefault(parseFloat(config['orchestration_routing_fast_tier_max_score']), 3.0),
+        balanced: numberOrDefault(parseFloat(config['orchestration_routing_balanced_tier_max_score']), 6.5),
       };
 
       logger.info({ tierThresholds: this.tierThresholds }, 'Tier thresholds loaded');
