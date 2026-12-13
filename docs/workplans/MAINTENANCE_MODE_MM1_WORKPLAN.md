@@ -6,7 +6,7 @@
 **Requirement:** [MAINTENANCE_MODE_REQUIREMENT.md](/docs/requirements/MAINTENANCE_MODE_REQUIREMENT.md) (§3, §4 R-1 to R-6, §6, §7, §9 MM-1 row, §11)
 **Date:** 2026-12-04
 **Branch:** `feature/maintenance-mode` (created by RM, cut from `origin/main` at `0f585b30`; worktree `neuronforge-maintenance-mode`)
-**Status:** MM-1 merged (PR #734, 2026-12-06). MM-1b page restyle: PR #799. Environments: staging set up and rehearsed (PASS, 2026-12-13); production configured, not yet deployed (§8). MM-2: in review ([below](#mm-2-notices-runbook-and-probe-2026-12-13))
+**Status:** MM-1 merged (PR #734, 2026-12-06). MM-1b page restyle merged (PR #799). MM-2 merged (PR #800, 2026-12-13; [below](#mm-2-notices-runbook-and-probe-2026-12-13)). Environments: staging set up, rehearsed and probed with the switch off and on (all PASS, 2026-12-13), so SR-1 is met; production configured, not yet deployed (§8)
 
 ## Overview
 
@@ -427,12 +427,12 @@ No store, connection string or secret is shared between the two, so a staging fl
 | 4. Redeploy and probe off | ✅ Done | 2026-12-13 | Barak |
 | 5. Rehearsal | ✅ **PASS**: switched on and off; the app answered as expected in both states | 2026-12-13 | Barak |
 
-The rehearsal ran before the probe script existed. Owed under SR-1: the probe on staging with `--expect=off` (read-only, can run any time) and with `--expect=on` (the next staging window), both PASS, recorded here.
+The rehearsal ran before the probe script existed, so SR-1 also asked for one probe run on staging in each state. Both ran against staging's main site on `main` at `cccd514e` (MM-2 merged) and passed, which meets SR-1.
 
 | Probe run on staging | Result | Date | By |
 |---|---|---|---|
-| `--expect=off` | ⬜ Owed | — | — |
-| `--expect=on` | ⬜ Owed (next staging window) | — | — |
+| `--expect=off` | ✅ **PASS** (5 checks): MP-1 200, MP-2 404, MP-3 404, MP-4 200, MP-5 200 | 2026-12-13 | Claude (probe) |
+| `--expect=on` | ✅ **PASS** (5 checks): MP-1 503 with Retry-After 1800, no-store and noindex (shown within 1 s); MP-2 503 JSON; MP-3 404 (not gated); MP-4 200; MP-5 200 | 2026-12-13 | Barak (switch on), Claude (probe) |
 
 ### 8.5 Record: production (`agentspilot-prod`)
 
@@ -946,3 +946,4 @@ The page was rendered to HTML and screenshotted with a local headless Chrome at 
 | 2026-12-04 | QA | **PASS, ready for commit.** A fresh `next build` (after the 17:54 `bypassCookie.ts` edit) exits 0, with no Edge warning from `@vercel/global-config` or `lib/maintenance/*`. New suites 122/122. Affected suites: only the pre-existing throttle guard fails, on the same 3 routes. Page checked in EN/HE (RTL) at 3 widths. Real-SDK probes against a loopback mock store through the built middleware: the ON/OFF flip, customer and no-session traffic with 0 reads, the bypass passes and fails closed, fail open on 500/401/hang, and one "not configured" error when unset. No bugs. One Low edge case (non-canonical base64url signature characters verify). The runbook rehearsal and the real-data checks are left for MM-2 |
 | 2026-12-13 | MM-1b: page branding | English only, product name AgentsPilot (page and API message), styled with the light-theme V2 tokens from `app/v2/globals-v2.css` and the app wordmark. Maintenance suites and the Tailwind escape guard pass (158/158). Requirement §10 Q8 |
 | 2026-12-13 | MM-2 and environment record | §8 rewritten for two Vercel projects (staging `neuronforge`, production `agentspilot-prod`), each with its own store and secret; staging steps and rehearsal recorded (PASS); production steps 1 to 3 recorded, redeploy not run; SA rulings SR-1 (production never on before MM-2 passes) and SR-2 (production store and secret on Production only); parked items. MM-2 section added: notice emails, window runbook, probe script (65 tests). SA review (B-1 `/go/` refused, S-1 to S-3, Lows) fixed; QA PASS incl. a read-only live probe of production with the switch off. Status, risks and task list updated |
+| 2026-12-13 | SR-1 probe runs | §8.4: the probe on staging with the switch off and on, both PASS (5 checks each), on `main` at `cccd514e`. SR-1 is met; production still needs its redeploy (§8.5 step 4) before it can be switched on. Status line: MM-1b and MM-2 merged |

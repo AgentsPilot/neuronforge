@@ -4,7 +4,7 @@
 
 **Created by:** BA
 **Date:** 2026-12-02
-**Status:** MM-0 ruled; MM-1 merged and set up on staging (rehearsal PASS 2026-12-13); production configured but not yet deployed; MM-2 delivered for review (§9). Workplan: [MAINTENANCE_MODE_MM1_WORKPLAN.md](/docs/workplans/MAINTENANCE_MODE_MM1_WORKPLAN.md)
+**Status:** MM-0 ruled; MM-1 merged and set up on staging (rehearsal and probe runs off and on all PASS, 2026-12-13); MM-2 merged (PR #800); production configured but not yet deployed (§9, §11). Workplan: [MAINTENANCE_MODE_MM1_WORKPLAN.md](/docs/workplans/MAINTENANCE_MODE_MM1_WORKPLAN.md)
 
 > **Direction from Barak (2026-12-02):** "since we agree this is rare, i want this to be as simple as possible, do not want to over engineer this process." Barak approved the minimal scope below on 2026-12-02 ("Yes, trim it"). Do not add back anything listed in §8 without his explicit yes.
 
@@ -199,7 +199,7 @@ Each of these was dropped on 2026-12-02 with the same reason: **rare event, kept
 |---|---|---|
 | **MM-0** ✅ | SA ruling on §4: the mechanism, fail behaviour, admin bypass and middleware placement. Done 2026-12-02 (§4 R-1 to R-6). | — |
 | **MM-1** 🟡 | Per §4: the Global Config read in middleware (fail open), the in-place static EN/HE 503 page, 503 JSON for session-carrying API calls, the signed bypass cookie and its `requireAdmin` route, and the shared customer-surface predicate. The workplan carries a DO `## Environment changes` section (store per environment, `MAINTENANCE_BYPASS_SECRET`). Default off. Jest: unit tests for the predicates, the cookie verify (valid, expired, tampered, no secret), fail-open, and the route (admin, non-admin, signed out). **Stage:** merged (PR #734, 2026-12-06). MM-1b, the page restyle (Q8), is PR #799. Environments set up 2026-12-13: staging done and rehearsed (PASS); production configured, not yet deployed ([workplan §8](/docs/workplans/MAINTENANCE_MODE_MM1_WORKPLAN.md#8-environment-changes)). | MM-0 |
-| **MM-2** 🟡 | The EN and HE email templates, the runbook (§6) and a probe script, plus one staging rehearsal. **Stage (2026-12-13):** the staging rehearsal passed; [notice emails](/docs/runbooks/MAINTENANCE_NOTICE_EMAILS.md), [window runbook](/docs/runbooks/MAINTENANCE_WINDOW_RUNBOOK.md) and `scripts/maintenance-probe/` written, in SA and QA review. Parked: the production test (after users are onboarded) and the cross-secret probe (first production window). | MM-1 |
+| **MM-2** ✅ | The EN and HE email templates, the runbook (§6) and a probe script, plus one staging rehearsal. **Stage (2026-12-13):** ✅ merged (PR #800): [notice emails](/docs/runbooks/MAINTENANCE_NOTICE_EMAILS.md), [window runbook](/docs/runbooks/MAINTENANCE_WINDOW_RUNBOOK.md) and `scripts/maintenance-probe/`. The staging rehearsal passed, and the probe passed on staging with the switch off and on ([workplan §8.4](/docs/workplans/MAINTENANCE_MODE_MM1_WORKPLAN.md#84-record-staging-neuronforge)). Parked: the production test (after users are onboarded) and the cross-secret probe (first production window). | MM-1 |
 
 ---
 
@@ -246,3 +246,4 @@ The §4 items were ruled by SA in MM-0 (2026-12-02). Nothing is open.
 | 2026-12-04 | MM-1 workplan + code | SA approved the MM-1 workplan with changes (D-1 to D-5, D-7 accepted; D-6 rejected). §11 corrected: the line reference and the stale "and skip list" phrase (D-1); the `PlatformChrome` list recorded as a follow-up (D-10). MM-1 code complete on `feature/maintenance-mode`, awaiting SA code review |
 | 2026-12-13 | Q8: page branding (MM-1b) | Page English-only for now; product name AgentsPilot; styled with the app palette — Barak, 2026-12-13. §4 R-4 page and API strings and the §7 page criterion annotated. The EN and HE notice emails (§5) are unchanged |
 | 2026-12-13 | MM-2 and environment record | Notice emails, window runbook and probe script written (§5, §6, §9). Staging rehearsal PASS recorded (§7). SA rulings recorded (§11): production never on before MM-2 passes; production store and secret on Production only. §4 R-4: the Q8 note folded into the rule (SA MM-1b Low L-1). §9 and §11 brought up to date |
+| 2026-12-13 | MM-2 closed | MM-2 merged (PR #800). The probe passed on staging with the switch off and on, recorded in workplan §8.4, so the SA condition in §11 is met. Production still needs its redeploy before it can be switched on. Status line and §9 updated |
