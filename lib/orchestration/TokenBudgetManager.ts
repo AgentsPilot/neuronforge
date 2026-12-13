@@ -26,6 +26,10 @@ import type {
 } from './types';
 import { BudgetExceededError } from './types';
 import { TokenBudgetPredictor } from './TokenBudgetPredictor';
+import { createLogger } from '@/lib/logger';
+import { numberOrDefault } from '@/lib/utils/numberOrDefault';
+
+const logger = createLogger({ service: 'TokenBudgetManager' });
 
 export class TokenBudgetManager implements ITokenBudgetManager {
   private supabase: SupabaseClient;
@@ -68,9 +72,7 @@ export class TokenBudgetManager implements ITokenBudgetManager {
         ? await this.getAllocationStrategy()
         : 'proportional';
 
-      console.log(
-        `[TokenBudgetManager] Allocating budget for ${steps.length} steps using "${strategy}" strategy`
-      );
+      logger.info({ stepCount: steps.length, strategy }, 'Allocating token budget');
 
       // Calculate budgets based on strategy
       const budgets = await this.calculateBudgets(
@@ -87,8 +89,9 @@ export class TokenBudgetManager implements ITokenBudgetManager {
       );
 
       if (totalAllocated > this.constraints!.maxTokensPerWorkflow) {
-        console.warn(
-          `[TokenBudgetManager] Total allocated (${totalAllocated}) exceeds workflow limit (${this.constraints!.maxTokensPerWorkflow}). Scaling down...`
+        logger.warn(
+          { totalAllocated, maxTokensPerWorkflow: this.constraints!.maxTokensPerWorkflow },
+          'Total allocated exceeds workflow limit, scaling down'
         );
         this.scaleDownBudgets(budgets, this.constraints!.maxTokensPerWorkflow);
       }
@@ -97,13 +100,11 @@ export class TokenBudgetManager implements ITokenBudgetManager {
       this.budgets = budgets;
 
       const elapsed = Date.now() - startTime;
-      console.log(
-        `[TokenBudgetManager] Allocated ${totalAllocated} tokens across ${steps.length} steps in ${elapsed}ms`
-      );
+      logger.info({ totalAllocated, stepCount: steps.length, elapsedMs: elapsed }, 'Token budget allocated');
 
       return budgets;
     } catch (error) {
-      console.error('[TokenBudgetManager] Budget allocation error:', error);
+      logger.error({ err: error }, 'Budget allocation error');
       throw error;
     }
   }
@@ -115,9 +116,7 @@ export class TokenBudgetManager implements ITokenBudgetManager {
     const budget = this.budgets.get(stepId);
 
     if (!budget) {
-      console.warn(
-        `[TokenBudgetManager] No budget found for step ${stepId}, skipping tracking`
-      );
+      logger.warn({ stepId }, 'No budget found for step, skipping tracking');
       return;
     }
 
@@ -127,13 +126,12 @@ export class TokenBudgetManager implements ITokenBudgetManager {
 
     // Check for overage
     if (budget.used > budget.allocated && !budget.overageAllowed) {
-      console.warn(
-        `[TokenBudgetManager] Budget exceeded for step ${stepId}: used ${budget.used}, allocated ${budget.allocated}`
-      );
+      logger.warn({ stepId, used: budget.used, allocated: budget.allocated }, 'Budget exceeded for step');
     }
 
-    console.log(
-      `[TokenBudgetManager] Step ${stepId}: used ${budget.used}/${budget.allocated} tokens (${budget.remaining} remaining)`
+    logger.debug(
+      { stepId, used: budget.used, allocated: budget.allocated, remaining: budget.remaining },
+      'Step token usage tracked'
     );
   }
 
@@ -144,9 +142,7 @@ export class TokenBudgetManager implements ITokenBudgetManager {
     const budget = this.budgets.get(stepId);
 
     if (!budget) {
-      console.warn(
-        `[TokenBudgetManager] No budget found for step ${stepId}, allowing by default`
-      );
+      logger.warn({ stepId }, 'No budget found for step, allowing by default');
       return true;
     }
 
@@ -207,16 +203,12 @@ export class TokenBudgetManager implements ITokenBudgetManager {
     const budget = this.budgets.get(stepId);
 
     if (!budget) {
-      console.warn(
-        `[TokenBudgetManager] No budget found for step ${stepId}, skipping compression record`
-      );
+      logger.warn({ stepId }, 'No budget found for step, skipping compression record');
       return;
     }
 
     budget.compressed += tokensSaved;
-    console.log(
-      `[TokenBudgetManager] Step ${stepId}: saved ${tokensSaved} tokens via compression (total saved: ${budget.compressed})`
-    );
+    logger.debug({ stepId, tokensSaved, totalSaved: budget.compressed }, 'Tokens saved via compression');
   }
 
   /**
@@ -251,10 +243,7 @@ export class TokenBudgetManager implements ITokenBudgetManager {
         ]);
 
       if (error) {
-        console.warn(
-          '[TokenBudgetManager] Error loading constraints, using defaults:',
-          error
-        );
+        logger.warn({ err: error }, 'Error loading budget constraints, using defaults');
         return this.getDefaultConstraints();
       }
 
@@ -263,24 +252,19 @@ export class TokenBudgetManager implements ITokenBudgetManager {
         config[row.key] = row.value;
       });
 
+      // A stored 0 is 0; only a missing or unparseable value takes the
+      // default. `|| '4000'` kept "0" (a truthy string) but replaced a jsonb
+      // number 0, and let "abc" through as NaN. See lib/utils/numberOrDefault.ts.
       return {
-        maxTokensPerStep: parseInt(
-          config['orchestration_max_tokens_per_step'] || '4000'
-        ),
-        maxTokensPerWorkflow: parseInt(
-          config['orchestration_max_tokens_per_workflow'] || '20000'
-        ),
+        maxTokensPerStep: numberOrDefault(parseInt(config['orchestration_max_tokens_per_step']), 4000),
+        maxTokensPerWorkflow: numberOrDefault(parseInt(config['orchestration_max_tokens_per_workflow']), 20000),
         allowOverage:
           config['orchestration_budget_overage_allowed'] === true,
-        overageThreshold: parseFloat(
-          config['orchestration_budget_overage_threshold'] || '1.2'
-        ),
-        criticalStepMultiplier: parseFloat(
-          config['token_budget_critical_step_multiplier'] || '1.5'
-        ),
+        overageThreshold: numberOrDefault(parseFloat(config['orchestration_budget_overage_threshold']), 1.2),
+        criticalStepMultiplier: numberOrDefault(parseFloat(config['token_budget_critical_step_multiplier']), 1.5),
       };
     } catch (error) {
-      console.error('[TokenBudgetManager] Error loading constraints:', error);
+      logger.error({ err: error }, 'Error loading budget constraints, using defaults');
       return this.getDefaultConstraints();
     }
   }
@@ -313,26 +297,26 @@ export class TokenBudgetManager implements ITokenBudgetManager {
         .in('key', configKeys);
 
       if (error) {
-        console.warn(
-          '[TokenBudgetManager] Error loading intent budgets, using defaults:',
-          error
-        );
+        logger.warn({ err: error }, 'Error loading intent budgets, using defaults');
         return this.getDefaultIntentBudgets();
       }
 
       const budgets = new Map<IntentType, number>();
+      const defaults = this.getDefaultIntentBudgets();
 
-      // Parse configuration
+      // Parse configuration. A stored 0 is kept; an unparseable value takes
+      // the intent's default instead of becoming NaN.
       data?.forEach((row) => {
         const intent = row.key.replace(
           'orchestration_token_budget_',
           ''
         ) as IntentType;
-        budgets.set(intent, parseInt(row.value));
+        const fallback = defaults.get(intent);
+        if (fallback === undefined) return; // not one of the intents asked for
+        budgets.set(intent, numberOrDefault(parseInt(row.value), fallback));
       });
 
       // Fill in missing intents with defaults
-      const defaults = this.getDefaultIntentBudgets();
       intentTypes.forEach((intent) => {
         if (!budgets.has(intent)) {
           budgets.set(intent, defaults.get(intent)!);
@@ -341,7 +325,7 @@ export class TokenBudgetManager implements ITokenBudgetManager {
 
       return budgets;
     } catch (error) {
-      console.error('[TokenBudgetManager] Error loading intent budgets:', error);
+      logger.error({ err: error }, 'Error loading intent budgets, using defaults');
       return this.getDefaultIntentBudgets();
     }
   }
@@ -372,7 +356,7 @@ export class TokenBudgetManager implements ITokenBudgetManager {
 
       return validStrategies.includes(strategy) ? strategy : 'proportional';
     } catch (error) {
-      console.error('[TokenBudgetManager] Error loading strategy:', error);
+      logger.error({ err: error }, 'Error loading allocation strategy, using proportional');
       return 'proportional';
     }
   }
@@ -500,7 +484,7 @@ export class TokenBudgetManager implements ITokenBudgetManager {
   ): Promise<Map<string, TokenBudget>> {
     // For now, fall back to proportional
     // In Phase 2, we'll add learning from execution history
-    console.log('[TokenBudgetManager] Adaptive strategy not fully implemented, using proportional');
+    logger.debug('Adaptive strategy not fully implemented, using proportional');
     return this.calculateProportionalBudgets(steps, intents, agentAIS);
   }
 
@@ -518,7 +502,7 @@ export class TokenBudgetManager implements ITokenBudgetManager {
     intents: IntentClassification[],
     agentAIS?: { creation_score: number; execution_score: number; combined_score: number }
   ): Promise<Map<string, TokenBudget>> {
-    console.log('[TokenBudgetManager] 🔮 Using PREDICTIVE budget allocation strategy');
+    logger.debug('Using predictive budget allocation strategy');
 
     const budgets = new Map<string, TokenBudget>();
     const predictions: Array<{
@@ -558,16 +542,14 @@ export class TokenBudgetManager implements ITokenBudgetManager {
     const validPredictions = predictions.filter(p => p.prediction !== null);
     const coverageRatio = validPredictions.length / predictions.length;
 
-    console.log(
-      `[TokenBudgetManager] Prediction coverage: ${validPredictions.length}/${predictions.length} ` +
-      `(${(coverageRatio * 100).toFixed(0)}%)`
+    logger.debug(
+      { predicted: validPredictions.length, total: predictions.length, coverageRatio },
+      'Prediction coverage'
     );
 
     // Step 3: If coverage is low (<50%), fallback to proportional
     if (coverageRatio < 0.5) {
-      console.log(
-        `[TokenBudgetManager] ⚠️  Insufficient prediction coverage, falling back to proportional strategy`
-      );
+      logger.info({ coverageRatio }, 'Insufficient prediction coverage, falling back to proportional strategy');
       return this.calculateProportionalBudgets(steps, intents, agentAIS);
     }
 
@@ -590,16 +572,16 @@ export class TokenBudgetManager implements ITokenBudgetManager {
         allocated = Math.min(prediction.budget, this.constraints!.maxTokensPerStep);
         source = 'prediction';
 
-        console.log(
-          `  ✅ ${stepId} (${intent}): ${allocated} tokens ` +
-          `(confidence: ${(prediction.confidence * 100).toFixed(0)}%, N=${prediction.sampleSize})`
+        logger.debug(
+          { stepId, intent, allocated, confidence: prediction.confidence, sampleSize: prediction.sampleSize },
+          'Step budget from prediction'
         );
       } else {
         // Fallback: Use proportional allocation
         allocated = fallbackBudgetPerStep;
         source = 'fallback';
 
-        console.log(`  ⚠️  ${stepId} (${intent}): ${allocated} tokens (fallback - insufficient data)`);
+        logger.debug({ stepId, intent, allocated }, 'Step budget from fallback (insufficient data)');
       }
 
       // Get proportional budget for comparison
@@ -627,10 +609,9 @@ export class TokenBudgetManager implements ITokenBudgetManager {
 
     const totalAllocated = Array.from(budgets.values()).reduce((sum, b) => sum + b.allocated, 0);
 
-    console.log(
-      `[TokenBudgetManager] ✅ Predictive allocation complete: ` +
-      `${validPredictions.length}/${predictions.length} predicted, ` +
-      `total=${totalAllocated} tokens`
+    logger.info(
+      { predicted: validPredictions.length, total: predictions.length, totalAllocated },
+      'Predictive allocation complete'
     );
 
     return budgets;
@@ -753,7 +734,7 @@ export class TokenBudgetManager implements ITokenBudgetManager {
     this.budgets.clear();
     this.constraints = null;
     this.intentBudgets = null;
-    console.log('[TokenBudgetManager] Reset complete');
+    logger.debug('Token budget manager reset');
   }
 
   /**
@@ -763,7 +744,7 @@ export class TokenBudgetManager implements ITokenBudgetManager {
     this.constraints = null;
     this.intentBudgets = null;
     await this.loadConfiguration();
-    console.log('[TokenBudgetManager] Configuration reloaded');
+    logger.info('Token budget configuration reloaded');
   }
 }
 
