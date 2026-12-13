@@ -1499,8 +1499,10 @@ export class BookingEmailService {
        * three has to name session three's hour, and there is no booking
        * carrying it any more — the meeting does.
        *
-       * Ignored when the booking HAS a time, so every ordinary cancellation is
-       * untouched.
+       * Used FIRST when given, before the booking's own time: a single
+       * booking's make-up keeps the booking's `start_time` on the missed hour
+       * (ClickUp 1gaepaw15h5). Only the meeting outcome route passes it, so
+       * every ordinary cancellation is untouched.
        * ───────────────────────────────────────────────────────────────────────
        */
       sessionStart?: string | Date;
@@ -1643,10 +1645,13 @@ export class BookingEmailService {
           : await resolveBookingUrl(userId, profileResult.data);
 
       // Parse booking datetime
-      /* The session's hour where the purchase has none — see `sessionStart`. */
-      const startTime = booking.start_time
-        ? new Date(booking.start_time)
-        : new Date(options?.sessionStart ?? NaN);
+      /* The session's hour when the caller passed one, then the booking's own:
+         see `sessionStart` (ClickUp 1gaepaw15h5). */
+      const startTime = options?.sessionStart
+        ? new Date(options.sessionStart)
+        : booking.start_time
+          ? new Date(booking.start_time)
+          : new Date(NaN);
 
       // Build client name
       const clientName = [booking.client_first_name, booking.client_last_name].filter(Boolean).join(' ');
@@ -1929,7 +1934,9 @@ export class BookingEmailService {
        *
        * A package is one booking with N meetings, and the booking is the
        * purchase. Calling a session missed has to name that session's hour.
-       * Ignored when the booking has a time of its own.
+       * Used FIRST when given, before the booking's own time: a single
+       * booking's make-up keeps `start_time` on the earlier missed hour
+       * (ClickUp 1gaepaw15h5). Only the meeting outcome route passes it.
        */
       sessionStart?: string | Date;
       /**
@@ -1970,14 +1977,16 @@ export class BookingEmailService {
        * nothing to send.
        */
       /*
-       * A package's purchase has no clock, so the session's own hour is passed
-       * in — see `sessionStart`. Without one there is genuinely no appointment
-       * to call missed, which is what this refusal is for.
+       * The session's own hour when the caller passed one, then the booking's:
+       * a package's purchase has no clock, and a single booking's make-up keeps
+       * the booking's clock on the hour missed before it (see `sessionStart`).
+       * Without either there is genuinely no appointment to call missed, which
+       * is what this refusal is for.
        */
-      const missedAt = booking.start_time
-        ? new Date(booking.start_time)
-        : options?.sessionStart
-          ? new Date(options.sessionStart)
+      const missedAt = options?.sessionStart
+        ? new Date(options.sessionStart)
+        : booking.start_time
+          ? new Date(booking.start_time)
           : null;
 
       if (!missedAt || Number.isNaN(missedAt.getTime())) {
@@ -2117,8 +2126,10 @@ export class BookingEmailService {
        *
        * A package is one booking with N meetings, so moving session three has
        * to name session three's new time — there is no booking carrying it.
-       * Ignored when the booking has a time, so every ordinary reschedule
-       * notice is untouched.
+       * Used FIRST when given, before the booking's own time: a single
+       * booking's make-up keeps `start_time` on the missed hour (ClickUp
+       * 1gaepaw15h5). Only the meeting routes pass it, so every ordinary
+       * reschedule notice is untouched.
        */
       sessionStart?: string | Date;
       /** And its end, for the duration the notice prints. */
@@ -2217,13 +2228,24 @@ export class BookingEmailService {
       const cancelUrl = `${appUrl()}/book/manage/${token}/cancel`;
 
       // Parse booking datetime
-      /* The session's hour where the purchase has none — see `sessionStart`. */
-      const newDateTime = booking.start_time
-        ? new Date(booking.start_time)
-        : new Date(options?.sessionStart ?? NaN);
-      const endTime = booking.end_time
-        ? new Date(booking.end_time)
-        : new Date(options?.sessionEnd ?? NaN);
+      /*
+       * The SESSION's hour whenever the caller passed one, and the booking's
+       * own clock otherwise. Only the meeting routes pass it, and they pass the
+       * hour that just moved. Preferring the booking's clock was right only for
+       * a package, whose purchase has none: a single booking's make-up keeps
+       * the booking's `start_time` on the MISSED hour, so the client was told
+       * their new time was the one they had missed (ClickUp 1gaepaw15h5).
+       */
+      const newDateTime = options?.sessionStart
+        ? new Date(options.sessionStart)
+        : booking.start_time
+          ? new Date(booking.start_time)
+          : new Date(NaN);
+      const endTime = options?.sessionEnd
+        ? new Date(options.sessionEnd)
+        : booking.end_time
+          ? new Date(booking.end_time)
+          : new Date(NaN);
       const durationMinutes = Math.round((endTime.getTime() - newDateTime.getTime()) / 60000);
 
       // Build client name

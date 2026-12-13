@@ -15,6 +15,7 @@ import { isSettledInvoice } from '@/lib/payments/invoiceSettlement';
 import { refundableBookingsFor } from '@/lib/payments/refundableBookings';
 import { resolveIntakeForSending } from '@/lib/business-os/intake/resolveIntake';
 import { supabaseServer } from '@/lib/supabaseServer';
+import { isPackageBooking } from '@/lib/business-os/bookingStatus';
 import { resolvePublicBranding } from '@/lib/branding/publicBranding';
 
 const logger = createLogger({ module: 'API', service: 'BookingManage' });
@@ -183,6 +184,28 @@ async function packageMeetings(
         .filter((id): id is string => typeof id === 'string' && Boolean(id))
     );
 
+    /*
+     * ── A SINGLE BOOKING'S MAKE-UPS ARE NOT A PACKAGE ──────────────────────
+     *
+     * `bookMakeUpSession` numbers a make-up on an ordinary one-meeting booking
+     * too, so this list found it and the page drew it as "1 ·" under "The
+     * sessions in your booking" (ClickUp 1gaepaw15h5). The rows stay: each
+     * make-up is moved by its `meetingId`, and the booking's own clock is the
+     * missed hour. They are only marked, so the page says "Your meeting".
+     *
+     * Asked per booking with the shared predicate the drawer uses. A package
+     * this booking SOLD is one by definition; any other package has a sold
+     * session, so it reads exactly as before.
+     */
+    const packageIds = new Set(
+      [...new Set(sessionRows.map(row => String(row.booking_id)))].filter(id =>
+        isPackageBooking({
+          meetings: sessionRows.filter(row => String(row.booking_id) === id),
+          soldByProposal: soldContainerIds.includes(id),
+        })
+      )
+    );
+
     const current = new Map<string, (typeof sessionRows)[number]>();
 
     for (const row of sessionRows) {
@@ -230,6 +253,8 @@ async function packageMeetings(
            * and the action is withheld — see `canModify` below.
            */
           alreadyReplaced: alreadyReplaced.has(row.id as string),
+          /* A make-up on a single booking, not a session of a package. */
+          singleBooking: !packageIds.has(String(row.booking_id)),
           /*
            * ─────────────────────────────────────────────────────────────────
            * THE SAME THREE CONDITIONS AS EVERY OTHER ROW: standing, dated,
@@ -355,6 +380,8 @@ async function packageMeetings(
       /* A child booking is never a make-up: `replaces_meeting_id` lives on a
          MEETING, and this shape has none. */
       alreadyReplaced: false,
+      /* Child bookings exist only on an old-shape package. */
+      singleBooking: false,
       /* Nor does it record attempts — a move rewrites the booking's own time. */
       wasMoved: false,
       /* And it IS its own booking, so it is addressed by token alone. */

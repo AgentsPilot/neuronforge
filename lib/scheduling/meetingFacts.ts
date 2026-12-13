@@ -43,6 +43,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '@/lib/logger';
+import { isPackageBooking } from '@/lib/business-os/bookingStatus';
 
 const logger = createLogger({ module: 'meetingFacts' });
 
@@ -59,6 +60,12 @@ export interface MeetingFact {
   outcomeAt: string | null;
   /** The zone the appointment was agreed in, for display (20261073). */
   timezone: string | null;
+  /**
+   * The missed hour this make-up stands in for (20261097), so `isSeries` can
+   * tell a single booking's make-ups from a package's sold sessions.
+   * Optional: a fact built without it counts as sold (`isPackageBooking`).
+   */
+  replacesMeetingId?: string | null;
 }
 
 /** The hour a chase is about: a meeting, or (legacy) the booking's own time. */
@@ -96,7 +103,7 @@ export interface BookingMeetings {
 
 /** One literal, so supabase-js can type the select. */
 export const MEETING_FACT_COLUMNS =
-  'id, booking_id, start_time, end_time, meeting_status, session_number, occurrence_number, outcome_by, outcome_at, timezone';
+  'id, booking_id, start_time, end_time, meeting_status, session_number, occurrence_number, outcome_by, outcome_at, timezone, replaces_meeting_id';
 
 const CHUNK = 50;
 
@@ -133,6 +140,7 @@ export function toMeetingFact(row: Record<string, unknown>): MeetingFact | null 
     outcomeBy: textOrNull(row.outcome_by),
     outcomeAt: textOrNull(row.outcome_at),
     timezone: textOrNull(row.timezone),
+    replacesMeetingId: textOrNull(row.replaces_meeting_id),
   };
 }
 
@@ -329,7 +337,20 @@ export function isSeries(booking: BookingClock, facts: BookingMeetings): boolean
       .map(row => row.sessionNumber)
       .filter((n): n is number => typeof n === 'number')
   );
-  return sessions.size > 1;
+  if (sessions.size <= 1) return false;
+  /*
+   * A single booking with two make-ups in a row also holds numbers 1 and 2
+   * (`bookMakeUpSession` numbers every make-up), and was labelled "Session 2"
+   * (ClickUp 1gaepaw15h5). The shared predicate the drawer and the routes ask
+   * decides, over every row, so the card cannot call it a package when they
+   * do not. A package always has a sold session, so it answers as before.
+   */
+  return isPackageBooking({
+    meetings: rows.map(row => ({
+      session_number: row.sessionNumber,
+      replaces_meeting_id: row.replacesMeetingId,
+    })),
+  });
 }
 
 /**

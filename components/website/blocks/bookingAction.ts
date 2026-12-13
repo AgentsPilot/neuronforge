@@ -23,6 +23,25 @@ function namesTheContactForm(href: string | null | undefined): boolean {
 }
 
 /**
+ * The "read about us" destination, which a learn-more button is generated with
+ * (`ctaDestination('learnMore')`). Same contract as the contact anchor above.
+ */
+const ABOUT_ANCHOR = `#${anchorForBlockType('about')}`;
+
+/**
+ * Does this destination name the about section?
+ *
+ * Since 2026-10-07 the generator makes the hero a learn-more button pointing
+ * here, and asks that it never open a checkout. The resolver still turned it
+ * into the booking dialog, so "Learn more" opened a list of things to pay for
+ * (ClickUp 1gaepavyhu4). A button sent to the about section is asking the
+ * visitor to read, not to buy, so it is honoured like the contact form.
+ */
+function namesTheAboutSection(href: string | null | undefined): boolean {
+  return (href ?? '').trim().toLowerCase() === ABOUT_ANCHOR;
+}
+
+/**
  * The two facts a journey is built from, plus the two that shape its middle.
  *
  * Any object carrying them will do — a services card, a catalogue row, a
@@ -135,7 +154,9 @@ export function flowForService(
  * details" opened a catalogue of things to pay for.
  *
  * So a destination naming the contact form is honoured, and everything else
- * still defers to the booking. The guard that makes this safe is upstream:
+ * still defers to the booking. The about section joined it on 2026-12-13: the
+ * generator now writes `#about` only for a learn-more button, so scrolling
+ * there is the answer, not the weaker one (see `namesTheAboutSection`). The guard that makes this safe is upstream:
  * `repairBlockLinks` runs over the blocks the renderer is about to draw and
  * strips any fragment whose section is missing or switched off, so `#contact`
  * reaching here is a contact form that exists on this page.
@@ -176,7 +197,7 @@ export function resolveBookingAction(input: {
    * First, not last. A button pointing at the contact form is asking to be
    * contacted; opening a checkout instead answers a question nobody asked.
    */
-  if (namesTheContactForm(input.fallbackHref)) {
+  if (namesTheContactForm(input.fallbackHref) || namesTheAboutSection(input.fallbackHref)) {
     return { kind: 'link', href: input.fallbackHref };
   }
 

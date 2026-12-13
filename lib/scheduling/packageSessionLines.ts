@@ -32,6 +32,7 @@
 
 import { createLogger } from '@/lib/logger';
 import { supabaseServer } from '@/lib/supabaseServer';
+import { isPackageBooking } from '@/lib/business-os/bookingStatus';
 
 const logger = createLogger({ module: 'packageSessionLines' });
 
@@ -90,7 +91,8 @@ export async function packageSessionLines(
   try {
     const { data: rows, error } = await supabaseServer
       .from('scheduling_meetings')
-      .select('id, start_time, meeting_status, session_number, occurrence_number')
+      /* `replaces_meeting_id` for `isPackageBooking` below. */
+      .select('id, start_time, meeting_status, session_number, occurrence_number, replaces_meeting_id')
       .eq('booking_id', bookingId)
       .eq('user_id', userId)
       .not('session_number', 'is', null)
@@ -103,6 +105,17 @@ export async function packageSessionLines(
     }
 
     if (!rows?.length) return [];
+
+    /*
+     * ── A SINGLE BOOKING'S MAKE-UP IS NOT A SESSION ─────────────────────────
+     *
+     * `bookMakeUpSession` numbers a make-up on an ordinary one-meeting booking
+     * too, so every client email listed it as "Session 1" of a package
+     * (ClickUp 1gaepaw15h5). The shared predicate the drawer and the routes
+     * ask decides; a single booking gets the ordinary-booking answer, `[]`.
+     * A package always has a sold session, so it is listed exactly as before.
+     */
+    if (!isPackageBooking({ meetings: rows })) return [];
 
     /*
      * The CURRENT attempt at each session: the highest `occurrence_number`,

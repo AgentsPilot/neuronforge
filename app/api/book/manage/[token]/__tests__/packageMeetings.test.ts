@@ -436,3 +436,48 @@ describe('a package whose sessions are MEETINGS', () => {
     expect(body.meetings[0].token).toBe('token-for-m1');
   });
 });
+
+describe('a single booking whose missed meeting was made up (ClickUp 1gaepaw15h5)', () => {
+  /*
+   * A make-up on an ordinary one-meeting booking is numbered, so this list
+   * found it and the page drew it under "The sessions in your booking" as
+   * "1 ·". The rows stay (each make-up keeps its own reschedule, which only
+   * works by `meetingId`), and say they belong to a single booking so the page
+   * reads "Your meeting" without a number. Decided by `isPackageBooking`, the
+   * predicate the owner's drawer uses.
+   */
+  beforeEach(() => {
+    booking = { ...(booking as Record<string, unknown>), parent_booking_id: null };
+    siblings = [];
+    sessionRows = [
+      { id: 'mu-1', booking_id: 'm1', start_time: inHours(-24), end_time: inHours(-23), meeting_status: 'no_show', session_number: 1, occurrence_number: 1, replaces_meeting_id: 'orig', rebook_invited_at: null },
+      { id: 'mu-2', booking_id: 'm1', start_time: inHours(72), end_time: inHours(73), meeting_status: null, session_number: 2, occurrence_number: 1, replaces_meeting_id: 'mu-1', rebook_invited_at: null },
+    ];
+  });
+
+  it('marks every make-up as part of a single booking', async () => {
+    const body = await (await GET(...request())).json();
+
+    expect(body.meetings).toHaveLength(2);
+    expect(body.meetings.every((m: { singleBooking: boolean }) => m.singleBooking === true)).toBe(true);
+  });
+
+  it('still lets the client move the make-up that is ahead', async () => {
+    const body = await (await GET(...request())).json();
+    const ahead = body.meetings.find((m: { id: string }) => m.id === 'mu-2');
+
+    expect(ahead.canModify).toBe(true);
+    expect(ahead.meetingId).toBe('mu-2');
+  });
+
+  it('leaves package sessions marked as a package', async () => {
+    sessionRows = [
+      { id: 'sm-1', booking_id: 'm1', start_time: inHours(72), end_time: inHours(73), meeting_status: null, session_number: 1, occurrence_number: 1, replaces_meeting_id: null },
+      { id: 'sm-2', booking_id: 'm1', start_time: inHours(96), end_time: inHours(97), meeting_status: null, session_number: 2, occurrence_number: 1, replaces_meeting_id: 'sm-1' },
+    ];
+
+    const body = await (await GET(...request())).json();
+
+    expect(body.meetings.every((m: { singleBooking: boolean }) => m.singleBooking === false)).toBe(true);
+  });
+});

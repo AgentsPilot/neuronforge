@@ -108,8 +108,21 @@ export class ExecutionResultsBuilder {
     let itemCount: number = 0;
     let sampleKeys: string[] | undefined;
 
-    // Check if this is already sanitized output (has 'type' and 'count' fields)
-    if (stepOutput && typeof stepOutput === 'object') {
+    /*
+     * A raw array (a scatter-gather's gathered results) counts its items.
+     * It used to fall through to "generic object" below and count as 1, so a
+     * round that found nothing and handled nothing read "found 0, handled 1"
+     * on the owner's agent history (ClickUp 1gaepaw0j74, 1gaepaw1dcz).
+     */
+    if (Array.isArray(stepOutput)) {
+      dataType = 'array';
+      itemCount = stepOutput.length;
+      const first = stepOutput[0];
+      if (first && typeof first === 'object' && !Array.isArray(first)) {
+        sampleKeys = Object.keys(first).slice(0, 5);
+      }
+    } else if (stepOutput && typeof stepOutput === 'object') {
+      // Check if this is already sanitized output (has 'type' and 'count' fields)
       // Look for arrays with count metadata
       const arrayFields = Object.values(stepOutput).filter(
         (v: any) => v && v.type === 'array' && typeof v.count === 'number'

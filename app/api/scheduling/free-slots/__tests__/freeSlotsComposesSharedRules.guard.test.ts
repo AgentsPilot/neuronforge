@@ -310,6 +310,17 @@ describe('reads that fail do not take the dialog with them', () => {
   });
 });
 
+describe('the week never opens in the past (ClickUp 1gaepaw1d9y)', () => {
+  it('moves the strip only for an hour after this window, never back to a past meeting', () => {
+    /*
+     * Rescheduling a past meeting opened its own week: all days "Full", back
+     * arrow locked at today, owner stranded. Only a later hour may move it.
+     */
+    expect(code).toContain('aroundKey && aroundKey > lastOfThisWindow ? aroundKey : today');
+    expect(code).not.toContain('aroundKey < today');
+  });
+});
+
 describe('it does not collide with the settings route', () => {
   it('lives at free-slots, and the weekly hours keep their own path', () => {
     /*

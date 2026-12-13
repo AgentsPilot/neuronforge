@@ -1352,7 +1352,10 @@ export default function BookingManagePage() {
       {meetings.length > 0 && (
         <section className="apc-panel p-5">
           <h3 className="mb-3 text-sm font-bold" style={{ color: 'var(--ap-text)' }}>
-            {t('manage.package_title')}
+            {/* A single booking's make-ups are not a package (ClickUp 1gaepaw15h5). */}
+            {meetings.every(meeting => meeting.singleBooking === true)
+              ? t('manage.single_meeting_title')
+              : t('manage.package_title')}
           </h3>
 
           <ol className="flex flex-col">
@@ -1447,8 +1450,10 @@ export default function BookingManagePage() {
                         textDecoration: off ? 'line-through' : undefined,
                       }}
                     >
-                      {meeting.occurrenceNumber ?? index + 1}
-                      {booking.service?.service_name ? ' · ' : ''}
+                      {/* No number on a single booking's make-up: it is
+                          "your meeting", not session 1 of something. */}
+                      {meeting.singleBooking ? null : (meeting.occurrenceNumber ?? index + 1)}
+                      {!meeting.singleBooking && booking.service?.service_name ? ' · ' : ''}
                       <bdi>{booking.service?.service_name ?? ''}</bdi>
                     </span>
                     <span className="block text-xs" style={{ color: 'var(--ap-text-muted)' }}>
