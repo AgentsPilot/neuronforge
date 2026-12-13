@@ -6,7 +6,7 @@
 **Requirement:** [MAINTENANCE_MODE_REQUIREMENT.md](/docs/requirements/MAINTENANCE_MODE_REQUIREMENT.md) (§3, §4 R-1 to R-6, §6, §7, §9 MM-1 row, §11)
 **Date:** 2026-12-04
 **Branch:** `feature/maintenance-mode` (created by RM, cut from `origin/main` at `0f585b30`; worktree `neuronforge-maintenance-mode`)
-**Status:** Code Complete (SA changes 1 to 6 folded in; awaiting SA code review)
+**Status:** MM-1 merged (PR #734, 2026-12-06). MM-1b page restyle: PR #799. Environments: staging set up and rehearsed (PASS, 2026-12-13); production configured, not yet deployed (§8). MM-2: in review ([below](#mm-2-notices-runbook-and-probe-2026-12-13))
 
 ## Overview
 
@@ -32,8 +32,10 @@ All code references below were read from `origin/main` at `bd9372b7` (2026-12-04
 12. [Task list](#12-task-list)
 13. [SA Review Notes](#sa-review-notes)
 14. [QA Testing Report](#qa-testing-report)
-15. [Commit Info](#commit-info)
-16. [Change History](#change-history)
+15. [MM-1b: page branding](#mm-1b-page-branding-2026-12-13)
+16. [MM-2: notices, runbook and probe](#mm-2-notices-runbook-and-probe-2026-12-13)
+17. [Commit Info](#commit-info)
+18. [Change History](#change-history)
 
 ---
 
@@ -385,79 +387,71 @@ Evidence in tests: M-7 proves `/api/audit/log` with a session gets 503 JSON; M-1
 
 ## 8. Environment changes
 
-Follows the `env-change-protocol` skill. Named **by role only**: no store ids, connection strings, project ids or secret values appear in this document or in any tracked file. Vercel access is held by Barak and Offir only, so every write below is executed by **the user**; DevOps prepares the exact steps and runs the read-only probes.
+Follows the `env-change-protocol` skill. Named **by role only**: no store ids, connection strings, project ids or secret values appear in this document or in any tracked file. Vercel access is held by Barak and Offir only, so every write below is executed by **the user**; DevOps prepares the steps and runs the read-only probes. The steps are the same for each project; the records below say what was done where. Rewritten on 2026-12-13 for the two-project setup (it was first written for one project with a staging and a production target).
 
-**Role mapping, to be confirmed by DO before step 1:** "staging" means the deployment target that serves `main`; "production" means the target that will serve the `production` branch. Production does not exist yet (requirement §11); its steps run when it is created. Local development needs nothing: with no `GLOBAL_CONFIG` the switch reads off. If staging is served by the Vercel **Preview** environment, every PR preview shares the staging store, so a staging flip also takes down PR previews' owner pages for its duration; DO states which it is.
+**Placement against the merge.** The code is dark without these variables (no `GLOBAL_CONFIG`: switch off; no secret: the bypass route answers 503 not configured), so nothing was needed before merge. A deployment reads the env vars it was **built with**, so every change below takes effect only after that project's next deploy.
 
-**Placement against the merge.** The code is dark without these variables (no `GLOBAL_CONFIG`: switch off; no secret: the bypass route answers 503 not configured), so nothing is needed **before merge**. Steps 1 to 4 run **after merge, before testing** on staging. They must be complete before the MM-2 rehearsal.
+### 8.1 Two projects, each with its own store and its own secret
 
-### Step 1: Create the staging Global Config store
+| Environment | Vercel project | Store | `MAINTENANCE_BYPASS_SECRET` |
+|---|---|---|---|
+| Staging | `neuronforge`. Its Production environment serves `main` (staging); its Preview environment serves PR previews | Its own store, connected to **Production and Preview** | Its own value, on Production and Preview |
+| Production | `agentspilot-prod`, a separate project | Its own store, connected to **Production only** | Its own value, on Production only |
 
-| Field | Value |
+No store, connection string or secret is shared between the two, so a staging flip can never reach production, and a staging pass is never valid on production. On staging, PR previews share the store and the secret, as SA accepted on 2026-12-04 (§SA Review Notes, Environment changes): a staging flip also takes previews' owner pages down, and each preview host needs its own pass.
+
+### 8.2 SA rulings (2026-12-13)
+
+| # | Ruling |
 |---|---|
-| What | Create one Global Config store for staging with a single item `maintenance` set to the JSON boolean `false` |
-| Where (by role) | The team's Vercel Storage, a store dedicated to staging |
-| Tier | Reversible write (staging); production repeat is Production tier |
-| When | After merge, before testing |
-| Before-state | Record that no Global Config store is connected to the web project (names only) |
-| Exact action | Vercel dashboard, Storage, create Global Config; add item `maintenance` with value `false` (boolean, not the string) |
-| How to undo | Delete the store (nothing reads it until step 2) |
-| Probe | Dashboard shows the store with exactly one item, `maintenance`, type boolean, value `false` |
-| Evidence | (to fill) |
-| Executed by | User |
-| Date | (to fill) |
+| SR-1 | Production is **never switched on before MM-2 has passed**: the notice emails, the runbook and the probe reviewed, the staging rehearsal recorded, and the probe run once on staging with `--expect=off` and once with `--expect=on`, both PASS, recorded in §8.4 |
+| SR-2 | Production's store and secret are on the **Production** environment of `agentspilot-prod` only: not Preview, not Development |
 
-### Step 2: Connect the store to the web project for the staging target only
+### 8.3 The steps, per project
 
-| Field | Value |
+| Step | What | Undo | Probe (can fail) |
+|---|---|---|---|
+| 1. Store | Create a Global Config store for this project with one item, `maintenance`, set to the JSON boolean `false` | Delete the store (nothing reads it until step 2) | The dashboard shows exactly one item, `maintenance`, boolean `false` |
+| 2. Connect | Connect the store to the project's environments in §8.1. This creates `GLOBAL_CONFIG` there | Disconnect, redeploy | After the redeploy (step 4): `/admin/environment` shows `GLOBAL_CONFIG` **Set**, and the runtime logs carry no "Maintenance switch not configured" or "unreadable" error after an owner page is opened |
+| 3. Secret | A fresh random value of at least 32 bytes, generated locally, set as Sensitive on the environments in §8.1. Never pasted into chat, a ticket or a doc | Remove, redeploy (the bypass route then answers 503 not configured) | After the redeploy: an admin opening `/api/admin/maintenance/bypass` gets a 303 to `/admin` and the `ap_maintenance_bypass` cookie, and one `ADMIN_MAINTENANCE_BYPASS_ISSUED` audit row appears |
+| 4. Redeploy and probe off | One redeploy covers steps 2 and 3. Then, from outside: the probe with `--expect=off` | Not applicable (read) | `RESULT: PASS`, together with the step 2 and 3 probes. `--expect=off` alone cannot fail on a deployment that has no `GLOBAL_CONFIG`, which is why steps 2 and 3 have their own probes |
+| 5. Rehearsal | One on/off cycle with the window runbook ([MAINTENANCE_WINDOW_RUNBOOK.md](/docs/runbooks/MAINTENANCE_WINDOW_RUNBOOK.md)) | Switch off | The probe passes `--expect=on`, then `--expect=off` |
+
+### 8.4 Record: staging (`neuronforge`)
+
+| Step | Result | Date | By |
+|---|---|---|---|
+| 1. Store | ✅ Done; `maintenance` boolean `false` | 2026-12-13 | Barak |
+| 2. Connect | ✅ Done; Production and Preview | 2026-12-13 | Barak |
+| 3. Secret | ✅ Done; its own value, Production and Preview | 2026-12-13 | Barak |
+| 4. Redeploy and probe off | ✅ Done | 2026-12-13 | Barak |
+| 5. Rehearsal | ✅ **PASS**: switched on and off; the app answered as expected in both states | 2026-12-13 | Barak |
+
+The rehearsal ran before the probe script existed. Owed under SR-1: the probe on staging with `--expect=off` (read-only, can run any time) and with `--expect=on` (the next staging window), both PASS, recorded here.
+
+| Probe run on staging | Result | Date | By |
+|---|---|---|---|
+| `--expect=off` | ⬜ Owed | — | — |
+| `--expect=on` | ⬜ Owed (next staging window) | — | — |
+
+### 8.5 Record: production (`agentspilot-prod`)
+
+| Step | Result | Date | By |
+|---|---|---|---|
+| 1. Store | ✅ Done; its own store, `maintenance` boolean `false` | 2026-12-13 | Barak |
+| 2. Connect | ✅ Done; Production only (SR-2) | 2026-12-13 | Barak |
+| 3. Secret | ✅ Done; its own value, Production only (SR-2) | 2026-12-13 | Barak |
+| 4. Redeploy and probe off | ⬜ **Not run.** The production deployment that is live was built before steps 2 and 3, so it cannot read the switch or issue a pass. It takes effect at the next production deploy (the next release, or a same-commit redeploy) | — | — |
+| 5. Rehearsal | ⬜ Parked by Barak until real users are onboarded (a Low ClickUp task). Never before MM-2 has passed (SR-1) | — | — |
+
+Before the first production window, the runbook's section 2 confirms the deploy happened: a Production deployment created after 2026-12-13, both variables **Set** on `/admin/environment`, no "not configured" log, and the pass issued.
+
+### 8.6 Parked
+
+| Item | When |
 |---|---|
-| What | Connect the staging store to the web project, scoped to the staging target; this creates `GLOBAL_CONFIG` there |
-| Where (by role) | Web project, staging target only (not production, not development) |
-| Tier | Reversible write |
-| When | After merge, before testing |
-| Before-state | `GLOBAL_CONFIG` absent from every target (env var names only) |
-| Exact action | Store, Projects, Connect project, choose only the staging target; then redeploy staging so the variable is in the running deployment |
-| How to undo | Disconnect the project (removes `GLOBAL_CONFIG`), redeploy |
-| Probe | (a) The admin Environment page on the staging deployment shows `GLOBAL_CONFIG` **Set**, and on any other target **Not set**. (b) Runtime logs for the new staging deployment, after its Ready time, contain **no** "maintenance switch unreadable" and no "not configured" error for gated requests while an owner page is opened. Fails if the connection is wrong (every gated request would log the unreadable error) or missing (the not-configured error appears) |
-| Evidence | (to fill, with log timestamps) |
-| Executed by | User; DO reads the logs |
-| Date | (to fill) |
-
-### Step 3: Set `MAINTENANCE_BYPASS_SECRET` on staging
-
-| Field | Value |
-|---|---|
-| What | A fresh random value of at least 32 bytes, set as a sensitive env var on the staging target only |
-| Where (by role) | Web project, staging target |
-| Tier | Reversible write |
-| When | After merge, before testing |
-| Before-state | Variable absent |
-| Exact action | Generate locally (for example 48 random bytes, base64url), set in Vercel as Sensitive, staging target only; redeploy. Never paste the value into chat, a ticket or a doc |
-| How to undo | Remove the variable, redeploy (the bypass route then answers 503 not configured) |
-| Probe | Signed in as an admin on staging, open `/api/admin/maintenance/bypass`: expect a redirect to `/admin` and the browser holding `ap_maintenance_bypass` (HttpOnly). With the secret missing or short, the route answers 503 instead, so this probe fails when the step is wrong. The admin audit trail shows one `ADMIN_MAINTENANCE_BYPASS_ISSUED` row timestamped after the deploy |
-| Evidence | (to fill) |
-| Executed by | User |
-| Date | (to fill) |
-
-### Step 4: Post-merge verification probe on staging (switch still off)
-
-| Field | Value |
-|---|---|
-| What | Prove the merged code serves normally with the store connected and off |
-| Where (by role) | Staging deployment |
-| Tier | Read |
-| When | After steps 2 and 3 are deployed |
-| Before-state | Steps 1 to 3 recorded |
-| Exact action | From outside, no cookie: request one owner-app path and one public business page |
-| How to undo | Not applicable (read) |
-| Probe | Owner path: 200 or the normal sign-in redirect, **never 503**. Public business page: 200. Together with step 2(b) this proves the store is read and reads off. The on-state probe (owner path 503 with `Retry-After`, public page 200, admin bypass works) is the MM-2 rehearsal and is **not** run in MM-1 |
-| Evidence | (to fill, status codes + time) |
-| Executed by | DO |
-| Date | (to fill) |
-
-### Step 5 (later): Production
-
-Repeat steps 1 to 4 for production, with its **own** store and its **own** secret (never the staging values), when the production target exists. Production tier: SA reviews, the user executes.
+| The production test (steps 4 and 5 above) | After real users are onboarded (Low ClickUp task) |
+| The cross-secret probe: a pass taken on staging is refused on production, and the other way round, proving the two secrets differ | The first production window |
 
 ---
 
@@ -493,7 +487,7 @@ No touched file needs converting. All new files use `createEdgeLogger` (Edge cod
 | A developer's local `GLOBAL_CONFIG` leaks into Jest | 🟢 | Suites delete it in `beforeEach`; the network guard refuses any real read |
 | CSS escape in the HTML string breaks `next build` (Tailwind scans `lib/`) | 🟢 | No backslashes in the string; asserted in M-2 |
 | Admin bypass cookie leaks | 🟢 | Lifts only the gate; every route still runs its own auth (R-2); rotate the secret to revoke |
-| Staging store shared by PR previews (if staging is Preview) | 🟡 | DO states the mapping in §8 before step 1 |
+| Staging store shared by PR previews | 🟢 | Settled: staging's store and secret are on Production and Preview of its own project, accepted by SA (§8.1) |
 
 ---
 
@@ -519,8 +513,9 @@ No touched file needs converting. All new files use `createEdgeLogger` (Edge cod
 - ✅ 11. Catalogue entries + `.env.example` placeholders
 - ✅ 12. `docs/FEATURE_FLAGS.md`, `docs/SYSTEM_CONFIG_IMPLEMENTATION.md`, requirement §9 / §11 / Change History
 - ✅ 13. Run the new and affected suites, `npm run build` (middleware bundles `@vercel/global-config`, no Edge Runtime warning), filtered typecheck
-- ⬜ 14. Hand to SA for code review (via TL)
-- ⬜ 15. DevOps steps 1 to 4 (§8) after merge, user executes writes
+- ✅ 14. Hand to SA for code review (via TL); merged as PR #734
+- ✅ 15. Environment steps (§8), staging: steps 1 to 5 done, rehearsal PASS (2026-12-13)
+- 🟡 16. Environment steps (§8), production: steps 1 to 3 done (2026-12-13); step 4 waits for the next production deploy; step 5 parked until users are onboarded
 
 ---
 
@@ -865,6 +860,75 @@ The page was rendered to HTML and screenshotted with a local headless Chrome at 
 
 ---
 
+## MM-2: notices, runbook and probe (2026-12-13)
+
+**Branch:** `feature/maintenance-mode-mm2`, cut from the MM-1b branch (`feature/maintenance-page-branding`, PR #799), because both edit the requirement and this workplan. It is opened as its own PR against `main` once #799 has merged. Docs and a script only; nothing under `app/`, `lib/` or `middleware.ts` changes.
+**Scope:** requirement §9 MM-2 row, §5 and §6. The SA rulings and the environment record it carries are in §8.
+
+### What it delivers
+
+| File | What |
+|---|---|
+| `docs/runbooks/MAINTENANCE_NOTICE_EMAILS.md` | The advance notice (3 days) and the 1-hour reminder, each in English and Hebrew, with fill-in fields; how to send (Barak approves each send; owners in Bcc); which requirement rule each sentence rests on. Nothing is sent automatically |
+| `docs/runbooks/MAINTENANCE_WINDOW_RUNBOOK.md` | The window: the production deploy check (section 2), the admin pass before switching on (section 3), the 11 steps with the 30 s wait (section 4), the probe (section 5), the R10 smoke after switching off (section 6), and what to do when something goes wrong, including rollback (section 7). Every Vercel write is Barak's or Offir's |
+| `scripts/maintenance-probe/` (`probe.ts`, `run.ts`, `README.md`, `__tests__/probe.test.ts`) and `package.json` `maintenance:probe` | A read-only probe for the switch on and off: owner page 503 with `Retry-After: 1800`, `no-store`, `noindex`; owner API with a session 503 JSON `{ success, error }`; an API call without a session, sign-in and customer pages not gated. `--wait` re-checks after a flip. Prints no origin and no customer path |
+| `docs/requirements/MAINTENANCE_MODE_REQUIREMENT.md` | §4 R-4 with the Q8 note folded in (SA MM-1b Low L-1); pointers from §5 and §6; §7 rehearsal criterion ticked; §9, §11, status and history brought up to date |
+| This workplan | §8 rewritten for two projects, with the SA rulings and both environment records; this section |
+| `docs/FEATURE_FLAGS.md` | The `maintenance` entry links the runbook |
+
+### Design notes (for SA)
+
+- **How the probe gets a 503 JSON without a real session.** The gate recognises a session by the cookie **name** only (`sb-<anything>-auth-token`, R-3, D-2). The probe sends `sb-maintenance-probe-auth-token=probe` to `/api/maintenance-probe`, a path that does not exist. With the switch on, the gate answers 503 JSON before any route runs; with it off, the call ends in a 404. No real credential, no route code, no write.
+- **The probe reuses the app's own rules.** `--base-url` goes through the release smoke's `parseBaseUrl`; `--customer-path` is accepted only if `isCustomerSurfacePath` from `lib/routing/customerSurfacePaths.ts` exempts it, so the probe cannot be pointed at an owner page or an API route by mistake.
+- **It does not pin the API wording.** The message changed in MM-1b ("AgentPilot" to "AgentsPilot"); the probe checks the shape `{ success: false, error }` and that the error mentions maintenance.
+- **Output.** `process.stdout.write` in the thin shell only, as the release smoke does (R10-SA14). No `console.*`, no Pino.
+- **What `--expect=off` cannot prove.** A deployment with no `GLOBAL_CONFIG` passes it. That is why the runbook checks production's deploy date and `/admin/environment` before the first production window, and §8.3 gives steps 2 and 3 their own probes.
+
+### Tests
+
+| Run | Result |
+|---|---|
+| `scripts/maintenance-probe` (new) | 1 suite, 65/65 pass, no network (after the SA fixes) |
+
+### SA Code Review (MM-2)
+
+**Reviewed by SA, 2026-12-13.** Verdict: Fix Required, then approved for QA once fixed. All fixed by Dev the same day.
+
+| # | Finding | Fix |
+|---|---|---|
+| B-1 | The docs told the operator to pass a real `/go/` link. `/go/` answers 302 (MP-6 always fails) and records a click in a real owner's analytics, which breaks "read-only" | The probe refuses `/go/`; Dev also refused `/invoice/`, `/proposal/`, `/consent/` (they carry a token). Docs now say a `/c/<code>/book` or `/site/...` page. Tests added |
+| S-1 | Runbook: Instant Rollback does not turn the switch off (a later deployment reads the same store) | Row rewritten: disconnect the store and redeploy; Instant Rollback helps only if its target predates the store |
+| S-2 | Rolling back the work to a deployment built before the switch was set up ends the window at once | Warning added to that row |
+| S-3 | SR-1 must include one probe run on staging off and one on, both PASS | SR-1 reworded in §8.2, the runbook and requirement §11; the two runs added to §8.4 as owed |
+| L-2 | The page content type was not checked for `charset=utf-8` | Now checked, with a test |
+| L-4 | Hebrew: a circular phrase, a tense, and a Hebrew `{DATE}` example | Fixed |
+| L-7 | `FEATURE_FLAGS.md` history rows out of version order | Fixed |
+| L-1, L-3, L-5 | `--expect=off` blind spot handled; log strings and route behaviour correct; nothing leaks | No change |
+| L-6 | Proportionate but at the top end; optional: drop `--wait` | Kept: it is how the runbook's "probe until you see 503" is done |
+
+### QA Testing Report (MM-2)
+
+**QA, 2026-12-13.** Mode: full. Run before the SA fixes; Dev re-ran the suite after them (65/65). No tracked file touched; loopback servers stopped.
+
+| Check | Result |
+|---|---|
+| Probe suite, plus `customerSurfacePaths` and `scripts/release-smoke` | ✅ 5 suites, 248/248 |
+| Live production, `--expect=off` (read-only GETs) | ✅ Exit 0, PASS: MP-1 200, MP-2 404, MP-3 404, MP-4 200, MP-5 200 |
+| Live production, `--expect=on` | ✅ Exit 1, MP-1 and MP-2 fail with clear reasons: the judges can fail |
+| Loopback mock gate, switch on, with a customer path | ✅ PASS; only GETs; the made-up cookie sent only to `/api/maintenance-probe` |
+| Same, `--expect=off` | ✅ Exit 1, MP-1 and MP-2 fail |
+| `--wait` (flips after 7 s; never flips) | ✅ Waited 10 s then PASS; gave up and FAIL |
+| Closed port | ✅ Exit 1, "no answer", no error text printed |
+| 14 usage errors | ✅ All exit 2, nothing sent |
+| Nothing private printed | ✅ No origin, rejected value or customer path in any output |
+| Runbooks against the code | ✅ No contradiction |
+
+**Bugs:** none. **Lows:** (1) Git Bash rewrites `--customer-path` (fixed: a note in the runbook and README); (2) `--wait` may stop up to 5 s before its limit (no change: the checks run right after). The production `--expect=off` PASS does not prove production can read the switch; runbook section 2 covers that.
+
+**Final status:** ✅ Ready for Barak to see the diff, then RM.
+
+---
+
 ## Commit Info
 
 (RM populates.)
@@ -881,3 +945,4 @@ The page was rendered to HTML and screenshotted with a local headless Chrome at 
 | 2026-12-04 | SA code review | Code approved for QA, no blocking finding. All five Dev departures accepted. Four Low items (the `/site` prefix boundary as a follow-up, a cached rejected `importKey`, two unused exports, trailing-slash normalisation). SA re-ran the 4 new suites (122/122) and the affected suites. The throttle-guard failure is the same 3 routes on clean `origin/main`, a Windows path-separator issue. Whole-project typecheck: 0 errors in touched files |
 | 2026-12-04 | QA | **PASS, ready for commit.** A fresh `next build` (after the 17:54 `bypassCookie.ts` edit) exits 0, with no Edge warning from `@vercel/global-config` or `lib/maintenance/*`. New suites 122/122. Affected suites: only the pre-existing throttle guard fails, on the same 3 routes. Page checked in EN/HE (RTL) at 3 widths. Real-SDK probes against a loopback mock store through the built middleware: the ON/OFF flip, customer and no-session traffic with 0 reads, the bypass passes and fails closed, fail open on 500/401/hang, and one "not configured" error when unset. No bugs. One Low edge case (non-canonical base64url signature characters verify). The runbook rehearsal and the real-data checks are left for MM-2 |
 | 2026-12-13 | MM-1b: page branding | English only, product name AgentsPilot (page and API message), styled with the light-theme V2 tokens from `app/v2/globals-v2.css` and the app wordmark. Maintenance suites and the Tailwind escape guard pass (158/158). Requirement §10 Q8 |
+| 2026-12-13 | MM-2 and environment record | §8 rewritten for two Vercel projects (staging `neuronforge`, production `agentspilot-prod`), each with its own store and secret; staging steps and rehearsal recorded (PASS); production steps 1 to 3 recorded, redeploy not run; SA rulings SR-1 (production never on before MM-2 passes) and SR-2 (production store and secret on Production only); parked items. MM-2 section added: notice emails, window runbook, probe script (65 tests). SA review (B-1 `/go/` refused, S-1 to S-3, Lows) fixed; QA PASS incl. a read-only live probe of production with the switch off. Status, risks and task list updated |
