@@ -214,6 +214,47 @@ describe('the PUT schema', () => {
     expect(ok({ pilot_max_steps: 1e21 })).toBe(false); // would store "1e+21" (SA F-2)
   });
 
+  it('refuses values below a key\'s minimum, where they stop agent runs (F-1)', () => {
+    const below: Record<string, number> = {
+      pilot_max_parallel_steps: 0,
+      agentkit_max_iterations: 0,
+      orchestration_budget_overage_threshold: 0.9,
+      agentkit_max_tool_response_chars: 0,
+      agentkit_max_same_tool_repeats: 1,
+      agentkit_max_tokens_per_iteration: 0,
+      agentkit_max_total_execution_tokens: 0,
+      orchestration_max_tokens_per_step: 0,
+      orchestration_max_tokens_per_workflow: 0,
+    };
+    for (const [key, value] of Object.entries(below)) expect([key, ok({ [key]: value })]).toEqual([key, false]);
+  });
+
+  it('accepts each minimum itself, and 0 where 0 is a real choice', () => {
+    expect(ok({ pilot_max_parallel_steps: 1 })).toBe(true);
+    expect(ok({ agentkit_max_iterations: 1 })).toBe(true);
+    expect(ok({ orchestration_budget_overage_threshold: 1 })).toBe(true);
+    expect(ok({ agentkit_max_same_tool_repeats: 2 })).toBe(true);
+    expect(ok({ agentkit_temperature: 0 })).toBe(true);
+    expect(ok({ pilot_max_execution_time_ms: 0 })).toBe(true); // 0 = no time limit
+    expect(ok({ agentkit_loop_detection_window: 0 })).toBe(true);
+  });
+
+  it('every minimum names a real numeric key', () => {
+    const withMin = ORCHESTRATION_CONFIG_FIELDS.filter((f) => f.min !== 0);
+    expect(withMin.map((f) => f.key).sort()).toEqual([
+      'agentkit_max_iterations',
+      'agentkit_max_same_tool_repeats',
+      'agentkit_max_tokens_per_iteration',
+      'agentkit_max_tool_response_chars',
+      'agentkit_max_total_execution_tokens',
+      'orchestration_budget_overage_threshold',
+      'orchestration_max_tokens_per_step',
+      'orchestration_max_tokens_per_workflow',
+      'pilot_max_parallel_steps',
+    ]);
+    for (const f of withMin) expect([f.key, f.kind]).toEqual([f.key, 'number']);
+  });
+
   it('refuses text that would break the stored format', () => {
     expect(ok({ agentkit_default_model: 'gpt"5' })).toBe(false);
     expect(ok({ agentkit_default_model: '' })).toBe(false);
@@ -250,6 +291,18 @@ describe('page helpers', () => {
     const problems = diffOrchestrationConfig(before, after).map(changeProblem);
     // Map order: AgentKit keys come before Pilot keys.
     expect(problems).toEqual(['AgentKit › Timeout (ms) must be a whole number.', 'Pilot › Max steps needs a number.']);
+  });
+
+  it('explains a value below the minimum before the PUT (F-1)', () => {
+    const { config: before } = buildOrchestrationConfig(stagingRows());
+    const after = clone(before);
+    after.pilot.maxParallelSteps = 0;
+    after.pilot.maxSameToolRepeats = 1;
+    const problems = diffOrchestrationConfig(before, after).map(changeProblem);
+    expect(problems).toEqual([
+      'AgentKit › Max same-tool repeats must be at least 2.',
+      'Pilot › Max parallel steps must be at least 1.',
+    ]);
   });
 
   it('formats values for the confirmation', () => {

@@ -171,6 +171,8 @@ export interface OrchestrationFieldSpec {
   kind: OrchestrationFieldKind;
   /** Numbers only: the old reader used parseInt, so the value is a whole number. */
   integer: boolean;
+  /** Numbers only: the smallest value the PUT accepts. 0 unless `MINIMUMS` says otherwise. */
+  min: number;
   /**
    * False when the page has NO control for this key. It is still loaded (so
    * the map is complete and the round trip is proven), but the PUT refuses it:
@@ -252,12 +254,38 @@ const FIELD_ROWS: ReadonlyArray<Row> = [
   ['orchestration_compression_aggressiveness', 'compressionAggressiveness', 'quotedText', 'Compression › Aggressiveness', false],
 ];
 
+/**
+ * Numbers where a smaller value stops or breaks agent runs, so the page must
+ * not save it (2026-12-13, follow-up F-1 of the runtime zero-reads workplan).
+ * The runtime uses what is stored, 0 included, so the guard belongs here.
+ */
+const MINIMUMS: Readonly<Record<string, number>> = {
+  // ParallelExecutor.chunkArray never advances at 0 (the runtime keeps the default instead).
+  pilot_max_parallel_steps: 1,
+  // 0: every AgentKit run stops before doing any work.
+  agentkit_max_iterations: 1,
+  // Below 1 the overage allowance is negative (allocated × (threshold − 1)).
+  orchestration_budget_overage_threshold: 1,
+  // 0: every tool result reaches the model cut to nothing.
+  agentkit_max_tool_response_chars: 1,
+  // 0 or 1: the first tool call already counts as a loop and stops the run.
+  agentkit_max_same_tool_repeats: 2,
+  // 0: every run stops at its first model call.
+  agentkit_max_tokens_per_iteration: 1,
+  agentkit_max_total_execution_tokens: 1,
+  // 0: every step's token budget is 0, so each orchestrated model call goes
+  // out with max_tokens 0 (TokenBudgetManager → BaseHandler).
+  orchestration_max_tokens_per_step: 1,
+  orchestration_max_tokens_per_workflow: 1,
+};
+
 export const ORCHESTRATION_CONFIG_FIELDS: ReadonlyArray<OrchestrationFieldSpec> = FIELD_ROWS.map(
   ([key, path, kind, label, pageControl]) => ({
     key,
     path,
     kind: kind === 'int' ? 'number' : kind,
     integer: kind === 'int',
+    min: MINIMUMS[key] ?? 0,
     pageControl: pageControl !== false,
     description: `${label} (set from /admin/orchestration-config)`,
     label,
@@ -418,7 +446,9 @@ function schemaFor(spec: OrchestrationFieldSpec): z.ZodTypeAny {
     case 'number':
       // Whole numbers stay below 2^53: a larger one is stored as "1e+21",
       // which the runtime's parseInt reads back as 1.
-      return spec.integer ? z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) : z.number().finite().min(0);
+      return spec.integer
+        ? z.number().int().min(spec.min).max(Number.MAX_SAFE_INTEGER)
+        : z.number().finite().min(spec.min);
     case 'quotedText':
     case 'bareText':
       return TEXT;
@@ -504,7 +534,9 @@ export function changeProblem(change: OrchestrationConfigChange): string | null 
   if (!spec.pageControl) return `${spec.label} cannot be changed on this page.`;
   if (spec.kind === 'number') {
     if (typeof to !== 'number' || !Number.isFinite(to)) return `${spec.label} needs a number.`;
-    if (to < 0) return `${spec.label} cannot be negative.`;
+    if (to < spec.min) {
+      return spec.min === 0 ? `${spec.label} cannot be negative.` : `${spec.label} must be at least ${spec.min}.`;
+    }
     if (spec.integer && !Number.isInteger(to)) return `${spec.label} must be a whole number.`;
     if (spec.integer && to > Number.MAX_SAFE_INTEGER) return `${spec.label} is too large.`;
   }
