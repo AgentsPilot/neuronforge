@@ -30,9 +30,11 @@ jest.mock('@/lib/security/onboardingVerdict', () => ({
 
 import { middleware } from '@/middleware';
 import { BYPASS_COOKIE_NAME, BYPASS_TTL_SECONDS, signBypassCookie } from '@/lib/maintenance/bypassCookie';
+import { WORDMARK } from '@/lib/brand/logo';
 import {
   hasAppSessionCookie,
   MAINTENANCE_API_ERROR,
+  MAINTENANCE_LOGO_PATH,
   MAINTENANCE_READ_TIMEOUT_MS,
 } from '@/lib/maintenance/maintenanceGate';
 
@@ -142,7 +144,19 @@ describe('M-2: owner pages are denied by default', () => {
     expect(response.headers.get('set-cookie')).toBeNull();
     expect(response.headers.get('x-middleware-rewrite')).toBeNull();
     const body = await response.text();
-    expect(body).toContain('dir="rtl" lang="he"');
+    // MM-1b: English only for now, under the AgentsPilot name.
+    expect(body).toContain('<html lang="en">');
+    expect(body).toContain('<title>AgentsPilot: scheduled maintenance</title>');
+    expect(body).toContain("We'll be back soon");
+    expect(body).toContain('Your customers can still book and pay.');
+    expect(body).toContain('Try again');
+    expect(body).not.toContain('AgentPilot');
+    expect(body).not.toMatch(/dir="rtl"/);
+    expect(body).not.toMatch(/[\u0590-\u05FF]/);
+    // Self-contained: the only asset is the wordmark, root-relative.
+    expect(body).not.toMatch(/<link/i);
+    expect(body).not.toMatch(/@import|url\(/i);
+    expect(body).toContain(`<img src="${MAINTENANCE_LOGO_PATH}"`);
     expect(body).toContain('<meta name="robots" content="noindex">');
     expect(body).not.toMatch(/<script/i);
     expect(body).not.toMatch(/refresh/i);
@@ -177,6 +191,10 @@ describe('M-3: owner API calls with a session are refused', () => {
     expect(response.headers.get('retry-after')).toBe('1800');
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ success: false, error: MAINTENANCE_API_ERROR });
+  });
+
+  it('the API answer names the product AgentsPilot (MM-1b)', () => {
+    expect(MAINTENANCE_API_ERROR).toBe('AgentsPilot is down for scheduled maintenance. Please try again shortly.');
   });
 });
 
@@ -263,6 +281,19 @@ describe('M-6: exemptions are exact', () => {
     switchOn();
     const response = await middleware(request(path, { cookie: session() }));
     expect(response.headers.get('x-middleware-next')).toBe('1');
+  });
+
+  it('the wordmark the maintenance page shows is itself served while the switch is on', async () => {
+    switchOn();
+    const response = await middleware(request(MAINTENANCE_LOGO_PATH, { cookie: session() }));
+    expect(response.status).not.toBe(503);
+    expect(response.headers.get('x-middleware-next')).toBe('1');
+  });
+
+  // SA MM-1b L-2: the gate copies the path rather than importing lib/brand, so
+  // a renamed logo would silently fall back to the alt text. Keep them equal.
+  it('the maintenance page shows the same wordmark the app shows', () => {
+    expect(MAINTENANCE_LOGO_PATH).toBe(WORDMARK.light.src);
   });
 
   it.each(['/api/auth/handoff/other', '/api/admin/maintenance/bypass/x'])('%s with a session: 503', async (path) => {
