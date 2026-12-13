@@ -38,6 +38,7 @@ import {
 import { fromMinorUnits } from '@/lib/payments/refundMath';
 import { resolveInvoicePaymentIntent } from '@/lib/payments/invoicePaymentIntent';
 import { mirrorPlanBill } from '@/lib/payments/mirrorPlanBill';
+import { classifyPlanEnd, needsOwnBound, PLAN_ENDED_UNCLEAR, PLAN_STOPPED_IN_STRIPE } from '@/lib/payments/planEndedAtStripe';
 import { recordPlanPeriodPaid } from '@/lib/payments/recordPlanPeriod';
 import { syncBookingsForTransactions } from '@/lib/payments/syncBookingPaymentState';
 import { resolveProcessorFee, feeColumns } from '@/lib/payments/processorFee';
@@ -2574,26 +2575,76 @@ async function handlePlanSubscriptionEnded(
 
   const completed = (plan.periods_paid ?? 0) >= (plan.installment_count ?? 0);
 
-  await paymentPlanSubscriptionRepository.endFromStripe(plan.id, completed ? 'completed' : 'cancelled');
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHY IT ENDED DECIDES WHAT HAPPENS TO THE UNPAID PERIODS (money fix A-F3,
+   * owner decision 2026-12-13; `lib/payments/planEndedAtStripe.ts`).
+   *
+   *   owner_cancelled  closed, as the in-app stop closes them;
+   *   keep_billing     left open, and the biller invoices them (the client
+   *                    still owes them: the card failed, or the bound ran out);
+   *   unclear          neither: the row is marked, the biller holds its
+   *                    periods, and Needs-you asks the owner.
+   *
+   * This used to close by `subscription.id`, Stripe's `sub_` id, against a
+   * column holding our plan row's uuid (F-3), so it closed nothing and the
+   * biller invoiced every remaining period, whatever the reason.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  /* Our own bound (the last open period's due date), read only when it can
+     change the answer: an owner cancel must be well before it (SA finding 2). */
+  let lastOpenDue: number | null = null;
+  if (!completed && needsOwnBound(subscription)) {
+    const due = await paymentPlanSubscriptionRepository.findLastOpenPeriodDue(plan.user_id, plan.id);
+    if (due.error) {
+      log.error({ err: due.error, planId: plan.id }, 'Could not read the plan\'s last open period; Stripe will retry');
+      throw due.error instanceof Error ? due.error : new Error('Could not read the plan\'s last open period');
+    }
+    lastOpenDue = due.data ? Math.floor(new Date(due.data).getTime() / 1000) : null;
+  }
 
-  // Periods that will now never be charged stop counting as owed. `cancelled`
-  // is a settled status, which is what takes them out of receivables.
-  //
-  // Everything unsettled, not only `pending`: the method filters out only `paid`
-  // and `cancelled`. A billed-but-unpaid period kept counting as owed on a
-  // subscription Stripe had already ended — the exact thing this write exists
-  // to prevent.
-  //
-  // `subscription.id` is Stripe's id, compared with a column that holds our plan
-  // row's UUID, so this never matches today: PostgREST rejects the value and
-  // the error is discarded (F-3, reported, pinned by the harness). CF-5 moves it
-  // unchanged; the fix is its own decision.
-  if (!completed) {
-    await paymentPlanRepository.cancelOpenPeriodsForEndedPlan(plan.user_id, subscription.id);
+  const endKind = completed ? null : classifyPlanEnd(subscription, { lastOpenDue });
+  const stop =
+    endKind === 'owner_cancelled'
+      ? { cancelReason: PLAN_STOPPED_IN_STRIPE, cancelledBy: 'owner' as const }
+      : endKind === 'unclear'
+        ? { cancelReason: PLAN_ENDED_UNCLEAR, cancelledBy: 'system' as const }
+        : undefined;
+
+  /*
+   * CLOSE FIRST, THEN MARK, AND THROW ON ANY WRITE ERROR (SA code review A-F3,
+   * finding 3). Marked first, a failed close was F-3 again: the next delivery
+   * returns early on `status === 'cancelled'` and the biller invoices every
+   * remaining period. Closed first, a failure leaves the plan still live, so
+   * the throw releases the event, Stripe redelivers, and the plan is
+   * classified again (the close is idempotent: it skips paid and cancelled).
+   *
+   * Periods that will now never be charged stop counting as owed: everything
+   * unsettled, by OUR plan row's id (the same write as `cancelPlan`'s
+   * `closeLocally`). No refund; nothing paid is touched.
+   */
+  if (endKind === 'owner_cancelled') {
+    const closed = await paymentPlanRepository.cancelOpenPeriodsForEndedPlan(plan.user_id, plan.id);
+    if (closed.error) {
+      log.error({ err: closed.error, planId: plan.id }, 'Could not close the periods of a plan Stripe ended; Stripe will retry');
+      throw closed.error instanceof Error ? closed.error : new Error('Could not close the periods of a plan Stripe ended');
+    }
+  }
+
+  const marked = await paymentPlanSubscriptionRepository.endFromStripe(plan.id, completed ? 'completed' : 'cancelled', stop);
+  if (marked.error) {
+    log.error({ err: marked.error, planId: plan.id }, 'Could not record how Stripe ended the plan; Stripe will retry');
+    throw marked.error instanceof Error ? marked.error : new Error('Could not record how Stripe ended the plan');
   }
 
   log.info(
-    { subscriptionId: subscription.id, planId: plan.id, outcome: completed ? 'completed' : 'cancelled' },
+    {
+      subscriptionId: subscription.id,
+      planId: plan.id,
+      outcome: completed ? 'completed' : 'cancelled',
+      endKind,
+      stripeReason: subscription.cancellation_details?.reason ?? null,
+    },
     'Payment plan ended'
   );
 }

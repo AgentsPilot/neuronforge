@@ -14,6 +14,7 @@
 
 import { OPEN_REFUND_REQUEST_STATUSES } from '@/lib/repositories/RefundRequestRepository';
 import { supabaseServer } from '@/lib/supabaseServer';
+import { isMissingColumnError } from '@/lib/repositories/supabaseErrorCodes';
 import { appointmentDetailsBetween } from '@/lib/scheduling/appointmentFacts';
 /* Which MEETING a chase is about: one rule for every meeting gap and sender
    (ClickUp 1gaepaw0wjg). See the module note. */
@@ -56,6 +57,10 @@ import {
 } from '@/lib/business-os/jobs/agentStatements';
 import { heldItemFrom } from '@/lib/business-os/held/heldItem';
 import type { GapDefinition, GapItem } from './types';
+import { refundOutcomeReadRepository } from '@/lib/repositories/RefundOutcomeReadRepository';
+import { REFUND_ATTENTION_WINDOW_DAYS, refundsNeedingOwner } from './refundNotCompleted';
+import { paymentPlanSubscriptionRepository } from '@/lib/repositories/PaymentPlanSubscriptionRepository';
+import { PLAN_ENDED_UNCLEAR } from '@/lib/payments/planEndedAtStripe';
 import { CLIENT_CANCELLED_PREFIX } from '@/lib/services/bookingCancellationReason';
 import { PLAN_STOPPED_STATUSES } from '@/lib/payments/planStatus';
 /* The milestone rule. Its own module so the gaps layer does not pull the email
@@ -4294,16 +4299,33 @@ const clientReplyWaiting: GapDefinition = {
   action: 'answer_client',
   find: (userId, now) =>
     safely('client_reply_waiting', async () => {
-      const { data: raised } = await supabaseServer
-        .from('crm_activities')
-        .select('contact_id, activity_type, title, description, activity_date, created_at, source_capability, source_thread_id, draft_body, source_draft_id')
-        .eq('user_id', userId)
-        .in('activity_type', ['reply_drafted', 'reply_needs_owner'])
-        .gte('created_at', daysAgo(now, CLIENT_REPLY_WAITING_DAYS))
-        .order('created_at', { ascending: true })
-        .limit(50);
+      const RAISED_COLUMNS =
+        'contact_id, activity_type, title, description, activity_date, created_at, source_capability, source_thread_id, draft_body, source_draft_id';
+      const readRaised = (columns: string) =>
+        supabaseServer
+          .from('crm_activities')
+          .select(columns)
+          .eq('user_id', userId)
+          .in('activity_type', ['reply_drafted', 'reply_needs_owner'])
+          .gte('created_at', daysAgo(now, CLIENT_REPLY_WAITING_DAYS))
+          .order('created_at', { ascending: true })
+          .limit(50);
 
-      const rows = (raised || []).filter(r => r.contact_id);
+      /*
+       * `client_message` (20261158) is the client's own message, verbatim. If
+       * this code runs before that column exists, PostgREST refuses the WHOLE
+       * select and every client-reply card disappears. So that one error
+       * re-reads without it, and the card falls back to the quote as before.
+       */
+      let { data: raised, error: raisedError } = await readRaised(`${RAISED_COLUMNS}, client_message`);
+      if (raisedError && isMissingColumnError(raisedError, 'client_message')) {
+        logger.warn({ userId }, 'client_reply_waiting: crm_activities.client_message missing; reading without it');
+        ({ data: raised, error: raisedError } = await readRaised(RAISED_COLUMNS));
+      }
+
+      /* Loosely typed: the select list is built at runtime, so the row shape is
+         read field by field below, each through `str` or an explicit cast. */
+      const rows = ((raised || []) as unknown as Array<Record<string, unknown>>).filter(r => r.contact_id);
       if (rows.length === 0) return [];
 
       const contactIds = [...new Set(rows.map(r => r.contact_id as string))];
@@ -4573,6 +4595,18 @@ const clientReplyWaiting: GapDefinition = {
            */
           agentDrafted: r.activity_type === 'reply_drafted' || undefined,
           /*
+           * The client's whole message as the agent fetched it (20261158),
+           * so the card shows what was written rather than a model's optional
+           * quote. Absent on older rows; the card then falls back to `quote`.
+           */
+          clientMessage: str(r.client_message) || undefined,
+          /*
+           * When the agent acted on this message: drafted a reply or handed it
+           * over. The newest row's own `created_at`, the same row that decides
+           * `agentDrafted`, so the card's story names the step that happened.
+           */
+          agentActedAt: r.source_capability === 'agent' ? str(r.created_at) || undefined : undefined,
+          /*
            * When the owner last answered this person FROM THE CARD. The row
            * stays either way; this is what stops it looking untouched.
            */
@@ -4795,6 +4829,122 @@ const clientNeedsAWord: GapDefinition = {
  * Takes no coverage argument: no agent works a held send (`findGaps` then
  * applies coverage centrally, and no agent declares this gap).
  */
+/**
+ * A refund the owner was not told the end of (Money fix B #6A, audit R-3).
+ *
+ * Still unconfirmed an hour on, or failed / canceled after the dialog had
+ * closed. Which rows, and when they close, is `refundsNeedingOwner`'s call.
+ *
+ * REPORT ONLY (`action: null`, SA Q-4). A retry button would move money from a
+ * card; the owner does that in the payment's own Refund dialog, which checks
+ * the earlier refund with Stripe before it sends anything (#7a).
+ */
+const refundNotCompleted: GapDefinition = {
+  id: 'refund_not_completed',
+  blocksOn: 'owner',
+  staleAfterHours: 0,
+  action: null,
+  find: (userId, now) =>
+    safely('refund_not_completed', async () => {
+      const since = new Date(now.getTime() - REFUND_ATTENTION_WINDOW_DAYS * 86_400_000).toISOString();
+      const { data: rows, error } = await refundOutcomeReadRepository.listRecent(userId, since);
+      if (error) throw error;
+      if (!rows || rows.length === 0) return [];
+
+      const { data: payments, error: paymentError } = await refundOutcomeReadRepository.paymentsFor(
+        userId,
+        [...new Set(rows.map(row => row.transaction_id))]
+      );
+      if (paymentError) throw paymentError;
+
+      const flagged = refundsNeedingOwner(rows, payments ?? [], now.getTime());
+      if (flagged.length === 0) return [];
+
+      const contactOf = new Map((payments ?? []).map(p => [p.id, p.contact_id]));
+      const contactIds = [...new Set(flagged.map(f => contactOf.get(f.row.transaction_id)).filter((id): id is string => !!id))];
+      const { data: people } = contactIds.length
+        ? await crmContactRepository.listBasic(userId, { ids: contactIds })
+        : { data: [] };
+      const named = new Map((people ?? []).map(person => [person.id, personName(person)]));
+
+      return flagged.flatMap(({ row, state }): GapItem[] => {
+        const contactId = contactOf.get(row.transaction_id);
+        if (!contactId) {
+          // Every gap row is about a person; a payment with no client cannot be one.
+          logger.warn({ refundId: row.id, transactionId: row.transaction_id }, 'Refund needing the owner has no client; not shown');
+          return [];
+        }
+        return [
+          {
+            contactId,
+            name: named.get(contactId) ?? 'Someone',
+            since: state === 'unconfirmed' ? row.created_at : row.updated_at,
+            entityId: row.id,
+            value: Number(row.amount),
+            currency: row.currency,
+            contextKey: state === 'unconfirmed' ? 'gaps.context.refund_unconfirmed' : 'gaps.context.refund_failed',
+          },
+        ];
+      });
+    }),
+};
+
+/**
+ * A card plan Stripe ended before it was paid up, for a reason that could not
+ * be told (money fix A-F3, owner decision 2026-12-13): no reason, a dispute, a
+ * code we do not know, or a schedule-bound plan whose end cannot be compared
+ * with its bound. `lib/payments/planEndedAtStripe.ts` decides; the webhook
+ * marks the plan; the biller holds its periods.
+ *
+ * Two answers (SA code review A-F3, finding 1): `keep_billing` here lifts the
+ * biller's hold on the plan; "close" is Stop plan on the booking, which closes
+ * the remaining periods. The row closes on its own once no unpaid period is
+ * left, or once she answers "keep billing" (the hold marker is gone).
+ *
+ * The figure is what is still open on THIS plan, in its own currency; nothing
+ * is summed across plans.
+ */
+const planEndedUnclear: GapDefinition = {
+  id: 'plan_ended_unclear',
+  blocksOn: 'owner',
+  staleAfterHours: 0,
+  action: 'keep_billing',
+  find: userId =>
+    safely('plan_ended_unclear', async () => {
+      const { data: plans, error } = await paymentPlanSubscriptionRepository.listEndedUnclearWithOpenPeriods(
+        userId,
+        PLAN_ENDED_UNCLEAR
+      );
+      if (error) throw error;
+      if (!plans || plans.length === 0) return [];
+
+      const contactIds = [...new Set(plans.map(plan => plan.contact_id).filter((id): id is string => Boolean(id)))];
+      const { data: people } = contactIds.length
+        ? await crmContactRepository.listBasic(userId, { ids: contactIds })
+        : { data: [] };
+      const named = new Map((people ?? []).map(person => [person.id, personName(person)]));
+
+      return plans.flatMap((plan): GapItem[] => {
+        if (!plan.contact_id) {
+          // Every gap row is about a person; a plan with no client cannot be one.
+          logger.warn({ planId: plan.id }, 'Plan Stripe ended has no client; not shown');
+          return [];
+        }
+        return [
+          {
+            contactId: plan.contact_id,
+            name: named.get(plan.contact_id) ?? 'Someone',
+            since: plan.cancelled_at ?? new Date().toISOString(),
+            entityId: plan.id,
+            value: plan.open_amount,
+            currency: plan.currency ?? undefined,
+            contextKey: 'gaps.context.plan_ended_unclear',
+          },
+        ];
+      });
+    }),
+};
+
 const heldForApproval: GapDefinition = {
   id: 'held_for_approval',
   blocksOn: 'owner',
@@ -4845,6 +4995,10 @@ export const GAP_DEFINITIONS: GapDefinition[] = [
   clientNeedsAWord,
   /* Slice 7: a send the gate held for the owner's OK (A2-R4). */
   heldForApproval,
+  /* Money fix B #6A: a refund whose end the owner was not shown. */
+  refundNotCompleted,
+  /* Money fix A-F3: a card plan Stripe ended, reason unclear; keep billing or close? */
+  planEndedUnclear,
 ];
 
 /* ------------------------------------------------------------------ helpers */

@@ -59,6 +59,12 @@ export interface CancelPlanResult {
   cancelledPeriods?: number;
   /** Present only when the caller asked for the money back too. */
   refund?: GroupRefundOutcome;
+  /**
+   * Money fix B #7b: the refund asked for was NOT attempted, and why. Today only
+   * a plan that was already stopped, asked again with no request id: the shape
+   * of a retry, which would pay a partial amount out a second time.
+   */
+  refundSkipped?: 'plan_already_stopped';
 }
 
 /**
@@ -215,8 +221,20 @@ export async function cancelPlan(input: {
    * billing would return money and then take it again next period.
    */
   let refund: GroupRefundOutcome | undefined;
+  let refundSkipped: CancelPlanResult['refundSkipped'];
 
-  if (input.refundCollected && plan.booking_id) {
+  /*
+   * Money fix B #7b (audit R-6). Already stopped, and no request id: this is a
+   * double submit or a retry after a timeout, and with no id `refundGroup`
+   * mints a fresh one, so a partial `refundAmount` would go out again. With the
+   * caller's id it runs: the same id replays every leg through the ledger's
+   * unique key and moves no new money, and it also finishes a refund that a
+   * crash between the stop and the refund never started.
+   */
+  if (input.refundCollected && alreadyStopped && !input.clientRequestId) {
+    refundSkipped = 'plan_already_stopped';
+    logger.warn({ planId: plan.id }, 'Plan already stopped and no request id; refund not repeated');
+  } else if (input.refundCollected && plan.booking_id) {
     const targets = await resolveRefundTargets({ userId: plan.user_id, bookingId: plan.booking_id });
 
     if ('error' in targets) {
@@ -251,7 +269,7 @@ export async function cancelPlan(input: {
     'Payment plan stopped'
   );
 
-  return { ok: true, alreadyStopped, cancelledPeriods, refund };
+  return { ok: true, alreadyStopped, cancelledPeriods, refund, ...(refundSkipped ? { refundSkipped } : {}) };
 }
 
 /**

@@ -9,7 +9,7 @@ import { SupabaseClient, type PostgrestError } from '@supabase/supabase-js';
 import { z } from 'zod';
 import type { CancelledBy } from '@/lib/business-os/cancellationReasons';
 import type { BookingStatus, MeetingStatus } from '@/lib/business-os/bookingStatus';
-import { MEETING_HOLDS_SLOT_FILTER, isSlotTakenError } from '@/lib/business-os/bookingStatus';
+import { MEETING_HOLDS_SLOT_FILTER, isPackageBooking, isSlotTakenError } from '@/lib/business-os/bookingStatus';
 import type { IntakeQuestion } from '@/lib/business-os/intake/types';
 import { createLogger } from '@/lib/logger';
 import { recordBusinessEvent } from '@/lib/business-os/insight/events/recordEvent';
@@ -1642,6 +1642,103 @@ export class SchedulingBookingRepository {
   }
 
   /**
+   * Several meetings, by id, scoped to their owner: when each is and whether
+   * the owner has marked it.
+   *
+   * For the Money page's per-meeting plans, where a payment falls due once a
+   * meeting is held: the card says "Meeting 1, Dec 9, passed, not marked yet"
+   * and needs the meeting's own time and status to say it. Narrow on purpose,
+   * like `findMeetingById` below. An empty list asks nothing.
+   *
+   * ── A MOVED MEETING ANSWERS WITH ITS CURRENT ATTEMPT ─────────────────────
+   * Moving a meeting (`move_meeting`, 20261112) stamps the old row `moved` and
+   * inserts a new attempt (same `booking_id` and `session_number`, next
+   * `occurrence_number`); it does not re-point `payment_plan_installments.
+   * meeting_id`. So a requested id whose row is `moved` is answered with the
+   * newest attempt of that session, keeping the REQUESTED id so the caller can
+   * match it to its period. One more owner-scoped read, only when something
+   * was moved. Unresolved, the row comes back as it is (`moved`), and the
+   * caller treats it as undated.
+   *
+   * Chunked so a long list stays inside PostgREST's URL limit.
+   */
+  async findMeetingsByIds(
+    userId: string,
+    meetingIds: string[]
+  ): Promise<
+    SchedulingRepositoryResult<
+      Array<{ id: string; start_time: string | null; meeting_status: string | null; session_number: number | null }>
+    >
+  > {
+    const ids = [...new Set(meetingIds.filter(Boolean))];
+    if (ids.length === 0) return { data: [], error: null };
+
+    type MeetingTimeRow = {
+      id: string;
+      booking_id: string | null;
+      start_time: string | null;
+      meeting_status: string | null;
+      session_number: number | null;
+      occurrence_number: number | null;
+    };
+    const COLUMNS = 'id, booking_id, start_time, meeting_status, session_number, occurrence_number';
+
+    try {
+      const rows: MeetingTimeRow[] = [];
+      for (let at = 0; at < ids.length; at += 200) {
+        const { data, error } = await this.supabase
+          .from('scheduling_meetings')
+          .select(COLUMNS)
+          .eq('user_id', userId)
+          .in('id', ids.slice(at, at + 200));
+
+        if (error) return { data: null, error: error as unknown as Error };
+        rows.push(...((data ?? []) as MeetingTimeRow[]));
+      }
+
+      const movedBookings = [
+        ...new Set(rows.filter(r => r.meeting_status === 'moved' && r.booking_id).map(r => r.booking_id as string)),
+      ];
+      const attempts: MeetingTimeRow[] = [];
+      for (let at = 0; at < movedBookings.length; at += 200) {
+        const { data, error } = await this.supabase
+          .from('scheduling_meetings')
+          .select(COLUMNS)
+          .eq('user_id', userId)
+          .in('booking_id', movedBookings.slice(at, at + 200));
+
+        if (error) return { data: null, error: error as unknown as Error };
+        attempts.push(...((data ?? []) as MeetingTimeRow[]));
+      }
+
+      const answer = rows.map(row => {
+        let current = row;
+        if (row.meeting_status === 'moved') {
+          for (const attempt of attempts) {
+            if (
+              attempt.booking_id === row.booking_id &&
+              attempt.session_number === row.session_number &&
+              (attempt.occurrence_number ?? 0) > (current.occurrence_number ?? 0)
+            ) {
+              current = attempt;
+            }
+          }
+        }
+        return {
+          id: row.id,
+          start_time: current.start_time,
+          meeting_status: current.meeting_status,
+          session_number: current.session_number,
+        };
+      });
+      return { data: answer, error: null };
+    } catch (error) {
+      logger.error({ err: error, userId, count: ids.length }, 'Failed to read meetings by id');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
    * One meeting, by id, scoped to its owner.
    *
    * ───────────────────────────────────────────────────────────────────────────
@@ -1994,6 +2091,101 @@ export class SchedulingBookingRepository {
   }
 
   /**
+   * After a make-up is booked: the booking's status follows the current
+   * meeting, exactly as after a move — for a SINGLE booking only.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHY (owner decision, ClickUp 1gaepaw0wjg follow-up)
+   *
+   * `bookMakeUpSession` wrote the make-up and never re-derived the booking, so
+   * a single booking kept the missed hour's `no_show`. The `meeting_upcoming`
+   * reminder and the `meeting_unmarked` chase both skip a booking whose own
+   * `meeting_status` is set, so a make-up the client picked got no reminder and
+   * nobody was asked whether it happened — until the owner happened to move it
+   * (122bde3a, Dec 9). The missed meeting keeps `no_show` on its own row, with
+   * its fee; only the booking's derived copy changes.
+   *
+   * WHAT IT WRITES — `mirrorSessionOutcome`, unchanged. On a single booking the
+   * numbered rows are the make-up chain, so the answer is NULL while any make-up
+   * is unanswered and the latest one's outcome once all are answered. It never
+   * writes NULL over a booking whose current attempt is answered.
+   *
+   * PACKAGES: NOTHING. A package's make-up path has never re-derived the
+   * container here (its moves and outcomes do), and the owner asked that
+   * packages behave exactly as today. So the shared predicate is asked first,
+   * and anything it calls a package — or anything it cannot read — returns
+   * without a write.
+   * ───────────────────────────────────────────────────────────────────────────
+   *
+   * Never throws. @returns whether the booking was re-derived.
+   */
+  async mirrorAfterMakeUp(bookingId: string, userId: string): Promise<{ mirrored: boolean }> {
+    try {
+      /*
+       * `self` because the booking may itself be a legacy package CHILD (the
+       * client portal accepts any token booking): no proposal points at it, it
+       * has no children, its make-up is not sold — and it would read as single
+       * and be rewritten. SA review item 1.
+       */
+      const [meetings, proposals, children, self] = await Promise.all([
+        this.supabase
+          .from('scheduling_meetings')
+          .select('session_number, replaces_meeting_id')
+          .eq('booking_id', bookingId)
+          .eq('user_id', userId),
+        this.supabase
+          .from('proposals')
+          .select('id')
+          .eq('package_booking_id', bookingId)
+          .eq('user_id', userId)
+          .limit(1),
+        this.supabase
+          .from('scheduling_bookings')
+          .select('id')
+          .eq('parent_booking_id', bookingId)
+          .eq('user_id', userId)
+          .limit(1),
+        this.supabase
+          .from('scheduling_bookings')
+          .select('parent_booking_id')
+          .eq('id', bookingId)
+          .eq('user_id', userId)
+          .maybeSingle(),
+      ]);
+
+      if (meetings.error || proposals.error || children.error || self.error) {
+        /* Cannot tell a package from a single booking: do what was done before. */
+        logger.warn(
+          { err: meetings.error ?? proposals.error ?? children.error ?? self.error, bookingId },
+          'Make-up booked; could not classify the booking, so its status was left as it was'
+        );
+        return { mirrored: false };
+      }
+
+      const isPackage = isPackageBooking({
+        meetings: (meetings.data ?? []) as Array<{
+          session_number: number | null;
+          replaces_meeting_id: string | null;
+        }>,
+        soldByProposal: (proposals.data ?? []).length > 0,
+        hasChildBookings: (children.data ?? []).length > 0,
+        isLegacyChild: Boolean(
+          (self.data as { parent_booking_id?: string | null } | null)?.parent_booking_id
+        ),
+      });
+
+      if (isPackage) return { mirrored: false };
+
+      await this.mirrorSessionOutcome(bookingId, userId);
+      logger.info({ bookingId }, 'Make-up booked on a single booking; its status now follows the make-up');
+      return { mirrored: true };
+    } catch (err) {
+      logger.warn({ err, bookingId }, 'Make-up booked; could not re-derive the booking status');
+      return { mirrored: false };
+    }
+  }
+
+  /**
    * Put the job's NEXT UNSETTLED session on the booking, for the 88 readers.
    *
    * Private to the outcome paths: nothing else should be writing a derived
@@ -2036,6 +2228,25 @@ export class SchedulingBookingRepository {
        */
       const mirror = unsettled ? null : (inOrder[inOrder.length - 1]?.[1] ?? null);
 
+      /*
+       * ── ON A SINGLE BOOKING WITH A MAKE-UP, THIS IS STILL RIGHT ────────────
+       *
+       * A make-up on an ordinary one-meeting booking is numbered
+       * (`bookMakeUpSession`), so the rows read above are the make-up chain and
+       * the missed original (unnumbered) is not among them. The result is the
+       * CURRENT attempt's answer: NULL while the make-up is still to come.
+       *
+       * That NULL is what wiped `no_show` off booking 122bde3a when the owner
+       * moved its make-up on Dec 9, and it is deliberate, not an erasure:
+       *   · the no-show stays on its own meeting row, where its fee hangs;
+       *   · the `meeting_upcoming` reminder and the `meeting_unmarked` chase
+       *     (gaps/definitions.ts) skip any booking whose own `meeting_status`
+       *     is set, so keeping `no_show` here would silence both for the
+       *     make-up the client now holds.
+       * What read it wrongly was the drawer header taking the booking's first
+       * hour; that now reads the current attempt (`sessionNextStep`). Packages
+       * are untouched by this note: same code, same answer.
+       */
       await this.supabase
         .from('scheduling_bookings')
         .update({ meeting_status: mirror })
@@ -2684,7 +2895,11 @@ export class SchedulingBookingRepository {
       const byAppointment = Boolean(meetingsFrom && meetingsTo);
 
       // JOIN to crm_contacts for client data, scheduling_services for service info,
-      // and payment_invoices for accurate payment status (in case booking.payment_status wasn't updated)
+      // and payment_invoices for accurate payment status (in case booking.payment_status wasn't updated).
+      // Each plan period also reads its own plan's `cancel_reason` (money fix A-F3): a plan Stripe ended
+      // without a clear reason is held from the biller, and the payment dialog must not say its periods
+      // bill themselves. Named by its FK (`payment_plan_installments_subscription_id_fkey`) so the embed
+      // is unambiguous; a period with no plan row (an invoice-based plan) gets `plan: null`.
       let query = this.supabase
         .from('scheduling_bookings')
         .select(`
@@ -2693,7 +2908,7 @@ export class SchedulingBookingRepository {
           service:scheduling_services(service_name, price, currency, payment_type, installment_count, installment_frequency, sale_mode, is_scheduled),
           invoice:payment_invoices!payment_invoices_booking_id_fkey(id, status, amount, paid_at, due_date, sent_at, refunded_amount, refund_status, refunded_at),
           payments:payment_transactions!payment_transactions_booking_id_fkey(id, amount, refunded_amount, refunded_at, status, invoice_id, paid_at, processor_type),
-          planPeriods:payment_plan_installments!payment_plan_installments_booking_id_fkey(id, installment_number, amount, currency, status, trigger, due_date, paid_at, invoice_id, transaction_id, label),
+          planPeriods:payment_plan_installments!payment_plan_installments_booking_id_fkey(id, installment_number, amount, currency, status, trigger, due_date, paid_at, invoice_id, transaction_id, label, plan:payment_plan_subscriptions!payment_plan_installments_subscription_id_fkey(cancel_reason)),
           meetings:scheduling_meetings${byAppointment ? '!inner' : ''}(id, start_time, end_time, meeting_status)
         `)
         .eq('user_id', userId);

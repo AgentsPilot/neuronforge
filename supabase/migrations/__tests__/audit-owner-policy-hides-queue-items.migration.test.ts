@@ -110,9 +110,15 @@ describe('the migration', () => {
     expect(literals).toHaveLength(5);
   });
 
-  it('its NOT IN list equals OWNER_HIDDEN_ENTITY_TYPES (the registry)', () => {
+  // Since 20261163 (issue reporting admin side) the registry also holds
+  // issue_report_admin, so this historical migration is pinned to its own five
+  // literals; the registry is compared with the LATEST policy migration
+  // (20261163's guard and ownerVisibility.test.ts).
+  it('its NOT IN list is the five types of its time, all still in the registry', () => {
     const listed = flat.match(/NOT IN \(([^)]*)\)/);
-    expect(literalsOf(listed ? listed[1] : '').sort()).toEqual(HIDDEN);
+    const literals = literalsOf(listed ? listed[1] : '').sort();
+    expect(literals).toEqual(['ai_action', 'bos_queue_item', 'business_os_account_plan', 'business_os_credit_lot', 'business_os_credit_period']);
+    for (const literal of literals) expect(HIDDEN).toContain(literal);
   });
 
   it('differs from 20261018 by exactly the one added literal', () => {

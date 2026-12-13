@@ -325,8 +325,16 @@ describe('the probe (W26-2, W26-10)', () => {
       expect(probe).toContain(`'${row} FAIL `);
     }
     expect(probe).toContain("'P09 INFO ");
-    expect(probe).toContain('IF v_service_total = 7 THEN');
+    /*
+     * EIGHT SINCE 20261163. `issue_report_admin` became the sixth owner-hidden
+     * type, so the probe inserts one more row and service_role must see it too.
+     * The earlier totals stay named below: this pin exists because the count was
+     * once lowered to match a probe that had stopped inserting a row, and the
+     * rule is that service_role sees EVERY row the probe wrote.
+     */
+    expect(probe).toContain('IF v_service_total = 8 THEN');
     expect(probe).not.toContain('v_service_total = 6');
+    expect(probe).not.toContain('v_service_total = 7');
     expect(probe).toContain("'39c134b8fab349ebb05fc174ce4a8229'::uuid");
     expect(probe).toContain("'f29556b8bf4c4a55ab247165acdf4866'::uuid");
   });

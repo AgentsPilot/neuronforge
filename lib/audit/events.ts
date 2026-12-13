@@ -468,6 +468,22 @@ export const AUDIT_EVENTS = {
   // the allow-list) is not audited (SA Q-S5); the row keeps the reason.
   BOS_ISSUE_REPORT_ACKNOWLEDGED: 'BOS_ISSUE_REPORT_ACKNOWLEDGED',
   BOS_ISSUE_REPORT_ACKNOWLEDGEMENT_FAILED: 'BOS_ISSUE_REPORT_ACKNOWLEDGEMENT_FAILED',
+  // Issue reporting user side (workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_5_WORKPLAN.md
+  // D-20, F.6, F.8; SA RC-8; requirement CR-8). Entity type 'issue_report', id = the
+  // report id, details { reference } and nothing else (no size, no hidden or drawn flag,
+  // no path, never a signed URL). SCREENSHOT_ATTACHED: the owner's picture was stored
+  // by POST /api/business-os/issue-reports/[reference]/screenshot (user_id = the owner).
+  // SCREENSHOT_DELETED: an admin deleted it through deleteIssueReportScreenshot. Since the
+  // admin side (SA RC-5): entity type 'issue_report_admin' (owner-hidden), user_id = the
+  // owner, actor = the admin.
+  BOS_ISSUE_REPORT_SCREENSHOT_ATTACHED: 'BOS_ISSUE_REPORT_SCREENSHOT_ATTACHED',
+  BOS_ISSUE_REPORT_SCREENSHOT_DELETED: 'BOS_ISSUE_REPORT_SCREENSHOT_DELETED',
+  // Issue reporting admin side (workplan BUSINESS_OS_ISSUE_REPORTING_ADMIN_SIDE_WORKPLAN.md
+  // D-11; SA RC-5; requirement RC-R7 f, CR-8). A person on duty changed a report's status
+  // or category on /admin/issue-reports. Entity type 'issue_report_admin' (owner-hidden,
+  // migration 20261163), id = the report id; user_id = the report's owner (read on the
+  // server), actor = the admin. Details { reference, from, to, category, reason } only.
+  BOS_ISSUE_REPORT_STATUS_CHANGED: 'BOS_ISSUE_REPORT_STATUS_CHANGED',
   // Learning Loop Phase A slice 7 (A2, requirement section on audit): a client
   // message the pre-send gate HELD for the owner's OK, and what became of it.
   // RELEASED: the owner pressed Send and it went. RELEASED_EDITED: Edit and
@@ -1541,6 +1557,20 @@ export const EVENT_METADATA: Record<string, EventMetadata> = {
   [AUDIT_EVENTS.BOS_ISSUE_REPORT_ACKNOWLEDGEMENT_FAILED]: {
     severity: 'warning',
     description: 'The confirmation email to the customer who sent a Business OS problem report could not be sent and was closed as failed (ids and the reference only, no delivery code)',
+  },
+  // Issue reporting user side (workplan D-20): 'info', as SUBMITTED.
+  [AUDIT_EVENTS.BOS_ISSUE_REPORT_SCREENSHOT_ATTACHED]: {
+    severity: 'info',
+    description: 'A picture of the page was attached to a Business OS problem report (the reference only)',
+  },
+  [AUDIT_EVENTS.BOS_ISSUE_REPORT_SCREENSHOT_DELETED]: {
+    severity: 'info',
+    description: 'An admin deleted the picture attached to a Business OS problem report (the reference only)',
+  },
+  // Issue reporting admin side (D-11): 'info', a person's routine handling of a report.
+  [AUDIT_EVENTS.BOS_ISSUE_REPORT_STATUS_CHANGED]: {
+    severity: 'info',
+    description: 'An admin changed the status or category of a Business OS problem report',
   },
   // Learning Loop Phase A slice 7: 'info', the owner's own decisions about her own clients.
   [AUDIT_EVENTS.BOS_HELD_SEND_RELEASED]: {

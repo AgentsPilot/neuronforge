@@ -454,3 +454,96 @@ export function isSlotTakenError(error: unknown): boolean {
       message.includes('scheduling_meetings_no_overlap'))
   );
 }
+
+/**
+ * IS THIS BOOKING A PACKAGE? Ask this, never "does it have numbered meetings".
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY A NUMBER IS NOT ENOUGH (ClickUp 1gaepaw0wjg follow-up)
+ *
+ * `bookMakeUpSession` gives every make-up a `session_number`, including a
+ * make-up on an ordinary one-meeting booking. That stamp is load-bearing
+ * (`answersThroughBooking`, `mirrorSessionOutcome` and `move_meeting` all key on
+ * it), so it stays. But "has a numbered meeting" then stops meaning "was sold as
+ * a block": booking 122bde3a, a plain single booking whose no-show was made up,
+ * showed in the drawer as a package with "Add another meeting".
+ *
+ * A booking is a package when it has any of:
+ *
+ *   a SOLD session    `session_number` set and `replaces_meeting_id` empty. A
+ *                     make-up always points back at the hour it stands in for,
+ *                     so it is never sold.
+ *   a selling quote   `proposals.package_booking_id` names this booking.
+ *   legacy children   bookings whose `parent_booking_id` is this booking (the
+ *                     shape before sessions became meeting rows).
+ *   a legacy CHILD    this booking's own `parent_booking_id` is set: it is one
+ *                     session of an old-shape package, whatever its meetings say.
+ *
+ * A package whose session was later made up keeps its sold sessions, so it
+ * stays a package. Only a booking whose ONLY numbered rows are make-ups is not.
+ *
+ * FAIL-SAFE TOWARD "PACKAGE". A row whose `replaces_meeting_id` was never
+ * selected arrives `undefined` and counts as sold, so a reader that forgot the
+ * column keeps the behaviour it had before this predicate existed.
+ *
+ * Dependency-free like the rest of this file, so the drawer and the routes
+ * share this one copy.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+export interface PackageEvidenceMeeting {
+  session_number?: number | string | null;
+  /** `undefined` (not selected) is treated as "not a make-up" — see above. */
+  replaces_meeting_id?: string | null;
+}
+
+export interface PackageEvidence {
+  /** The booking's `scheduling_meetings` rows, in any order, any status. */
+  meetings?: ReadonlyArray<PackageEvidenceMeeting> | null;
+  /** A proposal has `package_booking_id` = this booking. */
+  soldByProposal?: boolean;
+  /** At least one booking has `parent_booking_id` = this booking. */
+  hasChildBookings?: boolean;
+  /** This booking's own `parent_booking_id` is set (a legacy package session). */
+  isLegacyChild?: boolean;
+}
+
+/** A session the client BOUGHT, as opposed to a make-up standing in for one. */
+export function isSoldSession(meeting: PackageEvidenceMeeting): boolean {
+  const n = meeting.session_number;
+  if (n === null || n === undefined || n === '') return false;
+  return !meeting.replaces_meeting_id;
+}
+
+export function isPackageBooking(evidence: PackageEvidence): boolean {
+  if (evidence.soldByProposal) return true;
+  if (evidence.hasChildBookings) return true;
+  if (evidence.isLegacyChild) return true;
+  return (evidence.meetings ?? []).some(isSoldSession);
+}
+
+/**
+ * The attempt a single booking is currently about.
+ *
+ * The earliest attempt nobody has answered yet — the same rule as the
+ * drawer's meeting step (`currentSlot` in `BookingsTab`) and the Needs-you
+ * `meeting_unmarked` gap, so the header, the step and the card name one hour.
+ * When every attempt is answered, the latest live one (`moved` skipped: it gave
+ * its hour back), whose answer is the booking's current state.
+ *
+ * Null when there are no usable attempts; the caller then keeps the booking's
+ * own clock.
+ */
+export function currentAttemptOf<
+  T extends { start_time?: string | null; meeting_status?: string | null },
+>(attempts: ReadonlyArray<T> | null | undefined): T | null {
+  const timed = (attempts ?? []).filter(
+    attempt => typeof attempt.start_time === 'string' && !Number.isNaN(Date.parse(attempt.start_time))
+  );
+  const byStart = (a: T, b: T) => Date.parse(String(a.start_time)) - Date.parse(String(b.start_time));
+
+  const open = timed.filter(attempt => attempt.meeting_status === null).sort(byStart)[0];
+  if (open) return open;
+
+  const live = timed.filter(attempt => attempt.meeting_status !== 'moved').sort(byStart);
+  return live[live.length - 1] ?? null;
+}

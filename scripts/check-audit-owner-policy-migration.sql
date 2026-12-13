@@ -52,7 +52,8 @@ needles AS (
     ('bos_queue_item', chr(39) || 'bos_queue_item' || chr(39)),
     ('business_os_account_plan', chr(39) || 'business_os_account_plan' || chr(39)),
     ('business_os_credit_lot', chr(39) || 'business_os_credit_lot' || chr(39)),
-    ('business_os_credit_period', chr(39) || 'business_os_credit_period' || chr(39))
+    ('business_os_credit_period', chr(39) || 'business_os_credit_period' || chr(39)),
+    ('issue_report_admin', chr(39) || 'issue_report_admin' || chr(39))
   ) AS needle_row(needle_name, needle_text)
 ),
 missing_needles AS (
@@ -101,7 +102,7 @@ checks AS (
            || '  using ' || owner_summary.using_text
   FROM owner_summary
   UNION ALL
-  SELECT 30, 'C03 the owner policy keeps the owner scope and the null arm and hides all five types',
+  SELECT 30, 'C03 the owner policy keeps the owner scope and the null arm and hides all six types',
          CASE WHEN owner_summary.found = 1 AND missing_needles.total = 0
                AND position('IS DISTINCT FROM' IN owner_summary.using_text) = 0 THEN 'PASS' ELSE 'FAIL' END,
          missing_needles.listing

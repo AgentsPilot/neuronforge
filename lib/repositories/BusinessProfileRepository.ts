@@ -711,6 +711,56 @@ export class BusinessProfileRepository {
   }
 
   /**
+   * The business's invoice reminder schedule, AS STORED, and whether the
+   * chaser is switched on.
+   *
+   * For the Money page's order timeline, which names the days a client is
+   * reminded. The lists come back raw (null when unset): the caller applies
+   * the same fallback the sender applies (`PaymentReminderService` reads the
+   * column first and its default only when the column is empty), so the card
+   * describes what will actually be sent.
+   *
+   * `chaseOn` is `=== true`, as the sender and the `invoice_unpaid` gap read
+   * it: a missing row or null never promises a reminder. No row is not an
+   * error: everything null, switch off.
+   */
+  async getReminderSchedule(userId: string): Promise<
+    BusinessProfileRepositoryResult<{
+      daysBefore: number[] | null;
+      overdueDays: number[] | null;
+      chaseOn: boolean;
+    }>
+  > {
+    try {
+      const { data, error } = await this.supabase
+        .from('business_profiles')
+        .select('payment_reminder_days_before, payment_overdue_reminder_days, chase_invoices_enabled')
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      const row = (data ?? null) as {
+        payment_reminder_days_before?: number[] | null;
+        payment_overdue_reminder_days?: number[] | null;
+        chase_invoices_enabled?: boolean | null;
+      } | null;
+
+      return {
+        data: {
+          daysBefore: Array.isArray(row?.payment_reminder_days_before) ? row!.payment_reminder_days_before! : null,
+          overdueDays: Array.isArray(row?.payment_overdue_reminder_days) ? row!.payment_overdue_reminder_days! : null,
+          chaseOn: row?.chase_invoices_enabled === true,
+        },
+        error: null,
+      };
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to read the invoice reminder schedule');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
    * Which chasers this business has switched on, and its late-reminder days,
    * in ONE read: the switch half of the "who handles this" facts
    * (`lib/business-os/jobs/loadHandlerFacts`, Learning Loop Phase A slice 4).

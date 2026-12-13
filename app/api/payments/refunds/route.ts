@@ -315,9 +315,37 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      const planStop = body.stop_plan
-        ? await stopPlanBehind(user.id, transactionIds[0], body.reason, requestLogger, body.cancel_reason)
-        : null;
+      /*
+       * A partial success is reported as a failure of the whole request.
+       *
+       * Stripe refunds are individually final, so seven of twelve cannot be
+       * rolled back — but answering 200 would let the caller show "refunded"
+       * over money still held. The legs say exactly what happened.
+       */
+      const complete = group.succeeded === group.requested;
+
+      /*
+       * Money fix B #5 (audit R-4): the stop and the cancel run ONLY when every
+       * requested refund went through. They used to run whatever the legs did,
+       * so "0 of 2 refunded" still cancelled the booking, emailed the client
+       * and stopped the plan. All, not "any": a cancel over a part-refund tells
+       * the client their booking is off while some of their money is held, and
+       * a stop over it is the pairing the single path below calls the worst.
+       * The owner is told what was not done (`follow_ups`) and decides again.
+       */
+      const followUpsAsked = !!(body.stop_plan || body.cancel_booking);
+      const followUps: 'not_run_refund_incomplete' | 'waiting_for_refund' | undefined =
+        complete || !followUpsAsked
+          ? undefined
+          : group.legs.some(leg => !leg.ok && leg.code !== 'IN_FLIGHT')
+            ? 'not_run_refund_incomplete'
+            : 'waiting_for_refund';
+
+      const planStop = !complete
+        ? null
+        : body.stop_plan
+          ? await stopPlanBehind(user.id, transactionIds[0], body.reason, requestLogger, body.cancel_reason)
+          : null;
 
       /*
        * After the plan, and after the money.
@@ -327,7 +355,9 @@ export async function POST(request: NextRequest) {
        * a client told their booking is cancelled while the money is still held is
        * worse than one told nothing yet.
        */
-      const bookingCancel = body.cancel_booking
+      const bookingCancel = !complete
+        ? null
+        : body.cancel_booking
         ? await cancelBookingBehind(
             user.id,
             transactionIds[0],
@@ -337,15 +367,6 @@ export async function POST(request: NextRequest) {
             body.cancel_reason
           )
         : null;
-
-      /*
-       * A partial success is reported as a failure of the whole request.
-       *
-       * Stripe refunds are individually final, so seven of twelve cannot be
-       * rolled back — but answering 200 would let the caller show "refunded"
-       * over money still held. The legs say exactly what happened.
-       */
-      const complete = group.succeeded === group.requested;
 
       /* The owner's reaction (A1-R5), only when every leg went; never changes this answer (A1-R10). */
       if (complete) {
@@ -362,7 +383,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           success: complete,
-          data: { ...group, plan_stopped: planStop, booking_cancelled: bookingCancel },
+          data: {
+            ...group,
+            plan_stopped: planStop,
+            booking_cancelled: bookingCancel,
+            ...(followUps ? { follow_ups: followUps } : {}),
+          },
           error: complete
             ? undefined
             : `${group.succeeded} of ${group.requested} payments were refunded.`,
@@ -394,8 +420,27 @@ export async function POST(request: NextRequest) {
         { userId: user.id, transactionId, code: result.code },
         'Refund refused'
       );
+      /*
+       * Money fix B #5 (C-2): nothing below ran, as before. When the owner had
+       * asked to cancel or stop as well, say why it did not happen, so the
+       * dialog does not leave them believing it did.
+       */
+      const followUps =
+        body.stop_plan || body.cancel_booking
+          ? result.code === 'IN_FLIGHT'
+            ? 'waiting_for_refund'
+            : 'not_run_refund_incomplete'
+          : undefined;
       return NextResponse.json(
-        { success: false, error: result.message, code: result.code, remaining: result.remaining },
+        {
+          success: false,
+          error: result.message,
+          code: result.code,
+          remaining: result.remaining,
+          /* SA CR-2: the structured reason, so the dialog can say it in the owner's language. */
+          ...(result.refusal ? { refusal: result.refusal } : {}),
+          ...(followUps ? { follow_ups: followUps } : {}),
+        },
         { status: STATUS_FOR[result.code] ?? 400 }
       );
     }

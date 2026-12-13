@@ -264,21 +264,29 @@ export const INITIAL_FUNCTION_MIGRATION = '20261041_operator_test_account_cleanu
  * right after the B-4 deploy is Ready, in the same sitting (as 20261146 and
  * 20261148).
  */
-export const FUNCTION_MIGRATION = '20261153_operator_test_account_cleanup_advisor_quiet_state';
+/*
+ * 20261161 (issue reporting user side, workplan
+ * BUSINESS_OS_ISSUE_REPORTING_SLICE_1_5_WORKPLAN.md task F.1a, SA RC-2): the
+ * bucket issue-report-screenshots, created by 20261160, joins the storage
+ * count and list through its storage descriptor, so the hard delete and the
+ * anonymise both empty the account's folder in it. Its level is `never`, so a
+ * business Reset never touches it; the cleanup lists every bucket regardless
+ * of level. No table, link or step changes. Chained on 20261153. Apply after
+ * 20261160, in the same sitting, after 20261153 is live.
+ */
+export const FUNCTION_MIGRATION = '20261161_operator_test_account_cleanup_issue_report_screenshots';
 /** The applied migration whose function the rollback restores, byte for byte. */
-export const PREVIOUS_FUNCTION_MIGRATION = '20261148_operator_test_account_cleanup_owner_reactions';
+export const PREVIOUS_FUNCTION_MIGRATION = '20261153_operator_test_account_cleanup_advisor_quiet_state';
 /**
  * What this migration changes, for its header (comment lines, no semicolons or
  * apostrophes: the file must stay paste-safe). Rewritten with each new
  * FUNCTION_MIGRATION; the applied files keep their own.
  */
 export const FUNCTION_MIGRATION_PURPOSE: ReadonlyArray<string> = [
-  'Adds advisor_quiet_state, created by 20261152, to step A in both modes through its purge descriptor',
-  'Its user_id link to the login becomes a tenancy key the plan knows, so G-10 accepts it',
-  'Its advisor_quiet_state_business_fk link to business_profiles is reviewed for G-18 with owner column user_id',
-  'Its advisor_quiet_state_insight_id_fkey link to insights ON DELETE SET NULL is reviewed for G-18 with owner column user_id',
-  'Step A skips the table while it is absent, so this file does not refuse before 20261152',
-  'Nothing else in the plan changes. Same 8 argument signature as 20261104',
+  'Adds the bucket issue-report-screenshots, created by 20261160, to the storage count and list in both modes',
+  'So the hard delete and the anonymise empty the account folder in it, through its storage descriptor',
+  'Its level is never, so a business Reset keeps it. The cleanup lists every bucket whatever its level',
+  'Nothing else in the plan changes. No table, link or step. Same 8 argument signature as 20261104',
 ];
 /**
  * What running this migration's rollback means beyond restoring the previous
@@ -286,10 +294,9 @@ export const FUNCTION_MIGRATION_PURPOSE: ReadonlyArray<string> = [
  * each new FUNCTION_MIGRATION.
  */
 export const ROLLBACK_CONSEQUENCE: ReadonlyArray<string> = [
-  'The restored 20261148 function does not know advisor_quiet_state',
-  'While that table exists, G-10 and G-18 refuse every check, delete and anonymise on its three links (fails closed)',
-  'So run the 20261152 rollback right after this file, or keep this function',
-  'Redeploy a build that pins the 20261148 stamp after running this file'
+  'The restored 20261153 function does not list the bucket issue-report-screenshots',
+  'A deleted or anonymised account would then leave its pictures in that bucket',
+  'Redeploy a build that pins the 20261153 stamp after running this file'
 ];
 export const MIGRATION_FILE = `supabase/migrations/${FUNCTION_MIGRATION}.sql`;
 export const ROLLBACK_FILE = `supabase/SQL Scripts/${FUNCTION_MIGRATION}_rollback.sql`;

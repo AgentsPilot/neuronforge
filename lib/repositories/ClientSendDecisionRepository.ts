@@ -289,6 +289,42 @@ export class ClientSendDecisionRepository {
     }
   }
 
+  /**
+   * Has the owner already RELEASED a hold on this entity for this reason?
+   *
+   * A release means she chose to send it. A check that held the same entity
+   * again for the same reason at its next milestone would alert her about
+   * something she already decided (money audit #11, SA point 11): the check
+   * asks this first and stays quiet when the answer is yes. User-scoped.
+   */
+  async hasReleasedHoldWithReason(params: {
+    userId: string;
+    jobId: string;
+    entityId: string;
+    reason: string;
+  }): Promise<RepositoryResult<boolean>> {
+    try {
+      const { data, error } = await this.supabase
+        .from('client_send_decisions')
+        .select('id')
+        .eq('user_id', params.userId)
+        .eq('job_id', params.jobId)
+        .eq('entity_id', params.entityId)
+        .in('hold_status', ['released', 'released_edited'])
+        .contains('reasons', [params.reason])
+        .limit(1);
+
+      if (error) throw error;
+      return { data: ((data as Array<{ id: string }> | null) ?? []).length > 0, error: null };
+    } catch (error) {
+      this.logger.error(
+        { err: error, userId: params.userId, jobId: params.jobId },
+        'Could not read whether this hold was released before'
+      );
+      return { data: null, error: error as Error };
+    }
+  }
+
   /** One decision, this user's only. Null data when it is not theirs or does not exist. */
   async findById(id: string, userId: string): Promise<RepositoryResult<ClientSendDecisionRow>> {
     try {

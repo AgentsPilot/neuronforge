@@ -36,6 +36,7 @@ import { isCreditHistoryRouteEnabled } from '@/lib/business-os/credits/creditHis
 import { isBusinessDeleteSurfaceEnabled } from '@/lib/business-os/purge/purgeAuthz';
 import { isCalibrationAutoRcaEnabled } from '@/lib/calibration/calibrationRcaConfig';
 import { parseBoostTestAccounts } from '@/lib/business-os/boost/boostCheckoutAccess';
+import { isIssueReportCaptureFixtureEnabled } from '@/lib/business-os/issue-reports/issueReportCaptureFixtureFlag';
 
 const env = process.env as Record<string, string | undefined>;
 
@@ -50,6 +51,12 @@ const READERS: Record<string, Array<() => boolean>> = {
   BUSINESS_OS_CREDITS_BOOST_ENABLED: [featureFlags.isBusinessOsCreditsBoostEnabled],
   BUSINESS_OS_ACCOUNT_SELF_DELETE_ENABLED: [featureFlags.isAccountSelfDeleteEnabled],
   BUSINESS_OS_ISSUE_REPORTING_ENABLED: [featureFlags.isIssueReportingEnabled],
+  // Issue reporting user side (workplan D-2): the M2 context and the screenshot switches.
+  BUSINESS_OS_ISSUE_REPORT_CONTEXT_ENABLED: [featureFlags.isIssueReportContextEnabled],
+  BUSINESS_OS_ISSUE_REPORT_SCREENSHOT_ENABLED: [featureFlags.isIssueReportScreenshotEnabled],
+  BUSINESS_OS_ISSUE_REPORT_MY_REPORTS_ENABLED: [featureFlags.isIssueReportMyReportsEnabled],
+  // TEST ONLY fixture page (task E.1); its reader is also off on Production whatever the value.
+  BUSINESS_OS_ISSUE_REPORT_CAPTURE_FIXTURE_ENABLED: [isIssueReportCaptureFixtureEnabled],
   INSIGHT_HYPOTHESES_ENABLED: [featureFlags.isInsightHypothesesEnabled],
   ADVISOR_QUIETING_ENABLED: [featureFlags.isAdvisorQuietingEnabled],
   BUSINESS_OS_PLAN_CANCEL_EMAILS_ENABLED: [isPlanCancelEmailsEnabled],

@@ -290,15 +290,18 @@ describe('export module map: helpers', () => {
 // ── The product switches on the REAL map ────────────────────────────────────
 
 describe('export module map: the shipped switches (user decision 2026-10-31)', () => {
-  it('exactly these five modules are on in the real map, in drawer order', () => {
+  it('exactly these six modules are on in the real map, in drawer order', () => {
     // A switch flipped by accident, either way, fails here. Switching a module
     // back on is a product decision: update this list in the same edit.
+    // Issue reporting slice 1.5 (named acceptance criterion): issue_reports on,
+    // so every report a customer can submit is in their export.
     expect(enabledModules().map((m) => m.id)).toEqual([
       'clients',
       'activities_tasks',
       'quotes',
       'invoices_payments',
       'account_business',
+      'issue_reports',
     ]);
   });
 });

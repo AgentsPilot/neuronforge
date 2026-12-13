@@ -58,7 +58,9 @@ export type RaiseOutcome =
   | { ok: false; reason: 'cannot_collect' }
   /** Nothing to bill: no address to bill it to, or no priced lines. */
   | { ok: false; reason: 'not_billable' }
-  | { ok: false; reason: 'stripe_failed' };
+  | { ok: false; reason: 'stripe_failed' }
+  /** The Stripe draft does not carry exactly the lines we sent. Never made payable. */
+  | { ok: false; reason: 'amount_mismatch' };
 
 interface LineItem {
   description?: string;
@@ -184,6 +186,39 @@ export async function raiseInvoiceForPayment(
       autoAdvance: false,
       idempotencyKey: `raise_invoice_${invoice.id}`,
     });
+
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * THE DRAFT MUST CARRY EXACTLY WHAT WAS SENT, OR IT IS NEVER MADE PAYABLE.
+     *
+     * Money audit #1: INV-00045 (₪46.66) was finalised carrying its line twice
+     * and the client paid ₪93.32. The per-line keys in `createInvoice` close
+     * that cause; this is the wall behind it, for any cause.
+     *
+     * SUBTOTAL and the line count, never `total`: the customer is reused from
+     * the business's own Stripe account, and a coupon on it lowers `total`
+     * legitimately. Refusing here leaves the client the bank details, and the
+     * draft stays a draft, which charges nobody.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    const expectedSubtotal = lineItems.reduce((sum, item) => sum + item.quantity * item.unit_price, 0);
+    const subtotalDiffers = created.subtotal !== undefined && created.subtotal !== expectedSubtotal;
+    const lineCountDiffers = created.lineCount !== undefined && created.lineCount !== lineItems.length;
+
+    if (subtotalDiffers || lineCountDiffers) {
+      logger.error(
+        {
+          invoiceId,
+          stripeInvoiceId: created.invoiceId,
+          expectedSubtotal,
+          stripeSubtotal: created.subtotal,
+          expectedLines: lineItems.length,
+          stripeLines: created.lineCount,
+        },
+        'Stripe draft does not match the invoice; refusing to make it payable'
+      );
+      return { ok: false, reason: 'amount_mismatch' };
+    }
 
     const finalized = await service.finalizeForPayment(created.invoiceId, capability.accountId);
 

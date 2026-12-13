@@ -44,6 +44,8 @@ import { createLogger } from '@/lib/logger';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { auditLog } from '@/lib/services/AuditTrailService';
 import { paymentInvoiceRepository } from '@/lib/repositories/PaymentRepository';
+import { paymentPlanRepository } from '@/lib/repositories/PaymentPlanRepository';
+import { findOpenStripeBillForPeriod } from '@/lib/payments/planPeriodBill';
 import { sendInvoice } from '@/lib/services/InvoiceDeliveryService';
 import {
   dueDateKeyForTerms,
@@ -229,6 +231,78 @@ export async function billStage(
       // All the same answer: there is nothing here to do, and saying so is not
       // an error.
       return { ...empty, failure: 'already_done' };
+    }
+
+    /*
+     * ── A PERIOD STRIPE HAS ALREADY BILLED IS NOT BILLED AGAIN ────────────────
+     *
+     * The claim above refuses a period that names a bill. It could not refuse
+     * one whose bill exists but was never joined to it: Stripe raises a card
+     * plan's later bills itself, `mirrorPlanBill` reflected them without saying
+     * which period they were for, and once the subscription ended the cron's
+     * stranded-period rule reached that still-`pending` period and billed it a
+     * second time. Live case 2026-11-25/26 (test mode), five bookings.
+     *
+     * The mirror now joins its bills as it writes them. This is the net under
+     * that join, for one that failed or a bill mirrored before it existed: an
+     * open, unjoined Stripe bill for the same booking and the same money is
+     * taken as this period's, joined, and nothing new is raised. Only a card
+     * plan's period can have one (`subscription_id`), so quote stages,
+     * milestones and invoice-based plans skip the read entirely.
+     *
+     * Here, after the claim, so both triggers (the cron and the manual route)
+     * get it, and so the row is held while it is decided. A question that
+     * cannot be answered releases the claim and bills nothing this run: a
+     * period billed an hour late is a delay, one billed twice is not.
+     */
+    const covered = await findOpenStripeBillForPeriod(stage, log);
+
+    if (covered.error) {
+      await supabaseServer
+        .from('payment_plan_installments')
+        .update({ status: 'pending', completed_at: null })
+        .eq('id', stage.id)
+        .eq('user_id', userId)
+        /* Only undo OUR claim: never a write that landed in between. */
+        .eq('status', 'billed')
+        .is('invoice_id', null);
+
+      log.warn({ err: covered.error }, 'Could not tell whether Stripe already billed this period; not billing it this run');
+      return { ...empty, failure: 'claim_failed' };
+    }
+
+    if (covered.invoiceId) {
+      const { data: joined, error: joinError } = await paymentPlanRepository.linkPeriodToExistingBill(
+        userId,
+        stage.id as string,
+        covered.invoiceId,
+        'billed'
+      );
+
+      if (joinError) {
+        /* Release the claim, or the period sits `billed` with no bill, which
+           nothing will ever revisit. The next run asks again. */
+        await supabaseServer
+          .from('payment_plan_installments')
+          .update({ status: 'pending', completed_at: null })
+          .eq('id', stage.id)
+          .eq('user_id', userId)
+          /* Only undo OUR claim: never a write that landed in between. */
+          .eq('status', 'billed')
+          .is('invoice_id', null);
+
+        log.error({ err: joinError, invoiceId: covered.invoiceId }, 'Could not join the period to its existing Stripe bill');
+        return { ...empty, failure: 'claim_failed' };
+      }
+
+      log.info(
+        { invoiceId: covered.invoiceId, joined },
+        'Period already has an open Stripe bill; joined it instead of billing again'
+      );
+
+      /* `already_done`: the cron counts it skipped and the manual route answers
+         that the stage is already billed, which is the truth. */
+      return { ...empty, invoiceId: covered.invoiceId, failure: 'already_done' };
     }
 
     // The client's details, for the invoice. Read from the proposal's contact

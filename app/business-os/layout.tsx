@@ -26,6 +26,10 @@ import { V2CustomTokensStyle } from '@/lib/design-system-v2/V2CustomTokensStyle'
 import { readV2CustomTokens } from '@/lib/design-system-v2/server/readV2CustomTokens';
 import { readPaymentNotice } from '@/lib/business-os/billing/readPaymentNotice';
 import { PlanPaymentBanner } from '@/components/business-os/billing/PlanPaymentBanner';
+import { readIssueReportingAccess } from '@/lib/business-os/issue-reports/readIssueReportingAccess';
+import { IssueReportingAccessProvider } from '@/components/business-os/issue-report/IssueReportingAccessProvider';
+import { IssueReportRecorderMount } from '@/components/business-os/issue-report/IssueReportRecorderMount';
+import { ISSUE_REPORT_SAFE_TO_SHOW } from '@/lib/business-os/issue-reports/capture/issueReportCaptureMarks';
 
 // SA N-2: the payment hold reads the session on every request, so this segment
 // is never prerendered (a static render would skip the gate, or swallow the
@@ -119,7 +123,7 @@ export default async function BusinessOSLayout({
   // gear). Read here with the pill and AFTER the hold, for the same reasons:
   // the name lives in `profiles`, which only a repository may read, and the
   // header is a client component. Never rejects; `null` keeps the gear.
-  const [planBadge, initialLanguage, paymentNotice, ownerIdentity, setupStance] = await Promise.all([
+  const [planBadge, initialLanguage, paymentNotice, ownerIdentity, setupStance, issueReporting] = await Promise.all([
     readPlanBadge(),
     initialLanguagePending,
     readPaymentNotice(),
@@ -127,6 +131,11 @@ export default async function BusinessOSLayout({
     /* In the same parallel block as the rest, so the page waits on the slowest
        read it was already making rather than on this one. */
     readSetupStance(),
+    /* "Report an issue" (user side workplan task A.2, SA RC-2, Q-S2): the
+       switches and pilot lists, decided here and passed to the header. Never
+       rejects; with the switch off it reads nothing, and with it on it reuses
+       the memoised session and makes no database call. */
+    readIssueReportingAccess(),
   ]);
   // Already in flight since before the hold: no extra round trip. `known` is
   // false only when a cold read missed its deadline; the provider then
@@ -222,7 +231,20 @@ export default async function BusinessOSLayout({
                     body — `sticky` is gone, because nothing is scrolling past
                     this any more. */}
                 <div className="relative z-50 shrink-0">
-                  <BusinessOSHeader planBadge={planBadge} ownerInitials={ownerIdentity?.initials ?? null} />
+                  {/* Report an issue, screenshot (G.5, SA RC-12): with "Hide my details" on,
+                      everything is boxed except the subtrees marked safe to show; at
+                      launch that is the header and the tabs only, never the payment
+                      banner below them (it can show amounts, SA Q-S6). */}
+                  <div {...ISSUE_REPORT_SAFE_TO_SHOW}>
+                    <BusinessOSHeader
+                      planBadge={planBadge}
+                      ownerInitials={ownerIdentity?.initials ?? null}
+                      issueReporting={issueReporting}
+                    />
+                  </div>
+                  {/* Report an issue, M2 (task C.2): the recent errors and failed
+                      requests recorder, installed once, only when M2 is open. */}
+                  {issueReporting.contextEnabled && <IssueReportRecorderMount />}
                   {/*
                     The bar's first frame, decided here rather than guessed.
                     `hasArrived` false means nobody has been added or paid, so
@@ -230,12 +252,16 @@ export default async function BusinessOSLayout({
                     tabs would only be taken away a moment later. The session
                     key the dashboard writes still has the final word.
                   */}
-                  <BusinessOSTabs initialSetupDone={setupStance.hasArrived ? true : false} />
+                  <div {...ISSUE_REPORT_SAFE_TO_SHOW}>
+                    <BusinessOSTabs initialSetupDone={setupStance.hasArrived ? true : false} />
+                  </div>
                   <PlanPaymentBanner notice={paymentNotice} />
                 </div>
 
                 <div id={BUSINESS_OS_SCROLL_ID} className="flex-1 overflow-y-auto">
-                  {children}
+                  {/* Issue reporting admin side (D-19, SA Q-S4): the access the server
+                      decided above, readable by pages (My reports in Settings); no setter. */}
+                  <IssueReportingAccessProvider value={issueReporting}>{children}</IssueReportingAccessProvider>
                 </div>
               </div>
               </UpgradeModalProvider>

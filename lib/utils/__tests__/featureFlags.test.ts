@@ -16,6 +16,8 @@ import {
   isAdminBusinessDeleteEnabled,
   isAccountSelfDeleteEnabled,
   isIssueReportingEnabled,
+  isIssueReportContextEnabled,
+  isIssueReportScreenshotEnabled,
   getFeatureFlags,
 } from '../featureFlags';
 import { parseBooleanFlag } from '../parseBooleanFlag';
@@ -240,6 +242,35 @@ describe('isIssueReportingEnabled (issue reporting slice 1.2b, server-only, defa
     expect(source).toContain(`process.env.${NAME}`);
     expect(source).not.toContain(`NEXT_PUBLIC_${NAME}`);
     expect(source).not.toMatch(/function useIssueReporting/);
+  });
+});
+
+describe.each([
+  ['isIssueReportContextEnabled', 'BUSINESS_OS_ISSUE_REPORT_CONTEXT_ENABLED', () => isIssueReportContextEnabled()],
+  ['isIssueReportScreenshotEnabled', 'BUSINESS_OS_ISSUE_REPORT_SCREENSHOT_ENABLED', () => isIssueReportScreenshotEnabled()],
+])('%s (issue reporting user side, server-only, default off)', (reader, NAME, read) => {
+  const prev = process.env[NAME];
+  afterEach(() => {
+    if (prev === undefined) delete process.env[NAME];
+    else process.env[NAME] = prev;
+  });
+
+  it.each([undefined, '', 'false', '0', 'yes'])('is off for %p', (value) => {
+    if (value === undefined) delete process.env[NAME];
+    else process.env[NAME] = value;
+    expect(read()).toBe(false);
+  });
+
+  it.each(['true', '1', ' TRUE '])('is on for %p', (value) => {
+    process.env[NAME] = value;
+    expect(read()).toBe(true);
+  });
+
+  it('is server-only and not named use…', () => {
+    const source = readFileSync(join(__dirname, '..', 'featureFlags.ts'), 'utf-8');
+    expect(source).toContain(`process.env.${NAME}`);
+    expect(source).not.toContain(`NEXT_PUBLIC_${NAME}`);
+    expect(reader.startsWith('is')).toBe(true);
   });
 });
 

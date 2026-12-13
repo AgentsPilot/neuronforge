@@ -63,8 +63,17 @@ describe('what collected actually means', () => {
      */
     const items = code(read(ITEMS));
 
-    expect(items).toContain('collected += entry.amount - entry.refunded;');
-    expect(items).toContain('flow.collected += entry.amount - entry.refunded;');
+    /*
+     * 2026-12-13 (money audit #1, SA Fix C point 1): both totals now go through
+     * one helper, `collectedOf`, so a refund of money a client paid ABOVE the
+     * bill comes off that excess first. With no excess (`overpaid` 0, every
+     * ordinary entry) it is exactly `amount - refunded`, and it is never gross:
+     * the premise this case protects is unchanged.
+     */
+    expect(items).toContain('return entry.amount - Math.max(0, entry.refunded - (entry.overpaid ?? 0));');
+    expect(items).toContain('flow.collected += collectedOf(entry);');
+    expect(items).toContain('collected += collectedOf(entry);');
+    expect(items).toContain('bucket.collected += collectedOf(entry);');
   });
 });
 
@@ -102,7 +111,9 @@ describe('no label calls a net figure "received"', () => {
 
   it('the word for the net figure is "kept"', () => {
     /* Which is what it is: money that came in and stayed. */
-    expect(section).toContain("['kept', totals.collected, STATUS_TONE.paid]");
+    /* The fourth element (2026-12-13, money audit #8) prints the figure per
+       currency; the label and the net figure are unchanged. */
+    expect(section).toContain("['kept', totals.collected, STATUS_TONE.paid, (c: MoneyCurrencyTotals) => c.collected]");
   });
 
   it('and "received" holds the gross, never the net', () => {
@@ -118,7 +129,9 @@ describe('no label calls a net figure "received"', () => {
      */
     expect(section).toContain("fill('payments.answer.paid_you'");
     expect(section).toContain("fill('payments.answer.refunded_kept'");
-    expect(section).toContain('amount: <span>{money(received)}</span>');
+    /* Still the gross (collected + refunded), printed per currency since the
+       money audit (2026-12-13, #8) rather than as one sum of ₪ and $. */
+    expect(section).toContain('amount: <span>{fig(c => c.collected + c.refunded)}</span>');
   });
 
   it('and the net is never presented on its own as what was received', () => {

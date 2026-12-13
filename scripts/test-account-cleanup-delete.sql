@@ -752,7 +752,7 @@ guard_rows AS (
   WHERE plan_state.present AND NOT (plan_state.key_ok AND plan_state.parent_ok)
   UNION ALL
   SELECT 'G-12'::text AS guard, 'no stored files under the account folder'::text AS item, counted.found::bigint AS found, (counted.found > 0) AS blocked, 'Empty the listed folders in the Supabase Storage dashboard, then run the check again.'::text AS clears
-  FROM (SELECT ((SELECT count(*) FROM storage.objects AS objects WHERE objects.bucket_id IN ('contact-documents', 'website-images', 'business-purge-snapshots') AND starts_with(objects.name, target.user_id::text || '/'))) AS found, params.target_email, params.test_tag FROM target CROSS JOIN params) AS counted
+  FROM (SELECT ((SELECT count(*) FROM storage.objects AS objects WHERE objects.bucket_id IN ('contact-documents', 'website-images', 'business-purge-snapshots', 'issue-report-screenshots') AND starts_with(objects.name, target.user_id::text || '/'))) AS found, params.target_email, params.test_tag FROM target CROSS JOIN params) AS counted
   UNION ALL
   SELECT 'G-13'::text AS guard, 'no other account in its organisation: advisor_reports'::text AS item, counted.found::bigint AS found, (counted.found > 0) AS blocked, 'Another account belongs to an organisation this login owns. Move it out first.'::text AS clears
   FROM (SELECT ((SELECT count(*) FROM public.advisor_reports AS org_child WHERE org_child.org_id IN (SELECT target_orgs.org_id FROM target_orgs) AND org_child.user_id IS DISTINCT FROM target.user_id)) AS found, params.target_email, params.test_tag FROM target CROSS JOIN params) AS counted

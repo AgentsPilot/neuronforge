@@ -126,6 +126,8 @@ describe('section order', () => {
     expect(hrefsOf('Monitor')).toEqual([
       '/admin',
       '/admin/jobs-queues',
+      // Issue reporting admin side (Offir, 2026-12-13): directly after Scheduled jobs & queues.
+      '/admin/issue-reports',
       '/admin/audit-trail',
       '/admin/archiving',
     ]);
@@ -193,6 +195,8 @@ describe('every admin page is reachable, exactly once', () => {
     expect(onDisk).not.toContain('/admin/exchange-rates');
     // Money MK-3a: the AI cost page is a one-level route.
     expect(onDisk).toContain('/admin/ai-cost');
+    // Issue reporting admin side (2026-12-13).
+    expect(onDisk).toContain('/admin/issue-reports');
   });
 
   it('lists every page except the deliberately unlisted ones', () => {
@@ -207,7 +211,8 @@ describe('every admin page is reachable, exactly once', () => {
     // − Charge checks + AI cost (Money MK-3a: one replaces the other)
     // − AI calls & usage (Money MK-3b: the AI cost page's Calls tab).
     // + Environment (admin environment view EC-2, 2026-10-27).
-    expect(allHrefs).toHaveLength(28);
+    // + Issue reports (issue reporting admin side, 2026-12-13).
+    expect(allHrefs).toHaveLength(29);
   });
 
   it('every nested listed page exists on disk (M-5)', () => {

@@ -64,6 +64,7 @@ import type Stripe from 'stripe';
 
 import type { Logger } from '@/lib/logger';
 import { subscriptionIdFromInvoice } from '@/lib/payments/invoiceSubscription';
+import { linkStripeBillToPlanPeriod } from '@/lib/payments/planPeriodBill';
 import { fromMinorUnits } from '@/lib/payments/refundMath';
 import { paymentInvoiceRepository } from '@/lib/repositories/PaymentRepository';
 import { paymentPlanSubscriptionRepository } from '@/lib/repositories/PaymentPlanSubscriptionRepository';
@@ -130,7 +131,7 @@ export async function mirrorPlanBill(
 
   const dueDate = invoice.due_date ? new Date(invoice.due_date * 1000).toISOString().slice(0, 10) : null;
 
-  const { error } = await paymentInvoiceRepository.create({
+  const { data: mirrored, error } = await paymentInvoiceRepository.create({
     user_id: plan.data.user_id,
     contact_id: plan.data.contact_id,
     booking_id: plan.data.booking_id,
@@ -179,6 +180,20 @@ export async function mirrorPlanBill(
       { err: error, stripeInvoiceId: invoice.id, subscriptionId },
       'Could not mirror a plan bill raised by Stripe'
     );
+
+    /*
+     * The row may well exist — the duplicate case above — and still name no
+     * period, if the caller that wrote it died before joining it. Joining it
+     * here keeps this function idempotent in what it leaves behind, not only in
+     * what it inserts. Only a row of THIS plan's owner is joined: the row is
+     * found by a Stripe id, which proves nothing about whose it is.
+     */
+    const existing = await paymentInvoiceRepository
+      .findByStripeInvoiceId(String(invoice.id))
+      .catch(() => ({ data: null }));
+    if (existing.data && existing.data.user_id === plan.data.user_id) {
+      await joinToPeriod(existing.data.id, plan.data.id, plan.data.user_id, plan.data.periods_paid, log);
+    }
     return false;
   }
 
@@ -186,5 +201,45 @@ export async function mirrorPlanBill(
     { stripeInvoiceId: invoice.id, subscriptionId, amount, currency },
     'Mirrored a plan bill raised by Stripe'
   );
+
+  if (mirrored?.id) {
+    await joinToPeriod(mirrored.id, plan.data.id, plan.data.user_id, plan.data.periods_paid, log);
+  }
   return true;
+}
+
+/**
+ * Say which period the bill is for.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The missing join behind a double bill. The row above was written and the
+ * period it asks for was left `pending` with no `invoice_id`, as if nothing had
+ * asked for it. When the subscription later ended, the dated-stage billing saw
+ * an unasked period on a plan that could no longer charge and raised a second
+ * invoice for the same money. Live case 2026-11-25/26 (test mode): Stripe's
+ * bill for period 2 mirrored on the 25th, the subscription cancelled on the
+ * 26th, our own invoice for period 2 forty minutes later.
+ *
+ * The period is the one `recordPlanPeriodPaid` would credit when this bill is
+ * paid — `periods_paid + 1` — so the two can never point at different periods.
+ * The rule lives in `lib/payments/planPeriodBill.ts`.
+ *
+ * Never fatal: the bill is visible either way, which is this module's job, and
+ * `billStage` asks again before it raises anything.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+async function joinToPeriod(
+  invoiceId: string,
+  planSubscriptionId: string,
+  userId: string,
+  periodsPaid: number,
+  log: Logger
+): Promise<void> {
+  await linkStripeBillToPlanPeriod({
+    userId,
+    planSubscriptionId,
+    invoiceId,
+    expectedInstallmentNumber: Number.isFinite(periodsPaid) ? periodsPaid + 1 : null,
+    log,
+  });
 }

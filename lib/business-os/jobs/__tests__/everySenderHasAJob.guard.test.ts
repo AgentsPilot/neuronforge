@@ -55,6 +55,16 @@ const PROCESSES_THAT_SEND_NOTHING: Record<string, string> = {
 };
 
 /** Needs-you actions that send outside `endpointFor`, each through its own control. */
+/*
+ * Card posts in `endpointFor` that reach NO client, so they have no job
+ * (`jobId: 'none'` in NEEDS_YOU_ACTIONS). Each says why. Added on purpose by
+ * money fix A-F3 (SA code review finding 1).
+ */
+const NEEDS_YOU_POSTS_THAT_SEND_NOTHING: Record<string, string> = {
+  keep_billing:
+    "lifts the biller's hold on a plan Stripe ended; it writes one plan row and sends nothing (any invoice is raised later by the biller, under its own job)",
+};
+
 const NEEDS_YOU_SENDS_OUTSIDE_ENDPOINT: Record<string, string> = {
   refund: 'RefundModal posts to /api/payments/refunds, which tells the client',
   extend_quote: 'the extend dialog may email the client through sendQuoteReminder',
@@ -142,7 +152,7 @@ function realInventory(): SenderInventory {
     needsYouJobs: NEEDS_YOU_ACTIONS,
     needsYouSends: [
       ...new Set([...endpointCases, ...leavesActions, ...Object.keys(NEEDS_YOU_SENDS_OUTSIDE_ENDPOINT)]),
-    ],
+    ].filter(action => !(action in NEEDS_YOU_POSTS_THAT_SEND_NOTHING)),
     catalogSendVerbs: sendVerbs.map(v => v.verbKey),
     verbJobs: CATALOG_SEND_VERB_JOBS,
   };
@@ -224,6 +234,19 @@ function unmappedSenders(inv: SenderInventory): string[] {
 
 describe('every sender that can reach a client is mapped to a job (J-R9)', () => {
   const inventory = realInventory();
+
+  /* The exemption cannot hide a sender: each exempt post is mapped to no job, and none leaves the building. */
+  it('a card post exempted as sending nothing is really jobless and never asks before leaving', () => {
+    const card = read('components/business-os/insight/NeedsYouCard.tsx');
+    const leaves = card.match(/const LEAVES_THE_BUILDING = new Set<string>\(\[([\s\S]*?)\]\)/)?.[1] ?? '';
+    for (const action of Object.keys(NEEDS_YOU_POSTS_THAT_SEND_NOTHING)) {
+      expect({ action, jobId: inventory.needsYouJobs[action as keyof typeof inventory.needsYouJobs]?.jobId }).toEqual({
+        action,
+        jobId: 'none',
+      });
+      expect(leaves).not.toContain(`'${action}'`);
+    }
+  });
 
   it('reads a non-trivial inventory, so a broken parser cannot pass by finding nothing', () => {
     expect(inventory.chasers.length).toBeGreaterThanOrEqual(8);

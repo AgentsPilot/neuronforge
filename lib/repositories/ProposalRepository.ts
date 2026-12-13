@@ -650,6 +650,55 @@ export class ProposalRepository {
   }
 
   /**
+   * Which of these bookings came from a quote the client accepted, and when.
+   *
+   * For the Money page's order timeline, whose first step is "Quote accepted"
+   * when there was one. One SELECT per 100 ids (normally one in all), owner
+   * scoped, matching either column the way `latestForBooking` does: a quote's
+   * `booking_id` is the job it was written for, `package_booking_id` the
+   * package its acceptance created. `.or()` is legal on a SELECT (see the note
+   * on `findAcceptedForBooking`).
+   *
+   * `stopped` counts too: a stopped quote was accepted first, and the order
+   * still came from it. Returns booking id → `decided_at`.
+   */
+  async findAcceptedQuoteDates(
+    userId: string,
+    bookingIds: string[]
+  ): Promise<RepositoryResult<Map<string, string | null>>> {
+    const ids = [...new Set(bookingIds.filter(Boolean))];
+    const found = new Map<string, string | null>();
+    if (ids.length === 0) return { data: found, error: null };
+
+    try {
+      for (let at = 0; at < ids.length; at += 100) {
+        const list = ids.slice(at, at + 100).join(',');
+        const { data, error } = await this.supabase
+          .from('proposals')
+          .select('booking_id, package_booking_id, decided_at')
+          .eq('user_id', userId)
+          .in('status', ['accepted', 'stopped'])
+          .or(`booking_id.in.(${list}),package_booking_id.in.(${list})`);
+
+        if (error) throw error;
+        for (const row of (data ?? []) as Array<{
+          booking_id: string | null;
+          package_booking_id: string | null;
+          decided_at: string | null;
+        }>) {
+          for (const id of [row.booking_id, row.package_booking_id]) {
+            if (id && !found.has(id)) found.set(id, row.decided_at ?? null);
+          }
+        }
+      }
+      return { data: found, error: null };
+    } catch (error) {
+      logger.error({ err: error, userId, count: ids.length }, 'Failed to read accepted quotes for bookings');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
    * The ACCEPTED quotes attached to a booking, either way round.
    *
    * ───────────────────────────────────────────────────────────────────────────

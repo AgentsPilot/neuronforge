@@ -355,13 +355,15 @@ describe('T-7 planned expires (DE-7 for tables, DE-8b for files)', () => {
   // under their pinned zip folders". The ZIP and its "Your files" went in MX-3.1, so
   // both file buckets are excluded with the BQ-35 reason, and the business-data-exports
   // bucket is gone with its descriptor.
-  it('files are not exported (BQ-35): the three buckets are all excluded, none is included', () => {
+  it('files are not exported (BQ-35): the four buckets are all excluded, none is included', () => {
     const filesNotExported = {
       kind: 'exclude',
       reason: 'files are not exported; the owner downloads each one from its record (BQ-35)',
     };
     const byBucket = new Map(STORAGE_DESCRIPTORS.map((s) => [s.bucket, s.export] as const));
-    expect([...byBucket.keys()]).toEqual(['contact-documents', 'website-images', 'business-purge-snapshots']);
+    // Issue reporting user side (F.5, SA Q-S7): the report screenshots, excluded with the BQ-35 reason.
+    expect([...byBucket.keys()]).toEqual(['contact-documents', 'website-images', 'business-purge-snapshots', 'issue-report-screenshots']);
+    expect(byBucket.get('issue-report-screenshots')).toEqual(filesNotExported);
     expect(byBucket.get('contact-documents')).toEqual(filesNotExported);
     expect(byBucket.get('website-images')).toEqual(filesNotExported);
     expect(byBucket.get('business-purge-snapshots')?.kind).toBe('exclude');
@@ -2468,14 +2470,28 @@ describe('issue reporting 1.1a: the issue_reports classification is pinned', () 
   it('exports the report, its context and the status; never the owner id, the file path or the two operator fields', () => {
     expect(e?.kind === 'include' && e.columns).toEqual([
       'id', 'reference', 'created_at', 'status', 'category_hint', 'message', 'page', 'area', 'environment', 'context', 'updated_at',
+      // Issue reporting user side (SA Q-S7, migration 20261160): the screenshot columns are the person's own data.
+      'screenshot_hidden', 'screenshot_drawn', 'screenshot_uploaded_at', 'screenshot_deleted_at',
+      // Issue reporting admin side (SA Q-S7, migration 20261162): the category the customer is shown, and when it changed.
+      'category', 'status_changed_at',
     ]);
     expect(e?.kind === 'include' && Object.keys(e.excludedColumns ?? {}).sort()).toEqual(['closed_reason', 'problem_id', 'screenshot_path', 'user_id']);
     for (const reason of Object.values((e?.kind === 'include' && e.excludedColumns) || {})) expect(reason.trim()).not.toBe('');
   });
 
-  it('columns + excludedColumns are exactly the 15 columns of migration 20261137 (non-vacuous, read from its text)', () => {
-    const live = migrationColumns();
-    expect(live).toHaveLength(15);
+  it('columns + excludedColumns are exactly the 15 columns of migration 20261137 plus the 4 of 20261160 and the 2 of 20261162 (non-vacuous, read from their text)', () => {
+    const addedBy = (file: string) =>
+      fs
+        .readFileSync(path.join(REPO, 'supabase', 'migrations', file), 'utf-8')
+        .split('\n')
+        .map((line) => /^  ADD COLUMN ([a-z_]+) /.exec(line)?.[1])
+        .filter((name): name is string => name !== undefined);
+    const added = addedBy('20261160_issue_report_screenshots.sql');
+    expect(added).toHaveLength(4);
+    const handling = addedBy('20261162_issue_report_manual_handling.sql');
+    expect(handling).toEqual(['category', 'status_changed_at']);
+    const live = [...migrationColumns(), ...added, ...handling];
+    expect(live).toHaveLength(21);
     const classified = e?.kind === 'include' ? [...e.columns, ...Object.keys(e.excludedColumns ?? {})] : [];
     expect([...classified].sort()).toEqual([...live].sort());
     expect(new Set(classified).size).toBe(classified.length);

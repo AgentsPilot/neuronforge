@@ -26,7 +26,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SchedulingBookingModal } from '@/components/scheduling/SchedulingBookingModal';
-import { jobCalledOff } from '@/lib/business-os/bookingStatus';
+import { jobCalledOff, isPackageBooking } from '@/lib/business-os/bookingStatus';
 import { createLogger } from '@/lib/logger';
 /* The BROWSER client, for uploading a file straight to Storage on a signed
    URL — see `handleFileUpload`. Anon key, RLS respected; the permission comes
@@ -102,6 +102,7 @@ import type {
 // period is the figure actually charged. Both are pure functions — no server
 // imports — so they are safe in a client component.
 import { planPhases } from '@/lib/payments/planSchedule';
+import { PLAN_ENDED_UNCLEAR } from '@/lib/payments/planEndedAtStripe';
 import { fromMinorUnits } from '@/lib/payments/refundMath';
 
 // Extended booking data that includes confirmation email info
@@ -681,6 +682,33 @@ function sessionCardsFromMeetings(
   );
 
   if (numbered.length === 0) return [];
+
+  /*
+   * ── A MAKE-UP DOES NOT MAKE A PACKAGE ───────────────────────────────────
+   *
+   * A make-up on an ordinary one-meeting booking is numbered too (see
+   * `isPackageBooking`), so "has numbered attempts" turned booking 122bde3a
+   * into a package: a "The meetings" step, "Add another meeting", and Dec 10
+   * listed twice. Such a booking stays a single appointment, and its make-ups
+   * stay in "The meeting" step and its history, where `currentSlot` already
+   * reads the open one.
+   *
+   * A legacy CONTAINER never reaches here: `foldPackageMeetings` groups its
+   * children before asking. A legacy CHILD card can (the loop visits every
+   * card), so its `parent_booking_id` counts as package evidence and it keeps
+   * the path it had. Every real package has a sold session, a selling quote or
+   * a parent, so for them this returns nothing and the code below runs as
+   * before.
+   */
+  if (
+    !isPackageBooking({
+      meetings: card.booking.attempts ?? [],
+      soldByProposal: proposals.some(proposal => proposal.package_booking_id === card.booking.id),
+      isLegacyChild: Boolean(card.booking.parent_booking_id),
+    })
+  ) {
+    return [];
+  }
 
   /*
    * ── IS THERE STILL A JOB TO ARRANGE THESE HOURS FOR? ─────────────────────
@@ -2968,6 +2996,9 @@ type PlanPeriodRow = {
      so this is the only key its refund can be issued against. */
   transaction_id?: string | null;
   label?: string | null;
+  /* The period's own plan, for its hold marker (money fix A-F3). Null for an
+     invoice-based plan, which has no plan row. */
+  plan?: { cancel_reason: string | null } | null;
 };
 
 /**
@@ -3192,6 +3223,8 @@ export function buildSessionPlan(input: {
               : undefined,
           dueDate: p.due_date,
           paidAt: p.paid_at ?? null,
+          /* Held by the biller until the owner answers (money fix A-F3). */
+          held: p.plan?.cancel_reason === PLAN_ENDED_UNCLEAR,
         }))
       : undefined,
   };

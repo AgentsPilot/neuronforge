@@ -34,6 +34,15 @@ import { createLogger } from '@/lib/logger';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { businessDayFor, resolveBusinessTimezone } from '@/lib/business-os/businessDay';
 import { parseMoneySearch, matchesTerms } from '@/lib/payments/moneySearchTerms';
+import { lendPlanChargesTheirBooking, type PlanPeriodChargeLink } from '@/lib/payments/planChargeBooking';
+import { schedulingBookingRepository } from '@/lib/repositories/SchedulingRepository';
+import { proposalRepository } from '@/lib/repositories/ProposalRepository';
+import { businessProfileRepository } from '@/lib/repositories/BusinessProfileRepository';
+import { agentCoverage } from '@/lib/business-os/gaps/coverage';
+import { invoiceChaseOrder } from '@/lib/business-os/jobs/senderOrder';
+import { overdueMilestones } from '@/lib/payments/overdueMilestones';
+import { DEFAULT_DAYS_BEFORE_DUE } from '@/lib/payments/reminderSchedule';
+import type { StoryReminders } from '@/lib/payments/moneyStory';
 import {
   buildMoneyItems,
   isLateEntry,
@@ -383,7 +392,8 @@ export async function GET(request: NextRequest) {
        * already moved. Live case 2026-11-08: booking 0d2ba38f, cancelled, $89
        * paid then returned, reading only "Refunded".
        */
-      .select('id, status, start_time, created_at, contact_id, parent_booking_id, contact:crm_contacts(first_name, last_name), service:scheduling_services(service_name)')
+      /* `cancelled_by` so the card can say who called a job off. */
+      .select('id, status, start_time, created_at, contact_id, parent_booking_id, cancelled_by, contact:crm_contacts(first_name, last_name), service:scheduling_services(service_name)')
       .eq('user_id', user.id)
       .order('start_time', { ascending: false })
       .limit(GROUPING_CAP);
@@ -438,6 +448,9 @@ export async function GET(request: NextRequest) {
     // never 'plan', and the plans filter could only ever return nothing.
     const plansByBookingId: Record<string, MoneyPlan> = {};
     const bookingIds = (bookings.data ?? []).map(b => b.id);
+    /* The periods read below, kept for `lendPlanChargesTheirBooking`: a plan
+       charge recorded before its plan was linked still groups under its order. */
+    let periodChargeLinks: PlanPeriodChargeLink[] = [];
 
     /*
      * What came back, per invoice, from the invoices ALREADY READ above.
@@ -499,6 +512,69 @@ export async function GET(request: NextRequest) {
       if (amount > 0) refundByTransaction.set(String(transaction.id), amount);
     }
 
+    /*
+     * ── THE BUSINESS'S OWN REMINDER SCHEDULE, FOR THE ORDER TIMELINE ────────
+     *
+     * The expanded card names the days a client is reminded and the day the
+     * collection agent takes over. Both come from what this business has
+     * STORED (`business_profiles`), with the sender's own fallback for an
+     * empty list. Who chases on which day is
+     * `invoiceChaseOrder` (chaser through the last milestone; the agent from
+     * max(last milestone, 7) through ITS stop day, only with the chaser on,
+     * and no window at all when it would start on or after its stop day): the
+     * one definition the card, the sender and this timeline share.
+     *
+     * Started here and awaited below, so it costs no round trip of its own.
+     * A failed read sends `reminders: null` and the card leaves those steps
+     * out rather than inventing dates.
+     *
+     * SKIPPED for one contact (`contact_id`): that caller is the CRM drawer
+     * (`fetchContactMoney`), which never draws the timeline.
+     */
+    const remindersRead: Promise<StoryReminders | null> = (async () => {
+      if (contact_id) return null;
+      try {
+        const [schedule, coverage] = await Promise.all([
+          businessProfileRepository.getReminderSchedule(user.id),
+          agentCoverage(user.id),
+        ]);
+        if (schedule.error || !schedule.data) return null;
+        const chaseOn = schedule.data.chaseOn;
+        return {
+          daysBefore: schedule.data.daysBefore?.length ? schedule.data.daysBefore : DEFAULT_DAYS_BEFORE_DUE,
+          overdueDays: overdueMilestones(schedule.data.overdueDays),
+          chaseOn,
+          windows: invoiceChaseOrder({
+            milestones: schedule.data.overdueDays,
+            chaserOn: chaseOn,
+            agentThroughDay: coverage.get('invoice_unpaid') ?? null,
+          }),
+        };
+      } catch (err) {
+        requestLogger.warn({ err }, 'Could not read the reminder schedule for the order timeline');
+        return null;
+      }
+    })();
+
+    /*
+     * WHICH ORDERS CAME FROM A QUOTE, for the timeline's "Quote accepted" step.
+     *
+     * One read through the repository, owner-scoped, over the bookings that
+     * can head an order (no parent), started now so it runs beside the reads
+     * below. Matched after grouping on the item's own booking id. Skipped for
+     * one contact, like the reminders above. A failed read only loses the step.
+     */
+    const headBookingIds = (bookings.data ?? [])
+      .filter(b => !b.parent_booking_id)
+      .map(b => b.id as string);
+    const quotesRead =
+      contact_id || headBookingIds.length === 0
+        ? Promise.resolve(null)
+        : proposalRepository.findAcceptedQuoteDates(user.id, headBookingIds).catch(err => {
+            requestLogger.warn({ err }, 'Could not read the quotes behind orders');
+            return null;
+          });
+
     if (bookingIds.length > 0) {
       const { data: installments, error: installmentError } = await supabaseServer
         .from('payment_plan_installments')
@@ -508,7 +584,9 @@ export async function GET(request: NextRequest) {
         // `created_at` rides along so a period can be placed in a window by
         // when it was AGREED. Its due date points forward and cannot answer a
         // period that ends today — see `MoneyEntry.raisedAt`.
-        .select('id, payment_plan_id, booking_id, installment_number, amount, currency, due_date, status, paid_at, transaction_id, trigger, invoice_id, created_at')
+        // `meeting_id` so a period paid after a meeting can name that meeting.
+        // `cancelled_at` so a called-off period sits at its own time on the card.
+        .select('id, payment_plan_id, booking_id, installment_number, amount, currency, due_date, status, paid_at, transaction_id, trigger, invoice_id, created_at, meeting_id, cancelled_at')
         .eq('user_id', user.id)
         .in('booking_id', bookingIds)
         .order('installment_number');
@@ -519,6 +597,11 @@ export async function GET(request: NextRequest) {
         // business that has no plans.
         requestLogger.warn({ err: installmentError }, 'Could not read payment plan installments');
       }
+
+      periodChargeLinks = (installments ?? []).map(row => ({
+        booking_id: row.booking_id ?? null,
+        transaction_id: row.transaction_id ?? null,
+      }));
 
       for (const row of installments ?? []) {
         if (!row.booking_id) continue;
@@ -554,6 +637,7 @@ export async function GET(request: NextRequest) {
               ? invoiceNumberById.get(row.invoice_id) ?? null
               : null,
           createdAt: row.created_at ?? null,
+          cancelledAt: (row as { cancelled_at?: string | null }).cancelled_at ?? null,
           /* So the schedule can say WHICH period a refund came off, which a
              single total on the row above can never answer.
 
@@ -573,6 +657,39 @@ export async function GET(request: NextRequest) {
         // Counted from the periods themselves rather than a stored figure, so
         // the "2 of 3" on screen cannot disagree with the rows beneath it.
         plan.periodsPaid = plan.periods.filter(p => p.status === 'paid').length;
+      }
+
+      /*
+       * THE MEETINGS A PERIOD IS PAID AFTER.
+       *
+       * A per-meeting plan has no due date: a period falls due once its
+       * meeting is held. The card needs when that meeting is and whether the
+       * owner has marked it, so one extra read, through the repository and
+       * scoped by owner, for exactly the meetings the periods name.
+       */
+      const meetingIdOf = new Map<string, string>();
+      for (const row of installments ?? []) {
+        const meetingId = (row as { meeting_id?: string | null }).meeting_id;
+        if (meetingId) meetingIdOf.set(String(row.id), meetingId);
+      }
+      if (meetingIdOf.size > 0) {
+        const meetings = await schedulingBookingRepository.findMeetingsByIds(user.id, [...meetingIdOf.values()]);
+        if (meetings.error) {
+          requestLogger.warn({ err: meetings.error }, 'Could not read the meetings behind plan periods');
+        }
+        const meetingById = new Map((meetings.data ?? []).map(m => [m.id, m]));
+        for (const plan of Object.values(plansByBookingId)) {
+          for (const period of plan.periods) {
+            const meeting = meetingById.get(meetingIdOf.get(period.id) ?? '');
+            if (!meeting) continue;
+            period.meeting = {
+              id: meeting.id,
+              startTime: meeting.start_time,
+              status: meeting.meeting_status,
+              number: meeting.session_number,
+            };
+          }
+        }
       }
     }
 
@@ -608,10 +725,18 @@ export async function GET(request: NextRequest) {
       // PostgREST returns a to-one join as an object, but the generated types
       // say array. Normalised here so the shape the grouping sees is the shape
       // it declares.
-      transactions: (transactions.data ?? []).map(t => ({
-        ...t,
-        contact: Array.isArray(t.contact) ? t.contact[0] ?? null : t.contact ?? null,
-      })),
+      //
+      // Then a plan charge with no booking takes the booking of the period that
+      // names it, so it groups under its order instead of standing alone. Both
+      // lists are this owner's (scoped by `user_id` above). Counted once: the
+      // paid period itself is never counted as money. See `planChargeBooking`.
+      transactions: lendPlanChargesTheirBooking(
+        (transactions.data ?? []).map(t => ({
+          ...t,
+          contact: Array.isArray(t.contact) ? t.contact[0] ?? null : t.contact ?? null,
+        })),
+        periodChargeLinks
+      ),
       bookings: (bookings.data ?? []).map(booking => {
         const service = booking.service as { service_name?: string } | null;
         return {
@@ -622,6 +747,10 @@ export async function GET(request: NextRequest) {
           title: service?.service_name ?? 'Booking',
           // Products carry no time slot, so they fall back to their order date.
           startTime: booking.start_time ?? booking.created_at ?? null,
+          /* The appointment itself, no fallback, and who called it off. */
+          meetingAt: booking.start_time ?? null,
+          createdAt: booking.created_at ?? null,
+          cancelledBy: (booking as { cancelled_by?: string | null }).cancelled_by ?? null,
           contactId: booking.contact_id,
           // The package this session belongs to, so `buildMoneyItems` can fold
           // the sessions and their plan into the one order that was sold.
@@ -636,6 +765,18 @@ export async function GET(request: NextRequest) {
         };
       }),
     });
+
+    /* The quote read started above: an order heads at a package
+       (`package_booking_id`) or the job a quote was written for (`booking_id`). */
+    const quotes = await quotesRead;
+    if (quotes?.error) {
+      requestLogger.warn({ err: quotes.error }, 'Could not read the quotes behind orders');
+    }
+    for (const item of allItems) {
+      if (item.bookingId && quotes?.data?.has(item.bookingId)) {
+        item.quote = { acceptedAt: quotes.data.get(item.bookingId) ?? null };
+      }
+    }
 
     /*
      * THE SEARCH, READ AS TERMS.
@@ -983,6 +1124,11 @@ export async function GET(request: NextRequest) {
         periodTotals,
         /** Rows behind `totals`, so the strip can count what it is summing. */
         summaryCount: searched.length,
+        /**
+         * The business's reminder schedule and whether its collection agent is
+         * live, for the order card's timeline. Null when it could not be read.
+         */
+        reminders: await remindersRead,
         truncated,
       },
     });

@@ -627,7 +627,8 @@ describe('stripe webhook: Business OS router placement (P-1)', () => {
     },
     paymentPlanSubscriptionRepository: {
       handleConnectInvoicePaymentFailed: { findBySubscriptionId: 1, recordFailure: 1 },
-      handlePlanSubscriptionEnded: { findEndStateBySubscriptionId: 1, endFromStripe: 1 },
+      /* A-F3 (SA finding 2): the plan's own bound, its last open period's due date, is read here too. */
+      handlePlanSubscriptionEnded: { findEndStateBySubscriptionId: 1, findLastOpenPeriodDue: 1, endFromStripe: 1 },
     },
     schedulingBookingRepository: {
       handleConnectPaymentIntentSucceeded: { findOwnedId: 1 },
@@ -679,16 +680,17 @@ describe('stripe webhook: Business OS router placement (P-1)', () => {
      * `null` means the write follows no `accountOwns` of its own: the checkout
      * booking is scoped by `accountOwner` (Fix-1, F-2), asserted separately below.
      *
-     * The `subscription.id` argument of `cancelOpenPeriodsForEndedPlan` is F-3
-     * (Stripe's id against a column holding our plan row's id), pinned as it is
-     * on purpose (SA C-9). Fix-2 changes it, and this line with it.
+     * `cancelOpenPeriodsForEndedPlan` takes `plan.id`, our plan row's id: F-3
+     * (Stripe's `subscription.id` against a column holding our plan row's id)
+     * was fixed on purpose by money fix A-F3 (owner decision 2026-12-13), which
+     * also passes `stop`, the reason Stripe ended the plan, to `endFromStripe`.
      */
     const EXPECTED: Array<{ fn: string; receiver: string; method: string; args: string[]; check: string | null }> = [
       { fn: 'handleConnectInvoicePaid', receiver: 'schedulingBookingRepository', method: 'markPaidUnscoped', args: ['platformInvoice.booking_id'], check: 'platformInvoice.user_id' },
       { fn: 'handleConnectCheckoutCompleted', receiver: 'schedulingBookingRepository', method: 'markPaidAndConfirmIfPending', args: ['platformInvoice.booking_id'], check: 'platformInvoice.user_id' },
       { fn: 'handleConnectCheckoutCompleted', receiver: 'schedulingBookingRepository', method: 'markPaidForOwnerCounted', args: ['bookingId', 'owner'], check: null },
-      { fn: 'handlePlanSubscriptionEnded', receiver: 'paymentPlanSubscriptionRepository', method: 'endFromStripe', args: ['plan.id', "completed ? 'completed' : 'cancelled'"], check: 'plan.user_id' },
-      { fn: 'handlePlanSubscriptionEnded', receiver: 'paymentPlanRepository', method: 'cancelOpenPeriodsForEndedPlan', args: ['plan.user_id', 'subscription.id'], check: 'plan.user_id' },
+      { fn: 'handlePlanSubscriptionEnded', receiver: 'paymentPlanSubscriptionRepository', method: 'endFromStripe', args: ['plan.id', "completed ? 'completed' : 'cancelled'", 'stop'], check: 'plan.user_id' },
+      { fn: 'handlePlanSubscriptionEnded', receiver: 'paymentPlanRepository', method: 'cancelOpenPeriodsForEndedPlan', args: ['plan.user_id', 'plan.id'], check: 'plan.user_id' },
     ];
 
     for (const { fn, receiver, method, args, check } of EXPECTED) {

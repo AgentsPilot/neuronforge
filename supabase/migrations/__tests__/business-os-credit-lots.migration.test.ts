@@ -889,6 +889,13 @@ describe('L8: the charge path is pinned to 20261015 (T11a.4, OP-7, W11a-5)', () 
       // or grant, so what L8 pins is unchanged.
       join(MIGRATIONS_DIR, '20261148_operator_test_account_cleanup_owner_reactions.sql'),
       join(SQL_SCRIPTS_DIR, '20261148_operator_test_account_cleanup_owner_reactions_rollback.sql'),
+      // 20261153 (Learning Loop Phase B slice B-4: advisor_quiet_state joined step A) and its
+      // rollback, which restores 20261148: the same again, listed by name since 20261161 (issue
+      // reporting 1.5: the screenshot bucket joined the cleanup) moved the generator target on.
+      // It counts and deletes one test account's rows by user_id and defines no charge function,
+      // column or grant, so what L8 pins is unchanged.
+      join(MIGRATIONS_DIR, '20261153_operator_test_account_cleanup_advisor_quiet_state.sql'),
+      join(SQL_SCRIPTS_DIR, '20261153_operator_test_account_cleanup_advisor_quiet_state_rollback.sql'),
     ];
     const allowed = new Set(
       [CHARGES_MIGRATION, CHARGES_ROLLBACK, ...indexOnly, ...testAccountCleanup].map((file) => relative(ROOT, file))

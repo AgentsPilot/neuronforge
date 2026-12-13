@@ -391,3 +391,46 @@ describe('why the plan was stopped is recorded', () => {
     expect(dbState.closed[0].structured).toMatchObject({ code: null, note: null });
   });
 });
+
+/**
+ * Money fix B #7b (audit R-6). "Stop plan and refund X", retried after a
+ * timeout or double-submitted: the plan is already stopped, so the retry must
+ * not pay a partial amount out a second time. With the same request id the
+ * ledger replays every leg and moves no new money, so it may still run.
+ */
+describe('Money fix B #7b: a retried stop-and-refund does not refund twice', () => {
+  const ok = { legs: [], refundedTotal: 50, requested: 2, succeeded: 2, currency: 'ILS' };
+
+  it('an already-stopped plan with no request id does not refund again', async () => {
+    dbState.plan = livePlan({ status: 'cancelled' });
+    refundGroupMock.mockResolvedValue(ok);
+
+    const result = await cancelPlan({
+      planId: 'plan-1',
+      userId: 'user-1',
+      stripe,
+      refundCollected: true,
+      refundAmount: 50,
+    });
+
+    expect(refundGroupMock).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: true, alreadyStopped: true, refundSkipped: 'plan_already_stopped' });
+  });
+
+  it('control: with the same request id the refund call still runs, carrying that id (the ledger replays it)', async () => {
+    dbState.plan = livePlan({ status: 'cancelled' });
+    refundGroupMock.mockResolvedValue(ok);
+
+    await cancelPlan({
+      planId: 'plan-1',
+      userId: 'user-1',
+      stripe,
+      refundCollected: true,
+      refundAmount: 50,
+      clientRequestId: 'dialog-open-1',
+    });
+
+    expect(refundGroupMock).toHaveBeenCalledTimes(1);
+    expect(refundGroupMock.mock.calls[0][0]).toMatchObject({ clientRequestId: 'dialog-open-1' });
+  });
+});

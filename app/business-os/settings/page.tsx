@@ -42,6 +42,7 @@ import { SettingsDrawer } from '@/components/business-os/settings/SettingsDrawer
 import { ChangePasswordDrawer } from '@/components/business-os/settings/ChangePasswordDrawer';
 import { useLinkOpenedDrawer } from '@/components/business-os/settings/useLinkOpenedDrawer';
 import { InviteFriendsSection } from '@/components/business-os/settings/InviteFriendsSection';
+import { MyReportsSection } from '@/components/business-os/settings/MyReportsSection';
 import { MarketingConsentDrawer } from '@/components/business-os/settings/MarketingConsentDrawer';
 import { startMarketingDrawerReads } from '@/components/business-os/settings/marketingDrawerReads';
 import { startPlanDrawerRead } from '@/components/business-os/settings/planDrawerReads';
@@ -1089,6 +1090,10 @@ function BusinessOSSettingsContent() {
 
           {/* Slice 5a: renders nothing unless the server says this account may invite friends. */}
           <InviteFriendsSection />
+
+          {/* Issue reporting admin side (E.5, Offir X-8): the Help group with My reports.
+              Renders nothing unless the server opened My reports for this account. */}
+          <MyReportsSection />
 
           {/*
             The enquiry notification section used to be here.

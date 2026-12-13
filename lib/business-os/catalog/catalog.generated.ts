@@ -745,6 +745,15 @@ export const PHYSICAL_CATALOG: PhysicalCatalog = {
           "hasDefault": false,
           "isPrimaryKey": false,
           "description": "The Gmail/Graph draft this activity created, in the provider's own id format. Kept so that sending a reply from the card can delete the draft behind it — without this the draft is left in the mailbox and can be sent a second time by hand. NULL where no draft was created."
+        },
+        {
+          "name": "client_message",
+          "format": "text",
+          "jsonType": "string",
+          "required": false,
+          "hasDefault": false,
+          "isPrimaryKey": false,
+          "description": "The client's own message this activity is about, as fetched from their mailbox by the receptionist agent (quoted history and obvious signature removed, at most 2000 characters). Shown on the needs-you card so the owner reads what was actually written. Never an LLM copy. NULL on rows that are not about an inbound message and on every row written before 20261158."
         }
       ]
     },

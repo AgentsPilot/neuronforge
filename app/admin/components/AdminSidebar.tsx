@@ -29,7 +29,8 @@ import {
   Clock,
   MailPlus,
   Wallet,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Flag
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -107,6 +108,13 @@ const navigationSections: NavSection[] = [
         href: '/admin/jobs-queues',
         icon: Clock,
         description: 'Business OS job runs and send queues'
+      },
+      {
+        // Issue reporting admin side (BUSINESS_OS_ISSUE_REPORTING_ADMIN_SIDE_WORKPLAN.md): problem reports sent from "Report an issue".
+        name: 'Issue reports',
+        href: '/admin/issue-reports',
+        icon: Flag,
+        description: 'Problems users reported'
       },
       {
         name: 'Audit trail',

@@ -1013,8 +1013,28 @@ export class GmailPluginExecutor extends GoogleBasePluginExecutor {
     }
 
     const thread = await response.json();
-    const messages: Array<{ id?: string }> = Array.isArray(thread?.messages) ? thread.messages : [];
-    const newest = messages[messages.length - 1]?.id;
+    const messages: Array<{ id?: string; labelIds?: string[] }> = Array.isArray(thread?.messages)
+      ? thread.messages
+      : [];
+
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * THE NEWEST MESSAGE THE OTHER PERSON WROTE, NOT THE NEWEST IN THE THREAD.
+     *
+     * The thread also holds the agent's own DRAFT (the receptionist files its
+     * reply into the conversation) and anything the owner already SENT. Both
+     * are `From:` the owner, so answering one addressed the reply back to the
+     * owner: Gmail accepted it, the card said "Sent", and the client got
+     * nothing (ClickUp 1gaepaw148e). A draft is never answered; the owner's
+     * own sent mail only when nothing else is left.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    const labelled = (message: { labelIds?: string[] }, label: string) =>
+      Array.isArray(message.labelIds) && message.labelIds.includes(label);
+    const notDrafts = messages.filter(message => message.id && !labelled(message, 'DRAFT'));
+    const fromThem = notDrafts.filter(message => !labelled(message, 'SENT'));
+    const candidates = fromThem.length > 0 ? fromThem : notDrafts;
+    const newest = candidates[candidates.length - 1]?.id;
 
     if (!newest) {
       throw new Error(`Gmail thread ${threadId} has no messages to reply to`);

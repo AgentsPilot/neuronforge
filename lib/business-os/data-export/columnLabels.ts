@@ -523,6 +523,14 @@ export const COLUMN_LABELS_BY_KEY: Readonly<Record<string, LabelText>> = {
   area: L('App area', 'אזור באפליקציה', 'Área de la aplicación'),
   environment: L('Environment', 'סביבה', 'Entorno'),
   context: L('Technical details', 'פרטים טכניים', 'Detalles técnicos'),
+  // Issue reporting user side (migration 20261160, SA Q-S7). Drafts for review.
+  screenshot_hidden: L('Details hidden in the picture', 'הפרטים הוסתרו בתמונה', 'Detalles ocultos en la imagen'),
+  screenshot_drawn: L('Drawn on the picture', 'סומן על התמונה', 'Marcado en la imagen'),
+  screenshot_uploaded_at: L('Picture sent at', 'מועד שליחת התמונה', 'Fecha de envío de la imagen'),
+  screenshot_deleted_at: L('Picture deleted at', 'מועד מחיקת התמונה', 'Fecha de borrado de la imagen'),
+  // Issue reporting admin side (migration 20261162, SA Q-S7). Drafts for review.
+  category: L('Category', 'קטגוריה', 'Categoría'),
+  status_changed_at: L('Status changed at', 'מועד שינוי הסטטוס', 'Fecha del cambio de estado'),
 };
 
 /**

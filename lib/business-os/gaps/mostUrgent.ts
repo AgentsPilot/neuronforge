@@ -89,6 +89,10 @@ const TIER: Record<string, number> = {
    * expiry) then orders it among the other closing decisions.
    */
   held_for_approval: 2,
+  /* Money fix B #6A: beside `booking_refunded`; money the owner believes went back may not have. */
+  refund_not_completed: 2,
+  /* Money fix A-F3: money the client may owe is neither asked for nor written off until she decides. */
+  plan_ended_unclear: 2,
   meeting_auto_completed: 4,
   stage_awaiting_completion: 4,
   /*

@@ -1497,6 +1497,10 @@ export interface IssueReport {
   problem_id: string | null;
   created_at: string;
   updated_at: string;
+  /** The person on duty's category (migration 20261162); null until set. Optional for rows built before it. */
+  category?: IssueReportCategoryHint | null;
+  /** When a person last changed the status or category (migration 20261162). */
+  status_changed_at?: string | null;
 }
 
 /**
@@ -1515,6 +1519,12 @@ export interface CreateIssueReportInput {
   page: string;
   area?: string | null;
   environment: string;
+  /**
+   * User side workplan (BUSINESS_OS_ISSUE_REPORTING_SLICE_1_5_WORKPLAN.md D-6):
+   * the M2 context, already stamped, redacted and size-checked by the route.
+   * Absent = no context; the RPC is then called without `p_context`.
+   */
+  context?: Record<string, unknown> | null;
 }
 
 /**

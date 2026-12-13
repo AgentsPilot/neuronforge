@@ -137,7 +137,15 @@ export interface NeedsYouItemCardProps {
    */
   figure: string;
   figureOf: string;
-  /** The client's own words, where they wrote any. */
+  /**
+   * The one next step, as a sentence: what happened and what to do now.
+   * Drawn under the figure, above the client's words. Absent on most cards.
+   */
+  nextStep?: string;
+  /**
+   * The client's own words, where they wrote any. A whole message can be
+   * long, so past a few lines it is clamped behind "Show all".
+   */
   words?: string;
   /** One line of context under the quote — the reason they picked, usually. */
   why?: string;
@@ -241,6 +249,16 @@ export interface NeedsYouItemCardProps {
   replyHint?: string;
   /** Shown in place of the reply where the card is a decision, not a message. */
   nothingToSend?: string;
+  /**
+   * Keep the reply band showing even while the detail is folded.
+   *
+   * For a reply the agent already wrote: the draft IS the next step, so it
+   * must not hide behind "Hide the detail" (ClickUp 1gaepaw148e). The
+   * evidence still folds; only the reply stays.
+   */
+  replyAlwaysOpen?: boolean;
+  /** An id on the reply band, so the primary can bring it into view. */
+  replyId?: string;
   /** What is known about this client, as phrases — see `clientHistoryParts`.
       Rendered as the card's own last band, inside the border. */
   history?: string[];
@@ -365,6 +383,7 @@ export function NeedsYouItemCard(props: NeedsYouItemCardProps) {
     whoEmail,
     figure,
     figureOf,
+    nextStep,
     words,
     why,
     handledNote,
@@ -386,6 +405,8 @@ export function NeedsYouItemCard(props: NeedsYouItemCardProps) {
     replySlot,
     replyHint,
     nothingToSend,
+    replyAlwaysOpen,
+    replyId,
     history,
     agentHint,
     replyAccent,
@@ -434,6 +455,18 @@ export function NeedsYouItemCard(props: NeedsYouItemCardProps) {
    * withheld rather than left to argue with itself.
    */
   const showDetail = detailOpen || Boolean(confirmSlot) || Boolean(handoff);
+  /* The reply band can outlive a folded detail. See `replyAlwaysOpen`. */
+  const showReply = showDetail || Boolean(replyAlwaysOpen && replySlot);
+
+  /*
+   * A WHOLE MESSAGE IS CLAMPED, A QUOTE IS NOT.
+   *
+   * The words used to be one short quote. Now they can be the client's whole
+   * email, so past a few lines or a few hundred characters they fold behind
+   * "Show all". A short quote never shows the toggle.
+   */
+  const [wordsOpen, setWordsOpen] = useState(false);
+  const wordsAreLong = Boolean(words) && ((words as string).length > 320 || (words as string).split('\n').length > 5);
 
   /** Which secondary's panel is open, by index. Only ever one. */
   const [panel, setPanel] = useState<number | null>(null);
@@ -561,19 +594,51 @@ export function NeedsYouItemCard(props: NeedsYouItemCardProps) {
             {figureOf}
           </p>
 
-          {words && (
+          {/* THE NEXT STEP, one sentence. Only on cards that say one. */}
+          {nextStep && (
             <p
-              className="m-0 mt-4 text-[13.5px] italic"
-              style={{
-                paddingInlineStart: '13px',
-                borderInlineStart: '2px solid var(--v2-border)',
-                lineHeight: 1.6,
-                color: 'var(--v2-text-secondary)',
-                unicodeBidi: 'plaintext',
-              }}
+              className="m-0 mt-3 text-[14px] font-semibold"
+              style={{ lineHeight: 1.5, color: 'var(--v2-text-primary)' }}
             >
-              {words}
+              {nextStep}
             </p>
+          )}
+
+          {words && (
+            <>
+              <p
+                className={`m-0 mt-4 whitespace-pre-line text-[13.5px] italic${
+                  wordsAreLong && !wordsOpen ? ' line-clamp-5' : ''
+                }`}
+                style={{
+                  paddingInlineStart: '13px',
+                  borderInlineStart: '2px solid var(--v2-border)',
+                  lineHeight: 1.6,
+                  color: 'var(--v2-text-secondary)',
+                  unicodeBidi: 'plaintext',
+                }}
+              >
+                {words}
+              </p>
+              {wordsAreLong && (
+                <button
+                  type="button"
+                  onClick={() => setWordsOpen(value => !value)}
+                  aria-expanded={wordsOpen}
+                  className="mt-1.5 text-[12px] font-semibold transition-colors hover:brightness-110"
+                  style={{
+                    paddingInlineStart: '15px',
+                    background: 'transparent',
+                    border: 'none',
+                    color: 'var(--v2-primary)',
+                  }}
+                >
+                  {wordsOpen
+                    ? say(t, 'gaps.card.show_less', 'Show less')
+                    : say(t, 'gaps.card.show_all', 'Show all')}
+                </button>
+              )}
+            </>
           )}
 
           {why && (
@@ -777,13 +842,43 @@ export function NeedsYouItemCard(props: NeedsYouItemCardProps) {
           </div>
           )}
 
+          {/*
+            * ─────────────────────────────────────────────────────────────────
+            * THE PANEL BELONGS TO THE ROW THAT OPENED IT.
+            *
+            * It still sits below the stack rather than inside it, which is
+            * deliberate (see the stack's note: an open field must not reflow
+            * the choices above it). But it was drawn as an unrelated box with
+            * a fainter edge than the stack's, so the two read as separate
+            * objects — and inside it a lone sentence sat above a filled
+            * button on its own line, the floating-control shape the stack
+            * exists to get rid of. Reported 2026-12-13: "the confirmation
+            * looks a bit messy."
+            *
+            * So: the stack's own edge, plus an accent down the leading side
+            * tying it to the choice above. And a `confirm` has nothing to
+            * fill in, so its sentence and its button share one line, the
+            * sentence taking the room. The kinds with a FIELD keep the
+            * column — a textarea beside a button is a cramped textarea.
+            * ─────────────────────────────────────────────────────────────────
+            */}
           {open && (
             <div
-              className="flex flex-col gap-2 rounded-[10px] p-2.5"
-              style={{ border: '1px solid var(--v2-border)', background: 'var(--v2-bg)' }}
+              className={`flex rounded-[11px] p-2.5 ${
+                open.kind === 'confirm' ? 'items-center gap-3' : 'flex-col gap-2'
+              }`}
+              style={{
+                border: ROW_EDGE,
+                borderInlineStartWidth: '2px',
+                borderInlineStartColor: 'var(--v2-primary)',
+                background: 'var(--v2-bg)',
+              }}
             >
               {open.kind === 'confirm' ? (
-                <p className="m-0 text-[11.5px]" style={{ lineHeight: 1.55, color: 'var(--v2-text-secondary)' }}>
+                <p
+                  className="m-0 flex-1 text-[11.5px]"
+                  style={{ lineHeight: 1.55, color: 'var(--v2-text-secondary)' }}
+                >
                   {open.note}
                 </p>
               ) : open.kind === 'message' ? (
@@ -827,10 +922,15 @@ export function NeedsYouItemCard(props: NeedsYouItemCardProps) {
                 </label>
               )}
 
+              {/* On the sentence's line for a `confirm`, under the field for
+                  everything else. `shrink-0` so a long sentence squeezes
+                  itself rather than the button's own words. */}
               <button
                 type="button"
                 onClick={() => open.onCommit?.(panelValue)}
-                className="ap-primary-lift self-start rounded-[7px] px-3 py-2 text-[12px] font-semibold transition-all hover:brightness-110 active:scale-[0.98]"
+                className={`ap-primary-lift rounded-[7px] px-3 py-2 text-[12px] font-semibold transition-all hover:brightness-110 active:scale-[0.98] ${
+                  open.kind === 'confirm' ? 'shrink-0' : 'self-start'
+                }`}
                 style={{ background: 'var(--v2-primary)', color: '#fff', border: 'none' }}
               >
                 {open.commit}
@@ -1016,7 +1116,7 @@ export function NeedsYouItemCard(props: NeedsYouItemCardProps) {
       )}
 
       {/* ── 4 · REPLY ─────────────────────────────────────────────────── */}
-      {showDetail && (replySlot || nothingToSend) && (
+      {showReply && (replySlot || nothingToSend) && (
         /*
          * ── THE LIVE STEP ───────────────────────────────────────────────
          * After a decision is taken the work moves to the other end of the
@@ -1031,6 +1131,7 @@ export function NeedsYouItemCard(props: NeedsYouItemCardProps) {
          * sits inside it.
          */
         <div
+          id={replyId}
           className="px-5 pb-5 pt-4 transition-colors"
           style={{
             borderTop: replyAccent

@@ -655,6 +655,22 @@ const MIGRATED_PAGES = [
     ],
   },
   {
+    // Issue reporting admin side (workplan BUSINESS_OS_ISSUE_REPORTING_ADMIN_SIDE_WORKPLAN.md
+    // B.4): header with the waiting count, the filter bar (status, category,
+    // picture and page in the URL; the one-shot `report` key), states, the
+    // standard table, the page-level drawer, the confirm dialogs. Every read on
+    // readAdminResponse. `issueReportsTypes.ts` is not listed: no markup, no read.
+    page: '/admin/issue-reports (Issue reports)',
+    files: [
+      'app/admin/issue-reports/page.tsx',
+      'app/admin/issue-reports/issueReportsFilters.ts',
+      'app/admin/issue-reports/issueReportsFormat.ts',
+      'app/admin/issue-reports/components/IssueReportsTable.tsx',
+      'app/admin/issue-reports/components/IssueReportDetail.tsx',
+      'app/admin/issue-reports/components/IssueReportScreenshotCard.tsx',
+    ],
+  },
+  {
     // L-8a / L-8b (header, tabs, Activity), L-10 (Settings): one entry for the
     // page's tabs (SA L-10 Q-10). The Costs & credits tab (L-9a / L-9b) moved
     // to Charge checks in Money M-5, and its files moved to that entry below.

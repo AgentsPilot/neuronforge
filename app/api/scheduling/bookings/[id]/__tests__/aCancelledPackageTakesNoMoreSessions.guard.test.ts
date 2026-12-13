@@ -43,7 +43,19 @@ const POST = code.slice(code.indexOf('export async function POST'));
 
 describe('the offer', () => {
   it('reads the package’s status, not only its timezone', () => {
-    expect(GET).toContain("select('timezone, status, meeting_status')");
+    /*
+     * THE COLUMNS IT MUST READ, NOT THE EXACT LIST.
+     *
+     * This pinned the select string whole, so appending a column failed it —
+     * and the make-up work appended `parent_booking_id` for a reason that has
+     * nothing to do with this rule, which is that the offer reads the
+     * package's STATUS and not only its timezone. A guard that fails on an
+     * added column reports a broken rule when nothing about the rule moved,
+     * and the next reader has to prove that before they can carry on.
+     */
+    const select = GET.match(/select\('timezone[^']*'\)/)?.[0] ?? '';
+    expect([select, select.includes('status')]).toEqual([select, true]);
+    expect([select, select.includes('meeting_status')]).toEqual([select, true]);
   });
 
   it('makes no offer for a cancelled package', () => {

@@ -199,6 +199,30 @@ export async function bookMakeUpSession(
     () => undefined
   );
 
+  /*
+   * ── THE BOOKING FOLLOWS ITS MAKE-UP, AS IT DOES AFTER A MOVE ─────────────
+   *
+   * Owner decision: once the client has picked a make-up time, the booking is
+   * about the make-up. Its own `meeting_status` is re-derived from the current
+   * meeting (NULL while the make-up is ahead), so the upcoming-meeting reminder
+   * and the "did it happen?" question fire for it on its own date. The missed
+   * meeting keeps `no_show` and its fee on its own row.
+   *
+   * Single bookings only, decided inside the repository by `isPackageBooking`:
+   * a package's make-up has never re-derived its container here and still does
+   * not. Here rather than in a caller, so every path that books a make-up gets
+   * it. Never fatal: the session is booked and the client has been told.
+   * `Promise.resolve().then` so even a synchronous failure lands in the catch.
+   */
+  await Promise.resolve()
+    .then(() => schedulingBookingRepository.mirrorAfterMakeUp(request.containerId, request.userId))
+    .catch(err =>
+      logger.warn(
+        { err, containerId: request.containerId },
+        'Make-up booked but the booking status was not re-derived'
+      )
+    );
+
   return { id: created.data.id, error: null, charged };
 }
 

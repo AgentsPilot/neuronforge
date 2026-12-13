@@ -12,10 +12,12 @@
  *
  * THE TEXT IS FIXED (OQ-B11)
  *
- * `ISSUE_REPORT_ACKNOWLEDGEMENT_COPY` holds the wording Barak approved on
- * 2026-12-04, word for word, from
- * docs/requirements/BUSINESS_OS_ISSUE_REPORT_ACKNOWLEDGEMENT_TEMPLATE.md
- * (W-1 no name, W-2 no submission time, W-3 keep the write-to-us line). A test
+ * `ISSUE_REPORT_ACKNOWLEDGEMENT_COPY` holds the wording of
+ * docs/requirements/BUSINESS_OS_ISSUE_REPORT_ACKNOWLEDGEMENT_TEMPLATE.md §2
+ * and §3, word for word: first approved by Barak on 2026-12-04, changed by
+ * Offir on 2026-12-11 (subject without the dash, laid-out email). The document
+ * is the source. W-1 no name, W-2 no submission time, W-3 keep the
+ * write-to-us line still hold. A test
  * compares this constant with the text blocks of that document, so neither can
  * change without the other. The preheader the document marks optional is not
  * rendered: the base template has no slot for one (§7). English and Hebrew
@@ -56,7 +58,7 @@ import { escapeHtml } from '@/lib/email/escapeHtml';
 import { platformEmailBranding } from '@/lib/email/platformBranding';
 import { ISSUE_REPORT_REFERENCE_PATTERN } from '@/lib/business-os/issue-reports/issueReportModel';
 import type { SupportedLanguage } from '@/lib/business-os/userLanguage';
-import { emailPalette, wrapInBrandedTemplate } from './base-template';
+import { emailEyebrow, emailHighlightPanel, emailPalette, emailPanelLabel, wrapInBrandedTemplate } from './base-template';
 
 /** The two languages with an approved text (OQ-B11). */
 export const ISSUE_REPORT_ACKNOWLEDGEMENT_LANGUAGES = ['en', 'he'] as const;
@@ -65,8 +67,18 @@ export type IssueReportAcknowledgementLanguage = (typeof ISSUE_REPORT_ACKNOWLEDG
 export interface IssueReportAcknowledgementCopy {
   /** Holds `{reference}`. */
   subject: string;
-  /** The body's paragraphs, in order. One holds `{reference}` alone; one holds `{supportEmail}`. */
-  body: readonly string[];
+  /** The small label above the heading. */
+  eyebrow: string;
+  heading: string;
+  intro: string;
+  /** The label in the reference panel, and the line under the reference. */
+  referenceLabel: string;
+  referenceNote: string;
+  /** "What happens next" and its steps, in order. */
+  nextHeading: string;
+  steps: readonly string[];
+  /** Holds `{supportEmail}`. */
+  writeToUs: string;
   /** The sign-off's lines. */
   signOff: readonly string[];
 }
@@ -78,32 +90,42 @@ export const ISSUE_REPORT_ACKNOWLEDGEMENT_PLACEHOLDERS = {
 } as const;
 
 /**
- * The approved text (BUSINESS_OS_ISSUE_REPORT_ACKNOWLEDGEMENT_TEMPLATE.md §2,
- * §3), exactly. Do not edit without a new approval of that document.
+ * The text (BUSINESS_OS_ISSUE_REPORT_ACKNOWLEDGEMENT_TEMPLATE.md §2, §3).
+ * Changed 2026-12-11 (Offir): a clearer subject without the dash, and a laid
+ * out email (heading, reference panel, next steps) in place of six paragraphs.
+ * Keep it in step with that document.
  */
 export const ISSUE_REPORT_ACKNOWLEDGEMENT_COPY: Readonly<Record<IssueReportAcknowledgementLanguage, IssueReportAcknowledgementCopy>> = {
   en: {
-    subject: 'We got your report – {reference}',
-    body: [
-      'Hello,',
-      'Thank you for your report. We have received it, and its reference number is:',
-      '{reference}',
-      'What happens next: our team will review your report. If we need more information, we will contact you at this email address.',
-      'Want to add something? Simply reply to this email. Your reply goes straight to our support team. You can also write to us at {supportEmail}.',
-      'Please keep the reference number and mention it whenever you contact us about this report. It helps us find it.',
+    subject: 'We got your report ({reference})',
+    eyebrow: 'Report received',
+    heading: 'Thanks for your report',
+    intro: 'We have received it, and our team will look into it.',
+    referenceLabel: 'Your reference number',
+    referenceNote: 'Mention it whenever you write to us about this report.',
+    nextHeading: 'What happens next',
+    steps: [
+      'Our team reviews your report.',
+      'If we need more details, we will reply to this email.',
+      'Want to add something? Just reply to this email. It goes straight to our support team.',
     ],
+    writeToUs: 'You can also write to us at {supportEmail}.',
     signOff: ['Thanks,', 'The support team'],
   },
   he: {
-    subject: 'קיבלנו את הדיווח שלך – {reference}',
-    body: [
-      'שלום,',
-      'תודה על הדיווח. קיבלנו אותו, ומספר הדיווח הוא:',
-      '{reference}',
-      'מה הלאה: הצוות שלנו יבדוק את הדיווח. אם נצטרך פרטים נוספים, ניצור קשר בכתובת המייל הזו.',
-      'רוצים להוסיף משהו? אפשר פשוט להשיב למייל הזה, והתשובה תגיע ישירות לצוות התמיכה שלנו. אפשר גם לכתוב לנו לכתובת {supportEmail}.',
-      'כדאי לשמור את מספר הדיווח ולציין אותו בכל פנייה אלינו בנושא, כדי שנוכל למצוא אותו.',
+    subject: 'קיבלנו את הדיווח שלך ({reference})',
+    eyebrow: 'הדיווח התקבל',
+    heading: 'תודה על הדיווח',
+    intro: 'קיבלנו אותו, והצוות שלנו יבדוק אותו.',
+    referenceLabel: 'מספר הדיווח',
+    referenceNote: 'כדאי לציין אותו בכל פנייה אלינו בנושא.',
+    nextHeading: 'מה הלאה',
+    steps: [
+      'הצוות שלנו בודק את הדיווח.',
+      'אם נצטרך פרטים נוספים, נשיב למייל הזה.',
+      'רוצים להוסיף משהו? אפשר פשוט להשיב למייל הזה, והתשובה תגיע ישירות לצוות התמיכה.',
     ],
+    writeToUs: 'אפשר גם לכתוב לנו לכתובת {supportEmail}.',
     signOff: ['תודה,', 'צוות התמיכה'],
   },
 };
@@ -174,27 +196,55 @@ export function renderIssueReportAcknowledgementEmail(data: IssueReportAcknowled
   const dir = isRtl ? 'rtl' : 'ltr';
   const align = isRtl ? 'right' : 'left';
   const paragraph = 'margin: 0 0 16px; font-size: 15px; line-height: 1.6;';
+  const startSide = isRtl ? 'right' : 'left';
 
-  const bodyHtml = copy.body
-    .map((line) =>
-      line === REF
-        ? // The reference on its own line, so it is easy to copy.
-          `<p style="${paragraph} font-size: 18px; font-weight: 700; color: ${palette.ink};">${htmlOf(line)}</p>`
-        : `<p style="${paragraph} color: ${palette.ink};">${htmlOf(line)}</p>`
+  // Layout (2026-12-11): label, heading, one line, the reference in a panel
+  // (easy to find and copy), numbered next steps, the write-to-us line, sign-off.
+  const stepsHtml = copy.steps
+    .map(
+      (step, i) => `
+        <tr>
+          <td valign="top" style="width: 28px; padding: 0 0 10px; text-align: ${startSide};">
+            <span style="display: inline-block; width: 22px; height: 22px; line-height: 22px; border-radius: 11px; background-color: ${palette.brand}; color: ${palette.onBrand}; font-size: 12px; font-weight: 700; text-align: center;">${i + 1}</span>
+          </td>
+          <td valign="top" style="padding: 1px 0 10px; font-size: 15px; line-height: 1.5; color: ${palette.ink}; text-align: ${align};">${htmlOf(step)}</td>
+        </tr>`,
     )
     .join('');
-  const signOffHtml = `<p style="margin: 8px 0 0; font-size: 15px; line-height: 1.6; color: ${palette.ink};">${copy.signOff
-    .map((line) => escapeHtml(line))
-    .join('<br>')}</p>`;
 
   const content = `
     <div dir="${dir}" style="text-align: ${align};">
-      ${bodyHtml}
-      ${signOffHtml}
+      ${emailEyebrow(escapeHtml(copy.eyebrow), branding)}
+      <h1 style="margin: 0 0 8px; font-size: 24px; line-height: 1.3; font-weight: 700; color: ${palette.ink};">${escapeHtml(copy.heading)}</h1>
+      <p style="${paragraph} color: ${palette.inkMuted};">${escapeHtml(copy.intro)}</p>
+      ${emailHighlightPanel(
+        `${emailPanelLabel(escapeHtml(copy.referenceLabel), branding)}
+         <p style="margin: 0 0 6px; font-size: 24px; font-weight: 700; letter-spacing: 0.04em; color: ${palette.ink};">${isolateHtml(data.reference)}</p>
+         <p style="margin: 0; font-size: 13px; line-height: 1.5; color: ${palette.inkMuted};">${escapeHtml(copy.referenceNote)}</p>`,
+        branding,
+      )}
+      <p style="margin: 0 0 12px; font-size: 16px; font-weight: 700; color: ${palette.ink};">${escapeHtml(copy.nextHeading)}</p>
+      <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" dir="${dir}" style="margin: 0 0 12px;">${stepsHtml}</table>
+      <p style="${paragraph} color: ${palette.inkMuted};">${htmlOf(copy.writeToUs)}</p>
+      <p style="margin: 8px 0 0; font-size: 15px; line-height: 1.6; color: ${palette.ink};">${copy.signOff.map((line) => escapeHtml(line)).join('<br>')}</p>
     </div>
   `;
 
-  const text = [...copy.body.map(textOf).flatMap((line, i) => (i === 0 ? [line] : ['', line])), '', ...copy.signOff].join(LF);
+  const text = [
+    copy.heading,
+    '',
+    copy.intro,
+    '',
+    `${copy.referenceLabel}: ${isolateText(data.reference)}`,
+    copy.referenceNote,
+    '',
+    `${copy.nextHeading}:`,
+    ...copy.steps.map((step, i) => `${i + 1}. ${textOf(step)}`),
+    '',
+    textOf(copy.writeToUs),
+    '',
+    ...copy.signOff,
+  ].join(LF);
 
   return { subject, html: wrapInBrandedTemplate(content, branding), text };
 }
