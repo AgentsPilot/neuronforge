@@ -222,6 +222,11 @@ export const AUDIT_EVENT_AUDIENCE = {
   [AUDIT_EVENTS.BOS_AUTOMATION_AGENT_REMOVED]: 'bos',
   [AUDIT_EVENTS.BOS_ISSUE_REPORT_ACKNOWLEDGED]: 'bos',
   [AUDIT_EVENTS.BOS_ISSUE_REPORT_ACKNOWLEDGEMENT_FAILED]: 'bos',
+  /* Issue reporting user side (D-20): the screenshot, operator audience, no owner label (SA Q-S9). */
+  [AUDIT_EVENTS.BOS_ISSUE_REPORT_SCREENSHOT_ATTACHED]: 'bos',
+  [AUDIT_EVENTS.BOS_ISSUE_REPORT_SCREENSHOT_DELETED]: 'bos',
+  // Issue reporting admin side (D-11, SA RC-5): operator data, hidden from the owner by its entity type.
+  [AUDIT_EVENTS.BOS_ISSUE_REPORT_STATUS_CHANGED]: 'bos',
   /* Learning Loop Phase A slice 7: a held client message and what became of it. */
   [AUDIT_EVENTS.BOS_HELD_SEND_RELEASED]: 'bos',
   [AUDIT_EVENTS.BOS_HELD_SEND_RELEASED_EDITED]: 'bos',

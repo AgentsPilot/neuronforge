@@ -14,6 +14,11 @@ const mockDrain = jest.fn();
 jest.mock('@/lib/business-os/issue-reports/issueReportOutboxDrain', () => ({
   drainIssueReportOutbox: (...a: unknown[]) => mockDrain(...a),
 }));
+// Issue reporting user side, Phase I: the daily retention branch, mocked at its module.
+const mockRetention = jest.fn();
+jest.mock('@/lib/business-os/issue-reports/issueReportRetention', () => ({
+  runIssueReportContextRetention: (...a: unknown[]) => mockRetention(...a),
+}));
 const mockWithRecord = jest.fn((_id: string, handler: unknown) => handler);
 jest.mock('@/lib/cron/cronRunRecorder', () => ({ withCronRunRecord: (id: string, handler: unknown) => mockWithRecord(id, handler) }));
 const logged: unknown[][] = [];
@@ -59,6 +64,7 @@ beforeEach(() => {
   env.VERCEL_ENV = 'production';
   env.CRON_SECRET = 'cron-secret';
   mockDrain.mockResolvedValue(COUNTS);
+  mockRetention.mockResolvedValue({ ran: false, cleared: 0, failed: false });
 });
 
 afterAll(() => {
@@ -129,6 +135,22 @@ describe('C-2: an authorised run', () => {
     const body = await response.json();
     expect(body).toEqual({ success: false, error: 'Issue report outbox drain failed' });
     expect(JSON.stringify(body)).not.toContain('secret internals');
+  });
+});
+
+describe('Phase I: the daily retention branch', () => {
+  it('runs after the drain, once, and does not change the response', async () => {
+    mockRetention.mockResolvedValue({ ran: true, cleared: 3, failed: false });
+    const response = await load().GET(request('Bearer cron-secret'));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ success: true, ...COUNTS });
+    expect(mockRetention).toHaveBeenCalledTimes(1);
+    expect(mockDrain.mock.invocationCallOrder[0]).toBeLessThan(mockRetention.mock.invocationCallOrder[0]);
+  });
+
+  it('never runs on an unauthorised request', async () => {
+    await load().GET(request('Bearer wrong'));
+    expect(mockRetention).not.toHaveBeenCalled();
   });
 });
 

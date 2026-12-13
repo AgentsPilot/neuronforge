@@ -175,7 +175,14 @@ describe('PaymentPlanSubscriptionRepository: Stripe webhook plan-end methods (CF
       expect(code).not.toMatch(/\.eq\('user_id'/);
       expect(code).not.toMatch(/\btry\s*\{/);
       expect(code).not.toMatch(/\blogger\./);
-      expect(code).not.toMatch(/cancel_reason|cancel_note|cancelled_by/);
+      /*
+       * Money fix A-F3 (owner decision 2026-12-13) changes this on purpose:
+       * `endFromStripe` now records WHY Stripe ended a cancelled plan in
+       * `cancel_reason` / `cancelled_by`, because that reason decides whether
+       * its unpaid periods are closed, billed, or held for the owner. Never the
+       * owner's own note (`cancel_note`): only `close()` writes that.
+       */
+      expect(code).not.toMatch(/cancel_note/);
     });
   });
 });

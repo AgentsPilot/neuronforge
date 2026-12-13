@@ -41,7 +41,7 @@
 import Stripe from 'stripe';
 import { createLogger } from '@/lib/logger';
 import { supabaseServer } from '@/lib/supabaseServer';
-import { isInstallmentPlan } from '@/lib/payments/PaymentPlanService';
+import { isCardPlanService } from '@/lib/payments/cardPlan';
 import { stripeIntervalFor, dueDatesFor, type PlanFrequency } from '@/lib/payments/planSchedule';
 
 const logger = createLogger({ module: 'raisePlanSubscription' });
@@ -98,11 +98,11 @@ export async function raisePlanSubscription({
      * raising each period's invoice on its due date, which is correct for a
      * business taking bank transfers, and is not this.
      */
-    if (!service || service.collection !== 'online' || !isInstallmentPlan(service)) return null;
+    if (!isCardPlanService(service)) return null;
 
     const { data: periods } = await supabaseServer
       .from('payment_plan_installments')
-      .select('installment_number, amount, due_date, subscription_id, payment_plan_id')
+      .select('installment_number, amount, due_date, subscription_id, payment_plan_id, status, invoice_id')
       .eq('booking_id', bookingId)
       .eq('user_id', userId)
       .order('installment_number', { ascending: true });
@@ -116,6 +116,45 @@ export async function raisePlanSubscription({
      */
     if (periods.some(p => p.subscription_id)) {
       logger.info({ invoiceId, bookingId }, 'Plan periods are already bound to a subscription');
+      return null;
+    }
+
+    /*
+     * ─────────────────────────────────────────────────────────────────────────
+     * ONLY PERIOD 1'S OWN INVOICE STARTS THE PLAN, AND ONLY OVER UNTOUCHED
+     * PERIODS (money audit #2).
+     *
+     * The subscription charges EVERY period. When period 1 was late, the
+     * dated-period scan invoiced period 2; paying either bill then landed
+     * here, and the subscription charged period 2 again while its invoice was
+     * open. So:
+     *
+     *  - period 1 must name THIS invoice (a positive match: "set and
+     *    different" would let any invoice on the booking start a plan when
+     *    period 1 names none);
+     *  - period 1 must not already be paid;
+     *  - no later period may have an invoice, or be paid, billed or cancelled.
+     *
+     * Otherwise `null`: this bill is paid as the ordinary invoice it is, and
+     * the remaining periods are invoiced as they fall due. Refused rather than
+     * raised for the untouched periods only, because a partial subscription
+     * needs its own count, end date and adoption scope: three new ways to
+     * charge the wrong number of times.
+     * ─────────────────────────────────────────────────────────────────────────
+     */
+    const first = periods.find(p => p.installment_number === 1);
+    const later = periods.filter(p => p.installment_number !== 1);
+    const startsFromPeriodOne = Boolean(first) && first?.invoice_id === invoiceId && first?.status !== 'paid';
+    /* `overdue` with no invoice is still unbilled: the dated scan reads it as such. */
+    const laterUntouched = later.every(
+      p => !p.invoice_id && (p.status === 'pending' || p.status === 'overdue')
+    );
+
+    if (!startsFromPeriodOne || !laterUntouched) {
+      logger.info(
+        { invoiceId, bookingId, startsFromPeriodOne, laterUntouched },
+        'Not starting a card plan subscription from this bill; it is paid as an ordinary invoice'
+      );
       return null;
     }
 

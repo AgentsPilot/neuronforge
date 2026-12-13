@@ -153,6 +153,8 @@ export async function POST(
               legs: result.refund.legs,
             }
           : null,
+        /* Money fix B #7b: the refund asked for was not repeated, so the dialog can say so. */
+        refund_skipped: result.refundSkipped ?? null,
       },
     });
   } catch (error) {

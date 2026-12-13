@@ -27,7 +27,8 @@
  */
 
 import { toCsvFile } from '@/lib/payments/csv';
-import { itemFlow, type MoneyItem } from '@/lib/payments/moneyItems';
+import { type MoneyItem } from '@/lib/payments/moneyItems';
+import { csvFiguresByCurrency } from '@/lib/payments/moneyStory';
 
 /** The columns and their cells, headings first. */
 export function buildMoneyCsvRows(
@@ -63,27 +64,35 @@ export function buildMoneyCsvRows(
       t('payments.export.currency') || 'Currency',
       t('payments.export.date') || 'Date',
     ],
-    ...items.map(item => {
-      /* Once per row: `itemFlow` walks every entry and every plan period. */
-      const lost = itemFlow(item).cancelled;
+    /*
+     * ONE LINE PER CURRENCY, and a cancelled duplicate bill is not the order
+     * (money audit 2026-12-11, #12). `item.amount` added a cancelled bill
+     * beside a plan (1,200 for an 800 order) and added currencies (₪500 + $100
+     * read "600 ILS"). `csvFiguresByCurrency` keeps the face-value rule above:
+     * voided plan stages stay in Amount and are named in Never collected; only
+     * a CANCELLED separate bill comes off, the same rule the closed row uses.
+     * An ordinary single-currency order exports exactly as before.
+     */
+    ...items.flatMap(item => csvFiguresByCurrency(item).map(figures => {
+      const lost = figures.neverCollected;
       return [
         item.contactName ?? '',
         item.title,
         item.method,
         item.status,
-        item.amount.toFixed(2),
-        item.refunded ? item.refunded.toFixed(2) : '',
+        figures.amount.toFixed(2),
+        figures.refunded ? figures.refunded.toFixed(2) : '',
         /* Blank rather than `0.00` when nothing was written off, so the column
            reads as an exception and a spreadsheet still sums it. */
         lost ? lost.toFixed(2) : '',
-        item.currency,
+        figures.currency,
         /* The date the ROW shows, not the raw instant. This exported
            `item.date` whole, so a cell read `2026-10-14T09:00:00.000Z` — a
            timestamp in UTC, for a row whose date on screen is the business's
            own and may be the day before or after. */
         item.date ? formatDate(item.date) : '',
       ];
-    }),
+    })),
   ];
 }
 

@@ -64,16 +64,43 @@ function productSources(): string[] {
   return out;
 }
 
-/** A per-account or pilot switch, in the forms one would take. */
+/**
+ * A LEARNING-LOOP pilot switch, in the forms one would take.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * NARROWED 2026-12-13, AND THE DECISION IT PROTECTS IS UNCHANGED.
+ *
+ * This also matched the bare words `pilotAccounts` and `PILOT_ACCOUNT`, over
+ * every file in lib, app, components and hooks. That is wider than the owner's
+ * decision, which is about QUIETING: "exactly as the platform work... no
+ * changes to the pilot users". It caught issue reporting, a separate feature
+ * whose own requirement gives each of its four switches an optional pilot list
+ * (`lib/business-os/issue-reports/issueReportAccess.ts`, and the four names in
+ * the environment catalogue). Nothing about those is a learning-loop pilot, a
+ * per-account quieting switch, or reachable from a quiet path.
+ *
+ * So the product-wide scan now looks for the learning loop's own names, which
+ * is what "no stored pilot list, no per-account switch" needs. The generic ban
+ * — a quiet path reading an account list or a PILOT environment variable — is
+ * not weakened: it is pinned directly on `QUIET_PATHS` in the last test below,
+ * where it is a statement about the code that quiets rather than about the
+ * whole repository.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
 function namesAPilotSwitch(src: string): boolean {
-  return /learning_loop_pilot|learningLoopPilot|pilotAccounts|PILOT_ACCOUNT|quietPilot/i.test(code(src));
+  return /learning_loop_pilot|learningLoopPilot|quietPilot/i.test(code(src));
 }
 
 describe('the guard can fail', () => {
-  it('catches a pilot key or list', () => {
+  it('catches a learning-loop pilot key', () => {
     expect(namesAPilotSwitch("const on = settings['learning_loop_pilot']?.includes(userId);")).toBe(true);
-    expect(namesAPilotSwitch('if (PILOT_ACCOUNTS.has(userId)) {')).toBe(true);
+    expect(namesAPilotSwitch('const list = quietPilotAccounts;')).toBe(true);
     expect(namesAPilotSwitch('/* there is no learning_loop_pilot key */')).toBe(false);
+  });
+
+  /* And another feature's pilot list is not one, which is the narrowing. */
+  it('leaves an unrelated feature its own pilot list', () => {
+    expect(namesAPilotSwitch("const raw = process.env.BUSINESS_OS_ISSUE_REPORTING_PILOT_ACCOUNTS;")).toBe(false);
   });
 });
 

@@ -13,8 +13,9 @@
  *   3. Tenant isolation: a foreign or unmapped owner writes no plan, period or
  *      booking row; owner-scoped writes carry the proved owner; H7 stays by id
  *      only (FU-4, pre-existing, documented).
- *   4. F-3 stays exactly as it is: M3 filters periods by Stripe's subscription
- *      id, never by our plan row's UUID. Fix-2 must change this on purpose.
+ *   4. F-3 is fixed on purpose (money fix A-F3, owner decision 2026-12-13):
+ *      M3 filters periods by our plan row's id, and runs only when Stripe says
+ *      the owner cancelled early.
  *   5. The Q-3 hoist (PR4-D1): an owner lookup that throws, and a Stripe client
  *      that cannot be built (STRIPE_SECRET_KEY unset), both fail the delivery
  *      without the "Could not bound" line; a real bind failure still logs it.
@@ -257,6 +258,12 @@ const i4Base = (inv: Record<string, unknown> = {}): Record<string, Rule> => ({
   [`${PI}:select`]: ok(invoiceRow({ id: 'pinv-0002', booking_id: 'bk-i4-1', ...inv })),
 });
 const mBase = (row: Record<string, unknown> = {}): Record<string, Rule> => ({ [`${PLANS}:select`]: ok(endRow(row)) });
+/* A-F3 (SA finding 2): an owner cancel is also judged against OUR last open period's due date, read first. */
+const LAST_OPEN_DUE_LATER = () => new Date(Date.now() + 20 * 86_400_000).toISOString().slice(0, 10);
+const mOwner = (row: Record<string, unknown> = {}): Record<string, Rule> => ({
+  ...mBase(row),
+  [`${PPI}:select`]: ok({ due_date: LAST_OPEN_DUE_LATER() }),
+});
 
 beforeAll(() => {
   process.env.STRIPE_WEBHOOK_SECRET = 'whsec_platform_test';
@@ -266,8 +273,23 @@ beforeAll(() => {
 });
 afterAll(() => jest.restoreAllMocks());
 
-// [site, fixture, rule key of the failing query, the rules that reach it]
-type Site = [string, Fixture, string, Record<string, Rule>];
+/*
+ * A-F3 (money fix, owner decision 2026-12-13): the remaining periods are
+ * closed only when Stripe says the owner cancelled, early. The fixture carries
+ * no reason, which is now "unclear" (nothing closed), so every scenario that
+ * reaches M3 says so explicitly.
+ */
+const OWNER_CANCELLED: Patch = (e) => {
+  const now = Math.floor(Date.now() / 1000);
+  Object.assign(e.data.object, {
+    ended_at: now,
+    cancel_at: now + 30 * 86_400,
+    cancellation_details: { reason: 'cancellation_requested' },
+  });
+};
+
+// [site, fixture, rule key of the failing query, the rules that reach it, the event patch that reaches it]
+type Site = [string, Fixture, string, Record<string, Rule>, Patch?];
 const SITES: Site[] = [
   ['G1 findInstallmentIdByStripeInvoiceId', G, `${PPI}:select:1`, gBase()],
   ['G3 markPeriodPaidFromStripe', G, `${PPI}:update`, gBase()],
@@ -278,17 +300,17 @@ const SITES: Site[] = [
   ['I5 markPaidForOwnerCounted', 'checkout-completed-booking', `${SB}:update`, {}],
   ['M1 findEndStateBySubscriptionId', 'subscription-deleted', `${PLANS}:select`, {}],
   ['M2 endFromStripe', 'subscription-deleted', `${PLANS}:update`, mBase()],
-  ['M3 cancelOpenPeriodsForEndedPlan', 'subscription-deleted', `${PPI}:update`, mBase()],
+  ['M3 cancelOpenPeriodsForEndedPlan', 'subscription-deleted', `${PPI}:update`, mOwner(), OWNER_CANCELLED],
 ];
 
 describe('QA CF-5 PR 4: a rejected or thrown query at a plan or booking site still fails the delivery (500, claim failed)', () => {
-  const cases = SITES.flatMap(([site, fixture, key, rules]) => [
-    [`${site}: rejects`, fixture, key, { ...rules, [key]: rejects() }, 'socket hang up'] as const,
-    [`${site}: throws synchronously`, fixture, key, { ...rules, [key]: throwsSync() }, 'sync explode'] as const,
+  const cases = SITES.flatMap(([site, fixture, key, rules, patch]) => [
+    [`${site}: rejects`, fixture, key, { ...rules, [key]: rejects() }, 'socket hang up', patch] as const,
+    [`${site}: throws synchronously`, fixture, key, { ...rules, [key]: throwsSync() }, 'sync explode', patch] as const,
   ]);
 
-  it.each(cases)('%s', async (_site, fixture, key, rules, message) => {
-    const r = await run(fixture, { rules });
+  it.each(cases)('%s', async (_site, fixture, key, rules, message, patch) => {
+    const r = await run(fixture, { rules, patch });
     expect(r.status).toBe(500);
     expect(r.body).toEqual(GENERIC_500);
     expect(claimRelease()).toEqual([{ status: 'failed', failure_message: message }]);
@@ -377,23 +399,60 @@ describe('QA CF-5 PR 4: returned errors keep their old handling', () => {
     expect(upd.chain[0]).toEqual(['update', { payment_status: 'paid', updated_at: expect.any(String) }, { count: 'exact' }]);
   });
 
-  it('M2 and M3: returned errors are ignored (F-3: the M3 error is the one PostgREST answers today)', async () => {
+  /*
+   * A-F3 (SA code review finding 3) changes this on purpose: a returned write
+   * error used to be ignored, so a failed period close after the plan was
+   * marked cancelled left the periods for the biller with no trace (F-3
+   * again). Now the periods are closed FIRST, the plan marked after, and any
+   * error throws: 500, claim released, Stripe redelivers to a plan still
+   * active, which is classified again.
+   */
+  it('M3 returned error: 500, claim failed, and the plan is NOT marked', async () => {
     const r = await run('subscription-deleted', {
-      rules: { ...mBase(), [`${PLANS}:update`]: dbError('m2'), [`${PPI}:update`]: dbError('invalid input syntax for type uuid: "sub_plan_1"') },
+      rules: { ...mOwner(), [`${PPI}:update`]: dbError('m3') },
+      patch: OWNER_CANCELLED,
     });
-    expect(r.status).toBe(200);
-    expect(writesTo(PLANS)).toHaveLength(1);
+    expect(r.status).toBe(500);
+    expect(claimRelease()).toEqual([expect.objectContaining({ status: 'failed' })]);
     expect(writesTo(PPI)).toHaveLength(1);
-    expect(messages()).toContain('Payment plan ended');
+    expect(writesTo(PLANS)).toEqual([]);
   });
 
+  it('M2 returned error after the close: 500, claim failed (redelivery closes again, idempotent, then marks)', async () => {
+    const r = await run('subscription-deleted', {
+      rules: { ...mOwner(), [`${PLANS}:update`]: dbError('m2') },
+      patch: OWNER_CANCELLED,
+    });
+    expect(r.status).toBe(500);
+    expect(claimRelease()).toEqual([expect.objectContaining({ status: 'failed' })]);
+  });
+
+  it('M2 returned error on an unclear end: 500, claim failed', async () => {
+    const r = await run('subscription-deleted', { rules: { ...mBase(), [`${PLANS}:update`]: dbError('m2') } });
+    expect(r.status).toBe(500);
+    expect(claimRelease()).toEqual([expect.objectContaining({ status: 'failed' })]);
+  });
+
+  it('our own bound cannot be read: 500, nothing written', async () => {
+    const r = await run('subscription-deleted', {
+      rules: { ...mBase(), [`${PPI}:select`]: dbError('bound') },
+      patch: OWNER_CANCELLED,
+    });
+    expect(r.status).toBe(500);
+    expect([...writesTo(PPI), ...writesTo(PLANS)]).toEqual([]);
+  });
+
+  /* A-F3: a cancelled end also records why (the existing reason columns); M3 only when the owner cancelled. */
   it.each([
-    ['cancelled', endRow({ periods_paid: 1 }), 'cancelled_at', 1],
-    ['completed', endRow({ periods_paid: 3 }), 'completed_at', 0],
-  ] as const)('M2: an ended plan is %s with its own timestamp; M3 only when cancelled', async (outcome, row, stamp, m3) => {
-    await run('subscription-deleted', { rules: { [`${PLANS}:select`]: ok(row) } });
+    ['cancelled', endRow({ periods_paid: 1 }), ['status', 'cancelled_at', 'cancel_reason', 'cancelled_by', 'updated_at'], 1],
+    ['completed', endRow({ periods_paid: 3 }), ['status', 'completed_at', 'updated_at'], 0],
+  ] as const)('M2: an ended plan is %s with its own timestamp; M3 only when cancelled', async (outcome, row, keys, m3) => {
+    await run('subscription-deleted', {
+      rules: { [`${PLANS}:select`]: ok(row), [`${PPI}:select`]: ok({ due_date: LAST_OPEN_DUE_LATER() }) },
+      patch: OWNER_CANCELLED,
+    });
     const [end] = writesTo(PLANS);
-    expect(Object.keys(end.chain[0][1] as object)).toEqual(['status', stamp, 'updated_at']);
+    expect(Object.keys(end.chain[0][1] as object)).toEqual(keys);
     expect((end.chain[0][1] as Record<string, unknown>).status).toBe(outcome);
     expect(filters(end)).toEqual([['eq', 'id', 'plan-1']]);
     expect(writesTo(PPI)).toHaveLength(m3);
@@ -444,16 +503,21 @@ describe('QA CF-5 PR 4: tenant isolation', () => {
     expect(filters(upd)).toEqual([['eq', 'id', 'bk-inv-1']]);
   });
 
-  it("M3: scoped to the plan owner, and F-3 kept: filtered by Stripe's subscription id, never by our plan UUID", async () => {
-    await run('subscription-deleted', { rules: mBase() });
+  /*
+   * A-F3 (owner decision 2026-12-13) changes this on purpose: F-3 filtered by
+   * Stripe's subscription id against a column holding our plan row's uuid, so
+   * it closed nothing. It now filters by OUR plan id, as `cancelPlan` does.
+   */
+  it('M3: scoped to the plan owner, and filtered by OUR plan id, never by Stripe\'s subscription id (A-F3)', async () => {
+    await run('subscription-deleted', { rules: mOwner(), patch: OWNER_CANCELLED });
     const [m3] = writesTo(PPI);
     expect(m3.chain[0][1]).toEqual({ status: 'cancelled', next_retry_at: null, updated_at: expect.any(String) });
     expect(filters(m3)).toEqual([
       ['eq', 'user_id', 'owner-a'],
-      ['eq', 'subscription_id', 'sub_plan_1'],
+      ['eq', 'subscription_id', 'plan-1'],
       ['not', 'status', 'in', '(paid,cancelled)'],
     ]);
-    expect(JSON.stringify(m3.chain)).not.toContain('plan-1');
+    expect(JSON.stringify(m3.chain)).not.toContain('sub_plan_1');
   });
 });
 
@@ -501,5 +565,96 @@ describe('QA CF-5 PR 4: the plan-checkout hoist (PR4-D1) changes one log line an
     expect(mockCalls).toEqual(calls);
     expect(messages()).toContain('Plan checkout names an owner this account does not own - refusing');
     expect(messages()).not.toContain(COULD_NOT_BOUND);
+  });
+});
+
+/*
+ * Money fix A-F3 (owner decision 2026-12-13): a card plan Stripe ended before
+ * it was paid up. F-3 passed Stripe's `sub_` id to a column that holds our plan
+ * row's uuid, so no period was ever closed and the hourly biller invoiced them
+ * all. Now Stripe's `cancellation_details.reason` decides, and only what can be
+ * proved is acted on. See `lib/payments/planEndedAtStripe.ts`.
+ */
+describe('A-F3: a plan Stripe ended early is closed, kept billing, or held for the owner', () => {
+  const NOW = Math.floor(Date.now() / 1000);
+  const ended = (details: Record<string, unknown>): Patch => (e) => {
+    Object.assign(e.data.object, { ended_at: NOW, canceled_at: NOW, ...details });
+  };
+
+  it('cancelled in the Stripe dashboard before its bound: remaining periods closed by OUR plan id, as the in-app stop does', async () => {
+    const r = await run('subscription-deleted', {
+      rules: mOwner(),
+      patch: ended({ cancellation_details: { reason: 'cancellation_requested' }, cancel_at: NOW + 30 * 86_400 }),
+    });
+    expect(r.status).toBe(200);
+    const [m3] = writesTo(PPI);
+    expect(m3.chain[0][1]).toEqual({ status: 'cancelled', next_retry_at: null, updated_at: expect.any(String) });
+    expect(filters(m3)).toEqual([
+      ['eq', 'user_id', 'owner-a'],
+      ['eq', 'subscription_id', 'plan-1'],
+      ['not', 'status', 'in', '(paid,cancelled)'],
+    ]);
+    const [end] = writesTo(PLANS);
+    expect(end.chain[0][1]).toMatchObject({ status: 'cancelled', cancel_reason: 'stopped_in_stripe', cancelled_by: 'owner' });
+  });
+
+  it('early first payment, last charge failed at the natural end (SA finding 2): NOT closed, held for the owner', async () => {
+    await run('subscription-deleted', {
+      rules: { ...mBase(), [`${PPI}:select`]: ok({ due_date: new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10) }) },
+      patch: ended({ cancellation_details: { reason: 'cancellation_requested' }, cancel_at: NOW + 5 * 86_400 }),
+    });
+    expect(writesTo(PPI)).toEqual([]);
+    expect(writesTo(PLANS)[0].chain[0][1]).toMatchObject({ cancel_reason: 'ended_at_stripe_unclear' });
+  });
+
+  it('the period close runs BEFORE the plan is marked (SA finding 3)', async () => {
+    await run('subscription-deleted', {
+      rules: mOwner(),
+      patch: ended({ cancellation_details: { reason: 'cancellation_requested' }, cancel_at: NOW + 30 * 86_400 }),
+    });
+    const order = nonClaimOps().filter((o) => WRITE_OPS.has(o.op)).map((o) => o.table);
+    expect(order).toEqual([PPI, PLANS]);
+  });
+
+  it('the card gave up (payment_failed): nothing closed, the client still owes', async () => {
+    await run('subscription-deleted', {
+      rules: mBase(),
+      patch: ended({ cancellation_details: { reason: 'payment_failed' }, cancel_at: NOW + 30 * 86_400 }),
+    });
+    expect(writesTo(PPI)).toEqual([]);
+    expect((writesTo(PLANS)[0].chain[0][1] as Record<string, unknown>).cancel_reason).toBeUndefined();
+  });
+
+  it('it ran out at its own bound with periods unpaid: nothing closed, the client still owes', async () => {
+    await run('subscription-deleted', {
+      rules: mBase(),
+      patch: ended({ cancellation_details: { reason: 'cancellation_requested' }, cancel_at: NOW }),
+    });
+    expect(writesTo(PPI)).toEqual([]);
+  });
+
+  it.each([
+    ['no reason at all', {}],
+    ['payment_disputed', { cancellation_details: { reason: 'payment_disputed' } }],
+    ['a reason we do not know', { cancellation_details: { reason: 'canceled_by_retention_policy' } }],
+    ['cancellation_requested with no bound to compare (schedule-bound plan)', { cancellation_details: { reason: 'cancellation_requested' } }],
+  ] as const)('unclear (%s): neither closed nor billed; the plan is marked for the owner', async (_c, details) => {
+    await run('subscription-deleted', { rules: mBase(), patch: ended(details) });
+    expect(writesTo(PPI)).toEqual([]);
+    const [end] = writesTo(PLANS);
+    expect(end.chain[0][1]).toMatchObject({
+      status: 'cancelled',
+      cancel_reason: 'ended_at_stripe_unclear',
+      cancelled_by: 'system',
+    });
+  });
+
+  it('a plan paid in full is completed, whatever the reason (unchanged)', async () => {
+    await run('subscription-deleted', {
+      rules: mBase({ periods_paid: 3 }),
+      patch: ended({ cancellation_details: { reason: 'cancellation_requested' }, cancel_at: NOW + 30 * 86_400 }),
+    });
+    expect(writesTo(PPI)).toEqual([]);
+    expect(Object.keys(writesTo(PLANS)[0].chain[0][1] as object)).toEqual(['status', 'completed_at', 'updated_at']);
   });
 });

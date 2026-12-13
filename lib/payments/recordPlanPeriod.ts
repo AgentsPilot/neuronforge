@@ -49,7 +49,10 @@ import { resolveProcessorFee, feeColumns } from '@/lib/payments/processorFee';
 import { describeChargeAccount } from '@/lib/payments/stripeAccountContext';
 import { paymentInvoiceRepository, paymentTransactionRepository } from '@/lib/repositories/PaymentRepository';
 import { paymentPlanRepository } from '@/lib/repositories/PaymentPlanRepository';
-import { paymentPlanSubscriptionRepository } from '@/lib/repositories/PaymentPlanSubscriptionRepository';
+import {
+  paymentPlanSubscriptionRepository,
+  type PlanSubscription,
+} from '@/lib/repositories/PaymentPlanSubscriptionRepository';
 import { schedulingBookingRepository } from '@/lib/repositories/SchedulingRepository';
 
 export interface RecordPlanPeriodDeps {
@@ -212,11 +215,30 @@ export async function recordPlanPeriodPaid(
     );
   }
 
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * WHICH BOOKING THIS PAYMENT IS FOR, read as late as possible.
+   *
+   * The plan row above was read before two Stripe calls, and on a card plan it
+   * can still be unlinked at that moment: the period and the subscription are
+   * joined to the booking by separate writes, and `invoice.paid` can land
+   * between them. Live case 2026-12-07: booking 07:28:38.28, this payment
+   * 40.37 with no booking and no client, the plan's link 40.49. The Money page
+   * then showed the payment as an order of its own.
+   *
+   * So when the plan has no booking, the period this payment settles is asked,
+   * here, right before the insert. Only OUR row, and only the plan owner's:
+   * the read is scoped by `user_id` and the row's `user_id` is checked again.
+   * Stripe metadata is never used for this (tenant-isolation-guard).
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  const links = await resolvePeriodLinks(plan.data, periodsPaid, log);
+
   const { data: periodTransaction, error: txError } =
     await paymentTransactionRepository.insertFromWebhookReturningId({
       user_id: plan.data.user_id,
-      contact_id: plan.data.contact_id,
-      booking_id: plan.data.booking_id,
+      contact_id: links.contactId,
+      booking_id: links.bookingId,
       service_id: plan.data.service_id,
       amount,
       currency,
@@ -253,6 +275,33 @@ export async function recordPlanPeriodPaid(
     transactionId: periodTransaction?.id ?? null,
   });
 
+  /*
+   * STILL NO BOOKING? ASK ONCE MORE, NOW THAT THE ROW EXISTS.
+   *
+   * `linkPaymentsToBooking` stamps the periods first and the plan's charges
+   * second. If it stamped the period after the read above but stamped charges
+   * before this insert landed, neither side saw the other. Re-reading after
+   * the insert closes that: whichever runs second sees the first one's write.
+   * Same scoped read, same scoped, idempotent stamp the linker uses.
+   */
+  if (!links.bookingId) {
+    const late = await resolvePeriodLinks(plan.data, periodsPaid, log);
+
+    if (late.bookingId) {
+      links.bookingId = late.bookingId;
+      const { error: healError } = await paymentTransactionRepository.linkPlanChargesToBooking(
+        plan.data.user_id,
+        subscriptionId,
+        { bookingId: late.bookingId, contactId: late.contactId }
+      );
+      if (healError) {
+        // Not fatal: the money is recorded, and the Money page groups it under
+        // its booking through the period anyway.
+        log.warn({ err: healError, subscriptionId }, 'Plan period recorded but not yet joined to its booking');
+      }
+    }
+  }
+
   const { data: nextPeriod } = await paymentPlanRepository.findNextPendingPeriod(plan.data.id);
 
   await paymentPlanSubscriptionRepository.recordPeriodPaid(plan.data.id, periodsPaid, {
@@ -274,15 +323,18 @@ export async function recordPlanPeriodPaid(
    * Idempotent and safe for the immediate path too, where `finalize` already
    * wrote `paid`: this writes the same value again.
    */
-  if (plan.data.booking_id) {
-    const { error: bookingError } = await schedulingBookingRepository.markPaidForOwner(plan.data.booking_id, plan.data.user_id);
+  /* The booking resolved above, not only the plan row's: a plan whose link
+     landed late still has a booking to bring up to date. */
+  const bookingId = links.bookingId;
+  if (bookingId) {
+    const { error: bookingError } = await schedulingBookingRepository.markPaidForOwner(bookingId, plan.data.user_id);
 
     if (bookingError) {
       // Not fatal: the money is recorded, which is the part that must not be
       // lost. A booking reading `pending` beside a recorded payment is visible
       // and repairable; failing here would risk the period instead.
       log.error(
-        { err: bookingError, bookingId: plan.data.booking_id },
+        { err: bookingError, bookingId },
         'Plan period recorded but the booking still reads unpaid'
       );
     }
@@ -293,4 +345,65 @@ export async function recordPlanPeriodPaid(
     'Plan period recorded'
   );
   return true;
+}
+
+/** The booking and client a plan payment is written with. */
+export interface PeriodLinks {
+  bookingId: string | null;
+  contactId: string | null;
+}
+
+/**
+ * The booking and client for one plan payment: the plan row's own when it has
+ * them, otherwise the period's.
+ *
+ * Fills only what the plan row is missing. The period's booking is taken only
+ * when the plan names none, and its client only when the plan names none and
+ * the two agree on the booking, so the payment can never carry a booking from
+ * one source and a client from another.
+ *
+ * OURS ONLY: the read is scoped to the plan owner, and the row's `user_id` is
+ * compared again here, so a period of another business is never used even if
+ * a scope were lost on the way. Nothing is taken from Stripe.
+ *
+ * Never throws: a failed read leaves the plan's own values, which is what was
+ * written before this existed.
+ */
+export async function resolvePeriodLinks(
+  plan: Pick<PlanSubscription, 'id' | 'user_id' | 'booking_id' | 'contact_id'>,
+  installmentNumber: number,
+  log: Logger
+): Promise<PeriodLinks> {
+  const own: PeriodLinks = { bookingId: plan.booking_id, contactId: plan.contact_id };
+
+  // The plan already knows both: nothing to ask, and no extra read.
+  if (own.bookingId && own.contactId) return own;
+
+  const { data: period, error } = await paymentPlanRepository.findPeriodLinks(
+    plan.user_id,
+    plan.id,
+    installmentNumber
+  );
+
+  if (error || !period) return own;
+
+  if (period.user_id !== plan.user_id) {
+    log.error(
+      { planId: plan.id, installmentNumber },
+      'Plan period belongs to another owner - not using its booking'
+    );
+    return own;
+  }
+
+  if (!own.bookingId) {
+    if (!period.booking_id) return own;
+    return { bookingId: period.booking_id, contactId: period.contact_id ?? own.contactId };
+  }
+
+  // The plan has a booking but no client: borrow the period's only if it is the same sale.
+  if (period.booking_id === own.bookingId && period.contact_id) {
+    return { bookingId: own.bookingId, contactId: period.contact_id };
+  }
+
+  return own;
 }

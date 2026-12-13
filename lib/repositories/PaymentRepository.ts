@@ -572,6 +572,54 @@ export class PaymentTransactionRepository {
   }
 
   /**
+   * Join a payment plan's charges to the booking they paid for.
+   *
+   * A plan period is recorded the moment Stripe says `invoice.paid`, and on a
+   * card plan that can land before the plan is linked to its booking. Live case
+   * 2026-12-07: the charge was written 0.12s before the link, with no booking
+   * and no client, and showed on the Money page as an order of its own.
+   *
+   * Found by the Stripe subscription id every plan charge carries in
+   * `metadata.subscription_id` (written by `recordPlanPeriodPaid`), so it does
+   * not depend on the period's `transaction_id` having landed yet.
+   *
+   * SCOPED and IDEMPOTENT: `user_id`, and only rows with no booking yet, so a
+   * charge already joined is never moved and a second call changes nothing.
+   * The payload is built here, field by field. A null `contactId` leaves the
+   * client column alone rather than blanking it.
+   *
+   * @returns how many charges were joined.
+   */
+  async linkPlanChargesToBooking(
+    userId: string,
+    stripeSubscriptionId: string,
+    link: { bookingId: string; contactId: string | null }
+  ): Promise<PaymentRepositoryResult<number>> {
+    try {
+      const stamp: { booking_id: string; contact_id?: string } = { booking_id: link.bookingId };
+      if (link.contactId) stamp.contact_id = link.contactId;
+
+      const { data, error } = await this.supabase
+        .from('payment_transactions')
+        .update(stamp)
+        .eq('user_id', userId)
+        .eq('metadata->>source', 'payment_plan')
+        .eq('metadata->>subscription_id', stripeSubscriptionId)
+        .is('booking_id', null)
+        .select('id');
+
+      if (error) throw error;
+      return { data: data?.length ?? 0, error: null };
+    } catch (error) {
+      logger.error(
+        { err: error, stripeSubscriptionId, bookingId: link.bookingId },
+        'Could not join the plan charges to their booking'
+      );
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
    * Money the business actually kept: what was paid, less what was returned.
    *
    * This filtered on `status = 'succeeded'` and summed the gross amount, which
@@ -2143,12 +2191,14 @@ export class PaymentInvoiceRepository {
       amount: number | null;
       refunded_amount: number | null;
       currency: string | null;
+      /** Settled on its own (`isSettledInvoice`): a webhook can stamp it before `status` moves. */
+      paid_at: string | null;
     }>
   > {
     try {
       const { data, error } = await this.supabase
         .from('payment_invoices')
-        .select('id, status, amount, refunded_amount, currency')
+        .select('id, status, amount, refunded_amount, currency, paid_at')
         .eq('id', id)
         .eq('user_id', userId)
         .maybeSingle();
@@ -2161,6 +2211,7 @@ export class PaymentInvoiceRepository {
           amount: number | null;
           refunded_amount: number | null;
           currency: string | null;
+          paid_at: string | null;
         } | null,
         error: null,
       };
@@ -2210,6 +2261,54 @@ export class PaymentInvoiceRepository {
       return { data: (data ?? []) as Array<{ id: string; status: string }>, error: null };
     } catch (error) {
       logger.error({ err: error, bookingId, userId }, 'Failed to read the open invoices of a booking');
+      return { data: null, error: error as Error };
+    }
+  }
+
+  /**
+   * The open bills of a booking that carry a Stripe invoice, oldest first.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * Read by `billStage` before it raises an invoice for a card plan's period.
+   * Stripe raises those periods' bills itself and `mirrorPlanBill` reflects
+   * them here; when the join to the period was missed, the dated-stage billing
+   * used to bill the same period a second time once the plan ended (live case
+   * 2026-11-25/26, `lib/payments/planPeriodBill.ts`).
+   *
+   * Open means `LIVE_INVOICE_STATUSES`, the same list `findOpenForBooking`
+   * uses: a paid bill is settled and a cancelled one is no longer owed, so
+   * neither can stand in for the period.
+   *
+   * Scoped by `user_id`. The caller decides which of these, if any, is the
+   * period's; this only lists them.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  async findOpenStripeBillsForBooking(
+    bookingId: string,
+    userId: string
+  ): Promise<
+    PaymentRepositoryResult<Array<{ id: string; amount: number; currency: string | null; status: string }>>
+  > {
+    try {
+      const { data, error } = await this.supabase
+        .from('payment_invoices')
+        .select('id, amount, currency, status')
+        .eq('user_id', userId)
+        .eq('booking_id', bookingId)
+        .not('stripe_invoice_id', 'is', null)
+        .in('status', [...LIVE_INVOICE_STATUSES])
+        .order('created_at', { ascending: true });
+
+      if (error) throw error;
+      return {
+        data: (data ?? []) as Array<{ id: string; amount: number; currency: string | null; status: string }>,
+        error: null,
+      };
+    } catch (error) {
+      logger.error(
+        { err: error, bookingId, userId },
+        'Failed to read the open Stripe bills of a booking'
+      );
       return { data: null, error: error as Error };
     }
   }

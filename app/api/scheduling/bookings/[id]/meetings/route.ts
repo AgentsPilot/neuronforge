@@ -47,7 +47,7 @@ import {
   BookingSlotUnavailableError,
   BookingOnClosedDayError,
 } from '@/lib/services/BookingLifecycleService';
-import { isSlotTakenError } from '@/lib/business-os/bookingStatus';
+import { isSlotTakenError, isPackageBooking } from '@/lib/business-os/bookingStatus';
 import { schedulingServiceRepository } from '@/lib/repositories/SchedulingRepository';
 import { busyMeetings } from '@/lib/scheduling/busyMeetings';
 import { nextSessionSlots } from '@/lib/scheduling/nextSessionSlot';
@@ -202,7 +202,8 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
       (
         await supabaseServer
           .from('scheduling_meetings')
-          .select('id, start_time, end_time, meeting_status')
+          /* `session_number` and `replaces_meeting_id` for `isPackageBooking`. */
+          .select('id, start_time, end_time, meeting_status, session_number, replaces_meeting_id')
           .eq('booking_id', id)
           .eq('user_id', user.id)
           .not('session_number', 'is', null)
@@ -247,7 +248,9 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
      */
     const { data: container } = await supabaseServer
       .from('scheduling_bookings')
-      .select('timezone, status, meeting_status')
+      /* `parent_booking_id` for `isPackageBooking` below: a legacy package
+         child is a package session whatever its meetings say. */
+      .select('timezone, status, meeting_status, parent_booking_id')
       .eq('id', containerId)
       .eq('user_id', user.id)
       .maybeSingle();
@@ -272,6 +275,25 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
     const shape = proposal?.sessions as
       | { dates?: unknown[]; bill_per_session?: boolean; duration_minutes?: number }
       | null;
+
+    /*
+     * A single booking whose no-show was made up has numbered rows too, so it
+     * reached this point and was offered a package-style replacement the POST
+     * now refuses (`not_a_package`). Same predicate, same answer as a booking
+     * with no meetings at all. Legacy children never get here (no numbered
+     * rows); a legacy CHILD id is caught by its `parent_booking_id`; a package
+     * has a sold session or a quote, so it passes.
+     */
+    if (
+      !isPackageBooking({
+        meetings: sessionRows,
+        soldByProposal: Boolean(proposal),
+        isLegacyChild: Boolean(container?.parent_booking_id),
+      })
+    ) {
+      requestLogger.info({ containerId }, 'No replacement offered: a single booking is not a package');
+      return NONE;
+    }
 
     const perSession = shape?.bill_per_session === true;
     const agreed = Array.isArray(shape?.dates) ? shape!.dates!.length : 0;
@@ -567,7 +589,9 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
      */
     const { data: sessionMeetings } = await supabaseServer
       .from('scheduling_meetings')
-      .select('id, session_number, meeting_status')
+      /* `replaces_meeting_id` for `isPackageBooking` below: tells a sold
+         session from a make-up. */
+      .select('id, session_number, meeting_status, replaces_meeting_id')
       .eq('booking_id', containerId)
       .eq('user_id', user.id)
       .not('session_number', 'is', null)
@@ -592,6 +616,42 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
       .eq('package_booking_id', containerId)
       .eq('user_id', user.id)
       .maybeSingle();
+
+    /*
+     * ── NUMBERED MEETINGS ARE NOT A SALE ────────────────────────────────────
+     *
+     * `asMeetings` only asks whether numbered rows exist, and a make-up on an
+     * ordinary one-meeting booking is numbered too (`bookMakeUpSession`). So a
+     * single booking whose no-show was made up (122bde3a) passed the check
+     * above, and an extra session could be hung off something nobody sold as a
+     * block. The same refusal as a booking with no meetings, from the shared
+     * predicate the drawer uses, so the button and the route cannot disagree.
+     *
+     * Only on the meeting shape: legacy children ARE a package. A package has a
+     * sold session or a selling quote, so it never stops here.
+     */
+    if (
+      asMeetings &&
+      !isPackageBooking({
+        meetings: sessionMeetings ?? [],
+        soldByProposal: Boolean(proposal),
+        /* No `hasChildBookings`: `asMeetings` already means no children, and a
+           legacy child was refused at the top (`parent_booking_id`). */
+      })
+    ) {
+      requestLogger.info(
+        { containerId },
+        'Refused: a single booking with a make-up is not a package'
+      );
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'not_a_package',
+          error: 'This is a single booking, not a package. Create a new booking to arrange another meeting.',
+        },
+        { status: 400 }
+      );
+    }
 
     const perSession = Boolean(
       (proposal?.sessions as { bill_per_session?: boolean } | null)?.bill_per_session

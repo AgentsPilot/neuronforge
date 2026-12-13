@@ -225,7 +225,7 @@
                       },
                       "quote": {
                         "type": "string",
-                        "description": "The client's own words, verbatim, at most 200 characters."
+                        "description": "REQUIRED for every outcome. The client's own words, verbatim, in their language, at most 200 characters. Empty only when the message itself is empty or unreadable."
                       },
                       "suggested_reply": {
                         "type": "string",
@@ -247,7 +247,8 @@
                     },
                     "required": [
                       "outcome",
-                      "reason"
+                      "reason",
+                      "quote"
                     ]
                   },
                   "output_variable": "decision"
@@ -299,6 +300,7 @@
                           "description": "{{decision.quote}}\n\n{{decision.reason}}",
                           "source_thread_id": "{{current_reply.thread_id}}",
                           "draft_body": "{{decision.body}}",
+                          "client_message": "{{full_message.emails.0.body}}",
                           "source_draft_id": "{{draft_result.draft_id}}"
                         }
                       },
@@ -352,7 +354,8 @@
                           "title": "{{current_reply.subject}}",
                           "description": "{{decision.quote}}\n\n{{decision.reason}}",
                           "source_thread_id": "{{current_reply.thread_id}}",
-                          "draft_body": "{{decision.suggested_reply}}"
+                          "draft_body": "{{decision.suggested_reply}}",
+                          "client_message": "{{full_message.emails.0.body}}"
                         }
                       },
                       "output_variable": "escalation_note",

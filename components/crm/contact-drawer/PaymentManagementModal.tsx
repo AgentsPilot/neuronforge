@@ -1089,9 +1089,20 @@ export function PaymentManagementModal({
                                   {t('crm.payment.bill_it_hint')}
                                 </span>
                               )}
-                              {!stopped && !stage.invoiceId && stage.trigger === 'date' && stage.dueDate && (
+                              {!stopped && !stage.invoiceId && stage.trigger === 'date' && stage.dueDate && !stage.held && (
                                 <span className="mt-0.5 block text-[11px] text-[var(--v2-text-muted)]">
                                   {t('crm.payment.bills_automatically')} {stageDate(stage.dueDate)}
+                                </span>
+                              )}
+                              {/*
+                                Held by the biller: Stripe ended this card plan
+                                without a clear reason, and nothing is invoiced
+                                until the owner answers in Needs-you (money fix
+                                A-F3). Saying it bills itself would be false.
+                              */}
+                              {!stopped && !stage.invoiceId && stage.held && (
+                                <span className="mt-0.5 block text-[11px] text-amber-700 dark:text-amber-400">
+                                  {t('crm.payment.held_for_owner')}
                                 </span>
                               )}
                             </div>

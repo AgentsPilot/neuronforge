@@ -48,6 +48,7 @@ import type { GateSender, JobId } from '@/lib/business-os/jobs/jobs';
 import { automationById as catalogueAgentById } from '@/lib/business-os/automations/catalog';
 import { isStrangerEmailEnquiry } from '@/lib/business-os/leads/emailEnquiry';
 import { stillAStranger } from '@/lib/business-os/leads/stillAStranger';
+import { cleanClientMessage } from '@/lib/business-os/mail/clientMessage';
 import {
   cancelBooking,
   createBooking,
@@ -2183,6 +2184,26 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
        */
       const writtenByAnAgent = ctx.consumer === 'kernel';
 
+      /*
+       * THE CLIENT'S OWN MESSAGE, CLEANED ONCE, HERE (ClickUp 1gaepaw148e).
+       *
+       * The receptionist hands over the raw body it fetched. Trimmed of the
+       * quoted thread and signature and capped, for every provider alike; an
+       * empty body or an unresolved template becomes NULL rather than a blank
+       * the card would show as a message. Only touched when supplied.
+       */
+      const written: Record<string, unknown> = { ...data };
+      if ('client_message' in written) {
+        /* AGENT PATH ONLY (SA review). It is the client's own words as fetched
+           from the mailbox; a note typed in chat is not that, so the chat may
+           read the field but never set it. */
+        if (writtenByAnAgent) {
+          written.client_message = cleanClientMessage(written.client_message);
+        } else {
+          delete written.client_message;
+        }
+      }
+
       return crmActivityRepository.create({
         user_id: ctx.userId,
         activity_type: 'note',
@@ -2191,7 +2212,7 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
         // what the system inferred on their behalf.
         auto_logged: writtenByAnAgent,
         source_capability: writtenByAnAgent ? 'agent' : 'chat',
-        ...data,
+        ...written,
       } as Parameters<typeof crmActivityRepository.create>[0]) as Promise<RepoResult<unknown>>;
     },
   },

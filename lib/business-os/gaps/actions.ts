@@ -136,6 +136,14 @@ export const NEEDS_YOU_ACTIONS: Readonly<Record<NonNullable<GapAction>, NeedsYou
   send_invoice: { jobId: 'none', reaction: SCREEN('opens the booking; the amount and date are decided there') },
   /* Navigates: the owner confirms a handover. */
   mark_delivered: { jobId: 'none', reaction: SCREEN('opens the booking; the handover is confirmed there') },
+  /*
+   * Money fix A-F3: lifts the hold on a plan Stripe ended without a clear
+   * reason, so the biller invoices it. Sends nothing to the client itself.
+   */
+  keep_billing: {
+    jobId: 'none',
+    reaction: RECORDED('app/api/business-os/payment-plans/[id]/keep-billing/route.ts'),
+  },
 };
 
 /** The job a Needs-you press does, or null when it sends nothing to a client. */

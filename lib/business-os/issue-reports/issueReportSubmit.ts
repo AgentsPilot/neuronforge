@@ -31,6 +31,7 @@ import {
   ISSUE_REPORT_PAGE_MAX_LENGTH,
 } from '@/lib/business-os/issue-reports/issueReportModel';
 import { hasIssueReportInvisibleCodePoint } from '@/lib/business-os/issue-reports/issueReportInvisibleCodePoints';
+import { issueReportBrowserContextSchema } from '@/lib/business-os/issue-reports/issueReportContext';
 
 /** U+0000. Postgres `text` cannot hold it, so it is refused before the insert (CO-2). */
 const NUL = String.fromCharCode(0);
@@ -65,6 +66,11 @@ export function hasControlCharacter(value: string): boolean {
  *   leading space fails the `/` rule. Record ids are not replaced here (SA Q5:
  *   the browser does it in 1.5). The message is NOT checked against that
  *   table: a right-to-left mark is ordinary in Hebrew text.
+ * - `context` (user side workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_5_WORKPLAN.md
+ *   D-7): optional, the browser half of the M2 context. Unknown keys INSIDE it
+ *   are stripped (requirement 2.1); the body itself stays strict. The route
+ *   drops it when M2 is not open for the account, stamps the server half, and
+ *   redacts again before storing.
  */
 export const issueReportSubmitBodySchema = z
   .object({
@@ -90,6 +96,7 @@ export const issueReportSubmitBodySchema = z
         codePoints(value) <= ISSUE_REPORT_PAGE_MAX_LENGTH,
       { message: 'page' }
     ),
+    context: issueReportBrowserContextSchema.optional(),
   })
   .strict();
 
@@ -117,6 +124,13 @@ export const ISSUE_REPORT_RATE_LIMITS = {
 } as const satisfies Record<string, AccountRateLimitRule>;
 
 export type IssueReportRateWindow = keyof typeof ISSUE_REPORT_RATE_LIMITS;
+
+/**
+ * User side workplan, SA RC-3 (requirement G-7): the windows a 429 can name in
+ * its additive `window` field, so the form picks the hourly or the daily
+ * banner from this and never from `retryAfterSeconds`.
+ */
+export const ISSUE_REPORT_RATE_WINDOWS: readonly IssueReportRateWindow[] = ['hourly', 'daily'];
 
 /** The stable `code` of every refusal; the 1.5 form translates these (SR-8). */
 export const ISSUE_REPORT_SUBMIT_CODES = {

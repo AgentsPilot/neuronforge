@@ -51,6 +51,8 @@ const GAP_ID_SET: Readonly<Record<GapId, true>> = {
   delivery_unconfirmed: true,
   refund_requested: true,
   held_for_approval: true,
+  refund_not_completed: true,
+  plan_ended_unclear: true,
 };
 
 export const GAP_IDS = Object.keys(GAP_ID_SET) as [GapId, ...GapId[]];

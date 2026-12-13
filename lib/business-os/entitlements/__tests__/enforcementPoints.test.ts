@@ -641,6 +641,11 @@ describe('backward: a gate cannot ship unregistered', () => {
       why: 'Plan payments P-6a.2 (workplan §5.5, SA C-4): on `customer.subscription.deleted` it records the `subscription_ended` money history row and the BOS_BILLING_SUBSCRIPTION_ENDED audit. `resolveAccountId` is the account seam for the id taken from our billing row (SR-8); `RecordPlanChangeInput` is the TYPE of its audit port. It writes no plan row, invalidates nothing, calls no `check()` / `decide()` and refuses nothing by plan; on an owner-ended `.deleted` it hands off to the after-plan port (`afterPlanMove.ts`, registered separately, D3.1 / SX-2b).',
     },
     {
+      file: 'lib/business-os/issue-reports/issueReportPlanLabel.ts',
+      symbols: ['getEntitlementConfig', 'getEntitlementService', 'planLabel', 'resolveAccountId'],
+      why: 'Issue reporting user side (workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_5_WORKPLAN.md D-9, SA Q-S1): display of the plan name in a support report; never refuses anything. It reads the account snapshot (`getEntitlementService().getSnapshot` through `resolveAccountId`) and names its basis with `planLabel` / `getEntitlementConfig`, so the report says which plan the account was on. It calls no `check()` / `decide()`, grants nothing, and a failed read only leaves the plan out of the report.',
+    },
+    {
       file: 'lib/business-os/billing/readPaymentNotice.ts',
       symbols: ['getEntitlementConfig', 'getEntitlementMode', 'getEntitlementService', 'planLabel', 'resolveAccountId'],
       why: 'Plan payments P-6a.2 (workplan §5.6, SA C-13): the owner payment banner read for the Business OS layout. It reads the session account snapshot (`getEntitlementService` through `resolveAccountId`) for the lifecycle state and grace end, `getEntitlementMode` only to know whether the effective mode is `enforce` (no "paused" wording before S-5, SA Q-5), and `planLabel` / `getEntitlementConfig` for the plan name. DISPLAY ONLY, like readPlanBadge: it refuses nothing, grants nothing and calls no `check()` / `decide()`.',

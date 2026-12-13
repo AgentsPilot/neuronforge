@@ -38,6 +38,8 @@
  * @module lib/payments
  */
 
+import { chargedOnInvoice, overpaidOf } from './overpaid';
+
 /** How money was collected. A property of the event, not a tab it lives in. */
 export type CollectionMethod = 'direct' | 'invoice' | 'plan';
 
@@ -158,6 +160,16 @@ export interface MoneyBooking {
    */
   clientName?: string | null;
   /**
+   * Who called the booking off (`scheduling_bookings.cancelled_by`: 'owner',
+   * 'client' or 'system'), and the appointment's own time with no fallback
+   * (`start_time`; `startTime` above falls back to the order date for a
+   * product). Both for the Money card's story only. Optional.
+   */
+  cancelledBy?: string | null;
+  meetingAt?: string | null;
+  /** When the booking was made (`created_at`), for the card's "Booked" step. */
+  createdAt?: string | null;
+  /**
    * The package this booking is a session OF, if it is one.
    *
    * ───────────────────────────────────────────────────────────────────────────
@@ -239,6 +251,24 @@ export interface MoneyPeriod {
    * has not been updated still type-checks; absent reads as no refund.
    */
   refundedAmount?: number | null;
+  /**
+   * The meeting this period bills, for a plan paid after each meeting.
+   *
+   * Read from `payment_plan_installments.meeting_id` and the meeting itself, so
+   * the order card can say "Meeting 1, Dec 9, passed, not marked yet" and the
+   * schedule can say "after meeting 1" where it used to print "Due · —".
+   * `status` is `scheduling_meetings.meeting_status`: `held`, `no_show`,
+   * `cancelled`, or null while the owner has not marked it. Optional: absent
+   * on a dated period and from any caller that does not read meetings.
+   */
+  meeting?: {
+    id: string;
+    startTime: string | null;
+    status: string | null;
+    number: number | null;
+  } | null;
+  /** When this period was called off (`payment_plan_installments.cancelled_at`), for the card's event order. */
+  cancelledAt?: string | null;
 }
 
 export interface MoneyPlan {
@@ -270,6 +300,17 @@ export interface MoneyEntry {
   status: MoneyStatus;
   amount: number;
   refunded: number;
+  /**
+   * How much MORE than this invoice's bill its payments took, before any
+   * refund. Absent or 0 on every ordinary entry, and always absent on a loose
+   * payment, whose amount IS the charge.
+   *
+   * Money audit 2026-12-11 (#1-display): a ₪46.66 invoice charged ₪93.32 at
+   * Stripe showed nowhere. Collected deliberately stays the BILL (a refund
+   * eats this excess first, see `collectedOf`); only the owner's note reads
+   * it, through `overpaidByCurrency`, net of what was already given back.
+   */
+  overpaid?: number;
   /**
    * WHEN that `refunded` figure went back, when the source recorded it.
    *
@@ -385,6 +426,12 @@ export interface MoneyItem {
    * settled and was then returned, which is `cancelled` and `refunded` at once.
    */
   bookingCancelled?: boolean;
+  /** Who called it off, when the booking says ('owner' / 'client' / 'system'). */
+  bookingCancelledBy?: string | null;
+  /** The appointment's time, when the booking has one. */
+  bookingMeetingAt?: string | null;
+  /** When the booking was made. */
+  bookingCreatedAt?: string | null;
   title: string;
   status: MoneyStatus;
   /** `mixed` when a booking's entries were collected in more than one way. */
@@ -401,6 +448,13 @@ export interface MoneyItem {
   contactName: string | null;
   entries: MoneyEntry[];
   plan?: MoneyPlan;
+  /**
+   * Set when this order came from a quote the client accepted, with the day
+   * they accepted it. Added by the Money route after grouping (one read of
+   * `proposals`), for the order timeline's "Quote accepted" step. Absent means
+   * no quote, or a caller that does not read quotes.
+   */
+  quote?: { acceptedAt: string | null };
 
   /**
    * True when this row IS the money, so there is nothing to nest under it.
@@ -424,9 +478,14 @@ function entryStatus(
   invoice: MoneyInvoice | null,
   transactions: MoneyTransaction[],
   refunded: number,
-  amount: number
+  amount: number,
+  /* What the payments actually took. "Refunded in full" is measured against
+     THAT, as the database trigger measures it: a doubled charge with the
+     duplicate refunded is partly refunded, not "you kept 0". Defaults to the
+     bill, which is today's comparison for every ordinary entry. */
+  charged: number = amount
 ): MoneyStatus {
-  if (refunded > 0) return refunded >= amount ? 'refunded' : 'partially_refunded';
+  if (refunded > 0) return refunded >= Math.max(amount, charged) ? 'refunded' : 'partially_refunded';
 
   if (transactions.some(t => ['succeeded', 'refunded'].includes(t.status))) return 'paid';
 
@@ -613,12 +672,18 @@ function buildEntries(
 
     const settlement = settling.find(t => t.paid_at);
 
+    /* What the payments took, beside what was billed. A separate figure, not a
+       new `amount`: see `MoneyEntry.overpaid`. */
+    const charged = chargedOnInvoice(invoice.currency, settling);
+    const overpaid = overpaidOf(Number(invoice.amount), charged);
+
     return {
       key: invoice.id,
       method: 'invoice' as const,
-      status: entryStatus(invoice, settling, refunded, Number(invoice.amount)),
+      status: entryStatus(invoice, settling, refunded, Number(invoice.amount), charged),
       amount: Number(invoice.amount),
       refunded,
+      ...(overpaid > 0 ? { overpaid } : {}),
       /*
        * `date` below deliberately stays the PAID date for a refunded invoice,
        * unlike the loose-payment branch, which leads with the refund. The two
@@ -821,6 +886,9 @@ export function buildMoneyItems(input: BuildMoneyItemsInput): MoneyItem[] {
          payment and a voided invoice are different events, and only one of
          them leaves a trace in `flow.cancelled`. */
       bookingCancelled: String(booking.status ?? '') === 'cancelled',
+      bookingCancelledBy: booking.cancelledBy ?? null,
+      bookingMeetingAt: booking.meetingAt ?? null,
+      bookingCreatedAt: booking.createdAt ?? null,
       title: booking.title,
       /* The plan goes in too: without it a part-paid order reports `paid`
          while its later stages are still owed. See `rollUpStatus`. */
@@ -946,6 +1014,9 @@ export function buildMoneyItems(input: BuildMoneyItemsInput): MoneyItem[] {
       /* The twin of the builder above; both must set it or a plan-only order
          loses the fact that its job was called off. */
       bookingCancelled: String(booking.status ?? '') === 'cancelled',
+      bookingCancelledBy: booking.cancelledBy ?? null,
+      bookingMeetingAt: booking.meetingAt ?? null,
+      bookingCreatedAt: booking.createdAt ?? null,
       title: booking.title,
       // Every period here is unbilled by definition, so nothing has been asked
       // for yet — which is what `awaiting_payment` means on this list.
@@ -1121,6 +1192,37 @@ export interface MoneyTotals extends MoneyCurrencyTotals {
  */
 /** Settled: the money arrived, whatever happened to it afterwards. */
 const COLLECTED_STATUSES: MoneyStatus[] = ['paid', 'partially_refunded', 'refunded'];
+
+/**
+ * What a settled entry kept: the BILL, net of refunds, where a refund comes off
+ * any excess the client paid above the bill first.
+ *
+ * With no excess (`overpaid` 0, every ordinary entry) this is exactly
+ * `amount - refunded`, the figure it always was. On an invoice charged twice
+ * and then refunded the duplicate, it stays the bill instead of falling to 0
+ * (money audit 2026-12-11, D-10). Never above the bill: the excess is reported
+ * by `overpaidByCurrency`, not added here (SA, Fix C review point 1).
+ */
+function collectedOf(entry: MoneyEntry): number {
+  return entry.amount - Math.max(0, entry.refunded - (entry.overpaid ?? 0));
+}
+
+/**
+ * Money a client paid above the bill and has NOT been given back, one figure
+ * per currency, never summed across them. Empty when there is none.
+ *
+ * Net of refunds on purpose: once the owner returns the excess the note it
+ * drives must go away (a fixed issue never alerts again).
+ */
+export function overpaidByCurrency(item: MoneyItem): Array<{ currency: string; amount: number }> {
+  const byCurrency = new Map<string, number>();
+  for (const entry of item.entries) {
+    const open = Math.max(0, (entry.overpaid ?? 0) - entry.refunded);
+    if (open <= 0) continue;
+    byCurrency.set(entry.currency, (byCurrency.get(entry.currency) ?? 0) + open);
+  }
+  return [...byCurrency].map(([currency, amount]) => ({ currency, amount: Math.round(amount * 100) / 100 }));
+}
 
 /**
  * Asked for and not yet settled.
@@ -1456,7 +1558,7 @@ export function itemFlow(item: MoneyItem): MoneyCurrencyTotals {
     flow.refunded += entry.refunded;
 
     if (COLLECTED_STATUSES.includes(entry.status)) {
-      flow.collected += entry.amount - entry.refunded;
+      flow.collected += collectedOf(entry);
     } else if (OUTSTANDING_STATUSES.includes(entry.status)) {
       flow.outstanding += entry.amount;
       if (isLateEntry(entry, today)) flow.overdue += entry.amount;
@@ -1512,8 +1614,8 @@ export function totalMoney(items: MoneyItem[]): MoneyTotals {
     bucket.refunded += entry.refunded;
 
     if (COLLECTED_STATUSES.includes(entry.status)) {
-      collected += entry.amount - entry.refunded;
-      bucket.collected += entry.amount - entry.refunded;
+      collected += collectedOf(entry);
+      bucket.collected += collectedOf(entry);
     } else if (OUTSTANDING_STATUSES.includes(entry.status)) {
       outstanding += entry.amount;
       bucket.outstanding += entry.amount;

@@ -46,6 +46,7 @@
 
 import { createLogger } from '@/lib/logger';
 import { supabaseServer } from '@/lib/supabaseServer';
+import { paymentTransactionRepository } from '@/lib/repositories/PaymentRepository';
 import { resolveUserConnectAccounts } from './stripeAccountContext';
 
 const logger = createLogger({ module: 'LinkPaymentsToBooking' });
@@ -432,8 +433,33 @@ export async function linkPaymentsToBooking(
           .select('id')
       : { data: [] as Array<{ id: string }> };
 
+    /*
+     * ── AND EVERY CHARGE OF THIS PLAN, NOT ONLY THE ONES REACHED ABOVE ──────
+     *
+     * The step above finds charges only through periods stamped IN THIS CALL
+     * that already carry `transaction_id`. Live case 2026-12-07 missed both
+     * ways: the period was already linked, and its `transaction_id` landed a
+     * moment after. The charge stayed with no booking and showed on the Money
+     * page as an order of its own, and `booking-money-reconcile` skips any
+     * booking with a linked period, so nothing healed it.
+     *
+     * Every plan charge names its Stripe subscription in
+     * `metadata.subscription_id`, so it is found by that. Scoped by owner,
+     * only rows with no booking, so it is idempotent.
+     *
+     * DELIBERATELY AFTER the period stamp: `recordPlanPeriodPaid` re-reads the
+     * period after writing its charge, so whichever of the two runs second
+     * sees the other's write.
+     */
+    const byPlan = await paymentTransactionRepository.linkPlanChargesToBooking(
+      userId,
+      found.id,
+      { bookingId, contactId }
+    );
+    const planCharges = byPlan.data ?? 0;
+
     const result: LinkPaymentsResult = {
-      transactions: charges.data?.length ?? 0,
+      transactions: (charges.data?.length ?? 0) + planCharges,
       subscriptions: subs.data?.length ?? 0,
       installments: stages.data?.length ?? 0,
       planId,

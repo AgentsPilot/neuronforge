@@ -56,6 +56,14 @@ export const PAID_HISTORY_MONTHS = 12;
 export const SEND_CHECK_REASONS = ['amount_over_normal', 'not_enough_history', 'never_paid', 'check_unreadable'] as const;
 export type SendCheckReason = (typeof SEND_CHECK_REASONS)[number];
 
+/**
+ * A reminder for a duplicate bill on a booking already paid on another,
+ * identical invoice (money audit #11). Decided from reads in
+ * `sendCheckFacts.ts`, not by the pure checks above; `held.reason.<code>`
+ * copy in en/he/es like the rest.
+ */
+export const BOOKING_PAID_ON_ANOTHER_INVOICE = 'booking_paid_on_another_invoice';
+
 /** One paid invoice or payment in the history, as the reads return it. */
 export interface PaidInvoiceAmount {
   amount: number;

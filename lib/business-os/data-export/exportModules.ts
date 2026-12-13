@@ -180,11 +180,13 @@ export const EXPORT_MODULES: readonly ExportModuleDefinition[] = [
     on: true,
   },
   {
-    // The names are drafts for Barak's diff review (workplan K-4). Off until 1.5 (SA Q4).
+    // The names are drafts for Barak's diff review (workplan K-4). Switched on in
+    // slice 1.5 (named acceptance criterion; user side workplan task A.11), so
+    // every report a customer can submit is in their export.
     id: 'issue_reports',
     name: { en: 'Reported issues', he: 'דיווחים על תקלות', es: 'Problemas reportados' },
     sections: ['issue_reports'],
-    on: false,
+    on: true,
   },
 ];
 

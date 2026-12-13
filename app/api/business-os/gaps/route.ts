@@ -960,6 +960,17 @@ export async function GET(request: NextRequest) {
           /* The agent's proposed reply, and the draft it became. */
           draftBody: item.draftBody ?? null,
           draftId: item.draftId ?? null,
+          /*
+           * Whether the agent ANSWERED (wrote the draft) or handed it over.
+           * Missing from this list, so every drafted reply read "The agent
+           * could not answer this one" and the owner had no sign a draft was
+           * waiting (ClickUp 1gaepaw148e).
+           */
+          agentDrafted: item.agentDrafted ?? null,
+          /* The client's whole message, and when the agent acted on it.
+             Same reason: a field left off this list never reaches the card. */
+          clientMessage: item.clientMessage ?? null,
+          agentActedAt: item.agentActedAt ?? null,
           /* When they were last answered from the card. */
           answeredAt: item.answeredAt ?? null,
           /* How many conversations this person has open, when more than one. */

@@ -35,6 +35,8 @@ const HEAVY_MODULES = [
   // Upgrade modal UM-2 (workplan §4.5): the window opened from anywhere. `UpgradeModal.tsx`
   // itself stays static in Settings (SA Q-7), so it is deliberately not listed.
   'components/business-os/settings/StandaloneUpgradeModal',
+  // "Report an issue" (user side workplan task A.5): the drawer loads after the page.
+  'components/business-os/issue-report/IssueReportDrawer',
 ];
 
 /** Every non-test .ts/.tsx file under the scanned directories. */
@@ -124,12 +126,14 @@ describe('PERF-1: configuration and scheduling dialogs load lazily', () => {
     expect(code).toContain("import('@/components/business-os/SchedulingDialog')");
     expect(code).toContain("import('@/components/business-os/settings/StandaloneUpgradeModal')");
     expect(code).toContain("import('@/components/business-os/presence-tour')");
+    expect(code).toContain("import('@/components/business-os/issue-report/IssueReportDrawer')");
     /*
      * The count is pinned so a new dialog cannot be added without someone
      * reading this test and the rules above it. Raised from 3 to 4 when the
-     * Online presence tour was registered.
+     * Online presence tour was registered, and to 5 for the Report an issue
+     * drawer (issue reporting user side, task A.5).
      */
-    expect(code.match(/createLazyDialog</g)?.length).toBe(4);
+    expect(code.match(/createLazyDialog</g)?.length).toBe(5);
     expect(code).not.toContain('next/dynamic');
     expect(code).not.toMatch(/\.catch\(/);
   });

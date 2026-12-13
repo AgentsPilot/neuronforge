@@ -226,6 +226,45 @@ export class PaymentRefundRepository {
 
     return { data: error ? null : { count: count ?? null }, error };
   }
+
+  /**
+   * Money fix B #7a: this app's earlier refunds on ONE payment whose outcome is
+   * not known. `pending` with no Stripe id means the request went to Stripe and
+   * no answer came back (a lost reply), so the money may or may not have moved.
+   * `RefundService.refund` refuses a new refund on the payment until each of
+   * these is settled. Scoped by `user_id` AND `transaction_id`, as above.
+   */
+  async listUnconfirmed(
+    userId: string,
+    transactionId: string
+  ): Promise<PaymentRefundResult<UnconfirmedRefundRow[]>> {
+    const { data, error } = await this.supabase
+      .from('payment_refunds')
+      .select(UNCONFIRMED_REFUND_COLUMNS)
+      .eq('user_id', userId)
+      .eq('transaction_id', transactionId)
+      .eq('source', 'app')
+      .eq('status', 'pending')
+      .is('processor_refund_id', null)
+      .order('created_at', { ascending: true })
+      .limit(10);
+
+    return { data: error ? null : ((data ?? []) as unknown as UnconfirmedRefundRow[]), error };
+  }
+}
+
+/** The columns `listUnconfirmed` returns. */
+export const UNCONFIRMED_REFUND_COLUMNS = 'id, amount, currency, created_at, stripe_connect_account_id, idempotency_key';
+
+/** An app refund whose Stripe outcome is unknown (Money fix B #7a). */
+export interface UnconfirmedRefundRow {
+  id: string;
+  amount: number | string;
+  currency: string;
+  created_at: string;
+  stripe_connect_account_id: string | null;
+  /** So a replay of the same request is not blocked by its own row. */
+  idempotency_key: string;
 }
 
 // Singleton instance for convenience

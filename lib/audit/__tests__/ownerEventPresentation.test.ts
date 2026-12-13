@@ -49,6 +49,26 @@ describe('presentOwnerAuditRow', () => {
     expect(OWNER_NEUTRAL_EVENTS.has(action)).toBe(false);
   });
 
+  // Issue reporting slice 1.5 (SA 1.3 RC-9): the two support-email events are labelled;
+  // EMAIL_FAILED is neutral, so its operator details never reach the owner.
+  it('issue reporting 1.5: BOS_ISSUE_REPORT_EMAILED keeps its details and gains its label', () => {
+    const details = { reference: 'R-7K3M9Q2X', category_hint: 'bug' };
+    const shown = presentOwnerAuditRow({ action: 'BOS_ISSUE_REPORT_EMAILED', details });
+    expect(shown).toMatchObject({ details, owner_label: { en: 'Your report reached our support team' } });
+    expect(OWNER_NEUTRAL_EVENTS.has('BOS_ISSUE_REPORT_EMAILED')).toBe(false);
+  });
+
+  it('issue reporting 1.5: BOS_ISSUE_REPORT_EMAIL_FAILED is neutral, label only, no details', () => {
+    const shown = presentOwnerAuditRow({ action: 'BOS_ISSUE_REPORT_EMAIL_FAILED', details: { reference: 'R-7K3M9Q2X', attempts: 5 } });
+    expect(shown).toMatchObject({ details: {}, owner_label: { en: 'Problem report update' } });
+    expect(OWNER_NEUTRAL_EVENTS.has('BOS_ISSUE_REPORT_EMAIL_FAILED')).toBe(true);
+  });
+
+  it('issue reporting 1.5: only the two events the 1.5 row names are labelled (SA Q-S9)', () => {
+    const labelled = Object.keys(OWNER_EVENT_LABELS).filter((action) => action.startsWith('BOS_ISSUE_REPORT_'));
+    expect(labelled.sort()).toEqual(['BOS_ISSUE_REPORT_EMAILED', 'BOS_ISSUE_REPORT_EMAIL_FAILED']);
+  });
+
   it('an unlabelled row is returned unchanged (the same object)', () => {
     const row = { id: 'r2', action: 'USER_LOGIN', details: { a: 1 } };
     expect(presentOwnerAuditRow(row)).toBe(row);

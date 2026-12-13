@@ -100,8 +100,17 @@ describe('G-2: the language read is started before the payment hold, used only a
     // violated ordering rule when the ordering was never touched. What this
     // test is about is that the block comes AFTER the gate, so it pins the
     // opening, the last read, and the close.
+    //
+    // AND NOT BY ITS LAST READ EITHER (2026-12-13). Pinning `readSetupStance()`
+    // as the final entry was the same brittleness one step along: issue
+    // reporting added `readIssueReportingAccess()` as a sixth read, in the same
+    // block for the same reason, and the pattern could no longer close —
+    // reporting the ordering broken when a read had merely been appended. The
+    // two facts this test is actually about are that the language is read with
+    // the others and that the block comes after the gate, so it pins the
+    // opening, the language, and the close. Which read is last is not a rule.
     const all = text.search(
-      /await Promise\.all\(\[[\s\S]*?readPlanBadge\(\),[\s\S]*?initialLanguagePending,[\s\S]*?readSetupStance\(\),?\s*\]\)/
+      /await Promise\.all\(\[[\s\S]*?readPlanBadge\(\),[\s\S]*?initialLanguagePending,[\s\S]*?\]\)/
     );
     expect(all).toBeGreaterThan(gate);
   });

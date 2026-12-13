@@ -39,10 +39,19 @@ export const OWNER_EVENT_LABELS: Readonly<Record<string, OwnerEventLabel>> = {
   DATA_EXPORT_REQUESTED: { en: 'Data export requested', he: 'התבקש ייצוא נתונים', es: 'Exportación de datos solicitada' },
   DATA_EXPORT_MODULE_SENT: { en: 'One area of your export was sent by email', he: 'תחום אחד מהייצוא נשלח באימייל', es: 'Un área de tu exportación se envió por correo' },
   DATA_EXPORT_MODULE_FAILED: { en: 'One area of your export could not be sent', he: 'לא ניתן היה לשלוח תחום אחד מהייצוא', es: 'No se pudo enviar un área de tu exportación' },
+  // Issue reporting slice 1.5 (SA 1.3 RC-9): the support email's two events. EMAIL_FAILED is neutral (below):
+  // its details are operator detail, and the report itself stands either way.
+  BOS_ISSUE_REPORT_EMAILED: { en: 'Your report reached our support team', he: 'הדיווח שלכם הגיע לצוות התמיכה', es: 'Tu reporte llegó a nuestro equipo de soporte' },
+  BOS_ISSUE_REPORT_EMAIL_FAILED: { en: 'Problem report update', he: 'עדכון על דיווח תקלה', es: 'Actualización del reporte' },
 };
 
 /** Events whose details are operator-only: the owner sees the label and nothing else. */
-export const OWNER_NEUTRAL_EVENTS: ReadonlySet<string> = new Set(['BOS_BOOST_FLAGGED', 'BOS_BOOST_PAYMENT_REVERSED']);
+export const OWNER_NEUTRAL_EVENTS: ReadonlySet<string> = new Set([
+  'BOS_BOOST_FLAGGED',
+  'BOS_BOOST_PAYMENT_REVERSED',
+  // Issue reporting slice 1.5 (SA 1.3 RC-9).
+  'BOS_ISSUE_REPORT_EMAIL_FAILED',
+]);
 
 /** The owner's view of one audit row. Unlabelled rows are returned unchanged (same object). */
 export function presentOwnerAuditRow<T extends { action: string; details?: unknown }>(row: T): T | (T & { owner_label: OwnerEventLabel }) {

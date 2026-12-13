@@ -42,7 +42,9 @@ import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
    record keeps it when it moves to this design. */
 import { CancelPlanModal } from '@/components/payments/CancelPlanModal';
 
-import { itemFlow, type MoneyEntry, type MoneyItem, isLatePeriod } from '@/lib/payments/moneyItems';
+import { itemFlow, overpaidByCurrency, type MoneyEntry, type MoneyItem, isLatePeriod } from '@/lib/payments/moneyItems';
+import { notInBooking, NOT_IN_BOOKING_KEY } from '@/lib/payments/moneyRowOrigin';
+import { orderValuesByCurrency } from '@/lib/payments/moneyStory';
 /*
   THE ORDERS PAGE'S OWN ACTIONS, NOT A NEW SET.
 
@@ -149,6 +151,12 @@ export function scheduleOf(item: MoneyItem, t: (key: string) => string): Schedul
       /* Paid: the day it arrived. Not yet: the day it is due. */
       date: period.paidAt ?? period.dueDate ?? null,
       dateKind: period.paidAt ? 'paid' : 'due',
+      /* A period paid after a meeting has no due date of its own; see
+         `undatedWhen`, which says "after meeting 1" where this read "Due · —". */
+      afterEvent:
+        !period.paidAt && !period.dueDate && (period.meeting || period.trigger === 'manual')
+          ? { meeting: period.meeting ? period.meeting.number ?? period.installmentNumber : null }
+          : null,
       /*
         A period's status is a narrower set than an entry's. `pending` has no
         `money_status` of its own and IS money awaiting payment, which is the
@@ -300,6 +308,28 @@ export function scheduleOf(item: MoneyItem, t: (key: string) => string): Schedul
  * what happened to it written underneath.
  * ─────────────────────────────────────────────────────────────────────────────
  */
+/**
+ * "after meeting 1" / "when the work is done", for a row with no date because
+ * it falls due after an event. Null for every dated row, which keeps its
+ * "Due · <date>" wording. Seen live 2026-12-11: a per-meeting plan's rows read
+ * "Due · —".
+ */
+export function undatedWhen(
+  row: Pick<ScheduleRow, 'date' | 'afterEvent'>,
+  t: (key: string) => string
+): string | null {
+  if (row.date || !row.afterEvent) return null;
+  if (row.afterEvent.meeting !== null) {
+    const text = t('money.story.st_after_meeting');
+    return (text && text !== 'money.story.st_after_meeting' ? text : 'after meeting {k}').replace(
+      '{k}',
+      String(row.afterEvent.meeting)
+    );
+  }
+  const text = t('money.story.st_when_done');
+  return text && text !== 'money.story.st_when_done' ? text : 'when the work is done';
+}
+
 export function refundNoteFor(
   row: Pick<ScheduleRow, 'refunded' | 'refundedAt' | 'currency' | 'dateKind'>,
   t: (key: string) => string,
@@ -362,6 +392,12 @@ export interface ScheduleRow {
   reference?: string | null;
   date: string | null;
   dateKind: string;
+  /**
+   * Set on a period that falls due after a meeting (or when the work is done)
+   * rather than on a date, so the row can say so instead of "Due · —".
+   * `meeting` is the meeting's number, or null when no meeting is linked.
+   */
+  afterEvent?: { meeting: number | null } | null;
   status: string;
   amount: number;
   /**
@@ -662,6 +698,18 @@ export function MoneyOrderDrawer({
             {item.contactName && (
               <p className="m-0 mt-0.5 text-[13px] text-[var(--v2-text-muted)]">{item.title}</p>
             )}
+            {/* Not part of a booking: the same line the row carries, so a
+                standalone invoice is not read as a booking's. See `moneyRowOrigin`. */}
+            {notInBooking(item) && (
+              <p
+                data-testid="money-drawer-not-in-booking"
+                className="m-0 mt-1 text-[12px] font-semibold text-[var(--v2-text-muted)]"
+              >
+                {notInBooking(item) === 'invoice'
+                  ? t(NOT_IN_BOOKING_KEY.invoice) || 'Invoice · not part of a booking'
+                  : t(NOT_IN_BOOKING_KEY.plan) || 'Payment plan · not part of a booking'}
+              </p>
+            )}
           </div>
           <button
             type="button"
@@ -676,7 +724,17 @@ export function MoneyOrderDrawer({
         <div className="min-h-0 flex-1 overflow-y-auto p-5">
           {/* ── the figure, and the same bar the list draws ─────────────── */}
           <p className="m-0 text-[38px] font-extrabold leading-none tracking-tight text-[var(--v2-text-primary)]">
-            {formatCurrency(item.amount, item.currency)}
+            {/* The ORDER VALUE the closed row and the open card print: the deal,
+                not the deal plus a separate bill no instalment explains
+                (owner, 2026-12-11, booking 6caf0b33). See `orderValueOf`. */}
+            {/* One figure per currency, never summed across them: the same
+                values as the card's per-currency ORDER VALUE cells. */}
+            {/* Stacked, with no "+": a plus between currencies reads as a sum. */}
+            {orderValuesByCurrency(item).map(value => (
+              <span key={value.currency} className="block">
+                {formatCurrency(value.amount, value.currency)}
+              </span>
+            ))}
           </p>
 
           {whole > 0 && (
@@ -740,6 +798,22 @@ export function MoneyOrderDrawer({
                   />
                 )}
               </div>
+              {/* Money the client paid above the bill and has not been given
+                  back (money audit 2026-12-11, #1). Collected above stays the
+                  bill, so this line is the only place the excess shows. The
+                  same sentence as the open card, one per currency. */}
+              {overpaidByCurrency(item).map(part => (
+                <p
+                  key={part.currency}
+                  className="m-0 mt-2 text-[12.5px] leading-snug"
+                  style={{ color: TONE.late }}
+                >
+                  {(t('money.story.f_overpaid') || 'The client paid {amount} more than was billed.').replace(
+                    '{amount}',
+                    formatCurrency(part.amount, part.currency)
+                  )}
+                </p>
+              ))}
             </>
           )}
 
@@ -802,8 +876,12 @@ export function MoneyOrderDrawer({
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>
-                        {t(`payments.date_${row.dateKind}`) || row.dateKind}{' '}
-                        {row.date ? formatDate(row.date) : '—'}
+                        {undatedWhen(row, t) ?? (
+                          <>
+                            {t(`payments.date_${row.dateKind}`) || row.dateKind}{' '}
+                            {row.date ? formatDate(row.date) : '—'}
+                          </>
+                        )}
                       </span>
                       {/* What came back, on the payment it came back from.
                           The same note the list draws, from the same builder. */}

@@ -268,6 +268,8 @@ import * as boostReconcile from '../business-os/credits/boost/reconcile/route';
 import * as planReconcile from '../business-os/billing/reconcile/route';
 // Export MX-5 (2026-11-04): "Send export to owner", GET and POST (gated from birth).
 import * as userExportSends from '../users/[id]/export-sends/route';
+import * as issueReportStatus from '../issue-reports/[reference]/status/route';
+import * as issueReportScreenshot from '../issue-reports/[reference]/screenshot/route';
 
 const ADMIN = { id: '11111111-1111-4111-8111-111111111111', email: 'ops@example.com' };
 const CUSTOMER = { id: '22222222-2222-4222-8222-222222222222', email: 'customer@example.com' };
@@ -500,6 +502,22 @@ const CASES: Array<{ name: string; call: () => Promise<Response> }> = [
         params: { id: '00000000-0000-4000-8000-000000000000' },
       }),
   },
+  // Issue reporting admin side (workplan BUSINESS_OS_ISSUE_REPORTING_ADMIN_SIDE_WORKPLAN.md
+  // D-9, D-14; SA CR-3): the two writes on a customer's report, gated from birth.
+  {
+    name: 'POST /api/admin/issue-reports/[reference]/status',
+    call: () =>
+      issueReportStatus.POST(req('/api/admin/issue-reports/R-7K3M9Q2X/status', 'POST', {}), {
+        params: { reference: 'R-7K3M9Q2X' },
+      }),
+  },
+  {
+    name: 'DELETE /api/admin/issue-reports/[reference]/screenshot',
+    call: () =>
+      issueReportScreenshot.DELETE(req('/api/admin/issue-reports/R-7K3M9Q2X/screenshot', 'DELETE'), {
+        params: { reference: 'R-7K3M9Q2X' },
+      }),
+  },
 
 ];
 
@@ -554,7 +572,10 @@ describe('slice 1 — anonymous writes and destructive actions are refused', () 
     // correct-but-inline copies (slice 4, still parked; 7 until `audit-trail#GET` moved to `requireAdmin` on 2026-09-25).
     //  - 1  `messages/[id]/replay#POST`, deleted with its route (contact inbox standard D-4, 2026-11-27)
     //  = 67
-    expect(CASES).toHaveLength(67);
+    //  + 2  `issue-reports/[reference]/status#POST` and `issue-reports/[reference]/screenshot#DELETE`
+    //       (issue reporting admin side), gated from birth
+    //  = 69
+    expect(CASES).toHaveLength(69);
   });
 
   describe.each(CASES)('$name', ({ call }) => {

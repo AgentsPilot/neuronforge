@@ -38,7 +38,11 @@ import { isPlanStopped } from '@/lib/payments/planStatus';
 // The two shared rules for "this money has moved". Both read the ledger fields
 // rather than `status`, which is a projection and lags behind a refund.
 import { isSettledInvoice, hasBeenRefunded } from '@/lib/payments/invoiceSettlement';
-import { stripeConnectRepository } from '@/lib/repositories/PaymentRepository';
+import { stripeConnectRepository, paymentInvoiceRepository } from '@/lib/repositories/PaymentRepository';
+import { schedulingBookingRepository, schedulingServiceRepository } from '@/lib/repositories/SchedulingRepository';
+import { paymentPlanRepository } from '@/lib/repositories/PaymentPlanRepository';
+import { isCardPlanService } from '@/lib/payments/cardPlan';
+import { PLAN_ENDED_UNCLEAR } from '@/lib/payments/planEndedAtStripe';
 import {
   preSendGate,
   mayProceed,
@@ -52,6 +56,11 @@ import type { HandlerFacts } from '@/lib/business-os/jobs/whoHandles';
 import type { GateSender } from '@/lib/business-os/jobs/jobs';
 
 const logger = createLogger({ service: 'PaymentReminderService' });
+
+/** PostgREST's "no row" on `.single()`: a miss, not a failed read. */
+function isNoRowError(error: unknown): boolean {
+  return (error as { code?: string } | null)?.code === 'PGRST116';
+}
 
 // Durable-queue drain constants (Q1). Lease > the reminders cron's maxDuration (60s).
 const LEASE_SECONDS = 90;
@@ -2342,8 +2351,9 @@ export class PaymentReminderService {
         const subscriptions = rows ?? [];
 
         /* No subscription anywhere for this plan: nothing can ever charge it,
-           so the period has to be asked for. */
-        if (subscriptions.length === 0) return true;
+           so the period has to be asked for. Unless it is a card plan whose
+           subscription can still be raised (money audit #2, below). */
+        if (subscriptions.length === 0) return !(await this.cardPlanAwaitsItsSubscription(stage));
 
         /* This sale has its own: Stripe is taking it from the card. Invoicing
            it here is the double-billing this guard exists to prevent. */
@@ -2387,8 +2397,11 @@ export class PaymentReminderService {
          *
          * Only when this sale can be named. With no `booking_id` there is
          * nothing to compare and nothing is proved, which fails closed.
+         * And not while a card plan's subscription can still be raised
+         * (money audit #2, below).
          */
-        return Boolean(stage.booking_id);
+        if (!stage.booking_id) return false;
+        return !(await this.cardPlanAwaitsItsSubscription(stage));
       } catch (err) {
         logger.warn(
           { err, paymentPlanId: stage.payment_plan_id, bookingId: stage.booking_id },
@@ -2401,13 +2414,22 @@ export class PaymentReminderService {
     try {
       const { data: plan, error } = await this.supabase
         .from('payment_plan_subscriptions')
-        .select('status')
+        .select('status, cancel_reason')
         .eq('id', stage.subscription_id)
         .eq('user_id', stage.user_id)
         .maybeSingle();
 
       if (error) throw error;
       if (!plan) return false;
+
+      /*
+       * Stripe ended this plan and it is not clear why (money fix A-F3, owner
+       * decision 2026-12-13; `lib/payments/planEndedAtStripe.ts`). The owner
+       * may have meant to stop it, so its periods are neither invoiced nor
+       * closed here: Needs-you asks her. "Keep billing" replaces this code
+       * and the periods are invoiced from the next run; Stop plan closes them.
+       */
+      if (plan.cancel_reason === PLAN_ENDED_UNCLEAR) return false;
 
       // Stopped for good: nothing will be charged against it again.
       if (isPlanStopped(plan.status as string)) return true;
@@ -2431,6 +2453,107 @@ export class PaymentReminderService {
         'Could not tell whether the plan can still charge; leaving the period alone'
       );
       return false;
+    }
+  }
+
+  /**
+   * Is this a CARD plan whose subscription can still be raised, so its later
+   * periods must wait for it rather than be invoiced? (Money audit #2.)
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * An owner-booked card plan has no subscription until the client pays
+   * period 1: `raisePlanSubscription` creates it at that moment, for EVERY
+   * period. The no-subscription branch above read "no subscription" as
+   * "invoice-based" and invoiced period 2 when period 1 was late; paying then
+   * raised the subscription and period 2 was charged twice (bookings 2cbeebf7
+   * and 30ed740a held that pre-state).
+   *
+   * So a card plan waits, but ONLY while a subscription can still be raised:
+   * period 1 is not paid, it names an invoice, and that invoice is neither
+   * settled nor cancelled. `raisePlanSubscription` starts a plan only from
+   * period 1's own unpaid invoice, so in every other case none can ever be
+   * raised and the period is invoiced as before. Waiting there would strand
+   * the plan's later periods for good.
+   *
+   * A failed read answers "wait", the fail-closed rule of the method that calls
+   * this: an instalment nobody invoiced yet is visible in receivables; a client
+   * charged twice is not. With no booking there is no sale to raise a
+   * subscription for, so nothing waits.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  private async cardPlanAwaitsItsSubscription(stage: {
+    user_id: string;
+    payment_plan_id?: string | null;
+    booking_id?: string | null;
+  }): Promise<boolean> {
+    if (!stage.booking_id || !stage.payment_plan_id) return false;
+
+    try {
+      const { data: booking, error: bookingError } = await schedulingBookingRepository.findById(
+        stage.booking_id,
+        stage.user_id
+      );
+      /* A row that no longer exists (PostgREST's `PGRST116` on `.single()`) is
+         a quiet "not a card plan", as in `sendCheckFacts.ts`: an invoice plan
+         whose booking or service row is gone keeps being invoiced as before.
+         Any other error is a failed read and waits. */
+      if (bookingError) {
+        if (isNoRowError(bookingError)) return false;
+        throw bookingError;
+      }
+      const serviceId = (booking as { service_id?: string | null } | null)?.service_id;
+      if (!serviceId) return false;
+
+      const { data: service, error: serviceError } = await schedulingServiceRepository.findById(
+        serviceId,
+        stage.user_id
+      );
+      if (serviceError) {
+        if (isNoRowError(serviceError)) return false;
+        throw serviceError;
+      }
+      if (!isCardPlanService(service)) return false;
+
+      const { data: periods, error: periodsError } = await paymentPlanRepository.getInstallments(
+        stage.payment_plan_id,
+        stage.user_id,
+        { bookingId: stage.booking_id }
+      );
+      if (periodsError) throw periodsError;
+
+      /* `select('*')` returns `invoice_id`; the repository's row type predates
+         the column, so it is named here rather than widened in a shared file. */
+      const rows = (periods ?? []) as Array<{ installment_number: number; status: string; invoice_id?: string | null }>;
+      const first = rows.find(p => p.installment_number === 1);
+      if (!first || first.status === 'paid' || !first.invoice_id) return false;
+
+      const { data: invoice, error: invoiceError } = await paymentInvoiceRepository.findSettlementStateById(
+        first.invoice_id,
+        stage.user_id
+      );
+      if (invoiceError) throw invoiceError;
+      if (!invoice) return false;
+
+      /* `paid_at` too: a webhook can stamp it before `status` moves, and
+         `isSettledInvoice` reads it as settled on its own. Reading `status`
+         alone would make later periods wait for a subscription that can never
+         be raised (SA code review 1). */
+      const stillOpen =
+        !isSettledInvoice({ status: invoice.status, paid_at: invoice.paid_at }) && invoice.status !== 'cancelled';
+
+      if (stillOpen) {
+        logger.info(
+          { bookingId: stage.booking_id, periodOneInvoiceId: first.invoice_id },
+          'Card plan period 1 is still unpaid; later periods wait for its subscription instead of being invoiced'
+        );
+      }
+      return stillOpen;
+    } catch (err) {
+      logger.warn(
+        { err, bookingId: stage.booking_id, paymentPlanId: stage.payment_plan_id },
+        'Could not tell whether this card plan can still raise its subscription; leaving the period alone'
+      );
+      return true;
     }
   }
 
@@ -2770,6 +2893,8 @@ export class PaymentReminderService {
           auditAction: 'PAYMENT_PLAN_STAGE_BILLED',
         });
 
+        /* Includes a period Stripe already billed: `billStage` joins that bill
+           to the period instead of raising a second one (planPeriodBill.ts). */
         if (result.failure === 'already_done') {
           stats.skipped++;
           continue;

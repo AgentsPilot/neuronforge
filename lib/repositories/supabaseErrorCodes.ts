@@ -29,3 +29,19 @@ export function isMissingRelationError(error: unknown): boolean {
   const message = e.message ?? '';
   return /\brelation "[^"]*" does not exist\b/i.test(message) || /could not find the (table|function)\b/i.test(message);
 }
+
+/**
+ * True ONLY when the error says THIS column is not there: Postgres `42703`
+ * (`column "x" does not exist`) or PostgREST `PGRST204` ("Could not find the
+ * 'x' column of 'y' in the schema cache"), naming `column`.
+ *
+ * For an ADDITIVE column a read or write may run ahead of its migration
+ * (`crm_activities.client_message`, 20261158). Naming the column keeps every
+ * other missing-column error a real failure, per the rule above.
+ */
+export function isMissingColumnError(error: unknown, column: string): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as SupabaseErrorLike;
+  if (e.code !== '42703' && e.code !== 'PGRST204') return false;
+  return (e.message ?? '').includes(column);
+}

@@ -158,8 +158,11 @@ describe('the file says what the screen says', () => {
   it('keeps the amount gross with the refund beside it', () => {
     /* The same decision as every other money surface: what was paid, then what
        came back. A net figure in one column answers neither question. */
-    expect(csv).toMatch(/item\.amount\.toFixed\(2\)/);
-    expect(csv).toMatch(/item\.refunded \? item\.refunded\.toFixed\(2\) : ''/);
+    /* Per currency since the money audit (2026-12-11, #12): `figures` is one
+       currency's line from `csvFiguresByCurrency`, still gross, still with
+       the refund in its own column. */
+    expect(csv).toMatch(/figures\.amount\.toFixed\(2\)/);
+    expect(csv).toMatch(/figures\.refunded \? figures\.refunded\.toFixed\(2\) : ''/);
   });
 
   it('and the date comes from the caller, so the cell reads as the row does', () => {

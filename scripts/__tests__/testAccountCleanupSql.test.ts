@@ -512,8 +512,8 @@ describe('audit row (SA TQ-5, C-7)', () => {
     expect(rollbackSql).toContain(`'${AUDIT_ACTION}', 'user', v_user_id::text, NULL,
     ${ACTOR}, ${ACTOR},`);
     expect(rollbackSql).not.toContain(`'${AUDIT_ACTION}', 'user', v_user_id::text, NULL, NULL, ${ACTOR},`);
-    /* The chain moved on with 20261153 (Learning Loop Phase B slice B-4): 20261148 is what its rollback restores. */
-    expect(PREVIOUS_FUNCTION_MIGRATION).toBe('20261148_operator_test_account_cleanup_owner_reactions');
+    /* The chain moved on with 20261161 (issue reporting user side, F.1a): 20261153 is what its rollback restores. */
+    expect(PREVIOUS_FUNCTION_MIGRATION).toBe('20261153_operator_test_account_cleanup_advisor_quiet_state');
   });
 });
 
@@ -855,7 +855,13 @@ describe('applied history: a function migration is never edited once applied', (
    * B-4): both were applied and verified during Phase A (ENV-5, ENV-7), and a read-only catalog check
    * of production that day found the live function holding the 20261148 stamp b539a94df6677165.
    */
-  const PENDING_PREVIOUS: ReadonlyArray<[string, string]> = [];
+  const PENDING_PREVIOUS: ReadonlyArray<[string, string]> = [
+    // 20261153 (Learning Loop Phase B slice B-4, ENV-B2), moved here from APPLIED_TARGET by 20261161
+    // (issue reporting user side, F.1a). Whether it is live is proven by the 20261161 pre-check row 1,
+    // never by this comment. Its bytes are unchanged, which is what these pins demonstrate.
+    ['supabase/migrations/20261153_operator_test_account_cleanup_advisor_quiet_state.sql', '117d708368a715d6974485dfef55be01c3d3eb246c62ae68b9036457dc90f0c4'],
+    ['supabase/SQL Scripts/20261153_operator_test_account_cleanup_advisor_quiet_state_rollback.sql', '98cb57fc0ad5e7ad5397ba5fc8f574e46cd7352795371a15e9980ff878462b27'],
+  ];
 
   /**
    * G-a (SA code review 2026-10-24, C-2): the generator's own target, self-pinned. A cleanup
@@ -866,14 +872,11 @@ describe('applied history: a function migration is never edited once applied', (
    * its bytes are final. If a pin fails, put the change in a NEW dated FUNCTION_MIGRATION.
    */
   const APPLIED_TARGET: ReadonlyArray<[string, string]> = [
-    // 20261153 (Learning Loop Phase B slice B-4, ENV-B2): advisor_quiet_state, created by 20261152,
-    // joins step A in both modes through its purge descriptor; its two outbound links are reviewed for G-18.
-    //
-    // NOT YET APPLIED anywhere as this is pinned. 20261152 is applied before the B-4 PR merges, and
-    // this file right after the B-4 deploy is Ready, in the same sitting (as 20261146 and 20261148),
-    // with its checker (md5 row included) straight after.
-    [MIGRATION_FILE, '117d708368a715d6974485dfef55be01c3d3eb246c62ae68b9036457dc90f0c4'],
-    [ROLLBACK_FILE, '98cb57fc0ad5e7ad5397ba5fc8f574e46cd7352795371a15e9980ff878462b27'],
+    // 20261161 (issue reporting user side, F.1a, SA RC-2): the bucket issue-report-screenshots joins
+    // the storage count and list in both modes. NOT YET APPLIED anywhere as this is pinned: it is
+    // applied after 20261160, in the same sitting, once 20261153 is live.
+    [MIGRATION_FILE, '76c218dafae5fce09abd99faa6cea048b2aaf0f2d6facdfaa14869161df3f81f'],
+    [ROLLBACK_FILE, '47eaeb6348d47d3ce0cde60340b62f816325e832e9c5a3282ccc4846d538fd8e'],
   ];
 
   it.each([...APPLIED, ...PENDING_PREVIOUS, ...APPLIED_TARGET])('%s is byte-identical to what was applied', (file, sha256) => {
@@ -2027,10 +2030,12 @@ describe('20261134: the old export table and its bucket leave the plan (MX-7)', 
     expect(bodyOf(MIGRATION_130)).toContain(`'${OLD_BUCKET}'`);
   });
 
-  it('the storage count and list name the three remaining buckets', () => {
-    expect(STORAGE_DESCRIPTORS.map((s) => s.bucket)).toEqual(['contact-documents', 'website-images', 'business-purge-snapshots']);
-    const list = "objects.bucket_id IN ('contact-documents', 'website-images', 'business-purge-snapshots') AND";
-    for (const sql of [checkSql, deleteSql, migration134Sql]) expect(sql).toContain(list);
+  it('the storage count and list named the three remaining buckets in 20261134; since 20261161 the generated files add the screenshots bucket', () => {
+    expect(STORAGE_DESCRIPTORS.map((s) => s.bucket)).toEqual(['contact-documents', 'website-images', 'business-purge-snapshots', 'issue-report-screenshots']);
+    const list134 = "objects.bucket_id IN ('contact-documents', 'website-images', 'business-purge-snapshots') AND";
+    expect(migration134Sql).toContain(list134);
+    const listNow = "objects.bucket_id IN ('contact-documents', 'website-images', 'business-purge-snapshots', 'issue-report-screenshots') AND";
+    for (const sql of [checkSql, deleteSql]) expect(sql).toContain(listNow);
   });
 
   it('the table is out of the plan, out of FUNCTION_REQUIRED_TABLES and out of the order guard', () => {
@@ -2590,7 +2595,8 @@ describe('20261148: the reaction link to client_send_decisions is reviewed for G
   it('was the generator target before 20261153, chained on 20261146 as committed', () => {
     expect(MIGRATION_FILE).not.toBe(MIGRATION_148_FILE);
     expect(ROLLBACK_FILE).not.toBe(ROLLBACK_148_FILE);
-    expect(PREVIOUS_MIGRATION_FILE).toBe(MIGRATION_148_FILE);
+    // Frozen again by 20261161 (issue reporting F.1a): the previous slot moved on to 20261153.
+    expect(PREVIOUS_MIGRATION_FILE).not.toBe(MIGRATION_148_FILE);
     expect(MIGRATION_146).toContain(`'version', '${STAMP_146}'`);
     expect(rollback148Sql).toContain(`'version', '${STAMP_146}'`);
     expect(rollback148Sql).toContain(`\n${previousFunctionSql(MIGRATION_146)};\n`);
@@ -2715,21 +2721,22 @@ describe('20261153: advisor_quiet_state joins step A (Learning Loop Phase B B-4)
     return sql.slice(start, sql.indexOf(TAG, start));
   };
 
-  it('is the generator target and chains on 20261148 as committed', () => {
-    expect(MIGRATION_FILE).toBe(MIGRATION_153_FILE);
-    expect(ROLLBACK_FILE).toBe(ROLLBACK_153_FILE);
-    expect(PREVIOUS_FUNCTION_MIGRATION).toBe('20261148_operator_test_account_cleanup_owner_reactions');
+  // Frozen by 20261161 (issue reporting user side, F.1a): 20261153 is the generator's previous slot now.
+  it('was the generator target before 20261161, chained on 20261148 as committed', () => {
+    expect(MIGRATION_FILE).not.toBe(MIGRATION_153_FILE);
+    expect(ROLLBACK_FILE).not.toBe(ROLLBACK_153_FILE);
+    expect(PREVIOUS_MIGRATION_FILE).toBe(MIGRATION_153_FILE);
     expect(MIGRATION_148).toContain(`'version', '${STAMP_148}'`);
     expect(rollback153Sql).toContain(`'version', '${STAMP_148}'`);
     expect(rollback153Sql).toContain(`\n${previousFunctionSql(MIGRATION_148)};\n`);
     expect(migration153Sql).toContain('restores the function of 20261148_operator_test_account_cleanup_owner_reactions');
   });
 
-  it('has a new stamp, never the 20261148 one, and the app pins it', () => {
+  it('has a new stamp, never the 20261148 one; the app pinned it until 20261161', () => {
     expect(STAMP_153).not.toBe(STAMP_148);
     expect(migration153Sql).toContain(`'version', '${STAMP_153}'`);
     expect(migration153Sql).not.toContain(STAMP_148);
-    expect(CLEANUP_FUNCTION_VERSION).toBe(STAMP_153);
+    expect(CLEANUP_FUNCTION_VERSION).not.toBe(STAMP_153);
   });
 
   it('removes the quiet state in step A of both modes through its reset descriptor, and never keeps it; 20261148 did not name it', () => {
@@ -2850,6 +2857,107 @@ describe('20261153: advisor_quiet_state joins step A (Learning Loop Phase B B-4)
   ])('the %s is read-only and paste-safe', (_name, sql) => {
     expect(sql).not.toMatch(/^\s*(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|GRANT|REVOKE|TRUNCATE|DO|BEGIN)\b/im);
     expect(sql).not.toMatch(/\bset_config\(/i);
+    expect(sql.match(/\binto\b/gi)).toBeNull();
+    expect(scan(sql).unterminated).toBe(false);
+    for (const token of scan(sql).tokens) {
+      if (token.kind === 'comment') expect(token.text).not.toMatch(/[;']/);
+      else expect(token.text).not.toMatch(/;|--/);
+    }
+    expect(sql.trimEnd().endsWith('ORDER BY checks.ord;')).toBe(true);
+    expect(sql.split(';').length - 1).toBe(1);
+  });
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// 20261161: the issue report screenshots bucket joins the storage step (issue
+// reporting user side, workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_5_WORKPLAN.md
+// task F.1a, SA RC-2: without it a deleted account keeps its pictures)
+// ════════════════════════════════════════════════════════════════════════════
+
+describe('20261161: issue-report-screenshots joins the storage step (issue reporting F.1a)', () => {
+  const STAMP_153 = '49ea0b3534cde1b2';
+  /** The 20261161 stamp, literal: when the next regeneration moves the target, this block is frozen as it stands. */
+  const STAMP_161 = '3e042cb23ab2206b';
+  const BUCKET = 'issue-report-screenshots';
+  const MIGRATION_153 = readSql('supabase/migrations/20261153_operator_test_account_cleanup_advisor_quiet_state.sql');
+  const MIGRATION_161_FILE = 'supabase/migrations/20261161_operator_test_account_cleanup_issue_report_screenshots.sql';
+  const ROLLBACK_161_FILE = 'supabase/SQL Scripts/20261161_operator_test_account_cleanup_issue_report_screenshots_rollback.sql';
+  const migration161Sql = readSql(MIGRATION_161_FILE);
+  const rollback161Sql = readSql(ROLLBACK_161_FILE);
+  const CHECKER = readSql('scripts/check-test-account-cleanup-issue-report-screenshots-migration.sql');
+  const PRECHECK = readSql('scripts/precheck-test-account-cleanup-issue-report-screenshots.sql');
+  const TAG = '$operator_cleanup$';
+  const bodyOf = (sql: string) => {
+    const start = sql.indexOf(TAG) + TAG.length;
+    return sql.slice(start, sql.indexOf(TAG, start));
+  };
+
+  it('is the generator target and chains on 20261153 as committed', () => {
+    expect(MIGRATION_FILE).toBe(MIGRATION_161_FILE);
+    expect(ROLLBACK_FILE).toBe(ROLLBACK_161_FILE);
+    expect(PREVIOUS_FUNCTION_MIGRATION).toBe('20261153_operator_test_account_cleanup_advisor_quiet_state');
+    expect(rollback161Sql).toContain(`'version', '${STAMP_153}'`);
+    expect(rollback161Sql).toContain(`\n${previousFunctionSql(MIGRATION_153)};\n`);
+    expect(migration161Sql).toContain('restores the function of 20261153_operator_test_account_cleanup_advisor_quiet_state');
+  });
+
+  it('has a new stamp, never the 20261153 one, and the app pins it', () => {
+    expect(STAMP_161).not.toBe(STAMP_153);
+    expect(migration161Sql).toContain(`'version', '${STAMP_161}'`);
+    expect(migration161Sql).not.toContain(STAMP_153);
+    expect(CLEANUP_FUNCTION_VERSION).toBe(STAMP_161);
+  });
+
+  it('the bucket is a never storage descriptor scoped by the user folder, excluded from the export', () => {
+    const descriptor = STORAGE_DESCRIPTORS.find((d) => d.bucket === BUCKET);
+    expect(descriptor?.level).toBe('never');
+    expect(descriptor?.pathPrefix).toBe('{user_id}/');
+    expect(descriptor?.export.kind).toBe('exclude');
+  });
+
+  it('every storage descriptor bucket is in the generated storage count and list (SA RC-2)', () => {
+    for (const sql of [checkSql, deleteSql, bodyOf(migration161Sql)]) {
+      for (const bucket of STORAGE_DESCRIPTORS.map((d) => d.bucket)) expect(sql).toContain(`'${bucket}'`);
+    }
+    expect(MIGRATION_153).not.toContain(`'${BUCKET}'`);
+  });
+
+  it('changes nothing else: the 161 body is the 153 body with the bucket added to the lists and the new stamp', () => {
+    const after = bodyOf(migration161Sql)
+      .split(`, '${BUCKET}')`)
+      .join(')')
+      .split(STAMP_161)
+      .join(STAMP_153);
+    expect(after).toBe(bodyOf(MIGRATION_153));
+  });
+
+  it('the rollback header says what restoring 20261153 means', () => {
+    const header = rollback161Sql.slice(0, rollback161Sql.indexOf('\nBEGIN;\n'));
+    expect(header).toContain('-- The restored 20261153 function does not list the bucket issue-report-screenshots\n');
+    expect(header).toContain('-- Redeploy a build that pins the 20261153 stamp after running this file\n');
+  });
+
+  it('the checker carries the md5 of the committed body, the new stamp and the bucket, and can fail before the paste', () => {
+    const md5 = createHash('md5').update(bodyOf(migration161Sql)).digest('hex');
+    expect(bodyOf(migration161Sql)).not.toContain('\r');
+    expect(CHECKER).toContain(`= '${md5}')`);
+    expect(CHECKER).toContain(`position('${STAMP_161}' in p.prosrc) > 0`);
+    expect(CHECKER).toContain(`position('${STAMP_153}' in p.prosrc) > 0`);
+    expect(CHECKER).toContain(`pg_catalog.quote_literal('${BUCKET}')`);
+    expect(CHECKER).toContain('-- Run it once BEFORE the 20261161 paste too. Rows 2, 3 and 4 must read FAIL then');
+  });
+
+  it('the pre-check requires the 20261153 stamp live, the 20261161 one absent, and the bucket created by 20261160', () => {
+    expect(PRECHECK).toContain(`position('${STAMP_153}' in p.prosrc) > 0`);
+    expect(PRECHECK).toContain(`position('${STAMP_161}' in p.prosrc) > 0`);
+    expect(PRECHECK).toContain(`bucket.id = '${BUCKET}'`);
+  });
+
+  it.each([
+    ['pre-check', PRECHECK],
+    ['checker', CHECKER],
+  ])('the %s is read-only and paste-safe', (_name, sql) => {
+    expect(sql).not.toMatch(/^\s*(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|GRANT|REVOKE|TRUNCATE|DO|BEGIN)\b/im);
     expect(sql.match(/\binto\b/gi)).toBeNull();
     expect(scan(sql).unterminated).toBe(false);
     for (const token of scan(sql).tokens) {

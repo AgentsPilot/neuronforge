@@ -4254,6 +4254,20 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
         labels: { en: 'draft', he: 'טיוטה', es: 'borrador' },
         writable: true,
       },
+      /*
+       * The CLIENT'S OWN MESSAGE, as the agent fetched it (20261158).
+       *
+       * Its own column because `description` is split on its first blank line
+       * into a quote and the agent's note, and a whole email has blank lines.
+       * The write path cleans it (`lib/business-os/mail/clientMessage.ts`):
+       * quoted thread and signature removed, capped. ClickUp 1gaepaw148e.
+       */
+      client_message: {
+        column: 'client_message',
+        type: 'string',
+        labels: { en: 'client message', he: 'הודעת הלקוח', es: 'mensaje del cliente' },
+        writable: true,
+      },
       activity_type: {
         column: 'activity_type',
         type: 'enum',
@@ -4375,6 +4389,8 @@ export const SEMANTIC_CATALOG: SemanticCatalog = {
           'source_thread_id',
           'draft_body',
           'source_draft_id',
+          /* What the client actually wrote, verbatim from their mailbox. */
+          'client_message',
         ],
       },
     },

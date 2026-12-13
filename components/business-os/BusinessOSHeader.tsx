@@ -5,14 +5,21 @@ import { useRouter, usePathname } from 'next/navigation';
 import { clientLogger } from '@/lib/logger';
 import Link from 'next/link';
 import { Logo } from '@/components/brand/Logo';
-import { Moon, Sun, Globe, Check, Settings, Calendar } from 'lucide-react';
+import { Moon, Sun, Globe, Check, Settings, Calendar, Flag } from 'lucide-react';
 import { useV2Theme } from '@/lib/design-system-v2';
 import { useLanguage } from '@/lib/business-os/LanguageContext';
 import { PAGE_CONTAINER } from '@/lib/business-os/pageContainer';
 import { PlanBadgePill, type PlanBadgeProps } from '@/components/business-os/PlanBadgePill';
 
 // Lazy (PERF-1): the dialog's chunk loads after the page paints, not with it.
-import { LazySchedulingDialog } from '@/components/business-os/lazyDialogs';
+import { LazySchedulingDialog, LazyIssueReportDrawer } from '@/components/business-os/lazyDialogs';
+import {
+  ISSUE_REPORTING_CLOSED,
+  type IssueReportingAccess,
+} from '@/lib/business-os/issue-reports/issueReportAccessView';
+import type { IssueReportCaptureResult } from '@/lib/business-os/issue-reports/capture/issueReportCapture';
+import { captureWithinTapBudget } from '@/lib/business-os/issue-reports/capture/issueReportCaptureLoader';
+import { IssueReportCaptureOverlay } from '@/components/business-os/issue-report/IssueReportCaptureOverlay';
 
 /**
  * `planBadge` is read by the layout, server-side, and passed down.
@@ -55,12 +62,20 @@ const SHOW_HEADER_LANGUAGE_PICKER = false;
  * screen would read as a broken avatar, and two wrong letters would be a claim
  * about who is signed in.
  */
+/**
+ * `issueReporting` (user side workplan BUSINESS_OS_ISSUE_REPORTING_SLICE_1_5_WORKPLAN.md
+ * task A.2, SA RC-2) is read by the layout, server-side, like the two props
+ * above: the switches and their pilot lists are never decided in the browser.
+ * Closed (the default) draws no "Report an issue" button and no drawer.
+ */
 export function BusinessOSHeader({
   planBadge = null,
   ownerInitials = null,
+  issueReporting = ISSUE_REPORTING_CLOSED,
 }: {
   planBadge?: PlanBadgeProps | null;
   ownerInitials?: string | null;
+  issueReporting?: IssueReportingAccess;
 }) {
   const router = useRouter();
   const { language, setLanguage, t } = useLanguage();
@@ -71,6 +86,33 @@ export function BusinessOSHeader({
   // Scheduling state
   const [hasScheduling, setHasScheduling] = useState(false);
   const [isSchedulingDialogOpen, setIsSchedulingDialogOpen] = useState(false);
+
+  // "Report an issue" (user side task A.4): the drawer, and the button focus returns to.
+  const [isIssueReportOpen, setIsIssueReportOpen] = useState(false);
+  const issueReportButtonRef = useRef<HTMLButtonElement>(null);
+  // The screenshot (user side G.4, OQ-S19 a): capture first, then open.
+  const [isCapturing, setIsCapturing] = useState(false);
+  const [initialShot, setInitialShot] = useState<IssueReportCaptureResult | null>(null);
+
+  async function openIssueReport() {
+    if (isCapturing) return;
+    if (!issueReporting.screenshotEnabled) {
+      setIsIssueReportOpen(true);
+      return;
+    }
+    setIsCapturing(true);
+    try {
+      // Loaded here, on the tap, never with the page (RC-6); the download and
+      // the capture share one 2-second budget from the tap (SA code review 5).
+      setInitialShot(await captureWithinTapBudget(true));
+    } catch (err) {
+      clientLogger.warn({ err }, 'Report an issue: the picture could not be taken; the drawer opens without it');
+      setInitialShot({ ok: false, reason: 'failed' });
+    } finally {
+      setIsCapturing(false);
+      setIsIssueReportOpen(true);
+    }
+  }
 
   /*
    * Does this business have anything bookable? One boolean, one query.
@@ -322,6 +364,28 @@ export function BusinessOSHeader({
           )}
 
           {/*
+            Report an issue (user side workplan task A.4; mockup M-1, changed by
+            Offir 2026-12-11, deviation X-3): the flag icon ONLY, at every
+            width, tinted like the settings chip and just before it. The words
+            are its accessible name and its hover tooltip.
+          */}
+          {issueReporting.enabled && (
+            <button
+              ref={issueReportButtonRef}
+              type="button"
+              onClick={openIssueReport}
+              className="flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 bg-[var(--v2-primary)]/10 border border-[var(--v2-primary)]/30 hover:bg-[var(--v2-primary)]/20 text-[var(--v2-primary)] transition-colors"
+              style={{ borderRadius: 'var(--v2-radius-button)' }}
+              aria-label={t('issueReport.button')}
+              title={t('issueReport.button')}
+              aria-busy={isCapturing}
+              data-testid="issue-report-button"
+            >
+              <Flag className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
+            </button>
+          )}
+
+          {/*
             Settings — the owner's own initials, falling back to the gear.
 
             THE SAME BUTTON AS BEFORE: same geometry as the calendar and theme
@@ -373,6 +437,21 @@ export function BusinessOSHeader({
         isOpen={isSchedulingDialogOpen}
         onClose={() => setIsSchedulingDialogOpen(false)}
       />
+
+      {/* Report an issue: rendered closed so its chunk warms after paint (task A.5). */}
+      {issueReporting.enabled && (
+        <LazyIssueReportDrawer
+          isOpen={isIssueReportOpen}
+          onClose={() => {
+            setIsIssueReportOpen(false);
+            setInitialShot(null);
+          }}
+          access={issueReporting}
+          returnFocusRef={issueReportButtonRef}
+          initialShot={initialShot}
+        />
+      )}
+      {issueReporting.screenshotEnabled && <IssueReportCaptureOverlay visible={isCapturing} />}
     </div>
   );
 }

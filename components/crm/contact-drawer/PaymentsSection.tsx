@@ -5,7 +5,8 @@ import { useRouter } from 'next/navigation';
 import { Receipt, CreditCard, Plus, DollarSign, Calendar, ExternalLink, FileText, RotateCcw } from 'lucide-react';
 import { RefundModal } from '@/components/payments/RefundModal';
 import { createLogger } from '@/lib/logger';
-import { buildMoneyItems, cancelledPlanMoneyOf, itemFlow, outstandingOf, totalMoney, unpaidPeriods, type MoneyEntry, type MoneyItem, type MoneyPlan } from '@/lib/payments/moneyItems';
+import { buildMoneyItems, cancelledPlanMoneyOf, itemFlow, totalMoney, unpaidPeriods, type MoneyCurrencyTotals, type MoneyEntry, type MoneyItem, type MoneyPlan } from '@/lib/payments/moneyItems';
+import { CURRENCY_SEPARATOR, formatByCurrency, groupTotalsByCurrency } from '@/lib/payments/figuresByCurrency';
 import { fetchContactMoney } from '@/lib/payments/fetchContactMoney';
 import { buildEntryActions } from '@/lib/payments/entryActions';
 /* The money page's drawer, not the orders page's.
@@ -1056,6 +1057,16 @@ export function PaymentsSection({
     return method.charAt(0).toUpperCase() + method.slice(1);
   };
 
+  /*
+   * EVERY TOTAL ON THIS CARD, ONE FIGURE PER CURRENCY (money audit 2026-12-11,
+   * #8). These printed a flat total in the FIRST row's currency: the
+   * flat field adds ₪ and $, and the first row named the currency, so a client
+   * who paid ₪500 and $100 read "received ₪600". With one currency this prints
+   * exactly what that printed (pinned in figuresByCurrency.test).
+   */
+  const fig = (pick: (c: MoneyCurrencyTotals) => number) =>
+    formatByCurrency(totals.byCurrency, pick, formatCurrency);
+
   return (
     <>
       {/* `count` was passed here before and is not a prop this component has,
@@ -1072,11 +1083,11 @@ export function PaymentsSection({
                   {/* The same words as the tile it summarises. */}
                   {t('payments.badge.still_to_collect').replace(
                     '{amount}',
-                    formatCurrency(totals.outstanding, moneyItems[0].currency)
+                    fig(c => c.outstanding)
                   )}
                 </span>
               ) : (
-                <span>{formatCurrency(totals.collected, moneyItems[0].currency)}</span>
+                <span>{fig(c => c.collected)}</span>
               )}
             </span>
           )
@@ -1157,9 +1168,7 @@ export function PaymentsSection({
               */}
               <p className="m-0 px-1 text-[15px] font-semibold leading-relaxed text-[var(--v2-text-primary)]">
                 {(() => {
-                  const currency = moneyItems[0].currency;
-                  const money = (value: number) => formatCurrency(value, currency);
-                  const clause = (key: string, value: number, colour?: string) => (
+                  const clause = (key: string, amount: string, colour?: string) => (
                     <Fragment key={key}>
                       {t(`payments.answer.${key}`)
                         .split('{amount}')
@@ -1168,7 +1177,7 @@ export function PaymentsSection({
                             ? [part]
                             : [
                                 <span key="a" style={colour ? { color: colour } : undefined}>
-                                  {money(value)}
+                                  {amount}
                                 </span>,
                                 part,
                               ]
@@ -1212,7 +1221,7 @@ export function PaymentsSection({
                         <>
                           {fill('payments.answer.paid_you', {
                             name: contactName,
-                            amount: <span>{money(received)}</span>,
+                            amount: <span>{fig(c => c.collected + c.refunded)}</span>,
                           })}{' '}
                         </>
                       )}
@@ -1221,26 +1230,26 @@ export function PaymentsSection({
                           {fill('payments.answer.refunded_kept', {
                             refunded: (
                               <span style={{ color: STATUS_TONE.refunded }}>
-                                {money(totals.refunded)}
+                                {fig(c => c.refunded)}
                               </span>
                             ),
                             kept: (
                               <span style={{ color: STATUS_TONE.paid }}>
-                                {money(totals.collected)}
+                                {fig(c => c.collected)}
                               </span>
                             ),
                           })}{' '}
                         </>
                       )}
                       {totals.outstanding > 0 &&
-                        clause('still_owed', totals.outstanding, STATUS_TONE.awaiting_payment)}
+                        clause('still_owed', fig(c => c.outstanding), STATUS_TONE.awaiting_payment)}
                       {/* Late money is a different problem from owed money, and
                           the only one with a deadline behind it. */}
                       {totals.overdue > 0 && (
                         <span style={{ color: STATUS_TONE.overdue }}>
                           {t('payments.answer.of_which_late_plain').replace(
                             '{amount}',
-                            money(totals.overdue)
+                            fig(c => c.overdue)
                           )}
                         </span>
                       )}
@@ -1300,14 +1309,18 @@ export function PaymentsSection({
                       'received',
                       totals.collected + totals.refunded,
                       'var(--v2-text-primary)',
+                      (c: MoneyCurrencyTotals) => c.collected + c.refunded,
                     ],
-                    ['returned', totals.refunded, STATUS_TONE.refunded],
-                    ['kept', totals.collected, STATUS_TONE.paid],
-                    ['waiting', totals.outstanding, STATUS_TONE.awaiting_payment],
-                  ] as Array<[string, number, string]>
+                    ['returned', totals.refunded, STATUS_TONE.refunded, (c: MoneyCurrencyTotals) => c.refunded],
+                    ['kept', totals.collected, STATUS_TONE.paid, (c: MoneyCurrencyTotals) => c.collected],
+                    ['waiting', totals.outstanding, STATUS_TONE.awaiting_payment, (c: MoneyCurrencyTotals) => c.outstanding],
+                  ] as Array<[string, number, string, (c: MoneyCurrencyTotals) => number]>
                 )
+                  /* The flat number only decides whether the tile shows: it is
+                     above zero exactly when some currency is. The FIGURE is
+                     printed per currency. */
                   .filter(([, value]) => value > 0)
-                  .map(([key, value, colour]) => {
+                  .map(([key, , colour, pick]) => {
                     /* Which list this figure is made of. The total is not one
                        group but all of them, so it clears the filter. */
                     const group = TILE_GROUP[key];
@@ -1361,7 +1374,7 @@ export function PaymentsSection({
                       >
                         {/* A minus on Refunded, so the row reads as the sum it is. */}
                         {key === 'returned' ? '−' : ''}
-                        {formatCurrency(value, moneyItems[0].currency)}
+                        {fig(pick)}
                       </p>
                     </button>
                     );
@@ -1426,7 +1439,7 @@ export function PaymentsSection({
                       className="m-0 text-[17px] font-bold"
                       style={{ color: STATUS_TONE.cancelled, fontVariantNumeric: 'tabular-nums' }}
                     >
-                      {formatCurrency(totals.cancelled, moneyItems[0].currency)}
+                      {fig(c => c.cancelled)}
                     </p>
                   </button>
                 </div>
@@ -1488,13 +1501,20 @@ export function PaymentsSection({
                  * glance, and from the SAME function the tile uses rather than
                  * a sum written out a second time.
                  */
-                const groupTotal = rows.reduce((sum, item) => {
-                  const flow = itemFlow(item);
-                  if (group === 'paid') return sum + flow.collected;
-                  if (group === 'refunded') return sum + flow.refunded;
-                  if (group === 'cancelled') return sum + flow.cancelled;
-                  return sum + outstandingOf(item);
-                }, 0);
+                /* Per currency, never one sum of ₪ and $ (money audit
+                   2026-12-11, #8). `flow.outstanding` is `outstandingOf`: the
+                   same entries and unpaid periods. */
+                const groupTotal = groupTotalsByCurrency(rows, flow =>
+                  group === 'paid'
+                    ? flow.collected
+                    : group === 'refunded'
+                      ? flow.refunded
+                      : group === 'cancelled'
+                        ? flow.cancelled
+                        : flow.outstanding
+                )
+                  .map(part => formatCurrency(part.amount, part.currency))
+                  .join(CURRENCY_SEPARATOR);
 
                 const limit = shown[group];
                 const visibleRows = rows.slice(0, limit);
@@ -1559,7 +1579,7 @@ export function PaymentsSection({
                           fontVariantNumeric: 'tabular-nums',
                         }}
                       >
-                        {formatCurrency(groupTotal, rows[0].currency)}
+                        {groupTotal}
                       </span>
                     </div>
 
@@ -1575,11 +1595,11 @@ export function PaymentsSection({
                         <span className="flex-1">
                           {group === 'paid'
                             ? t('payments.quiet.paid')
-                                .replace('{amount}', formatCurrency(groupTotal, rows[0].currency))
+                                .replace('{amount}', groupTotal)
                                 .replace('{n}', String(orderCount))
                             : group === 'refunded'
                               ? t('payments.quiet.refunded')
-                                  .replace('{amount}', formatCurrency(groupTotal, rows[0].currency))
+                                  .replace('{amount}', groupTotal)
                                   .replace('{n}', String(orderCount))
                               : (
                               /*

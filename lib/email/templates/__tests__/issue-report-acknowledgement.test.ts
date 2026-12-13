@@ -65,33 +65,66 @@ function docBlocks(startHeading: string, endHeading: string): string[] {
   return blocks;
 }
 
-/** The approved text with the two values filled in, as a reader sees it (isolates in Hebrew). */
+/** Every line of the copy of one language, for the word and digit checks. */
+function allCopy(language: IssueReportAcknowledgementLanguage): string[] {
+  const c = COPY[language];
+  return [c.subject, c.eyebrow, c.heading, c.intro, c.referenceLabel, c.referenceNote, c.nextHeading, ...c.steps, c.writeToUs, ...c.signOff];
+}
+
+/**
+ * The approved text with the two values filled in, as a reader sees it
+ * (isolates in Hebrew). Changed 2026-12-11 (Offir): the laid-out shape, in the
+ * order the text part prints it.
+ */
 function expectedText(language: IssueReportAcknowledgementLanguage): { subject: string; text: string } {
   const iso = (value: string) => (language === 'he' ? `${FSI}${value}${PDI}` : value);
   const fill = (line: string) => line.split('{reference}').join(iso(REFERENCE)).split('{supportEmail}').join(iso(SUPPORT));
-  const copy = COPY[language];
-  return { subject: fill(copy.subject), text: [copy.body.map(fill).join(LF + LF), copy.signOff.join(LF)].join(LF + LF) };
+  const c = COPY[language];
+  const text = [
+    c.heading,
+    '',
+    c.intro,
+    '',
+    `${c.referenceLabel}: ${iso(REFERENCE)}`,
+    c.referenceNote,
+    '',
+    `${c.nextHeading}:`,
+    ...c.steps.map((step, i) => `${i + 1}. ${fill(step)}`),
+    '',
+    fill(c.writeToUs),
+    '',
+    ...c.signOff,
+  ].join(LF);
+  return { subject: fill(c.subject), text };
 }
 
 describe('T-3: the copy constant is the approved document, word for word (drift guard)', () => {
   it.each([
     ['en', '## 2. English', '## 3. Hebrew'],
     ['he', '## 3. Hebrew', '## 4. Rules Applied'],
-  ] as const)('%s: subject, body and sign-off equal the document text blocks', (language, from, to) => {
+  ] as const)('%s: every field equals the document text block, in order (changed 2026-12-11, Offir)', (language, from, to) => {
     const blocks = docBlocks(from, to);
-    // Subject, preheader (not rendered, §7), body, sign-off.
-    expect(blocks).toHaveLength(4);
-    const [subject, , body, signOff] = blocks;
-    expect(COPY[language].subject).toBe(subject);
-    expect(COPY[language].body.join(LF + LF)).toBe(body);
-    expect(COPY[language].signOff.join(LF)).toBe(signOff);
+    // Subject, eyebrow, heading, intro, reference label, reference note, next heading, steps, write to us, sign-off.
+    expect(blocks).toHaveLength(10);
+    const c = COPY[language];
+    expect([
+      c.subject,
+      c.eyebrow,
+      c.heading,
+      c.intro,
+      c.referenceLabel,
+      c.referenceNote,
+      c.nextHeading,
+      c.steps.join(LF),
+      c.writeToUs,
+      c.signOff.join(LF),
+    ]).toEqual(blocks);
+    expect(c.steps).toHaveLength(3);
   });
 
   it('negative control: one changed character in the copy no longer equals the document', () => {
-    const [, , body] = docBlocks('## 2. English', '## 3. Hebrew');
-    const drifted = [...COPY.en.body];
-    drifted[1] = drifted[1].replace('Thank you', 'Thanks');
-    expect(drifted.join(LF + LF)).not.toBe(body);
+    const blocks = docBlocks('## 2. English', '## 3. Hebrew');
+    expect(COPY.en.intro.replace('received', 'recieved')).not.toBe(blocks[3]);
   });
 
   it('exactly two languages have an approved text', () => {
@@ -105,7 +138,9 @@ describe('T-1: English', () => {
     const email = render('en');
     const want = expectedText('en');
     expect(email.subject).toBe(want.subject);
-    expect(email.subject).toBe(`We got your report – ${REFERENCE}`);
+    // Changed 2026-12-11 (Offir): no dash in the subject.
+    expect(email.subject).toBe(`We got your report (${REFERENCE})`);
+    expect(email.subject).not.toContain('–');
     expect(email.text).toBe(want.text);
     expect(email.text).toContain(`You can also write to us at ${SUPPORT}.`);
     expect(email.html).toContain('lang="en"');
@@ -119,9 +154,13 @@ describe('T-1: English', () => {
       expect(text).not.toContain(FSI);
       expect(text).not.toContain(PDI);
     }
-    for (const line of COPY.en.body.filter((l) => !l.includes('{'))) expect(email.html).toContain(line);
+    for (const line of allCopy('en').filter((l) => !l.includes('{'))) expect(email.html).toContain(line);
     expect(email.html).toContain(`<p style="margin: 8px 0 0; font-size: 15px; line-height: 1.6; color:`);
     expect(email.html).toContain('Thanks,<br>The support team');
+    // The laid-out shape (2026-12-11): the steps are numbered 1 to 3 and the reference sits in its panel.
+    for (const n of ['1', '2', '3']) expect(email.html).toContain(`>${n}</span>`);
+    expect(email.html.indexOf(COPY.en.referenceLabel)).toBeLessThan(email.html.indexOf(REFERENCE));
+    expect(email.html.indexOf(COPY.en.nextHeading)).toBeGreaterThan(email.html.indexOf(REFERENCE));
   });
 });
 
@@ -130,7 +169,7 @@ describe('T-2: Hebrew', () => {
     const email = render('he');
     const want = expectedText('he');
     expect(email.subject).toBe(want.subject);
-    expect(email.subject).toBe(`קיבלנו את הדיווח שלך – ${FSI}${REFERENCE}${PDI}`);
+    expect(email.subject).toBe(`קיבלנו את הדיווח שלך (${FSI}${REFERENCE}${PDI})`);
     expect(email.text).toBe(want.text);
     expect(email.html).toContain('lang="he"');
     expect(email.html).toContain('dir="rtl"');
@@ -160,8 +199,8 @@ describe('T-4: escaping (CR-17, SR-10)', () => {
 describe('T-5: the subject (CR-7, SR-9)', () => {
   it.each(['en', 'he'] as const)('%s: only the fixed words and the reference; nothing else', (language) => {
     const email = render(language, { supportEmail: 'unique-address-sentinel@example.test' });
-    const fixed = COPY[language].subject.split('{reference}').join('');
-    expect(email.subject.split(FSI).join('').split(PDI).join('')).toBe(`${fixed}${REFERENCE}`);
+    // QA S-3: the subject wraps the reference, `We got your report ({reference})`.
+    expect(email.subject.split(FSI).join('').split(PDI).join('')).toBe(COPY[language].subject.split('{reference}').join(REFERENCE));
     expect(email.subject).not.toContain('unique-address-sentinel');
     expect(email.subject.length).toBeLessThanOrEqual(50);
   });
@@ -198,7 +237,7 @@ describe('T-7: no promises (CR-13)', () => {
   const FORBIDDEN = ['fix', 'refund', 'credit', 'compensat', 'guarantee', 'promise', 'soon', 'within', 'hour', 'day', 'week', 'bug', 'feature'];
 
   it.each(['en', 'he'] as const)('%s: no digit and no date in the copy', (language) => {
-    const all = [COPY[language].subject, ...COPY[language].body, ...COPY[language].signOff].join(LF);
+    const all = allCopy(language).join(LF);
     for (let i = 0; i < all.length; i += 1) {
       const code = all.charCodeAt(i);
       expect(code >= 48 && code <= 57).toBe(false);
@@ -206,18 +245,19 @@ describe('T-7: no promises (CR-13)', () => {
   });
 
   it('English: none of the forbidden words', () => {
-    const all = [COPY.en.subject, ...COPY.en.body, ...COPY.en.signOff].join(' ').toLowerCase();
+    const all = allCopy('en').join(' ').toLowerCase();
     for (const word of FORBIDDEN) expect(all).not.toContain(word);
   });
 
   it('Hebrew: no promise of a fix, refund, credit or timing', () => {
-    const all = [COPY.he.subject, ...COPY.he.body, ...COPY.he.signOff].join(' ');
+    const all = allCopy('he').join(' ');
     for (const word of ['תיקון', 'נתקן', 'החזר', 'זיכוי', 'פיצוי', 'בקרוב', 'תוך', 'שעות', 'ימים', 'מבטיח']) expect(all).not.toContain(word);
   });
 
-  it('a digit only ever appears in the rendered output through the reference', () => {
+  it('a digit only ever appears in the rendered output through the reference and the step numbers', () => {
     const email = render('en');
-    const withoutReference = email.text.split(REFERENCE).join('');
+    // The steps are numbered 1. 2. 3. in the text part (2026-12-11 layout); nothing else carries a digit.
+    const withoutReference = email.text.split(REFERENCE).join('').split(`${LF}1. `).join(LF).split(`${LF}2. `).join(LF).split(`${LF}3. `).join(LF);
     for (let i = 0; i < withoutReference.length; i += 1) {
       const code = withoutReference.charCodeAt(i);
       expect(code >= 48 && code <= 57).toBe(false);

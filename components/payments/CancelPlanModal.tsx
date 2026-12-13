@@ -28,7 +28,7 @@
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AlertTriangle, Ban, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -104,6 +104,22 @@ export function CancelPlanModal({
   const [reasonCode, setReasonCode] = useState<StopReason | ''>('');
   const [loading, setLoading] = useState(false);
 
+  /*
+   * Money fix B #7b (audit R-6): ONE request id per opening, as `RefundModal`
+   * does. A double submit, or a retry after a timeout, then replays the refund
+   * through the ledger instead of paying a partial amount out twice. Cleared on
+   * close, so the next opening is a new decision. Above the early return, as
+   * hooks must be.
+   */
+  const requestId = useRef<string>('');
+  if (!isOpen) requestId.current = '';
+  if (isOpen && !requestId.current) {
+    requestId.current =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `stop-plan-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
+
   if (!isOpen) return null;
 
   const formatCurrency = (amount: number) => {
@@ -161,6 +177,7 @@ export function CancelPlanModal({
               refund_amount: refundCollected && refundType === 'partial' ? refundAmount : undefined,
               reason: reason || undefined,
               reason_code: reasonCode,
+              client_request_id: requestId.current,
             }),
           });
 
@@ -174,6 +191,11 @@ export function CancelPlanModal({
        * refunds are individually final, so seven of twelve is a real end state.
        * Saying so is better than a success message over money still held.
        */
+      /* Money fix B #7b: the plan was already stopped, so no money was returned again. */
+      if (data.data?.refund_skipped === 'plan_already_stopped') {
+        onError?.(t('payments.plan.refund_skipped_already_stopped'));
+      }
+
       const refund = data.data?.refund;
       if (refund && refund.succeeded < refund.requested) {
         onError?.(

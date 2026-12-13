@@ -263,6 +263,54 @@ export function isIssueReportingEnabled(): boolean {
 }
 
 /**
+ * Business OS "Report an issue", milestone M2 (user side workplan
+ * BUSINESS_OS_ISSUE_REPORTING_SLICE_1_5_WORKPLAN.md D-2; requirement §4.1):
+ * does a report carry the technical context (browser and device, language,
+ * time zone, plan, recent errors and failed requests)?
+ *
+ * **SERVER-ONLY. Default off**, the same lenient parse as the M1 switch. Only
+ * effective while `isIssueReportingEnabled()` is on too: the layout's access
+ * read and the submit route both force it off otherwise.
+ *
+ * @returns {boolean} True only when `BUSINESS_OS_ISSUE_REPORT_CONTEXT_ENABLED` is `true` / `1`
+ */
+export function isIssueReportContextEnabled(): boolean {
+  return parseBooleanFlag(process.env.BUSINESS_OS_ISSUE_REPORT_CONTEXT_ENABLED, false);
+}
+
+/**
+ * Business OS "Report an issue", the automatic screenshot (user side workplan
+ * D-2; requirement slice 2.4b, SA RC-2). Its own switch, so the one feature
+ * that pictures the page can be turned off alone.
+ *
+ * **SERVER-ONLY. Default off.** Only effective while the M1 switch is on.
+ * Stays off on Production until the privacy policy covers it (D-4), the only
+ * prerequisite left (Offir dropped the RC-R2 wait for the admin page, P-1a).
+ * Its repository methods read the 20261160 columns.
+ *
+ * @returns {boolean} True only when `BUSINESS_OS_ISSUE_REPORT_SCREENSHOT_ENABLED` is `true` / `1`
+ */
+export function isIssueReportScreenshotEnabled(): boolean {
+  return parseBooleanFlag(process.env.BUSINESS_OS_ISSUE_REPORT_SCREENSHOT_ENABLED, false);
+}
+
+/**
+ * Business OS "Report an issue", My reports (admin side workplan
+ * BUSINESS_OS_ISSUE_REPORTING_ADMIN_SIDE_WORKPLAN.md E.1; requirement 3.2, SA
+ * RC-R8 d). The owner's list of their own reports, with the status the person
+ * on duty set, in Settings › Help.
+ *
+ * **SERVER-ONLY. Default off.** Only effective while the M1 switch is on, and
+ * evaluated in the server layout (never a `NEXT_PUBLIC_` reader); the read
+ * route checks it again and answers 404 when off.
+ *
+ * @returns {boolean} True only when `BUSINESS_OS_ISSUE_REPORT_MY_REPORTS_ENABLED` is `true` / `1`
+ */
+export function isIssueReportMyReportsEnabled(): boolean {
+  return parseBooleanFlag(process.env.BUSINESS_OS_ISSUE_REPORT_MY_REPORTS_ENABLED, false);
+}
+
+/**
  * Business OS insight hypotheses (Learning Loop Phase A, slice 3; requirement
  * A0-R12 / A0-R13, owner decision OQ-7): may the weekly
  * `/api/cron/insight-hypotheses` run ask the model for new findings?

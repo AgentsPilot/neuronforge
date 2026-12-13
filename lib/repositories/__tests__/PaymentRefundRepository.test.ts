@@ -26,6 +26,7 @@ import {
   PaymentRefundRepository,
   paymentRefundRepository,
   STRIPE_REFUND_MATCH_COLUMNS,
+  UNCONFIRMED_REFUND_COLUMNS,
   type NewWebhookRefundRow,
   type StripeRefundStatePatch,
 } from '@/lib/repositories/PaymentRefundRepository';
@@ -39,7 +40,7 @@ function recordingClient(...results: Result[]) {
   const queue = [...results];
   const next = () => Promise.resolve(queue.shift() ?? { data: null, error: null });
   const builder: Record<string, unknown> = {};
-  for (const method of ['select', 'insert', 'update', 'upsert', 'delete', 'eq', 'is', 'in', 'or', 'limit']) {
+  for (const method of ['select', 'insert', 'update', 'upsert', 'delete', 'eq', 'is', 'in', 'or', 'limit', 'order']) {
     builder[method] = (...args: unknown[]) => {
       calls.push([method, ...args]);
       return builder;
@@ -102,6 +103,36 @@ function sampleInsert(): NewWebhookRefundRow {
 const PATCH: StripeRefundStatePatch = { status: 'succeeded', succeeded_at: '2026-10-08T09:00:05.000Z', updated_at: 'now' };
 
 describe('PaymentRefundRepository', () => {
+  describe('listUnconfirmed (Money fix B #7a)', () => {
+    it("reads this app's pending rows with no Stripe id, inside one payment of one owner", async () => {
+      const rows = [{ id: 'rf-1', amount: 40, currency: 'ILS', created_at: 'x', stripe_connect_account_id: 'acct_1', idempotency_key: 'k' }];
+      const { client, calls } = recordingClient({ data: rows, error: null });
+
+      const result = await repo(client).listUnconfirmed('owner-1', 'tx-1');
+
+      expect(calls).toEqual([
+        ['from', 'payment_refunds'],
+        ['select', UNCONFIRMED_REFUND_COLUMNS],
+        ['eq', 'user_id', 'owner-1'],
+        ['eq', 'transaction_id', 'tx-1'],
+        ['eq', 'source', 'app'],
+        ['eq', 'status', 'pending'],
+        ['is', 'processor_refund_id', null],
+        ['order', 'created_at', { ascending: true }],
+        ['limit', 10],
+        ['await'],
+      ]);
+      expect(result).toEqual({ data: rows, error: null });
+    });
+
+    it('passes a read error through as the same object, with no data', async () => {
+      const error = { code: 'XX000', message: 'down' };
+      const { client } = recordingClient({ data: null, error });
+
+      expect(await repo(client).listUnconfirmed('owner-1', 'tx-1')).toEqual({ data: null, error });
+    });
+  });
+
   describe('findForStripeRefund (FR 3 a/b, F1-f)', () => {
     it('(a) by Stripe refund id, scoped by user_id and transaction_id; (b) is not read when (a) finds the row', async () => {
       const { client, calls } = recordingClient({ data: LEDGER_ROW, error: null });
@@ -323,7 +354,8 @@ describe('PaymentRefundRepository', () => {
 
     it('every query is scoped by user_id and transaction_id', () => {
       const queries = code.split(".from('payment_refunds')").slice(1);
-      expect(queries).toHaveLength(4);
+      // 5 since Money fix B #7a added `listUnconfirmed`, scoped the same way.
+      expect(queries).toHaveLength(5);
       // The insert carries both on the row (NewWebhookRefundRow requires them).
       for (const q of queries.filter((s) => !/^\s*\.insert\(/.test(s))) {
         const chain = q.slice(0, q.search(/;|\n\n/));
