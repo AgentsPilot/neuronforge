@@ -10,6 +10,7 @@ import { AUDIT_EVENTS } from '@/lib/audit/events';
 import { ProviderFactory } from '@/lib/ai/providerFactory';
 import { ANTHROPIC_MODELS } from '@/lib/ai/providers/anthropicProvider';
 import { SystemConfigService } from '@/lib/services/SystemConfigService';
+import { AGENTKIT_LIMITS, readAgentkitLimit } from './agentkitLimits';
 import { MemoryInjector } from '@/lib/memory/MemoryInjector';
 import { MemorySummarizer } from '@/lib/memory/MemorySummarizer';
 import { UserMemoryService } from '@/lib/memory/UserMemoryService';
@@ -458,16 +459,10 @@ Please use these input values when executing the task.`;
 
     // LOOP DETECTION: Track tool calls to detect infinite loops
     const recentToolCalls: string[] = [];
-    const LOOP_DETECTION_WINDOW = await SystemConfigService.getNumber(
-      supabase,
-      'loop_detection_window',
-      3 // Default: Check last 3 calls
-    );
-    const MAX_SAME_TOOL_REPEATS = await SystemConfigService.getNumber(
-      supabase,
-      'max_same_tool_repeats',
-      3 // Default: same tool called 3 times in a row = loop
-    );
+    // Limits are read from the admin page's keys (agentkit_*), falling back to
+    // the older bare keys, then the defaults — see ./agentkitLimits.ts.
+    const LOOP_DETECTION_WINDOW = await readAgentkitLimit(supabase, AGENTKIT_LIMITS.loopDetectionWindow); // default: last 3 calls
+    const MAX_SAME_TOOL_REPEATS = await readAgentkitLimit(supabase, AGENTKIT_LIMITS.maxSameToolRepeats); // default: 3 in a row = loop
 
     while (iteration < AGENTKIT_CONFIG.maxIterations) {
       iteration++;
@@ -515,11 +510,7 @@ Please use these input values when executing the task.`;
         totalTokens.total += completion.usage.total_tokens;
 
         // PER-ITERATION TOKEN LIMIT: Check if this iteration exceeded safe limits
-        const MAX_TOKENS_PER_ITERATION = await SystemConfigService.getNumber(
-          supabase,
-          'max_tokens_per_iteration',
-          50000 // Default: 50K tokens per iteration (safe threshold)
-        );
+        const MAX_TOKENS_PER_ITERATION = await readAgentkitLimit(supabase, AGENTKIT_LIMITS.maxTokensPerIteration); // default: 50K
 
         if (completion.usage.total_tokens > MAX_TOKENS_PER_ITERATION) {
           log.error({ iterationTokens: completion.usage.total_tokens, limit: MAX_TOKENS_PER_ITERATION }, 'Iteration token limit exceeded');
@@ -556,11 +547,7 @@ Please use these input values when executing the task.`;
         }
 
         // CIRCUIT BREAKER: Check total execution tokens across all iterations
-        const MAX_TOTAL_EXECUTION_TOKENS = await SystemConfigService.getNumber(
-          supabase,
-          'max_total_execution_tokens',
-          200000 // Default: 200K tokens total (emergency stop)
-        );
+        const MAX_TOTAL_EXECUTION_TOKENS = await readAgentkitLimit(supabase, AGENTKIT_LIMITS.maxTotalExecutionTokens); // default: 200K (emergency stop)
 
         if (totalTokens.total > MAX_TOTAL_EXECUTION_TOKENS) {
           log.error({ totalTokens: totalTokens.total, limit: MAX_TOTAL_EXECUTION_TOKENS, iteration }, 'Circuit breaker triggered: total token limit exceeded');
@@ -866,11 +853,7 @@ Please use these input values when executing the task.`;
           const resultString = JSON.stringify(result);
 
           // Get max response size from system config
-          const MAX_TOOL_RESPONSE_CHARS = await SystemConfigService.getNumber(
-            supabase,
-            'max_tool_response_chars',
-            8000 // Default: 8000 chars = ~2000 tokens
-          );
+          const MAX_TOOL_RESPONSE_CHARS = await readAgentkitLimit(supabase, AGENTKIT_LIMITS.maxToolResponseChars); // default: 8000 chars ≈ 2000 tokens
 
           let truncatedContent = resultString;
           if (resultString.length > MAX_TOOL_RESPONSE_CHARS) {

@@ -21,106 +21,20 @@ import {
   BarChart3
 } from 'lucide-react';
 import { clientLogger } from '@/lib/logger/client';
+import {
+  ORCHESTRATION_CONFIG_DEFAULTS,
+  changeProblem,
+  changesToBody,
+  diffOrchestrationConfig,
+  formatValue,
+  type OrchestrationConfig,
+} from '@/lib/admin/orchestrationConfig/mapping';
 
 const logger = clientLogger.child({ module: 'AdminOrchestrationConfigPage' });
 
-interface OrchestrationConfig {
-  // Master controls
-  enabled: boolean;
-  compressionEnabled: boolean;
-  aisRoutingEnabled: boolean;
-
-  // Model routing (tier configuration)
-  modelFast: string;
-  modelBalanced: string;
-  modelPowerful: string;
-
-  // AIS routing thresholds
-  fastTierMaxScore: number;
-  balancedTierMaxScore: number;
-
-  // Routing strategy weights
-  routingStrategy: {
-    aisWeight: number;
-    stepWeight: number;
-  };
-
-  // AgentKit Core Configuration
-  agentkit: {
-    defaultModel: string;
-    temperature: number;
-    maxIterations: number;
-    timeoutMs: number;
-  };
-
-  // Pilot workflow configuration
-  pilot: {
-    enabled: boolean;
-    maxSteps: number;
-    maxExecutionTimeMs: number;
-    maxParallelSteps: number;
-    retryEnabled: boolean;
-    defaultRetryCount: number;
-    circuitBreakerThreshold: number;
-    checkpointEnabled: boolean;
-    retentionDays: number;
-    // AgentKit Token Protection
-    maxToolResponseChars: number;
-    loopDetectionWindow: number;
-    maxSameToolRepeats: number;
-    maxTokensPerIteration: number;
-    maxTotalExecutionTokens: number;
-    // Workflow Execution Options
-    enableCaching: boolean;
-    continueOnError: boolean;
-    enableProgressTracking: boolean;
-    enableRealTimeUpdates: boolean;
-    enableOptimizations: boolean;
-    cacheStepResults: boolean;
-  };
-
-  // Token budgets per intent
-  tokenBudgets: {
-    extract: number;
-    summarize: number;
-    generate: number;
-    validate: number;
-    send: number;
-    transform: number;
-    conditional: number;
-    aggregate: number;
-    filter: number;
-    enrich: number;
-  };
-
-  // Compression configuration
-  compressionTargetRatio: number;
-  compressionMinQuality: number;
-  compressionAggressiveness: string;
-
-  // Budget configuration
-  maxTokensPerStep: number;
-  maxTokensPerWorkflow: number;
-  budgetOverageAllowed: boolean;
-  budgetOverageThreshold: number;
-  budgetAllocationStrategy: string;
-  criticalStepMultiplier: number;
-}
-
-interface ComplexityWeights {
-  promptLength: number;
-  dataSize: number;
-  conditionCount: number;
-  contextDepth: number;
-  reasoningDepth: number;
-  outputComplexity: number;
-}
-
-interface ComplexityThresholds {
-  low: number;
-  medium: number;
-  high: number;
-}
+// The config type, defaults, and the key map live in
+// lib/admin/orchestrationConfig/mapping.ts, shared with the route, so a control
+// cannot be shown without being loaded and saved.
 
 // Available model options
 
@@ -265,7 +179,6 @@ export default function OrchestrationConfigPage() {
   const [strategyExpanded, setStrategyExpanded] = useState(false);
   const [agentkitCoreExpanded, setAgentkitCoreExpanded] = useState(false);
   const [pilotExpanded, setPilotExpanded] = useState(false);
-  const [complexityExpanded, setComplexityExpanded] = useState(false);
   const [budgetsExpanded, setBudgetsExpanded] = useState(false);
   const [compressionExpanded, setCompressionExpanded] = useState(false);
 
@@ -274,129 +187,20 @@ export default function OrchestrationConfigPage() {
      actually be billed rather than a list maintained by hand. */
   const [catalogue, setCatalogue] = useState<Record<string, string[]> | null>(null);
 
-  const [config, setConfig] = useState<OrchestrationConfig>({
-    enabled: false,
-    compressionEnabled: false,
-    aisRoutingEnabled: false,
-    modelFast: 'claude-haiku-4-5-20251001',
-    modelBalanced: 'gpt-4o-mini',
-    modelPowerful: 'claude-sonnet-4-6',
-    fastTierMaxScore: 3.0,
-    balancedTierMaxScore: 6.5,
-    routingStrategy: {
-      aisWeight: 0.6,
-      stepWeight: 0.4,
-    },
-    agentkit: {
-      defaultModel: 'gpt-4o-mini',
-      temperature: 0.1,
-      maxIterations: 10,
-      timeoutMs: 120000,
-    },
-    pilot: {
-      enabled: false,
-      maxSteps: 50,
-      maxExecutionTimeMs: 300000,
-      maxParallelSteps: 3,
-      retryEnabled: true,
-      defaultRetryCount: 3,
-      circuitBreakerThreshold: 5,
-      checkpointEnabled: true,
-      retentionDays: 90,
-      maxToolResponseChars: 8000,
-      loopDetectionWindow: 3,
-      maxSameToolRepeats: 3,
-      maxTokensPerIteration: 50000,
-      maxTotalExecutionTokens: 200000,
-      enableCaching: false,
-      continueOnError: false,
-      enableProgressTracking: true,
-      enableRealTimeUpdates: false,
-      enableOptimizations: true,
-      cacheStepResults: false,
-    },
-    tokenBudgets: {
-      extract: 1000,
-      summarize: 2000,
-      generate: 3000,
-      validate: 1500,
-      send: 500,
-      transform: 2000,
-      conditional: 1000,
-      aggregate: 2500,
-      filter: 1000,
-      enrich: 2000,
-    },
-    compressionTargetRatio: 0.5,
-    compressionMinQuality: 0.8,
-    compressionAggressiveness: 'medium',
-    maxTokensPerStep: 10000,
-    maxTokensPerWorkflow: 50000,
-    budgetOverageAllowed: true,
-    budgetOverageThreshold: 1.2,
-    budgetAllocationStrategy: 'proportional',
-    criticalStepMultiplier: 1.5,
-  });
+  const [config, setConfig] = useState<OrchestrationConfig>(
+    () => JSON.parse(JSON.stringify(ORCHESTRATION_CONFIG_DEFAULTS)) as OrchestrationConfig
+  );
+  /*
+   * The values the last successful load returned. Null until a load succeeds,
+   * and again after a failed one: Save is disabled while it is null, because
+   * the page defaults turn orchestration and Pilot OFF (finding O-3). A save
+   * sends only the fields that differ from this (finding O-4).
+   */
+  const [loaded, setLoaded] = useState<OrchestrationConfig | null>(null);
+  /* Rows the route could not read as their type; the page shows a stand-in. */
+  const [unreadableKeys, setUnreadableKeys] = useState<string[]>([]);
 
-  // Complexity weights per intent type
-  const [complexityWeights, setComplexityWeights] = useState<Record<string, ComplexityWeights>>({
-    generate: {
-      promptLength: 0.15,
-      dataSize: 0.1,
-      conditionCount: 0.15,
-      contextDepth: 0.15,
-      reasoningDepth: 0.3,
-      outputComplexity: 0.15,
-    },
-    llm_decision: {
-      promptLength: 0.15,
-      dataSize: 0.1,
-      conditionCount: 0.15,
-      contextDepth: 0.15,
-      reasoningDepth: 0.3,
-      outputComplexity: 0.15,
-    },
-    transform: {
-      promptLength: 0.15,
-      dataSize: 0.3,
-      conditionCount: 0.1,
-      contextDepth: 0.15,
-      reasoningDepth: 0.15,
-      outputComplexity: 0.15,
-    },
-    conditional: {
-      promptLength: 0.15,
-      dataSize: 0.1,
-      conditionCount: 0.3,
-      contextDepth: 0.15,
-      reasoningDepth: 0.2,
-      outputComplexity: 0.1,
-    },
-    action: {
-      promptLength: 0.2,
-      dataSize: 0.15,
-      conditionCount: 0.15,
-      contextDepth: 0.15,
-      reasoningDepth: 0.2,
-      outputComplexity: 0.15,
-    },
-    default: {
-      promptLength: 0.2,
-      dataSize: 0.15,
-      conditionCount: 0.15,
-      contextDepth: 0.15,
-      reasoningDepth: 0.2,
-      outputComplexity: 0.15,
-    },
-  });
-
-  // Complexity thresholds
-  const [complexityThresholds, setComplexityThresholds] = useState<Record<string, ComplexityThresholds>>({
-    promptLength: { low: 200, medium: 500, high: 1000 },
-    dataSize: { low: 1024, medium: 10240, high: 51200 },
-    conditionCount: { low: 2, medium: 5, high: 10 },
-    contextDepth: { low: 2, medium: 5, high: 10 },
-  });
+  const pendingChanges = loaded ? diffOrchestrationConfig(loaded, config) : [];
 
   useEffect(() => {
     fetchConfig();
@@ -414,15 +218,18 @@ export default function OrchestrationConfigPage() {
         throw new Error(data.error || 'Failed to fetch configuration');
       }
 
-      if (data.success && data.config) {
-        setConfig(data.config);
-        /* Served by the route from the pricing catalogue. */
-        if (data.availableModels) setCatalogue(data.availableModels);
-        if (data.complexityWeights) setComplexityWeights(data.complexityWeights);
-        if (data.complexityThresholds) setComplexityThresholds(data.complexityThresholds);
+      if (!data.success || !data.config) {
+        throw new Error('Failed to fetch configuration');
       }
+      setConfig(data.config);
+      setLoaded(data.config);
+      setUnreadableKeys(Array.isArray(data.unreadableKeys) ? data.unreadableKeys : []);
+      /* Served by the route from the pricing catalogue. */
+      if (data.availableModels) setCatalogue(data.availableModels);
     } catch (err) {
       logger.error({ err }, 'Error fetching orchestration config');
+      setLoaded(null);
+      setUnreadableKeys([]);
       setError(err instanceof Error ? err.message : 'Failed to load configuration');
     } finally {
       setLoading(false);
@@ -430,6 +237,42 @@ export default function OrchestrationConfigPage() {
   };
 
   const handleSave = async () => {
+    if (!loaded) return; // Save is disabled until a load succeeds.
+
+    const changes = diffOrchestrationConfig(loaded, config);
+    if (changes.length === 0) {
+      setError(null);
+      setSuccess('Nothing to save — no setting was changed.');
+      setTimeout(() => setSuccess(null), 5000);
+      return;
+    }
+
+    const problems = changes.map(changeProblem).filter((p): p is string => p !== null);
+    if (problems.length > 0) {
+      setSuccess(null);
+      setError(problems.join(' '));
+      return;
+    }
+
+    // Say exactly what this save writes, and call out the switches that stop
+    // work for every user.
+    const lines = changes.map(
+      (c) => `• ${c.spec.label}: ${formatValue(c.from)} → ${formatValue(c.to)}`
+    );
+    const warnings: string[] = [];
+    for (const c of changes) {
+      if (c.to !== false) continue;
+      if (c.spec.key === 'orchestration_enabled') warnings.push('⚠️ This turns orchestration OFF for every agent.');
+      if (c.spec.key === 'pilot_enabled') warnings.push('⚠️ This turns Pilot OFF: workflows will not run for any user.');
+    }
+    const message = [
+      `Save ${changes.length} change${changes.length === 1 ? '' : 's'}?`,
+      '',
+      ...lines,
+      ...(warnings.length ? ['', ...warnings] : []),
+    ].join('\n');
+    if (!window.confirm(message)) return;
+
     try {
       setSaving(true);
       setError(null);
@@ -438,32 +281,32 @@ export default function OrchestrationConfigPage() {
       const response = await fetch('/api/admin/orchestration-config', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          config,
-          complexityWeights,
-          complexityThresholds,
-        }),
+        body: JSON.stringify(changesToBody(changes)),
       });
 
       const data = await response.json();
 
-      if (!response.ok) {
+      if (!response.ok || !data.success) {
         throw new Error(data.error || 'Failed to save configuration');
       }
 
-      setSuccess('✅ Orchestration configuration saved successfully!');
+      const count = Array.isArray(data.written) ? data.written.length : 0;
+      setSuccess(
+        count === 0
+          ? 'Nothing to save — the stored values already match.'
+          : `✅ Saved ${count} setting${count === 1 ? '' : 's'}.`
+      );
       setTimeout(() => setSuccess(null), 5000);
+      // Show what the database now holds.
+      await fetchConfig();
     } catch (err) {
       logger.error({ err }, 'Error saving orchestration config');
+      // Part of the save may have landed; re-read so the page shows the truth.
+      await fetchConfig();
       setError(err instanceof Error ? err.message : 'Failed to save configuration');
     } finally {
       setSaving(false);
     }
-  };
-
-  const validateWeights = (weights: ComplexityWeights): boolean => {
-    const sum = Object.values(weights).reduce((a, b) => a + b, 0);
-    return Math.abs(sum - 1.0) < 0.01; // Allow small floating point errors
   };
 
   if (loading) {
@@ -548,11 +391,31 @@ export default function OrchestrationConfigPage() {
           </div>
         </div>
 
+        {unreadableKeys.length > 0 && (
+          <div className="mb-6 bg-amber-500/10 border border-amber-500/40 rounded-xl p-4 flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-amber-400 flex-shrink-0 mt-0.5" />
+            <div className="text-sm">
+              <p className="text-amber-400 font-medium">Some stored settings could not be read</p>
+              <p className="text-amber-200/80">
+                Numbers and text show a default, switches show what the runtime reads; none is written unless you change it:{' '}
+                <code>{unreadableKeys.join(', ')}</code>
+              </p>
+            </div>
+          </div>
+        )}
+
         {/* Save Button (Top) */}
-        <div className="mb-6 flex justify-end">
+        <div className="mb-6 flex items-center justify-end gap-4">
+          <span className="text-sm text-slate-400">
+            {!loaded
+              ? 'Settings did not load — Save is off until they do. Use Refresh.'
+              : pendingChanges.length === 0
+                ? 'No unsaved changes'
+                : `${pendingChanges.length} unsaved change${pendingChanges.length === 1 ? '' : 's'}`}
+          </span>
           <button
             onClick={handleSave}
-            disabled={saving}
+            disabled={saving || !loaded}
             className="px-6 py-3 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-xl font-medium hover:shadow-lg hover:shadow-blue-500/50 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
           >
             {saving ? (
@@ -888,7 +751,7 @@ export default function OrchestrationConfigPage() {
                         ...config,
                         routingStrategy: {
                           aisWeight,
-                          stepWeight: 1 - aisWeight,
+                          stepWeight: Math.round((1 - aisWeight) * 100) / 100,
                         },
                       });
                     }}
@@ -914,7 +777,7 @@ export default function OrchestrationConfigPage() {
                       setConfig({
                         ...config,
                         routingStrategy: {
-                          aisWeight: 1 - stepWeight,
+                          aisWeight: Math.round((1 - stepWeight) * 100) / 100,
                           stepWeight,
                         },
                       });
@@ -981,6 +844,14 @@ export default function OrchestrationConfigPage() {
                     onChange={(e) => setConfig({ ...config, agentkit: { ...config.agentkit, defaultModel: e.target.value } })}
                     className="w-full px-4 py-2 bg-slate-800 text-white border border-slate-700 rounded-lg focus:ring-2 focus:ring-cyan-500 focus:border-transparent cursor-pointer"
                   >
+                    {/* A stored model not in this list is shown as itself, not
+                        as whichever option sorts first (see TierModelSelect). */}
+                    {config.agentkit.defaultModel &&
+                      !ALL_MODELS.some((m) => m.value === config.agentkit.defaultModel) && (
+                        <option value={config.agentkit.defaultModel}>
+                          {config.agentkit.defaultModel} — configured, not in this list
+                        </option>
+                      )}
                     <optgroup label="Claude Models">
                       {AVAILABLE_MODELS.claude.map(model => (
                         <option key={model.value} value={model.value}>{model.label}</option>
@@ -1706,7 +1577,7 @@ export default function OrchestrationConfigPage() {
         <div className="mt-8 flex justify-end">
           <button
             onClick={handleSave}
-            disabled={saving}
+            disabled={saving || !loaded}
             className="px-6 py-3 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-xl font-medium hover:shadow-lg hover:shadow-blue-500/50 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
           >
             {saving ? (

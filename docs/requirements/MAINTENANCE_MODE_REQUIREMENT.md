@@ -1,10 +1,10 @@
 # Requirement: Maintenance Mode
 
-> **Last Updated**: 2026-12-04
+> **Last Updated**: 2026-12-13
 
 **Created by:** BA
 **Date:** 2026-12-02
-**Status:** Approved scope; SA ruling MM-0 done (§4). MM-1 code complete on `feature/maintenance-mode`, awaiting SA code review ([workplan](/docs/workplans/MAINTENANCE_MODE_MM1_WORKPLAN.md))
+**Status:** MM-0 ruled; MM-1 merged and set up on staging (rehearsal and probe runs off and on all PASS, 2026-12-13); MM-2 merged (PR #800); production configured but not yet deployed (§9, §11). Workplan: [MAINTENANCE_MODE_MM1_WORKPLAN.md](/docs/workplans/MAINTENANCE_MODE_MM1_WORKPLAN.md)
 
 > **Direction from Barak (2026-12-02):** "since we agree this is rare, i want this to be as simple as possible, do not want to over engineer this process." Barak approved the minimal scope below on 2026-12-02 ("Yes, trim it"). Do not add back anything listed in §8 without his explicit yes.
 
@@ -110,8 +110,8 @@ Dev confirms that `/auth/callback` still finishes when its `await fetch('/api/au
 
 ### R-4. The 503 contract
 
-- **Pages:** status 503, served **in place** with no redirect and no rewrite to a Next page. It is a static HTML string built in the middleware, so it never runs the root layout, its providers, client fetches or Supabase. Headers: `Content-Type: text/html; charset=utf-8`, `Retry-After: 1800`, `Cache-Control: no-store`. Content: English and Hebrew on one page (the Hebrew block `dir="rtl" lang="he"`), inline CSS only, no external assets, no script, no meta-refresh, `<meta name="robots" content="noindex">`. One plain "Try again" link to the same URL.
-- **API:** status 503, `{ success: false, error: 'AgentPilot is down for scheduled maintenance. Please try again shortly.' }` (CLAUDE.md Error Response Format, no extra fields), with `Retry-After: 1800` and `Cache-Control: no-store`.
+- **Pages:** status 503, served **in place** with no redirect and no rewrite to a Next page. It is a static HTML string built in the middleware, so it never runs the root layout, its providers, client fetches or Supabase. Headers: `Content-Type: text/html; charset=utf-8`, `Retry-After: 1800`, `Cache-Control: no-store`. Content (Q8, 2026-12-13): English only for now, product name AgentsPilot; inline CSS only, and the only asset is the same-origin wordmark at `MAINTENANCE_LOGO_PATH` (a static file in `/public`, which the gate exempts); no script, no meta-refresh, `<meta name="robots" content="noindex">`. One plain "Try again" link to the same URL. (Until Q8 the page was English and Hebrew, with the Hebrew block `dir="rtl" lang="he"`, and had no asset at all.)
+- **API:** status 503, `{ success: false, error: 'AgentsPilot is down for scheduled maintenance. Please try again shortly.' }` (CLAUDE.md Error Response Format, no extra fields), with `Retry-After: 1800` and `Cache-Control: no-store`.
 - Prefetch and RSC requests to a gated page get the same HTML 503. Next falls back to a full navigation, which then shows the page.
 - The gate never sets, clears or refreshes an auth cookie.
 
@@ -144,6 +144,8 @@ These follow the `env-change-protocol` skill. DO writes them into the MM-1 workp
 - **Windows run at night, US Eastern.**
 - There is **no** in-app banner and **no** status page.
 
+The templates and how to send them: [MAINTENANCE_NOTICE_EMAILS.md](/docs/runbooks/MAINTENANCE_NOTICE_EMAILS.md) (MM-2).
+
 ---
 
 ## 6. Runbook
@@ -157,6 +159,8 @@ These follow the `env-change-protocol` skill. DO writes them into the MM-1 workp
 
 **Fallback:** if the switch itself fails, use Vercel Instant Rollback, or ask Offir to change Vercel settings.
 
+The full procedure is [MAINTENANCE_WINDOW_RUNBOOK.md](/docs/runbooks/MAINTENANCE_WINDOW_RUNBOOK.md) (MM-2). It adds what this outline leaves out: the probe script for steps 1, 3 and 6, the R10 smoke after switching off, and, for production, a check that a production deploy has happened since the switch was set up.
+
 ---
 
 ## 7. Acceptance criteria
@@ -166,9 +170,9 @@ These follow the `env-change-protocol` skill. DO writes them into the MM-1 workp
 - [ ] With the switch on, a Stripe test webhook is processed normally.
 - [ ] With the switch on, an admin gets in through the bypass. A non-admin with an otherwise identical session gets 503.
 - [ ] With the switch on, `/api/auth/handoff` lands on the maintenance page with no redirect loop.
-- [ ] The maintenance page renders in English and Hebrew (RTL) and makes no database call.
+- [ ] The maintenance page renders in English and Hebrew (RTL) and makes no database call. *(English only from 2026-12-13, Q8.)*
 - [ ] Switching on or off signs nobody out.
-- [ ] The runbook (§6) has been rehearsed once on staging before its first production use.
+- [x] The runbook (§6) has been rehearsed once on staging before its first production use. *(Staging on/off rehearsal PASS, 2026-12-13, [workplan §8.4](/docs/workplans/MAINTENANCE_MODE_MM1_WORKPLAN.md#84-record-staging-neuronforge). It ran before the probe script existed.)*
 - [ ] *(Added by SA, MM-0)* With the switch on, an owner API call made with a signed-in session returns 503 JSON with `Retry-After`. A cron call and a public API call without a session are served normally.
 - [ ] *(Added by SA, MM-0)* If the switch cannot be read (no `GLOBAL_CONFIG`, or the read throws), the app serves normally and logs an error (fail open).
 
@@ -194,8 +198,8 @@ Each of these was dropped on 2026-12-02 with the same reason: **rare event, kept
 | Slice | Scope | Depends on |
 |---|---|---|
 | **MM-0** ✅ | SA ruling on §4: the mechanism, fail behaviour, admin bypass and middleware placement. Done 2026-12-02 (§4 R-1 to R-6). | — |
-| **MM-1** 🟡 | Per §4: the Global Config read in middleware (fail open), the in-place static EN/HE 503 page, 503 JSON for session-carrying API calls, the signed bypass cookie and its `requireAdmin` route, and the shared customer-surface predicate. The workplan carries a DO `## Environment changes` section (store per environment, `MAINTENANCE_BYPASS_SECRET`). Default off. Jest: unit tests for the predicates, the cookie verify (valid, expired, tampered, no secret), fail-open, and the route (admin, non-admin, signed out). **Stage (2026-12-04):** workplan approved by SA with changes (D-6 rejected; 3 modules; ~30 tests in 4 suites); code complete on `feature/maintenance-mode`, awaiting SA code review, QA and the user's diff review. Environment steps (§4 MM-1 setup) run after merge. | MM-0 |
-| **MM-2** | The EN and HE email templates, the runbook (§6) and a probe script, plus one staging rehearsal. | MM-1 |
+| **MM-1** 🟡 | Per §4: the Global Config read in middleware (fail open), the in-place static EN/HE 503 page, 503 JSON for session-carrying API calls, the signed bypass cookie and its `requireAdmin` route, and the shared customer-surface predicate. The workplan carries a DO `## Environment changes` section (store per environment, `MAINTENANCE_BYPASS_SECRET`). Default off. Jest: unit tests for the predicates, the cookie verify (valid, expired, tampered, no secret), fail-open, and the route (admin, non-admin, signed out). **Stage:** merged (PR #734, 2026-12-06). MM-1b, the page restyle (Q8), is PR #799. Environments set up 2026-12-13: staging done and rehearsed (PASS); production configured, not yet deployed ([workplan §8](/docs/workplans/MAINTENANCE_MODE_MM1_WORKPLAN.md#8-environment-changes)). | MM-0 |
+| **MM-2** ✅ | The EN and HE email templates, the runbook (§6) and a probe script, plus one staging rehearsal. **Stage (2026-12-13):** ✅ merged (PR #800): [notice emails](/docs/runbooks/MAINTENANCE_NOTICE_EMAILS.md), [window runbook](/docs/runbooks/MAINTENANCE_WINDOW_RUNBOOK.md) and `scripts/maintenance-probe/`. The staging rehearsal passed, and the probe passed on staging with the switch off and on ([workplan §8.4](/docs/workplans/MAINTENANCE_MODE_MM1_WORKPLAN.md#84-record-staging-neuronforge)). Parked: the production test (after users are onboarded) and the cross-secret probe (first production window). | MM-1 |
 
 ---
 
@@ -211,6 +215,8 @@ All seven questions were answered by Barak on 2026-12-02. Q2, Q5 and Q7 were rev
 - [x] **Q6. Customer messaging.** **Decided (Barak, 2026-12-02):** pre-written EN and HE templates with fill-in time and duration. Barak approves each send.
 - [x] **Q7. Missed background work.** **Decided (Barak, 2026-12-02):** moot. Nothing is paused, and the drains catch up on their own.
 
+- [x] **Q8. Maintenance page language, name and look (MM-1b).** **Decided (Barak, 2026-12-13):** Page English-only for now; product name AgentsPilot; styled with the app palette. The Hebrew block and RTL are removed from the page, kept simple so Hebrew can be added back as its own section. The page title, body and the API 503 message say "AgentsPilot". Colours, radii and shadows are the light-theme V2 tokens, inlined; the logo is the app's wordmark from `/public`. The EN and HE owner notice emails (§5, MM-2) are unchanged. Details: [workplan MM-1b](/docs/workplans/MAINTENANCE_MODE_MM1_WORKPLAN.md#mm-1b-page-branding-2026-12-13)
+
 The §4 items were ruled by SA in MM-0 (2026-12-02). Nothing is open.
 
 ---
@@ -223,7 +229,7 @@ The §4 items were ruled by SA in MM-0 (2026-12-02). Nothing is open.
 | `/api/auth/handoff` | The marketing site's sign-in entry into the app ([strategy §1.9](/docs/ENVIRONMENTS_AND_DEPLOYMENT_STRATEGY.md)) |
 | Feature flags | SA picked Global Config (§4 R-1). Add `GLOBAL_CONFIG` and `MAINTENANCE_BYPASS_SECRET` to `lib/admin/environment/catalogue.ts`, and document the `maintenance` item in [feature_flags.md](/docs/feature_flags.md), in the same PR |
 | Docs | [SYSTEM_CONFIG_IMPLEMENTATION.md](/docs/SYSTEM_CONFIG_IMPLEMENTATION.md) "Future Enhancements" (`maintenance_mode`) should point here |
-| Environments | Production does not exist yet. The rehearsal (MM-2) runs on staging. |
+| Environments | Two Vercel projects: staging is `neuronforge`, production is `agentspilot-prod`, each with its own store and its own secret ([workplan §8](/docs/workplans/MAINTENANCE_MODE_MM1_WORKPLAN.md#8-environment-changes)). SA (2026-12-13): production is never switched on before MM-2 has passed (which includes one probe run on staging with the switch off and one with it on, both PASS), and its store and secret sit on its Production environment only |
 | Follow-up (SA D-10, not in MM-1) | `components/PlatformChrome.tsx` keeps a third public-surface list (`isPublicSurfacePath`) for the client shell. Folding it into `lib/routing/customerSurfacePaths.ts` is a separate change |
 
 ---
@@ -238,3 +244,6 @@ The §4 items were ruled by SA in MM-0 (2026-12-02). Nothing is open.
 | 2026-12-02 | Trimmed to minimal scope | Barak approved the cut; read-only, scopes, jobs pause, status page, banner, admin UI dropped |
 | 2026-12-02 | SA MM-0 ruling | §4 R-1 to R-6: Global Config boolean `maintenance` (fail open, one store per environment); signed bypass cookie from a `requireAdmin` route; gate placed after the subdomain rewrite; pages deny-by-default, API gated by session cookie; in-place static 503 contract; Activity Log covers flips; missed crons moot. §6, §7, §9, §10 and §11 updated to match |
 | 2026-12-04 | MM-1 workplan + code | SA approved the MM-1 workplan with changes (D-1 to D-5, D-7 accepted; D-6 rejected). §11 corrected: the line reference and the stale "and skip list" phrase (D-1); the `PlatformChrome` list recorded as a follow-up (D-10). MM-1 code complete on `feature/maintenance-mode`, awaiting SA code review |
+| 2026-12-13 | Q8: page branding (MM-1b) | Page English-only for now; product name AgentsPilot; styled with the app palette — Barak, 2026-12-13. §4 R-4 page and API strings and the §7 page criterion annotated. The EN and HE notice emails (§5) are unchanged |
+| 2026-12-13 | MM-2 and environment record | Notice emails, window runbook and probe script written (§5, §6, §9). Staging rehearsal PASS recorded (§7). SA rulings recorded (§11): production never on before MM-2 passes; production store and secret on Production only. §4 R-4: the Q8 note folded into the rule (SA MM-1b Low L-1). §9 and §11 brought up to date |
+| 2026-12-13 | MM-2 closed | MM-2 merged (PR #800). The probe passed on staging with the switch off and on, recorded in workplan §8.4, so the SA condition in §11 is met. Production still needs its redeploy before it can be switched on. Status line and §9 updated |

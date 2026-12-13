@@ -46,8 +46,9 @@ const mockBuilder = (): unknown =>
     }
   );
 
-jest.mock('@supabase/supabase-js', () => ({
-  createClient: () => ({ from: () => mockBuilder() }),
+// The route reads through SystemConfigRepository, whose client is supabaseServer.
+jest.mock('@/lib/supabaseServer', () => ({
+  supabaseServer: { from: () => mockBuilder() },
 }));
 
 import { GET } from '../route';

@@ -1,7 +1,7 @@
 # Feature Flags
 
-> **Last Updated**: 2026-12-11
-> **Version**: 1.28.1
+> **Last Updated**: 2026-12-13
+> **Version**: 1.29.1
 
 This document describes the feature flag system used in NeuronForge for gradual rollouts, A/B testing, and feature toggling.
 
@@ -12,6 +12,7 @@ This document describes the feature flag system used in NeuronForge for gradual 
 | Date | Version | Author | Changes |
 |------|---------|--------|---------|
 | 2026-12-09 | 1.28.1 | Dev | `ADVISOR_QUIETING_ENABLED`: status updated (Learning Loop Phase B finalize round). The owner set it in Vercel **production** on 2026-12-09 (ENV-B4); verification (the GET answers `quiet.enabled: true` on the designated test account) is pending the next production deploy. Code default unchanged (off). Readers are the B-5 / B-6 paths; the undo route still does not read it |
+| 2026-12-13 | 1.29.1 | Dev | `maintenance`: linked the window runbook and the probe (maintenance mode MM-2), and noted that staging and production are separate Vercel projects with their own store and secret. No flag added or changed |
 | 2026-12-13 | 1.29.0 | Dev | Added `BUSINESS_OS_ISSUE_REPORT_MY_REPORTS_ENABLED` (issue reporting admin side, [workplan](/docs/workplans/BUSINESS_OS_ISSUE_REPORTING_ADMIN_SIDE_WORKPLAN.md) E.1, SA RC-R8 d), server-only and **default off**, effective only while `BUSINESS_OS_ISSUE_REPORTING_ENABLED` is on; reader `isIssueReportMyReportsEnabled()`; optional pilot list `BUSINESS_OS_ISSUE_REPORT_MY_REPORTS_PILOT_ACCOUNTS`. Added to code and the admin environment catalogue; set on no environment yet |
 | 2026-12-08 | 1.28.0 | Dev | Added `ADVISOR_QUIETING_ENABLED` (Learning Loop Phase B slice B-4, B1-R12, owner decision OB-4). Server-only, platform-wide, **default off**: nothing is asked at a press, nothing is hidden on the advisor surfaces, and the quiet-state table is not read. Reader `isAdvisorQuietingEnabled()`. In B-4 nothing reads it yet (B-5 wires the press and the advisor GET). Added to code, `.env.example` and the admin environment catalogue; it is set on no Vercel environment, and goes on only after the B-6 deploy is Ready (ENV-B4). See [Business OS: advisor quieting](#business-os-advisor-quieting--advisor_quieting_enabled) |
 | 2026-12-07 | 1.27.0 | Dev | Added `INSIGHT_HYPOTHESES_ENABLED` (Learning Loop Phase A slice 3, owner decision OQ-7). Server-only, **default off, and off means the weekly hypotheses run is paused**: it reads nothing, calls no model and writes no `insight_hypotheses` row, and its run record shows `paused: 1`. Reader `isInsightHypothesesEnabled()`. Added to code, `.env.example` and the admin environment catalogue; it is set on no Vercel environment. See [Business OS: insight hypotheses](#business-os-insight-hypotheses--insight_hypotheses_enabled) |
@@ -489,6 +490,8 @@ Maintenance mode MM-1 ([requirement](/docs/requirements/MAINTENANCE_MODE_REQUIRE
 | An admin holding a valid bypass cookie | Served normally (every route still runs its own auth) |
 
 **Admin bypass:** while signed in as an admin, open `/api/admin/maintenance/bypass` **before** switching on. It sets the `ap_maintenance_bypass` cookie (HttpOnly, 12 hours, this host only) and redirects to `/admin`. Each issue is recorded in the audit trail as `ADMIN_MAINTENANCE_BYPASS_ISSUED`. Flips themselves are recorded by Vercel's Activity Log, so note who flipped it and when in the window's notes.
+
+**Running a window:** [MAINTENANCE_WINDOW_RUNBOOK.md](/docs/runbooks/MAINTENANCE_WINDOW_RUNBOOK.md) (the steps, the probe `npm run maintenance:probe`, and the production deploy check). Staging and production are separate Vercel projects, each with its own store and its own secret ([workplan §8](/docs/workplans/MAINTENANCE_MODE_MM1_WORKPLAN.md#8-environment-changes)).
 
 ---
 

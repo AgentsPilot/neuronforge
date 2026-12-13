@@ -2,6 +2,10 @@
 
 import { createClient } from '@supabase/supabase-js';
 import { ProviderFactory, PROVIDERS } from '@/lib/ai/providerFactory';
+import { createLogger } from '@/lib/logger';
+import { numberOrDefault } from '@/lib/utils/numberOrDefault';
+
+const logger = createLogger({ module: 'agentkitClient' });
 
 // ProviderFactory handles LLM client initialization - no direct SDK instantiation needed
 // Legacy: For backwards compatibility, export a getter function instead of singleton
@@ -53,7 +57,7 @@ async function loadAgentkitConfig(): Promise<typeof DEFAULT_AGENTKIT_CONFIG> {
       ]);
 
     if (error || !data) {
-      console.warn('[AgentKit] Failed to load config from database, using defaults:', error);
+      logger.warn({ err: error }, 'Failed to load AgentKit config from database, using defaults');
       cachedConfig = DEFAULT_AGENTKIT_CONFIG;
       lastFetch = now;
       return DEFAULT_AGENTKIT_CONFIG;
@@ -73,15 +77,17 @@ async function loadAgentkitConfig(): Promise<typeof DEFAULT_AGENTKIT_CONFIG> {
 
     cachedConfig = {
       model: config['agentkit_default_model'] || DEFAULT_AGENTKIT_CONFIG.model,
-      temperature: parseFloat(config['agentkit_temperature']) || DEFAULT_AGENTKIT_CONFIG.temperature,
-      maxIterations: parseInt(config['agentkit_max_iterations']) || DEFAULT_AGENTKIT_CONFIG.maxIterations,
-      timeout: parseInt(config['agentkit_timeout_ms']) || DEFAULT_AGENTKIT_CONFIG.timeout,
+      // A stored 0 is 0 (temperature 0 is a real choice); only a missing or
+      // unparseable value takes the default. See lib/utils/numberOrDefault.ts.
+      temperature: numberOrDefault(parseFloat(config['agentkit_temperature']), DEFAULT_AGENTKIT_CONFIG.temperature),
+      maxIterations: numberOrDefault(parseInt(config['agentkit_max_iterations']), DEFAULT_AGENTKIT_CONFIG.maxIterations),
+      timeout: numberOrDefault(parseInt(config['agentkit_timeout_ms']), DEFAULT_AGENTKIT_CONFIG.timeout),
     };
 
     lastFetch = now;
     return cachedConfig;
   } catch (err) {
-    console.error('[AgentKit] Error loading config:', err);
+    logger.error({ err }, 'Error loading AgentKit config, using defaults');
     cachedConfig = DEFAULT_AGENTKIT_CONFIG;
     lastFetch = now;
     return DEFAULT_AGENTKIT_CONFIG;
@@ -104,7 +110,7 @@ export async function getAgentkitConfig(): Promise<typeof DEFAULT_AGENTKIT_CONFI
 export function getAgentkitConfigSync(): typeof DEFAULT_AGENTKIT_CONFIG {
   if (!cachedConfig || (Date.now() - lastFetch) > CACHE_TTL) {
     // Trigger background refresh
-    loadAgentkitConfig().catch(console.error);
+    loadAgentkitConfig().catch((err) => logger.error({ err }, 'Background AgentKit config refresh failed'));
     // Return defaults or stale cache
     return cachedConfig || DEFAULT_AGENTKIT_CONFIG;
   }
