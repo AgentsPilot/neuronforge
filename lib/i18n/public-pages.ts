@@ -179,6 +179,8 @@ export const publicMessages: Catalogue = {
     'portal.evening': 'Evening',
     /* No number. The heading names the list; the rows say what each one is. */
     'manage.package_title': 'The sessions in your booking',
+    /* A single booking whose missed meeting was made up: not a package. */
+    'manage.single_meeting_title': 'Your meeting',
     'manage.package_held': 'took place',
     'manage.package_cancelled': 'cancelled',
     'manage.package_too_soon': 'Too close to change online — please contact the business.',
@@ -567,6 +569,7 @@ export const publicMessages: Catalogue = {
     'portal.afternoon': 'Tarde',
     'portal.evening': 'Noche',
     'manage.package_title': 'Las sesiones de tu reserva',
+    'manage.single_meeting_title': 'Tu reunión',
     'manage.package_held': 'se realizó',
     'manage.package_cancelled': 'cancelada',
     'manage.package_too_soon': 'Demasiado cerca para cambiarla aquí: contacta con el negocio.',
@@ -913,6 +916,7 @@ export const publicMessages: Catalogue = {
     'portal.afternoon': 'אחר הצהריים',
     'portal.evening': 'ערב',
     'manage.package_title': 'המפגשים בהזמנה שלכם',
+    'manage.single_meeting_title': 'הפגישה שלכם',
     'manage.package_held': 'התקיימה',
     'manage.package_cancelled': 'בוטלה',
     'manage.package_too_soon': 'קרוב מדי לשינוי באתר. אפשר ליצור קשר עם העסק.',

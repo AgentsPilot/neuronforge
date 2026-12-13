@@ -72,6 +72,12 @@ export interface PortalPackageMeeting {
    * the client was originally given.
    */
   wasMoved: boolean;
+  /**
+   * A make-up on an ordinary one-meeting booking, not a session of a package
+   * (`isPackageBooking`). The page reads it as "your meeting", with no number.
+   * Optional so an older payload reads as a package, as it always did.
+   */
+  singleBooking?: boolean;
   canModify: boolean;
   tooSoon: boolean;
   token: string;

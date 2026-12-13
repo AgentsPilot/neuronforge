@@ -21,6 +21,7 @@ import { ExecutionContext } from './ExecutionContext';
 import { SystemConfigService } from '@/lib/services/SystemConfigService';
 import { ExecutionService } from '@/lib/services/ExecutionService';
 import { ExecutionResultsBuilder } from './ExecutionResultsBuilder';
+import { sanitizeOutputForStorage } from './sanitizeOutputForStorage';
 import { MetricsCollector } from './MetricsCollector';
 import { SLAEvaluator } from '@/lib/services/SLAEvaluator';
 import { createLogger } from '@/lib/logger';
@@ -341,53 +342,9 @@ export class StateManager {
    * Only keeps metadata like counts, status, types
    */
   private sanitizeOutputForStorage(finalOutput: any): any {
-    if (!finalOutput || typeof finalOutput !== 'object') {
-      return finalOutput;
-    }
-
-    const sanitized: any = {};
-
-    Object.keys(finalOutput).forEach(stepKey => {
-      const stepData = finalOutput[stepKey];
-
-      if (!stepData || typeof stepData !== 'object') {
-        sanitized[stepKey] = stepData;
-        return;
-      }
-
-      // Extract only metadata, not actual data
-      const stepMetadata: any = {};
-
-      Object.keys(stepData).forEach(key => {
-        const value = stepData[key];
-
-        // If it's an array, store count and type info, not actual data
-        if (Array.isArray(value)) {
-          stepMetadata[key] = {
-            count: value.length,
-            type: 'array',
-            sample_keys: value.length > 0 && typeof value[0] === 'object'
-              ? Object.keys(value[0]).slice(0, 5)  // First 5 keys for structure info
-              : []
-          };
-        }
-        // If it's a primitive value or small object, keep it
-        else if (typeof value !== 'object' || value === null) {
-          stepMetadata[key] = value;
-        }
-        // If it's an object, store only its structure
-        else {
-          stepMetadata[key] = {
-            type: 'object',
-            keys: Object.keys(value).slice(0, 10)  // First 10 keys
-          };
-        }
-      });
-
-      sanitized[stepKey] = stepMetadata;
-    });
-
-    return sanitized;
+    // Lives in its own module so it is testable without a database; it also
+    // now summarises a step whose whole output is an array (ClickUp 1gaepaw0j74).
+    return sanitizeOutputForStorage(finalOutput);
   }
 
   /**
@@ -412,7 +369,8 @@ export class StateManager {
     logger.debug({
       original_keys: Object.keys(finalOutput || {}),
       sanitized_keys: Object.keys(sanitizedOutput || {}),
-      example_before: finalOutput ? JSON.stringify(finalOutput).substring(0, 200) : 'null',
+      // No `example_before`: the raw output is client data, the very thing the
+      // sanitizer keeps out of storage, so it stays out of the logs too.
       example_after: JSON.stringify(sanitizedOutput).substring(0, 200)
     }, 'Sanitized final_output for storage');
 

@@ -369,8 +369,10 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
      *
      * Both emails take the PURCHASE — the only booking there is — plus the
      * session's own hour, because the purchase has no clock and the mail would
-     * otherwise announce 1970. `sessionStart` is ignored for any booking that
-     * does have a time, so every ordinary cancellation is untouched.
+     * otherwise announce 1970. `sessionStart` is the MEETING's hour and the
+     * emails use it before the booking's own, so a single booking's make-up
+     * names the make-up, not the missed hour (ClickUp 1gaepaw15h5). Ordinary
+     * bookings are untouched: only this route passes it.
      *
      * Never fatal: the outcome is recorded, and mail that did not go out is
      * visible on the journey and re-sendable.

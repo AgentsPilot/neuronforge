@@ -297,14 +297,18 @@ export async function GET(request: NextRequest) {
      * it, which is the ordinary case. It moves only when the hour genuinely
      * lies outside — an appointment next month, reopened for rescheduling.
      * Either way `selected` below opens the grid on that day.
+     *
+     * It never moves BACK. A meeting already in the past (rescheduling the
+     * Dec 3 meeting on Dec 13) used to pull the strip onto its own week: every
+     * day there reads "Full" because past hours are dropped, "No free hours
+     * this week" shows, and the back arrow is locked at today so the owner is
+     * stranded on dead days (ClickUp 1gaepaw1d9y). A past hour opens on today.
      * ───────────────────────────────────────────────────────────────────────
      */
     const today = businessDateKey(now, timezone);
     const lastOfThisWindow = shiftBusinessDateKey(today, query.days - 1);
 
-    const from =
-      query.from ??
-      (aroundKey && (aroundKey < today || aroundKey > lastOfThisWindow) ? aroundKey : today);
+    const from = query.from ?? (aroundKey && aroundKey > lastOfThisWindow ? aroundKey : today);
 
     const to = shiftBusinessDateKey(from, query.days);
 

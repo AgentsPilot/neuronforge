@@ -62,9 +62,24 @@ describe('the contact form outranks the booking dialog', () => {
      * The behaviour this must NOT regress. Each of these is a section to read,
      * so a conversion button sent there would merely scroll.
      */
-    for (const href of ['#services', '#pricing', '#about', '#gallery', '#faq']) {
+    for (const href of ['#services', '#pricing', '#gallery', '#faq']) {
       expect(resolveBookingAction({ onOpenBooking: open, fallbackHref: href }).kind).toBe('open');
     }
+  });
+
+  it('honours what the generator writes for a learn-more intent (ClickUp 1gaepavyhu4)', () => {
+    /*
+     * The hero's "Learn more" button is generated with `#about` and must scroll
+     * there. It used to open the booking dialog, because the resolver still
+     * treated the hero as a book button after the generator stopped making it one.
+     */
+    const link = ctaDestination('learnMore', { hasBookingSection: false });
+
+    expect(link).toBe('#about');
+    expect(resolveBookingAction({ onOpenBooking: open, bookingUrl: '/site/acme/book', fallbackHref: link })).toEqual({
+      kind: 'link',
+      href: link,
+    });
   });
 
   it('still opens the dialog for a fragment that names nothing', () => {

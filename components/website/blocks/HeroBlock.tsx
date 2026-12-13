@@ -91,6 +91,10 @@ export function HeroBlock({ content, styles, theme, isRTL, className, locale = '
    *
    * Preview opens the dialog, a published page follows `bookingUrl`, and a page
    * that can take no booking at all falls back to the link it always had.
+   *
+   * Since 2026-10-07 the generator makes this a learn-more button linked to
+   * `#about`; `resolveBookingAction` honours that link and scrolls there
+   * instead of opening the booking (ClickUp 1gaepavyhu4).
    */
   /*
    * The editor's hero image field wrote `content.image` while this reads
