@@ -1,6 +1,6 @@
 # Workplan: Maintenance Mode, slice MM-1 (switch, gate, 503 page, admin bypass)
 
-> **Last Updated**: 2026-12-04
+> **Last Updated**: 2026-12-13
 
 **Developer:** Dev
 **Requirement:** [MAINTENANCE_MODE_REQUIREMENT.md](/docs/requirements/MAINTENANCE_MODE_REQUIREMENT.md) (§3, §4 R-1 to R-6, §6, §7, §9 MM-1 row, §11)
@@ -776,6 +776,95 @@ Scratch artefacts (outside the repo, not committed): the QA session's scratchpad
 
 ---
 
+## MM-1b: page branding (2026-12-13)
+
+**Branch:** `feature/maintenance-page-branding` (cut from `origin/main`). UI-only short path: Dev, then SA and QA review, then Barak sees the diff, then RM commits.
+**Decision:** requirement §10 Q8. Page English-only for now; product name AgentsPilot; styled with the app palette (Barak, 2026-12-13).
+
+### What changed
+
+| File | Change |
+|---|---|
+| `lib/maintenance/maintenanceGate.ts` | The page is English only: the Hebrew `<section dir="rtl" lang="he">` is gone, `<html lang="en">` stays. "AgentPilot" becomes "AgentsPilot" in the title, the body and `MAINTENANCE_API_ERROR`. New `<style>` from the app's light-theme tokens; the app wordmark in a header band; a gradient rule on top; "Try again" is now a primary button. New export `MAINTENANCE_LOGO_PATH`. Copy, headers, status and behaviour unchanged |
+| `app/__tests__/middleware.maintenance.test.ts` | The `dir="rtl" lang="he"` assertion is replaced by: `lang="en"`, the new title, the unchanged copy, no "AgentPilot", no `dir="rtl"`, no Hebrew characters, no `<link>`, `@import` or `url(`, and the wordmark `<img>`. The headers, noindex, no-script, no-refresh, no-`http` and no-backslash checks are kept. New: the wordmark path is served (not 503) while the switch is on, and the API message text is pinned |
+
+Structure for adding Hebrew back: the copy sits in one `<section>` inside `.content`; a second language is a sibling `<section lang=".." dir="..">`, and the existing `section + section` rule draws the divider.
+
+### Token source and values
+
+Source: the `:root` block of `app/v2/globals-v2.css` (light theme). The page cannot load the app's CSS during an outage, so the values are inlined.
+
+| Token | Value | Used for |
+|---|---|---|
+| `--v2-bg` | `#F5F5F7` | page background |
+| `--v2-surface` | `#FFFFFF` | card |
+| `--v2-border` | `#E5E7EB` | card border, header divider |
+| `--v2-primary` / `--v2-secondary` / `--v2-primary-dark` | `#6366F1` / `#8B5CF6` / `#4F46E5` | the top rule (`#4F46E5` to `#8B5CF6`, as `/invite` does); button fill and focus ring (`#4F46E5`) |
+| `--v2-text-primary` | `#1F2937` | heading |
+| `--v2-text-secondary` | `#6B7280` | body text (about 4.8:1 on white) |
+| `--v2-radius-card` / `--v2-radius-button` | `16px` / `12px` | card, button |
+| `--v2-shadow-card` | `0 2px 16px rgba(0, 0, 0, 0.06)` | card |
+| `--v2-shadow-button` | `0 4px 16px rgba(99, 102, 241, 0.3)` | button (hover uses the app's `0 8px 24px` lift) |
+| `--font-sans` (`app/globals.css`) | `"Heebo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif` | all text. Heebo is self-hosted by `next/font` under a hashed name, so the page names it and falls back to the system face; nothing is downloaded |
+
+The button is `#4F46E5`, not `#6366F1`: white on `#6366F1` is about 4.47:1, just under the 4.5:1 a 16px label needs; on `#4F46E5` it is about 6.3:1.
+
+**Logo:** `/images/brand/wordmark.png`, the file `components/brand/Logo` shows on a light surface (`WORDMARK.light`, `lib/brand/logo.ts`). It is served during maintenance because `.png` matches `STATIC_FILE_EXTENSION_RE` (`lib/routing/customerSurfacePaths.ts`), which the gate exempts; a test now proves it. Root-relative, so the page still names no host. If it fails to load, its `alt` reads "AgentsPilot".
+
+**Mobile:** below 480px the padding tightens, the wordmark drops to 22px (the app's `compact` height) and the button goes full width.
+
+### Test results
+
+| Run | Result |
+|---|---|
+| `app/__tests__/middleware.maintenance.test.ts`, `lib/maintenance`, `app/api/admin/maintenance`, `app/admin/__tests__/middleware.adminSkipsOnboarding.test.ts`, `lib/routing/__tests__/customerSurfacePaths.test.ts`, `lib/security/__tests__/middlewareDoesNotAuthEveryRequest.guard.test.ts`, `app/__tests__/tailwind-css-escape.guard.test.ts` | 7 suites, 158/158 pass |
+| Whole-project `tsc --noEmit`, filtered to the two touched files | Completed (diagnostics printed, no crash); 0 errors in either touched file. The repo-wide total is pre-existing and unrelated |
+
+The page was rendered to HTML and screenshotted with a local headless Chrome at 1280px and 390px (session scratchpad, not committed).
+
+### QA Testing Report (MM-1b)
+
+**QA, 2026-12-13.** Mode: full, UI-only short path. Strategy: A + B (the maintenance suites), C (fresh `next build`, then `next start` with a loopback mock Global Config store answering `true`, as the MM-1 QA did), D (the served page measured in headless Chrome over the DevTools protocol at 1280, 390 and 320 px). Nothing committed or stashed; scratch files in the session scratchpad only.
+
+| Check | Result |
+|---|---|
+| Suites: `middleware.maintenance`, `lib/maintenance`, `app/api/admin/maintenance/bypass`, `lib/routing`, `middlewareDoesNotAuthEveryRequest.guard`, `tailwind-css-escape.guard` | ✅ 6 suites, **144/144** pass |
+| `npm run build`, dummy non-secret env on the command line only | ✅ **exit 0**, 325/325 static pages, `BUILD_ID` and `middleware.js` fresh. Middleware **71.9 kB** (71.7 kB at MM-1; `origin/main` has moved since, and the page grew by about 1 kB of CSS). Edge warnings: only the two pre-existing `@supabase/*` via `lib/security/onboardingVerdict.ts`, none new. No OOM (full route table and size line printed). Bundle holds the new API text (2 hits), no "AgentPilot is down", and the wordmark path |
+| Build precondition (not this change) | The worktree's `node_modules` lacked `modern-screenshot@4.7.0`, which `origin/main` added for issue reporting, so the first build failed at "Module not found". QA unpacked the exact locked version (no dependencies) into the worktree's own `node_modules`; nothing tracked changed |
+| Live, switch ON: owner page `/business-os` | ✅ 503, `Retry-After: 1800`, `Cache-Control: no-store`, `text/html; charset=utf-8`, no `Set-Cookie`. Body **byte-identical** to `MAINTENANCE_PAGE_HTML`: `lang="en"`, `noindex`, no `<script`, no Hebrew, no "AgentPilot", no `http`, no backslash |
+| Live: `/images/brand/wordmark.png` while ON | ✅ 200 `image/png`, byte-identical to the file in `public/`, with and without a session. In Chrome the image is `complete`, natural 330x60, drawn 154x28 (22 px tall below 480 px; 154x28 matches the 5.5:1 asset) |
+| Live: owner API with a session | ✅ 503 JSON, exactly `{"success":false,"error":"AgentsPilot is down for scheduled maintenance. Please try again shortly."}`, `Retry-After: 1800`, `no-store` |
+| Live: exempt and ungated | ✅ `/auth/callback` 200, `/go/qa` 302, `/book/qa` and `/invoice/qa-1` 404 (dummy data), API with no session 404, cron with Bearer and no session 401, Stripe webhook POST 400 (its own handler). Store reads: 3, one per gated request only |
+| Live: admin bypass cookie (signed with a test secret in the process env) | ✅ `/business-os` 200, owner API passes the gate (404 for the made-up path); tampered signature 503 |
+| "Try again" | ✅ `href=""`, resolves to the current URL (a reload) |
+| Contrast (WCAG, computed styles read from Chrome) | ✅ body `#6B7280` on `#FFFFFF` **4.83:1**; button text `#FFFFFF` on `#4F46E5` **6.29:1**; heading 14.68:1 |
+| 320 px width | ✅ no horizontal overflow (`scrollWidth` 320 = viewport); card 288 px wide, button full width 246 px |
+| Image missing (page served from a scratch server with no `.png`) | ✅ the broken image shows its alt text "AgentsPilot" inside the 121x22 box, no overflow at 320 px |
+
+**Bugs:** none. **Performance:** none. **Edge cases (nice to have, no action needed):** (1) with the image missing, Chrome draws its broken-image icon next to the alt text; it reads fine and only happens if the static file itself is gone. (2) The wordmark is the brand's dark/orange art on an indigo-accented card; it matches what `components/brand/Logo` shows on light surfaces, so this is a design choice, not a defect.
+
+**Final status:** ✅ All checks pass. Ready for Barak to see the diff, then RM.
+
+### SA Code Review (MM-1b)
+
+**Reviewed by SA — 2026-12-13**
+**Status:** ✅ Code Approved (two Lows, neither blocking)
+
+1. **Gate correctness.** The diff only changes the two string constants and adds `MAINTENANCE_LOGO_PATH`. Status, `Retry-After: 1800`, `no-store`, content type, noindex, the API JSON shape `{ success, error }` and every exemption are untouched. The no-script, no-refresh, no-`http` and no-backslash assertions are still there. SA re-ran `middleware.maintenance` and the Tailwind escape guard: 81/81 pass.
+2. **§4 "no external assets" relaxed to one same-origin static image: accepted.** `.png` is in `STATIC_FILE_EXTENSION_RE`, and the new M-6 test proves the path passes with the switch on and a session. The file exists (`public/images/brand/wordmark.png`, 330x60), and `width`/`height` (154x28) keep that ratio, so the layout does not shift. The path is root-relative, so the no-host rule still holds. If the image fails (missing file, CDN fault), the page still shows the `alt="AgentsPilot"` text, and the copy and button still work. Caching is harmless: the PNG is ordinary static content, and only the HTML needs `no-store`.
+3. **Button `#4F46E5`: approved.** The 4.47:1 vs about 6.3:1 reasoning is right, and `--v2-primary-dark` is an existing token, so this adds no new colour.
+4. **Edge and bundle.** About 2 KB more static string and one constant. No new import and no Node API. No impact.
+5. **Hygiene.** No `console.*`, no personal paths, no backslash inside the template. The one backslash in the file is the existing `SESSION_COOKIE_NAME_RE` regex, which is pre-existing and outside the HTML. No `url(` or `@import` (now pinned by a test). `"Heebo"` downloads nothing.
+6. **Docs.** Q8, the R-4 annotation, the §7 annotation and both Change History rows match the code. The emails (§5) are correctly left bilingual.
+
+**Lows**
+- L-1: Wording. R-4 still says "no external assets" in the original sentence, and only the italic note relaxes it. When R-4 is next edited, fold the note into the sentence ("inline CSS only; the only asset is the same-origin wordmark at `MAINTENANCE_LOGO_PATH`"). That keeps the contract readable as a single rule.
+- L-2: Coupling. The page hardcodes the wordmark path from `WORDMARK.light.src` instead of importing it, presumably to keep `lib/brand` out of the middleware bundle, which is acceptable. If the asset is renamed, the page will fall back to alt text without anything failing. Optional: a one-line Jest assertion that `MAINTENANCE_LOGO_PATH === WORDMARK.light.src`.
+
+**Code Approved for QA:** Yes.
+
+---
+
 ## Commit Info
 
 (RM populates.)
@@ -791,3 +880,4 @@ Scratch artefacts (outside the repo, not committed): the QA session's scratchpad
 | 2026-12-04 | Implemented | SA changes 1 to 6 folded in (3 modules; 4 suites; no temporary source edit; D-6 removed; D-7 guard uses separate strings; requirement §11 fixed). MM-1 implemented on `feature/maintenance-mode`. New and affected Jest suites pass. `next build` passes, and the middleware bundles `@vercel/global-config` with no Edge Runtime warning from it. Scoped typecheck is clean. Implementation notes are in §6.3a |
 | 2026-12-04 | SA code review | Code approved for QA, no blocking finding. All five Dev departures accepted. Four Low items (the `/site` prefix boundary as a follow-up, a cached rejected `importKey`, two unused exports, trailing-slash normalisation). SA re-ran the 4 new suites (122/122) and the affected suites. The throttle-guard failure is the same 3 routes on clean `origin/main`, a Windows path-separator issue. Whole-project typecheck: 0 errors in touched files |
 | 2026-12-04 | QA | **PASS, ready for commit.** A fresh `next build` (after the 17:54 `bypassCookie.ts` edit) exits 0, with no Edge warning from `@vercel/global-config` or `lib/maintenance/*`. New suites 122/122. Affected suites: only the pre-existing throttle guard fails, on the same 3 routes. Page checked in EN/HE (RTL) at 3 widths. Real-SDK probes against a loopback mock store through the built middleware: the ON/OFF flip, customer and no-session traffic with 0 reads, the bypass passes and fails closed, fail open on 500/401/hang, and one "not configured" error when unset. No bugs. One Low edge case (non-canonical base64url signature characters verify). The runbook rehearsal and the real-data checks are left for MM-2 |
+| 2026-12-13 | MM-1b: page branding | English only, product name AgentsPilot (page and API message), styled with the light-theme V2 tokens from `app/v2/globals-v2.css` and the app wordmark. Maintenance suites and the Tailwind escape guard pass (158/158). Requirement §10 Q8 |

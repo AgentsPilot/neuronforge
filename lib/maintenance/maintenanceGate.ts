@@ -8,7 +8,7 @@
  *
  * One switch, the `maintenance` item in this environment's Vercel Global Config
  * store. When it is the boolean `true`:
- *   - an owner PAGE gets a static English and Hebrew page, 503, `Retry-After`;
+ *   - an owner PAGE gets a static English page, 503, `Retry-After`;
  *   - an `/api/*` call that carries an app session gets 503 JSON;
  *   - customer surfaces, sign-in surfaces, static fetches, and every API call
  *     with no session (crons, signed webhooks, anonymous customers) pass;
@@ -50,14 +50,39 @@ export const RETRY_AFTER_SECONDS = 1800
 export const MAINTENANCE_READ_TIMEOUT_MS = 1500
 
 /** R-4: the exact text of the API answer. */
-export const MAINTENANCE_API_ERROR = 'AgentPilot is down for scheduled maintenance. Please try again shortly.'
+export const MAINTENANCE_API_ERROR = 'AgentsPilot is down for scheduled maintenance. Please try again shortly.'
+
+/**
+ * The app's wordmark, the file `components/brand/Logo` shows on a light
+ * surface (`WORDMARK.light` in `lib/brand/logo.ts`). Served during maintenance
+ * because `.png` matches `STATIC_FILE_EXTENSION_RE`, so the gate never answers
+ * for it. Root-relative on purpose: the page names no host.
+ */
+export const MAINTENANCE_LOGO_PATH = '/images/brand/wordmark.png'
 
 /*
  * The page. Static on purpose: nothing in it comes from the request, so there
  * is nothing to escape. No script, no meta refresh (a loop is impossible), no
- * external asset (it renders when everything else is down), and no backslash
- * anywhere, because Tailwind scans `lib/` and a CSS escape sequence in a
- * scanned file has broken `next build` before.
+ * external stylesheet or font (it renders when everything else is down), and
+ * no backslash anywhere, because Tailwind scans `lib/` and a CSS escape
+ * sequence in a scanned file has broken `next build` before.
+ *
+ * MM-1b (2026-12-13): English only for now, styled with the app's light-theme
+ * V2 tokens, inlined as values because the page cannot load the app's CSS.
+ * Source: `:root` in `app/v2/globals-v2.css`. Used: --v2-bg #F5F5F7,
+ * --v2-surface #FFFFFF, --v2-border #E5E7EB, --v2-primary #6366F1,
+ * --v2-primary-dark #4F46E5, --v2-secondary #8B5CF6, --v2-text-primary #1F2937,
+ * --v2-text-secondary #6B7280, --v2-radius-card 16px, --v2-radius-button 12px,
+ * --v2-shadow-card, --v2-shadow-button. The font stack is `--font-sans` from
+ * `app/globals.css` (Heebo is self-hosted by the app under a hashed name, so
+ * the page names it and falls back to the system face).
+ *
+ * The button fill is --v2-primary-dark, not --v2-primary: white on #6366F1 is
+ * about 4.47:1, just under the 4.5:1 a 16px label needs; on #4F46E5 it is
+ * about 6.3:1.
+ *
+ * To add a language back: give it its own `<section lang=".." dir="..">`
+ * inside `.content`, after the English one, with a rule between them.
  */
 export const MAINTENANCE_PAGE_HTML = `<!doctype html>
 <html lang="en">
@@ -65,33 +90,48 @@ export const MAINTENANCE_PAGE_HTML = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>AgentPilot: scheduled maintenance</title>
+<title>AgentsPilot: scheduled maintenance</title>
 <style>
+  * { box-sizing: border-box; }
+  html { background: #F5F5F7; }
   body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
-    background: #f6f7fb; color: #1f2937;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; }
-  main { max-width: 560px; margin: 24px; padding: 32px; background: #ffffff; border-radius: 16px;
-    border-top: 6px solid #6366f1; box-shadow: 0 8px 24px rgba(17, 24, 39, 0.08); }
-  .brand { font-weight: 700; font-size: 20px; color: #6366f1; margin: 0 0 24px; }
-  section + section { margin-top: 28px; padding-top: 28px; border-top: 1px solid #e5e7eb; }
-  h1 { font-size: 24px; margin: 0 0 12px; }
-  p { line-height: 1.6; margin: 0 0 16px; }
-  a { color: #4f46e5; font-weight: 600; }
+    padding: 24px 16px; background: #F5F5F7; color: #1F2937;
+    font-family: "Heebo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased; }
+  main { width: 100%; max-width: 560px; overflow: hidden; background: #FFFFFF;
+    border: 1px solid #E5E7EB; border-radius: 16px; box-shadow: 0 2px 16px rgba(0, 0, 0, 0.06); }
+  .rule { height: 4px; background: linear-gradient(to right, #4F46E5, #8B5CF6, #4F46E5); }
+  .brand { display: flex; align-items: center; padding: 20px 32px; border-bottom: 1px solid #E5E7EB; }
+  .brand img { display: block; height: 28px; width: auto; }
+  .content { padding: 32px; }
+  section + section { margin-top: 28px; padding-top: 28px; border-top: 1px solid #E5E7EB; }
+  h1 { margin: 0 0 12px; font-size: 24px; line-height: 1.3; font-weight: 700; color: #1F2937; }
+  p { margin: 0 0 24px; font-size: 16px; line-height: 1.6; color: #6B7280; }
+  .button { display: inline-block; padding: 11px 24px; border-radius: 12px; background: #4F46E5;
+    color: #FFFFFF; font-size: 16px; font-weight: 600; text-decoration: none;
+    box-shadow: 0 4px 16px rgba(99, 102, 241, 0.3); }
+  .button:hover { box-shadow: 0 8px 24px rgba(99, 102, 241, 0.4); }
+  .button:focus-visible { outline: 2px solid #4F46E5; outline-offset: 2px; }
+  @media (max-width: 480px) {
+    .brand { padding: 16px 20px; }
+    .brand img { height: 22px; }
+    .content { padding: 24px 20px; }
+    h1 { font-size: 22px; }
+    .button { display: block; text-align: center; }
+  }
 </style>
 </head>
 <body>
 <main>
-  <p class="brand">AgentPilot</p>
-  <section>
-    <h1>We'll be back soon</h1>
-    <p>AgentPilot is down for scheduled maintenance. Your customers can still book and pay. Please try again shortly.</p>
-    <a href="">Try again</a>
-  </section>
-  <section dir="rtl" lang="he">
-    <h1>נחזור בקרוב</h1>
-    <p>AgentPilot בתחזוקה מתוכננת. הלקוחות שלכם עדיין יכולים לקבוע תורים ולשלם. נסו שוב בעוד מעט.</p>
-    <a href="">נסו שוב</a>
-  </section>
+  <div class="rule" aria-hidden="true"></div>
+  <div class="brand"><img src="${MAINTENANCE_LOGO_PATH}" alt="AgentsPilot" width="154" height="28"></div>
+  <div class="content">
+    <section>
+      <h1>We'll be back soon</h1>
+      <p>AgentsPilot is down for scheduled maintenance. Your customers can still book and pay. Please try again shortly.</p>
+      <a class="button" href="">Try again</a>
+    </section>
+  </div>
 </main>
 </body>
 </html>

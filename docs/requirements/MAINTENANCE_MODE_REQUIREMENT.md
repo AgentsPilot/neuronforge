@@ -1,6 +1,6 @@
 # Requirement: Maintenance Mode
 
-> **Last Updated**: 2026-12-04
+> **Last Updated**: 2026-12-13
 
 **Created by:** BA
 **Date:** 2026-12-02
@@ -110,8 +110,8 @@ Dev confirms that `/auth/callback` still finishes when its `await fetch('/api/au
 
 ### R-4. The 503 contract
 
-- **Pages:** status 503, served **in place** with no redirect and no rewrite to a Next page. It is a static HTML string built in the middleware, so it never runs the root layout, its providers, client fetches or Supabase. Headers: `Content-Type: text/html; charset=utf-8`, `Retry-After: 1800`, `Cache-Control: no-store`. Content: English and Hebrew on one page (the Hebrew block `dir="rtl" lang="he"`), inline CSS only, no external assets, no script, no meta-refresh, `<meta name="robots" content="noindex">`. One plain "Try again" link to the same URL.
-- **API:** status 503, `{ success: false, error: 'AgentPilot is down for scheduled maintenance. Please try again shortly.' }` (CLAUDE.md Error Response Format, no extra fields), with `Retry-After: 1800` and `Cache-Control: no-store`.
+- **Pages:** status 503, served **in place** with no redirect and no rewrite to a Next page. It is a static HTML string built in the middleware, so it never runs the root layout, its providers, client fetches or Supabase. Headers: `Content-Type: text/html; charset=utf-8`, `Retry-After: 1800`, `Cache-Control: no-store`. Content: English and Hebrew on one page (the Hebrew block `dir="rtl" lang="he"`), inline CSS only, no external assets, no script, no meta-refresh, `<meta name="robots" content="noindex">`. One plain "Try again" link to the same URL. *Revised by Q8 (2026-12-13): the page is English only for now, the product is named AgentsPilot, and it shows the app's wordmark from `/public` (a same-origin static file the gate exempts).*
+- **API:** status 503, `{ success: false, error: 'AgentsPilot is down for scheduled maintenance. Please try again shortly.' }` (CLAUDE.md Error Response Format, no extra fields), with `Retry-After: 1800` and `Cache-Control: no-store`.
 - Prefetch and RSC requests to a gated page get the same HTML 503. Next falls back to a full navigation, which then shows the page.
 - The gate never sets, clears or refreshes an auth cookie.
 
@@ -166,7 +166,7 @@ These follow the `env-change-protocol` skill. DO writes them into the MM-1 workp
 - [ ] With the switch on, a Stripe test webhook is processed normally.
 - [ ] With the switch on, an admin gets in through the bypass. A non-admin with an otherwise identical session gets 503.
 - [ ] With the switch on, `/api/auth/handoff` lands on the maintenance page with no redirect loop.
-- [ ] The maintenance page renders in English and Hebrew (RTL) and makes no database call.
+- [ ] The maintenance page renders in English and Hebrew (RTL) and makes no database call. *(English only from 2026-12-13, Q8.)*
 - [ ] Switching on or off signs nobody out.
 - [ ] The runbook (§6) has been rehearsed once on staging before its first production use.
 - [ ] *(Added by SA, MM-0)* With the switch on, an owner API call made with a signed-in session returns 503 JSON with `Retry-After`. A cron call and a public API call without a session are served normally.
@@ -211,6 +211,8 @@ All seven questions were answered by Barak on 2026-12-02. Q2, Q5 and Q7 were rev
 - [x] **Q6. Customer messaging.** **Decided (Barak, 2026-12-02):** pre-written EN and HE templates with fill-in time and duration. Barak approves each send.
 - [x] **Q7. Missed background work.** **Decided (Barak, 2026-12-02):** moot. Nothing is paused, and the drains catch up on their own.
 
+- [x] **Q8. Maintenance page language, name and look (MM-1b).** **Decided (Barak, 2026-12-13):** Page English-only for now; product name AgentsPilot; styled with the app palette. The Hebrew block and RTL are removed from the page, kept simple so Hebrew can be added back as its own section. The page title, body and the API 503 message say "AgentsPilot". Colours, radii and shadows are the light-theme V2 tokens, inlined; the logo is the app's wordmark from `/public`. The EN and HE owner notice emails (§5, MM-2) are unchanged. Details: [workplan MM-1b](/docs/workplans/MAINTENANCE_MODE_MM1_WORKPLAN.md#mm-1b-page-branding-2026-12-13)
+
 The §4 items were ruled by SA in MM-0 (2026-12-02). Nothing is open.
 
 ---
@@ -238,3 +240,4 @@ The §4 items were ruled by SA in MM-0 (2026-12-02). Nothing is open.
 | 2026-12-02 | Trimmed to minimal scope | Barak approved the cut; read-only, scopes, jobs pause, status page, banner, admin UI dropped |
 | 2026-12-02 | SA MM-0 ruling | §4 R-1 to R-6: Global Config boolean `maintenance` (fail open, one store per environment); signed bypass cookie from a `requireAdmin` route; gate placed after the subdomain rewrite; pages deny-by-default, API gated by session cookie; in-place static 503 contract; Activity Log covers flips; missed crons moot. §6, §7, §9, §10 and §11 updated to match |
 | 2026-12-04 | MM-1 workplan + code | SA approved the MM-1 workplan with changes (D-1 to D-5, D-7 accepted; D-6 rejected). §11 corrected: the line reference and the stale "and skip list" phrase (D-1); the `PlatformChrome` list recorded as a follow-up (D-10). MM-1 code complete on `feature/maintenance-mode`, awaiting SA code review |
+| 2026-12-13 | Q8: page branding (MM-1b) | Page English-only for now; product name AgentsPilot; styled with the app palette — Barak, 2026-12-13. §4 R-4 page and API strings and the §7 page criterion annotated. The EN and HE notice emails (§5) are unchanged |
