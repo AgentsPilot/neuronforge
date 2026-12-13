@@ -1,3 +1,23 @@
+# SQL Scripts
+
+> **Last Updated**: 2026-12-13
+
+## Overview
+
+This directory holds hand-run SQL scripts from before the schema baseline, and the rollbacks of numbered migrations. The older text from "Database Migrations" down is kept as it was.
+
+## Baseline marker: history, never replayed
+
+> **The scripts here are history, kept for provenance. They are never replayed.** Production was built from the **schema baseline**: one schema dump of staging's live schema at `T_dump`, applied once to the empty production project. It was not built from these files, and no environment is ever built by replaying them. A script here does not state what is applied. Files stay where they are; nothing is moved. The provenance manifest is [supabase/baseline/README.md](/supabase/baseline/README.md).
+
+**The forward rule applies: [supabase/migrations/README.md](/supabase/migrations/README.md#forward-rule).** From `T_dump` on, every schema change is one numbered migration in `supabase/migrations/`, applied to staging then production. This directory takes **rollbacks only**, each named after its migration exactly: `<migration stem>_rollback.sql`. There are no new hand-run scripts. `supabase/__tests__/forwardRule.guard.test.ts` freezes the files that break this rule, so a new one fails CI with a message to write a numbered migration instead.
+
+**`20261139_support_email_config.sql` and its `_rollback.sql`** are the last hand-run pair added before the baseline. That was allowed only because `T_dump` had not happened yet; staging had the row at `T_dump`, so the seed carried it to production. After `T_dump` the same change would be a migration with a checker, applied to both environments (SA C-1 review, ruling 2 (e), 2026-11-29). Both files are on the guard's frozen list.
+
+**The four files numbered 20261211 to 20261213** landed after `T_dump`. They are one-off repairs of named rows in one environment, not schema changes, and they are on the frozen list as history. Where one-off data repairs live, and under what rule, is follow-up FU-D (SA close-out review, 2026-12-13). Until it lands, a new one needs an SA ruling before it is committed.
+
+---
+
 # Database Migrations
 
 This directory contains SQL migration files for the AgentsPilot database schema.
@@ -55,3 +75,9 @@ WHERE status = 'expired'
 - Row Level Security (RLS) is enabled on all tables
 - Users can only access their own data
 - Service role has full access for backend operations
+
+## Change History
+
+| Date | Change | Details |
+|---|---|---|
+| 2026-12-13 | Baseline marker and forward-rule pointer added at the top (PROD-2, B1d and B1f) | The scripts are history and never replayed; this directory takes migration rollbacks only, enforced by `forwardRule.guard.test.ts`. Records why the 20261139 support-email pair was allowed. The older text is unchanged |

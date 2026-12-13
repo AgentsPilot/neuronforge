@@ -56,7 +56,8 @@ Why the incomplete ledger matters: a bulk `supabase db push` would try to re-app
 | Path | Holds |
 |---|---|
 | `supabase/migrations/` | The apply path. **New** files are `<number>_<slug>.sql` with exactly eight digits, unique, no letter suffix, no timestamp form — a reserved running number, not a calendar date. Enforced by `supabase/migrations/__tests__/migrationNumberUnique.guard.test.ts`. Older shapes exist (calendar-date names, shared numbers, letter suffixes, non-SQL docs) and are legacy, not a pattern to copy. |
-| `supabase/SQL Scripts/` | Rollbacks (`<number>_<slug>_rollback.sql`) and older hand-applied scripts |
+| `supabase/SQL Scripts/` | Rollbacks only, named `<migration stem>_rollback.sql`. The older hand-applied scripts are history, frozen by `supabase/__tests__/forwardRule.guard.test.ts`; a new hand-run script fails CI. A new data repair (rows, not schema) needs an SA ruling before it is committed, until FU-D gives repairs their own home |
+| `supabase/baseline/` | The PROD-2 schema baseline that built production: the apply fragments, the seed export and import, the proof scripts, the provenance manifest (`README.md`, with H) and `PROVISIONING_CHECKLIST.md` (what a dump does not carry). Used once; the empty-target guard refuses any re-run on a non-empty project |
 | `supabase/held/` | Reviewed migrations that must **not** be applied yet. They live outside the apply path because a bulk push applies everything in `migrations/` — a "do not apply" comment is not a control |
 | `supabase/seeds/` | Test data. Never applied to production |
 | `scripts/precheck-*.sql`, `scripts/check-*-migration.sql` | Pre-checks and checkers |
@@ -78,6 +79,7 @@ Who runs what: **DO or the main session runs the pre-check and the checker** thr
 | 5 | **Checker** through the wrapper; report each row and the row count (§1). | DO / main session |
 | 6 | On `FAIL`: re-read the failing row's catalog fact once — the checker can be the faulty part. Still `FAIL` → see the rollback rule below. | DO / main session |
 | 7 | Advisors re-run (§2); change record per `env-change-protocol`. | DO / main session |
+| 7b | **Parity re-check on both environments**, after an apply to **either** of them (PROD-2 forward rule 3). Run `scripts/check-schema-parity.sql` in summary mode on staging and on production through the same client (§1 wrapper, first `SET` line dropped). Both VERDICT PASS and CONTEXT KEY equal first, then compare by the forward rule in `supabase/migrations/README.md` (plain PARITY KEY equality, or the restated rule while FU-V or FU-C is open). After the first environment's apply a mismatch is expected: record the migration as an open pair until the second environment has it. After both have it, a mismatch stops the next apply until SA rules. | DO / main session |
 
 **Rollback rule.** For DDL-only and additive changes, the user pastes the rollback file **in the same sitting**, then the checker is re-run to prove the rollback. For a migration that drops or rewrites data, the rollback may restore the shape but not the rows: the plan says "No known undo for data", and on `FAIL` the step is **stop, apply nothing more, escalate to SA and the user** — never a blind rollback.
 
