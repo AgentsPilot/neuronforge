@@ -811,6 +811,9 @@ export function FunnelDrawer({ content, onAction, onClose }: FunnelDrawerProps) 
           className="lv-pl"
           style={{
             display: 'flex',
+            /* Wraps on a phone: the button drops under the sentence instead of
+               squeezing it to one word per line (seen on iPhone, 2026-12-14). */
+            flexWrap: 'wrap',
             gap: '11px',
             alignItems: 'flex-start',
             /* The sunken-panel pair <NeedsYouCard> uses for a box inside a
@@ -839,7 +842,8 @@ export function FunnelDrawer({ content, onAction, onClose }: FunnelDrawerProps) 
           <div
             className="lv-pl-tx"
             style={{
-              flex: 1,
+              /* At least 200px of sentence before the button may sit beside it. */
+              flex: '1 1 200px',
               fontSize: '13.5px',
               minWidth: 0,
               fontFamily: isRTL ? '"Heebo", system-ui, sans-serif' : '"Inter", system-ui, sans-serif',
@@ -852,7 +856,7 @@ export function FunnelDrawer({ content, onAction, onClose }: FunnelDrawerProps) 
           {content.pl.act && (
             <button
               type="button"
-              className="lv-pl-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg ap-primary-lift transition-all hover:brightness-110 active:scale-[0.97]"
+              className="lv-pl-btn inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg ap-primary-lift transition-all hover:brightness-110 active:scale-[0.97] min-h-[44px] min-[701px]:min-h-0 max-[700px]:w-full"
               onClick={() => onAction?.(content.pl!.actKey ?? content.pl!.act)}
               /*
                * THE SAME BUTTON AS EVERY ROW IN <NeedsYouCard>.
