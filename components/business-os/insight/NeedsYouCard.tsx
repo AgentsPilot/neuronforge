@@ -2613,7 +2613,18 @@ export function NeedsYouCard({ gaps, onChanged, fill = false }: NeedsYouCardProp
         !chasedThisWeek &&
         !ownerChasedToday &&
         !platformChasing &&
-        !(ownerMayWrite && item.answeredAt));
+        !(ownerMayWrite && item.answeredAt) &&
+        /*
+         * A REFUND'S PRIMARY ONLY WHEN ONE CLICK CAN DO IT.
+         *
+         * Before the agent has assessed the request there is no figure, and
+         * the presenter's label fell back to the whole payment: the card read
+         * "Refund $242" under a $140 ask, and pressing it refused because
+         * `approveRefund` needs the agent's amount. Reported from a live card
+         * while the agent could not run. Same rule as the in-panel button:
+         * "A different amount" and "Decline" stay.
+         */
+        !(gap.id === 'refund_requested' && !canApproveInOneClick(item)));
     /* When the next reminder goes, for the handled line. The business's own
        clock and the reader's language, like every other date on the card. */
     const nextReminderDay = item.nextReminderAt

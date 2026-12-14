@@ -126,12 +126,18 @@ export function issueReportAppTemplateParts(text: string): { show: boolean; text
     templates.sort((a, b) => b.join('').length - a.join('').length);
   }
   const value = squash(text);
+  // The same text (a status, a date line) repeats down a page: match it once.
+  if (templateMatches.has(value)) return templateMatches.get(value) ?? null;
+  let found: { show: boolean; text: string }[] | null = null;
   for (const parts of templates) {
-    const match = matchTemplate(value, parts);
-    if (match) return match;
+    found = matchTemplate(value, parts);
+    if (found) break;
   }
-  return null;
+  if (templateMatches.size > 2000) templateMatches.clear();
+  templateMatches.set(value, found);
+  return found;
 }
+const templateMatches = new Map<string, { show: boolean; text: string }[] | null>();
 import { BUSINESS_OS_SCROLL_ID } from '@/lib/business-os/pageContainer';
 import { issueReportTapBudgetMs } from '@/lib/business-os/issue-reports/capture/issueReportCaptureLoader';
 import {
@@ -177,7 +183,11 @@ export function issueReportCaptureOptions(env: IssueReportCaptureEnvironment, hi
     width: env.viewportWidth,
     height: env.viewportHeight,
     backgroundColor: env.backgroundColor ?? null,
-    filter: (node: Node) => keepInIssueReportPicture(node),
+    // Off-screen cards are never in the picture, so they are not copied:
+    // the work stays the size of the screen, not of the page (a long live
+    // dashboard ran past the budget some of the time, 2026-12-14).
+    filter: (node: Node) =>
+      keepInIssueReportPicture(node) && !isOffIssueReportScreen(node, env.viewportWidth, env.viewportHeight),
     onCloneNode: (clone: Node) => {
       transformIssueReportClone(clone, {
         hide,
@@ -199,6 +209,25 @@ export function issueReportCaptureOptions(env: IssueReportCaptureEnvironment, hi
     // the final whole-page picture included (see the constant above).
     timeout: ISSUE_REPORT_LIBRARY_TIMEOUT_MS,
   };
+}
+
+/**
+ * True for an element that starts below the visible screen.
+ *
+ * BELOW ONLY. Content above the screen or beside it stays: removing it would
+ * move what follows in the copy, and the scroll position the clone transform
+ * restores would then land on the wrong part of the page (or, in Hebrew,
+ * the row would start from the other side). Nothing below the fold can move
+ * what is above it. A box with no size is kept: an empty wrapper can still
+ * hold visible children (a fixed bar, a popover).
+ */
+export function isOffIssueReportScreen(node: Node, _width: number, height: number): boolean {
+  if (node.nodeType !== 1) return false;
+  const element = node as Element;
+  if (typeof element.getBoundingClientRect !== 'function') return false;
+  const box = element.getBoundingClientRect();
+  if (!box.width || !box.height) return false;
+  return box.top > height;
 }
 
 /** The live page's facts for one capture. */
