@@ -13,7 +13,27 @@ import type * as IssueReportCaptureModule from '@/lib/business-os/issue-reports/
 import type { IssueReportCaptureResult } from '@/lib/business-os/issue-reports/capture/issueReportCapture';
 
 /** OQ-S16 / B-14: one budget from the tap, covering the code download AND the capture. */
-export const ISSUE_REPORT_TAP_BUDGET_MS = 2000;
+/*
+ * Was 2000. Raised 2026-12-14: a desktop timed out at 2.4 s on the dashboard
+ * (console: reason "timeout", touch false). The budget covers the code
+ * download on the first tap AND drawing the whole page, which has grown.
+ */
+export const ISSUE_REPORT_TAP_BUDGET_MS = 4000;
+
+/**
+ * A phone or tablet gets longer (2026-12-13): iPhone Safari turns the page
+ * into a picture far slower than a desktop, and redraws it once per image on
+ * the page, so 2 seconds dropped the picture on every phone.
+ */
+export const ISSUE_REPORT_TOUCH_TAP_BUDGET_MS = 5000;
+
+/** The budget for this device: longer on a touch screen. */
+export function issueReportTapBudgetMs(): number {
+  if (typeof window === 'undefined') return ISSUE_REPORT_TAP_BUDGET_MS;
+  const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  const touch = (window.navigator?.maxTouchPoints ?? 0) > 0;
+  return coarse || touch ? ISSUE_REPORT_TOUCH_TAP_BUDGET_MS : ISSUE_REPORT_TAP_BUDGET_MS;
+}
 
 export type IssueReportCaptureModuleType = typeof IssueReportCaptureModule;
 
@@ -31,7 +51,7 @@ export function loadIssueReportCapture(): Promise<IssueReportCaptureModuleType> 
 export async function captureWithinTapBudget(
   hide: boolean,
   load: () => Promise<Pick<IssueReportCaptureModuleType, 'captureIssueReportScreenshot'>> = loadIssueReportCapture,
-  budgetMs: number = ISSUE_REPORT_TAP_BUDGET_MS,
+  budgetMs: number = issueReportTapBudgetMs(),
 ): Promise<IssueReportCaptureResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<IssueReportCaptureResult>((resolve) => {

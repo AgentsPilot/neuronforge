@@ -18,8 +18,9 @@ import {
 import { useInsights } from '@/hooks/useInsights';
 import { VerdictCard } from './VerdictCard';
 import { TipsStepper, Tip } from './TipsStepper';
-import { FunnelMap, FunnelStation, FunnelGap, GhostProjection } from './FunnelMap';
+import { FunnelMap, FunnelStation, FunnelGap, type FunnelSummary } from './FunnelMap';
 import { FunnelDrawer, type DrawerContent } from './FunnelDrawer';
+import { JourneySendConfirm, type JourneyRecipient } from './JourneySendConfirm';
 import { SystemReadiness, type ReadinessAttention } from './SystemReadiness';
 import { YourServicesPanel, type CatalogueService } from './YourServicesPanel';
 import { ClockAndCurrencyCard } from './ClockAndCurrencyCard';
@@ -119,6 +120,8 @@ export interface FunnelStats {
   paid: number;
   /** Money received within the stats period. */
   paidAmount: number;
+  /** Open meetings in the next 7 days (the journey card's clients stage). */
+  meetingsNext7d?: number;
 }
 
 /**
@@ -223,6 +226,11 @@ export interface PipelineStage {
    * a preview with nothing to press, and they read as all of them.
    *
    * A shape instead. Same size for six people or six hundred.
+   *
+   * (2026-12: the journey card now lists names too, in `people` below. They
+   * come with a per-contact action, a name opens the contact and the card's
+   * button writes to them, and the list says "and N more" past the cap, so it
+   * never reads as all of them. The buckets here still carry the counts.)
    */
   waiting?: {
     total: number;
@@ -231,6 +239,43 @@ export interface PipelineStage {
     recent: number;
     oldest?: { id: string; name: string; days: number };
   };
+  /**
+   * The people at this stage, longest wait first, capped by the server. Only
+   * on stages someone can be waiting in. `sent` means a booking link (or its
+   * one reminder) already went to them since they entered this stage.
+   */
+  people?: JourneyPerson[];
+  /**
+   * Only on the first stage: the last 60 days' arrivals, partitioned by where
+   * each person is now. The parts sum to `arrived` (`computeEntryCohort`).
+   */
+  cohort?: {
+    arrived: number;
+    became_clients: number;
+    on_the_way: number;
+    still_waiting: number;
+    too_new: number;
+    left: number;
+    direct_to_client: number;
+    has_stages_between: boolean;
+    still_waiting_people: JourneyPerson[];
+    still_waiting_wait: { recent: number; over14: number; over30: number };
+  };
+}
+
+/** One person on the journey card. */
+export interface JourneyPerson {
+  id: string;
+  name: string;
+  days: number;
+  /** Sent since entering the CURRENT stage: the card's "handled" label only. */
+  sent?: 'invite' | 'reminder';
+  /**
+   * The booking-link service's claims, which are per contact for good, in any
+   * stage: one invitation, one reminder. What the button may still send.
+   */
+  invited_ever?: boolean;
+  reminded_ever?: boolean;
 }
 
 export interface MilestoneData {
@@ -1649,7 +1694,7 @@ export function LiveDashboard({
   // Derive funnel data from REAL stats
   // ===========================
 
-  const stats = funnelStats || { found: 0, touch: 0, booked: 0, paid: 0, paidAmount: 0, offSiteActions: 0 };
+  const stats: FunnelStats = funnelStats || { found: 0, touch: 0, booked: 0, paid: 0, paidAmount: 0, offSiteActions: 0 };
   /*
    * Memoised, unlike `stats` above: it is a dependency of the verdict memo, and
    * a fresh `{...}` literal every render would make that memo re-run on every
@@ -2790,6 +2835,407 @@ export function LiveDashboard({
 
 
   /*
+   * ─────────────────────────────────────────────────────────────────────────
+   * THE CUSTOMER JOURNEY CARD (2026-12 redesign of the funnel map).
+   *
+   * This content is built whenever the business has CRM stages. An account
+   * with no stages gets the same new card (the user's decision, D8: "new look
+   * for all"), filled from the older stations, gaps and drawer content above.
+   *
+   * One rule runs through all of it: a card's title, its wait bar and its list
+   * of names count the SAME people. The old drawer titled a connector with the
+   * cohort ("6 dropped off") and bucketed the whole stage under it (7), and the
+   * stuck tip quoted an average across stages (44) for a person who had waited
+   * 95. Here every figure is read off one list per card:
+   *
+   *   stage card / its detail   the stage census (`count`, `waiting`, `people`)
+   *   the marker / its detail   `cohort.still_waiting` and its own buckets
+   *   the two-month bar         `cohort`, whose parts sum (`computeEntryCohort`)
+   *
+   * Someone the button can no longer reach is handled (`isHandled`: sent since
+   * this stage, the one reminder spent, or invited while the chaser is on), and
+   * leaves every issue count: once handled, the card stops asking.
+   * ─────────────────────────────────────────────────────────────────────────
+   */
+  const isJourney = pipelineStages.length > 0;
+  /** The automatic lead chaser (or an agent) owns first replies to enquiries. */
+  const leadChaserOn =
+    handlers?.lead_enquiry?.handler === 'chaser' || handlers?.lead_enquiry?.handler === 'agent';
+  const [sendRecipients, setSendRecipients] = useState<JourneyRecipient[] | null>(null);
+
+  const journeyView = useMemo(() => {
+    if (!isJourney) return null;
+
+    const plural = (base: string, n: number, vars: Record<string, string | number> = {}) =>
+      t(n === 1 ? `${base}.one` : `${base}.other`, { n, ...vars });
+    const nameOf = (person: JourneyPerson) => person.name || t('jcard.people.noName');
+    const initialOf = (person: JourneyPerson) => (person.name.trim()[0] ?? '?').toUpperCase();
+
+    /* Lost and archived are not drawn as cards (decided by default): "left"
+       shows in the two-month bar, and only when somebody really left. */
+    const drawnStages = pipelineStages.filter(
+      stage => !['lost', 'archived'].includes(String(stage.stage_type ?? ''))
+    );
+    const labelOf = (stage: PipelineStage) =>
+      funnelNodes.find(node => node.key === stage.stage_key)?.label ??
+      localizeStageLabel(stage.stage_key, stage.stage_label, language);
+
+    const stations: FunnelStation[] = [];
+    const details: Record<string, DrawerContent> = {};
+    /* Recipients per detail key, read when the owner presses its button. */
+    const recipientsFor: Record<string, JourneyRecipient[]> = {};
+
+    const waitBar = (b: { recent: number; over14: number; over30: number }) => {
+      const total = b.recent + b.over14 + b.over30;
+      return {
+        label: t('jcard.wait.label'),
+        aria: t('jcard.wait.aria', { a: b.recent, b: b.over14, c: b.over30, n: total }),
+        segments: [
+          { n: b.recent, label: t('jcard.wait.under14'), tone: 'recent' as const },
+          { n: b.over14, label: t('jcard.wait.d14to30'), tone: 'mid' as const },
+          { n: b.over30, label: t('jcard.wait.over30'), tone: 'long' as const },
+        ],
+      };
+    };
+    /*
+     * Who the button writes to, by what the service will actually send. Its
+     * claims are per contact for good, whatever the stage, so this reads the
+     * EVER flags, not `sent` (which is only "since this stage"):
+     *
+     *   never invited                the invitation
+     *   invited, never reminded      the one reminder, unless the automatic
+     *                                chaser is on and chases them (D4)
+     *   ever reminded                nobody: the service would answer
+     *                                "already sent", so they are not counted
+     *                                as reachable at all
+     */
+    const recipientsOf = (people: JourneyPerson[], onlyStuck: boolean) =>
+      people
+        .filter(person => !onlyStuck || person.days >= 14)
+        .filter(person => !person.reminded_ever)
+        .filter(person => !(person.invited_ever && leadChaserOn))
+        .filter(person => !!person.id)
+        .map(person => ({ id: person.id, name: nameOf(person), reminder: !!person.invited_ever }));
+    /*
+     * HANDLED means the same thing as "the button cannot reach them": written to
+     * since this stage, or the service's one reminder already spent, or (with
+     * the automatic chaser on) already invited, which the chaser follows up.
+     * Anything looser and the flag and the pill would keep asking about people
+     * the owner has no way left to write to.
+     */
+    const isHandled = (person: JourneyPerson) =>
+      !!person.sent || !!person.reminded_ever || (leadChaserOn && !!person.invited_ever);
+    /* The button's words follow what it sends: all reminders say "reminder". */
+    const sendLabel = (recipients: JourneyRecipient[], invite: 'jcard.action.bookingLink' | 'jcard.action.followUp') =>
+      plural(recipients.every(r => r.reminder) ? 'jcard.action.reminder' : invite, recipients.length);
+
+    /* ── 1. Found you ─────────────────────────────────────────────────────── */
+    const foundNode = funnelNodes.find(node => node.key === 'found');
+    const foundStation = funnelStations.find(station => station.k === 'found');
+    if (foundNode && foundStation) {
+      const live = hasPublished || findableByLink;
+      const offSite = stats.offSiteActions ?? 0;
+      const quiet = live && foundNode.count === 0 && offSite === 0;
+      stations.push({
+        ...foundStation,
+        step: String(stations.length + 1),
+        window: t('jcard.window.last30'),
+        chip: !live ? (reachesByLink ? t('jcard.chip.noLink') : t('jcard.chip.notPublished')) : quiet ? t('jcard.chip.noVisits') : undefined,
+        issue: !live || quiet,
+      });
+      details.found = !live
+        ? {
+            ey: t('jcard.kicker.stage', { i: 1, stage: foundNode.label }),
+            t: t('jcard.detail.found.notLive.title'),
+            p: reachesByLink ? t('jcard.detail.found.notLive.bodyLink') : t('jcard.detail.found.notLive.body'),
+            tone: 'issue',
+            pl: {
+              tx: t('jcard.detail.found.notLive.next'),
+              act: reachesByLink ? t('jcard.detail.found.notLive.actionLink') : t('jcard.detail.found.notLive.action'),
+              actKey: reachesByLink ? 'create_booking_link' : 'open_website',
+            },
+          }
+        : quiet
+          ? {
+              ey: t('jcard.kicker.stage', { i: 1, stage: foundNode.label }),
+              t: t('jcard.detail.found.quiet.title'),
+              p: t('jcard.detail.found.quiet.body'),
+              tone: 'issue',
+              pl: { tx: t('jcard.detail.found.quiet.next'), act: t('jcard.detail.found.action'), actKey: 'connect_channels' },
+            }
+          : {
+              ey: t('jcard.kicker.stage', { i: 1, stage: foundNode.label }),
+              t: plural('jcard.detail.found.visits.title', foundNode.count),
+              p: offSite > 0 ? plural('jcard.detail.found.visits.calls', offSite) : t('jcard.detail.found.visits.body'),
+              tone: 'calm',
+              pl: { tx: t('jcard.detail.found.visits.next'), act: t('jcard.detail.found.action'), actKey: 'connect_channels' },
+            };
+    }
+
+    /* ── 2. The pipeline stages ───────────────────────────────────────────── */
+    const entryStage = pipelineStages.find(stage => !!stage.cohort) ?? null;
+    let marker: { afterKey: string; detail: DrawerContent; gap: NonNullable<FunnelGap['marker']> } | null = null;
+
+    for (const stage of drawnStages) {
+      const type = String(stage.stage_type ?? '');
+      const label = labelOf(stage);
+      const step = stations.length + 1;
+      const count = stage.count ?? 0;
+      const people = stage.people ?? [];
+      const waiting = stage.waiting;
+      const kicker = t('jcard.kicker.stage', { i: step, stage: label });
+      const base: FunnelStation = {
+        k: stage.stage_key,
+        n: count.toString(),
+        lb: label,
+        color: stage.color,
+        step: String(step),
+        window: t('jcard.window.now'),
+      };
+
+      if (type === 'client') {
+        const meetings = stats.meetingsNext7d;
+        stations.push({
+          ...base,
+          chip: typeof meetings === 'number' ? plural('jcard.chip.meetings7d', meetings) : count === 0 ? t('jcard.chip.none') : undefined,
+        });
+        details[stage.stage_key] = {
+          ey: kicker,
+          t: count === 0 ? t('jcard.detail.client.empty.title') : plural('jcard.detail.client.title', count),
+          p: count === 0
+            ? t('jcard.detail.client.empty.body')
+            : typeof meetings === 'number'
+              ? `${plural('jcard.detail.client.meetings', meetings)} ${t('jcard.detail.client.fine')}`
+              : t('jcard.detail.client.fine'),
+          tone: 'calm',
+          pl: { tx: t('jcard.detail.client.next'), act: t('jcard.detail.client.action'), actKey: `view_stage:${stage.stage_key}` },
+        };
+        continue;
+      }
+
+      if (type === 'past_client') {
+        stations.push({ ...base, chip: count === 0 ? t('jcard.chip.none') : plural('jcard.chip.done', count) });
+        details[stage.stage_key] = {
+          ey: kicker,
+          t: count === 0 ? t('jcard.detail.done.empty.title') : plural('jcard.detail.done.title', count),
+          p: count === 0 ? t('jcard.detail.done.empty.body') : t('jcard.detail.done.body'),
+          tone: 'calm',
+          pl: { tx: t('jcard.detail.done.next'), act: t('jcard.detail.done.action'), actKey: `view_stage:${stage.stage_key}` },
+        };
+        continue;
+      }
+
+      /* A stage someone can be waiting in (lead, prospect, or anything else). */
+      const isEntry = entryStage?.stage_key === stage.stage_key;
+      const over14Total = (waiting?.over14 ?? 0) + (waiting?.over30 ?? 0);
+      /* Listed people are longest-first, so the over-14 ones are all listed
+         unless the stage holds more than the cap; any unlisted ones count as
+         not yet written to, which errs toward asking. */
+      const handledOver14 = people.filter(person => person.days >= 14 && isHandled(person)).length;
+      const unhandled = Math.max(0, over14Total - handledOver14);
+      const oldestUnhandled = people.find(person => person.days >= 14 && !isHandled(person));
+      const issue = unhandled > 0;
+
+      stations.push({
+        ...base,
+        issue,
+        chip:
+          count === 0
+            ? t('jcard.chip.none')
+            : unhandled === 1 && oldestUnhandled
+              ? t('jcard.chip.stuckDays', { d: oldestUnhandled.days })
+              : unhandled > 1
+                ? t('jcard.chip.waitingOver14', { n: unhandled })
+                : handledOver14 > 0
+                  ? t('jcard.chip.sent', { n: handledOver14 })
+                  : t('jcard.chip.allRecent'),
+      });
+
+      if (count === 0) {
+        details[stage.stage_key] = {
+          ey: kicker,
+          t: t('jcard.detail.stage.empty.title'),
+          p: t('jcard.detail.stage.empty.body'),
+          tone: 'calm',
+          pl: { tx: t('jcard.detail.stage.empty.next'), act: t('jcard.detail.stage.empty.action'), actKey: `view_stage:${stage.stage_key}` },
+        };
+        continue;
+      }
+
+      const recipients = recipientsOf(people, true);
+      recipientsFor[stage.stage_key] = recipients;
+      const bodyParts: string[] = [];
+      if (count === 1 && waiting?.oldest) {
+        bodyParts.push(t('jcard.detail.stage.oneDays', { d: waiting.oldest.days }));
+      } else if (over14Total > 0) {
+        bodyParts.push(
+          (waiting?.over30 ?? 0) > 0
+            ? t('jcard.detail.stage.over14and30', { a: over14Total, b: waiting?.over30 ?? 0 })
+            : t('jcard.detail.stage.over14', { a: over14Total })
+        );
+      } else {
+        bodyParts.push(t('jcard.detail.stage.allRecent'));
+      }
+      if (issue) bodyParts.push(isEntry ? t('jcard.detail.entry.why') : t('jcard.detail.middle.why'));
+
+      details[stage.stage_key] = {
+        ey: kicker,
+        t: isEntry
+          ? plural('jcard.detail.entry.title', count)
+          : plural('jcard.detail.middle.title', count, { stage: label }),
+        p: bodyParts.join(' '),
+        tone: issue ? 'issue' : 'calm',
+        ...(waiting ? { wait: waitBar(waiting) } : {}),
+        ...(isEntry && leadChaserOn ? { note: t('jcard.detail.chaserOn') } : {}),
+        pl:
+          recipients.length > 0
+            ? {
+                tx: t('jcard.hint.preview'),
+                act: sendLabel(recipients, isEntry ? 'jcard.action.bookingLink' : 'jcard.action.followUp'),
+                actKey: `journey_send:${stage.stage_key}`,
+              }
+            : {
+                tx: handledOver14 > 0 ? t('jcard.detail.allHandled') : t('jcard.detail.stage.empty.next'),
+                act: t('jcard.detail.stage.empty.action'),
+                actKey: `view_stage:${stage.stage_key}`,
+              },
+      };
+
+      /* ── The marker, right after the first stage ───────────────────────── */
+      if (isEntry && stage.cohort && stage.cohort.still_waiting > 0) {
+        const cohort = stage.cohort;
+        const listed = cohort.still_waiting_people;
+        const markerRecipients = recipientsOf(listed, false);
+        recipientsFor.journey_marker = markerRecipients;
+        const markerIssue = listed.some(person => !isHandled(person)) || cohort.still_waiting > listed.length;
+        const next = drawnStages[drawnStages.indexOf(stage) + 1];
+        if (next) {
+          const nextLabel = labelOf(next);
+          marker = {
+            afterKey: stage.stage_key,
+            gap: {
+              n: cohort.still_waiting,
+              label: t('jcard.marker.label', { n: cohort.still_waiting }),
+              aria: t('jcard.marker.aria', { n: cohort.still_waiting }),
+              initials: listed.slice(0, 3).map(initialOf),
+              issue: markerIssue,
+            },
+            detail: {
+              ey: t('jcard.kicker.between', { from: label, to: nextLabel }),
+              t: plural('jcard.detail.marker.title', cohort.still_waiting),
+              p: `${t('jcard.detail.marker.body', { stage: label })}${markerIssue ? ` ${t('jcard.detail.entry.why')}` : ''}`,
+              tone: markerIssue ? 'issue' : 'calm',
+              wait: waitBar(cohort.still_waiting_wait),
+              ...(leadChaserOn ? { note: t('jcard.detail.chaserOn') } : {}),
+              pl:
+                markerRecipients.length > 0
+                  ? {
+                      tx: t('jcard.hint.preview'),
+                      act: sendLabel(markerRecipients, 'jcard.action.bookingLink'),
+                      actKey: 'journey_send:journey_marker',
+                    }
+                  : {
+                      tx: t('jcard.detail.allHandled'),
+                      act: t('jcard.detail.stage.empty.action'),
+                      actKey: `view_stage:${stage.stage_key}`,
+                    },
+            },
+          };
+          details.journey_marker = marker.detail;
+        }
+      }
+    }
+
+    /* Arrows between every pair; the marker takes the gap after the first stage. */
+    const gaps: FunnelGap[] = stations.slice(0, -1).map((station, i) => ({
+      k: marker && station.k === marker.afterKey ? 'journey_marker' : `jg${i + 1}`,
+      state: 'off' as const,
+      ...(marker && station.k === marker.afterKey ? { marker: marker.gap } : {}),
+    }));
+
+    /* ── 3. The two-month bar (arrivals from the last 7 days not yet counted) ── */
+    let summary: FunnelSummary | undefined;
+    const cohort = entryStage?.cohort;
+    if (cohort) {
+      const counted = cohort.arrived - cohort.too_new;
+      const notes: string[] = [];
+      if (cohort.has_stages_between && cohort.direct_to_client > 0) {
+        const entryIndex = drawnStages.findIndex(stage => stage.stage_key === entryStage!.stage_key);
+        const firstClient = drawnStages.find((stage, i) => i > entryIndex && stage.stage_type === 'client');
+        const clientIndex = firstClient ? drawnStages.indexOf(firstClient) : -1;
+        const between = clientIndex > entryIndex ? drawnStages.slice(entryIndex + 1, clientIndex) : [];
+        notes.push(
+          between.length === 1 && firstClient
+            ? t('jcard.cohort.direct', {
+                n: cohort.direct_to_client,
+                from: labelOf(entryStage!),
+                to: labelOf(firstClient),
+                skipped: labelOf(between[0]),
+              })
+            : t('jcard.cohort.directMany', { n: cohort.direct_to_client })
+        );
+      }
+      if (cohort.too_new > 0) notes.push(plural('jcard.cohort.tooNew', cohort.too_new));
+      if (counted > 0 || notes.length > 0) {
+        const parts = [
+          { n: cohort.became_clients, label: t('jcard.cohort.clients', { n: cohort.became_clients }), tone: 'good' as const },
+          { n: cohort.on_the_way, label: t('jcard.cohort.onTheWay', { n: cohort.on_the_way }), tone: 'info' as const },
+          { n: cohort.still_waiting, label: t('jcard.cohort.waiting', { n: cohort.still_waiting }), tone: 'warn' as const },
+          { n: cohort.left, label: t('jcard.cohort.left', { n: cohort.left }), tone: 'muted' as const },
+        ];
+        const shown = parts.filter(part => part.n > 0);
+        summary = {
+          lead: counted > 0 ? plural('jcard.cohort.lead', counted) : t('jcard.cohort.leadNone'),
+          rest: shown.length > 0 ? `${shown.map(part => part.label).join(', ')}.` : undefined,
+          notes,
+          segments: parts,
+          aria: t('jcard.cohort.aria', { n: counted, parts: shown.map(part => part.label).join(', ') }),
+        };
+      }
+    }
+
+    const waitingThings = stations.filter(station => station.issue).length;
+    return {
+      stations,
+      gaps,
+      details,
+      recipientsFor,
+      summary,
+      pill: waitingThings > 0 ? plural('jcard.pill', waitingThings) : undefined,
+    };
+  }, [
+    isJourney,
+    pipelineStages,
+    funnelNodes,
+    funnelStations,
+    hasPublished,
+    findableByLink,
+    reachesByLink,
+    stats.offSiteActions,
+    stats.meetingsNext7d,
+    leadChaserOn,
+    language,
+    t,
+  ]);
+
+  /* The journey card's actions: its own send opens the preview here; the rest
+     go up to the page as every other dashboard action does. */
+  const handleJourneyAction = useCallback(
+    (action: string) => {
+      if (action.startsWith('journey_send:')) {
+        const key = action.slice('journey_send:'.length);
+        const recipients = journeyView?.recipientsFor[key] ?? [];
+        /* A snapshot: the list must not change under the owner's eyes when
+           the dashboard re-reads after the send. */
+        if (recipients.length > 0) setSendRecipients([...recipients]);
+        return;
+      }
+      onAction?.(action);
+    },
+    [journeyView, onAction]
+  );
+
+  /*
    * Has anything ever happened here — ever, not lately.
    *
    * Read off the milestone dates the dashboard already holds, which is the only
@@ -3035,26 +3481,14 @@ export function LiveDashboard({
     };
   }, [briefing, vectorMaturity?.maturityLevel, insightsLoading, insightsLoadedOnce, language]);
 
-  // Ghost projection (only in setup mode)
-  const ghost: GhostProjection | undefined = useMemo(() => {
-    if (!hasPublished) {
-      return {
-        t: t('ghost.title') || 'About 40 people a week search for a business like yours nearby.',
-        /*
-         * "Once you're live" is not true of a business whose enquiry form is
-         * already taking messages. `hasPublished` excludes form links — it
-         * means "can transact" — so this sentence went on promising a state
-         * the owner had partly reached, under a map that was nonetheless
-         * empty for a reason worth naming: nothing is BOOKABLE yet.
-         */
-        s: findableByLink
-          ? t('ghost.sub.found') || 'That\'s the pool this map will fill from once a client can book you.'
-          : t('ghost.sub') || 'That\'s the pool this map will fill from once you\'re live.',
-        tag: t('ghost.tag') || 'My estimate from your area and category — not your numbers.',
-      };
-    }
-    return undefined;
-  }, [hasPublished, findableByLink, t]);
+  /*
+   * No ghost projection. It printed "about 40 people a week search for a
+   * business like yours nearby" with nothing behind the 40, under the owner's
+   * own figures. The journey card's first stage now says what is missing
+   * instead (not published, no booking link yet). The `ghost.*` strings stay
+   * in the dictionaries; `FunnelMap` still renders one for any caller that
+   * passes it.
+   */
 
   // Footer replay data from REAL autonomous work
   const replayData: ReplayModal = useMemo(() => {
@@ -4173,8 +4607,10 @@ export function LiveDashboard({
         />
       ))}
 
-      {/* Tips Stepper */}
-      {tips.length > 0 && (
+      {/* Tips Stepper. On the journey card only the "before you publish" tip
+          survives (decided by default): the stuck and leak tips were the old
+          map's, and the cards now say the same thing with the right figures. */}
+      {tips.length > 0 && (!isJourney || !hasPublished) && (
         <TipsStepper
           tips={tips}
           // Clicking a marker on the map points this at the tip it belongs to.
@@ -4191,16 +4627,34 @@ export function LiveDashboard({
           a panel about nothing. */}
       {showPipeline && (
         <>
-          <FunnelMap
-            stations={funnelStations}
-            gaps={funnelGaps}
-            // The tip's own title travels with it, so the marker can say what
-            // it is about instead of showing a number with no referent.
-            tips={tips.map(tip => ({ at: tip.at, n: tip.n, label: tip.t }))}
-            selectedKey={selectedNode}
-            onSelectNode={handleNodeSelect}
-            ghost={ghost}
-          />
+          {journeyView ? (
+            /* The customer journey card. Its selection is what was PRESSED,
+               never the seeded `selectedNode`, so nothing looks open until
+               the owner opens it. */
+            <FunnelMap
+              stations={journeyView.stations}
+              gaps={journeyView.gaps}
+              selectedKey={pickedKey ?? undefined}
+              onSelectNode={key => {
+                setSendRecipients(null);
+                handleNodeSelect(key);
+              }}
+              title={t('jcard.title')}
+              subtitle={t('jcard.subtitle')}
+              pill={journeyView.pill}
+              summary={journeyView.summary}
+            />
+          ) : (
+            <FunnelMap
+              stations={funnelStations}
+              gaps={funnelGaps}
+              // The tip's own title travels with it, so the marker can say what
+              // it is about instead of showing a number with no referent.
+              tips={tips.map(tip => ({ at: tip.at, n: tip.n, label: tip.t }))}
+              selectedKey={selectedNode}
+              onSelectNode={handleNodeSelect}
+            />
+          )}
 
           {/*
             NO PERIOD CAPTION.
@@ -4222,10 +4676,22 @@ export function LiveDashboard({
               `onAction` so the panel's own button works; `onClose` so the panel
               can be put away without hunting for the station that opened it. */}
           <FunnelDrawer
-            content={gapDrawer}
-            onAction={action => onAction?.(action)}
-            onClose={() => setPickedKey(null)}
+            content={journeyView ? (pickedKey ? journeyView.details[pickedKey] ?? null : null) : gapDrawer}
+            onAction={journeyView ? handleJourneyAction : action => onAction?.(action)}
+            onClose={() => {
+              setPickedKey(null);
+              setSendRecipients(null);
+            }}
           />
+          {/* The owner sees the email and who gets it before anything goes. */}
+          {journeyView && pickedKey && sendRecipients && (
+            <JourneySendConfirm
+              key={pickedKey}
+              recipients={sendRecipients}
+              onCancel={() => setSendRecipients(null)}
+              onDone={() => onAction?.('refresh_dashboard')}
+            />
+          )}
         </>
       )}
 

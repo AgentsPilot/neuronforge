@@ -15,7 +15,12 @@ import {
   captureIssueReportScreenshot,
   issueReportCaptureOptions,
 } from '../issueReportCapture';
-import { captureWithinTapBudget } from '../issueReportCaptureLoader';
+import {
+  captureWithinTapBudget,
+  issueReportTapBudgetMs,
+  ISSUE_REPORT_TAP_BUDGET_MS,
+  ISSUE_REPORT_TOUCH_TAP_BUDGET_MS,
+} from '../issueReportCaptureLoader';
 import { ISSUE_REPORT_EMPTY_PIXEL } from '../issueReportCloneTransform';
 
 const ENV = { origin: 'https://app.example.com', viewportWidth: 1440, viewportHeight: 900, backgroundColor: 'rgb(255, 255, 255)' };
@@ -40,9 +45,11 @@ describe('the library config (SA condition 3)', () => {
     expect(options.fetch.placeholderImage).toBe(ISSUE_REPORT_EMPTY_PIXEL);
     expect(options.scale).toBe(1);
     expect([options.width, options.height]).toEqual([1440, 900]);
-    // SA code review 1(c): the library's per-resource wait is well under our 2 s budget.
+    // 2026-12-13: the library's wait also covers the final whole-page picture,
+    // which a phone needs well over 300 ms to decode; it stays inside the
+    // phone budget, which still bounds the whole run.
     expect(options.timeout).toBe(ISSUE_REPORT_LIBRARY_TIMEOUT_MS);
-    expect(options.timeout).toBeLessThanOrEqual(500);
+    expect(options.timeout).toBeLessThan(ISSUE_REPORT_TOUCH_TAP_BUDGET_MS);
   });
 
   it('the hiding runs through the clone hooks only (SA condition 4)', () => {
@@ -130,5 +137,24 @@ describe('captureWithinTapBudget (SA code review 5: one budget from the tap)', (
     const capture = jest.fn().mockResolvedValue({ ok: true, canvas });
     await expect(captureWithinTapBudget(false, async () => ({ captureIssueReportScreenshot: capture }), 1000)).resolves.toEqual({ ok: true, canvas });
     expect(capture).toHaveBeenCalledWith(false);
+  });
+});
+
+describe('the time budget per device (2026-12-13, phones dropped the picture at 2 s)', () => {
+  const original = Object.getOwnPropertyDescriptor(window.navigator, 'maxTouchPoints');
+  afterEach(() => {
+    if (original) Object.defineProperty(window.navigator, 'maxTouchPoints', original);
+    else delete (window.navigator as unknown as Record<string, unknown>).maxTouchPoints;
+  });
+
+  it('a desktop keeps 2 s', () => {
+    Object.defineProperty(window.navigator, 'maxTouchPoints', { value: 0, configurable: true });
+    expect(issueReportTapBudgetMs()).toBe(ISSUE_REPORT_TAP_BUDGET_MS);
+  });
+
+  it('a touch screen gets 5 s', () => {
+    Object.defineProperty(window.navigator, 'maxTouchPoints', { value: 5, configurable: true });
+    expect(issueReportTapBudgetMs()).toBe(ISSUE_REPORT_TOUCH_TAP_BUDGET_MS);
+    expect(ISSUE_REPORT_TOUCH_TAP_BUDGET_MS).toBeGreaterThan(ISSUE_REPORT_TAP_BUDGET_MS);
   });
 });

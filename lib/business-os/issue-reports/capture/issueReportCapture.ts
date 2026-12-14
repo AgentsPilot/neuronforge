@@ -34,18 +34,124 @@
 // Nothing is written to storage and nothing leaves the browser here.
 
 import { domToCanvas } from 'modern-screenshot';
+import { clientLogger } from '@/lib/logger';
+import { en } from '@/lib/business-os/translations/en';
+import { es } from '@/lib/business-os/translations/es';
+import { he } from '@/lib/business-os/translations/he';
+
+/*
+ * The app's own wording, for "hide only the owner's data" (2026-12-14). Every
+ * translation value that has no {placeholder} (a value with one carries the
+ * owner's data once filled in, so it never matches and stays boxed). Built on
+ * the first capture, not at import. Already in the page bundle through
+ * LanguageContext, so no extra download.
+ */
+let appStrings: Set<string> | null = null;
+const squash = (value: string) => value.replace(/ +/g, ' ').trim();
+export function isIssueReportAppText(text: string): boolean {
+  if (!appStrings) {
+    appStrings = new Set();
+    for (const dict of [en, es, he] as Record<string, unknown>[]) {
+      for (const value of Object.values(dict)) {
+        if (typeof value === 'string' && value.trim() && !value.includes('{')) appStrings.add(squash(value));
+      }
+    }
+  }
+  return appStrings.has(squash(text));
+}
+
+/*
+ * Sentences with a {placeholder} (2026-12-14: "hide only what comes from the
+ * database"). "{n} אנשים פנו אליך" filled in reads "7 אנשים פנו אליך": the
+ * fixed words are the app's, the 7 is the owner's. A text run that matches a
+ * template keeps its fixed words and hides only what filled the gaps.
+ * Matched by plain string search, no regex (lib/ holds no backslash).
+ */
+type Template = string[]; // literal parts; a gap sits between each pair
+let templates: Template[] | null = null;
+
+function splitTemplate(value: string): Template {
+  const parts: string[] = [];
+  let rest = value;
+  for (;;) {
+    const open = rest.indexOf('{');
+    const close = open < 0 ? -1 : rest.indexOf('}', open);
+    if (open < 0 || close < 0) {
+      parts.push(rest);
+      return parts;
+    }
+    parts.push(rest.slice(0, open));
+    rest = rest.slice(close + 1);
+  }
+}
+
+function matchTemplate(text: string, parts: Template): { show: boolean; text: string }[] | null {
+  if (!text.startsWith(parts[0])) return null;
+  const out: { show: boolean; text: string }[] = [];
+  if (parts[0]) out.push({ show: true, text: parts[0] });
+  let at = parts[0].length;
+  for (let i = 1; i < parts.length; i++) {
+    const literal = parts[i];
+    const last = i === parts.length - 1;
+    let found: number;
+    if (last) {
+      found = literal ? text.length - literal.length : text.length;
+      if (found < at || !text.endsWith(literal)) return null;
+    } else {
+      found = literal ? text.indexOf(literal, at + 1) : -1;
+      if (found < 0) return null;
+    }
+    if (found <= at) return null; // a gap the owner's data filled is never empty
+    out.push({ show: false, text: text.slice(at, found) });
+    if (literal) out.push({ show: true, text: literal });
+    at = found + literal.length;
+  }
+  return at === text.length ? out : null;
+}
+
+/** The text split into the app's words (shown) and what filled its gaps (hidden), or null. */
+export function issueReportAppTemplateParts(text: string): { show: boolean; text: string }[] | null {
+  if (!templates) {
+    templates = [];
+    for (const dict of [en, es, he] as Record<string, unknown>[]) {
+      for (const value of Object.values(dict)) {
+        if (typeof value !== 'string' || !value.includes('{')) continue;
+        const parts = splitTemplate(squash(value));
+        // A template that is almost all gap ("{a} · {b}") says nothing.
+        if (parts.join('').replace(/[ ·,.:()-]/g, '').length < 2) continue;
+        templates.push(parts);
+      }
+    }
+    // Longest fixed wording first, so the most specific template wins.
+    templates.sort((a, b) => b.join('').length - a.join('').length);
+  }
+  const value = squash(text);
+  for (const parts of templates) {
+    const match = matchTemplate(value, parts);
+    if (match) return match;
+  }
+  return null;
+}
 import { BUSINESS_OS_SCROLL_ID } from '@/lib/business-os/pageContainer';
+import { issueReportTapBudgetMs } from '@/lib/business-os/issue-reports/capture/issueReportCaptureLoader';
 import {
   ISSUE_REPORT_EMPTY_PIXEL,
+  issueReportMaskColourFor,
   keepInIssueReportPicture,
   transformIssueReportClone,
 } from '@/lib/business-os/issue-reports/capture/issueReportCloneTransform';
 
-/** OQ-S16: the wall-clock budget from the tap. */
-export const ISSUE_REPORT_CAPTURE_BUDGET_MS = 2000;
+/** OQ-S16: the wall-clock budget from the tap on a desktop (a phone gets issueReportTapBudgetMs()). */
+export const ISSUE_REPORT_CAPTURE_BUDGET_MS = 4000;
 
-/** The library's own per-resource wait (SA code review 1 c). */
-export const ISSUE_REPORT_LIBRARY_TIMEOUT_MS = 300;
+/**
+ * The library's own wait for an image to load (SA code review 1 c).
+ * Was 300 ms. The library also applies it to the FINAL picture of the whole
+ * page, and a phone needs longer than 300 ms to decode that, so it drew a
+ * blank. Images on the page cannot stall it: `fetchFn` swaps every one for an
+ * empty pixel. Our own budget (2 s, 5 s on a phone) still bounds the whole run.
+ */
+export const ISSUE_REPORT_LIBRARY_TIMEOUT_MS = 4000;
 
 export type IssueReportCaptureResult =
   | { ok: true; canvas: HTMLCanvasElement }
@@ -73,16 +179,24 @@ export function issueReportCaptureOptions(env: IssueReportCaptureEnvironment, hi
     backgroundColor: env.backgroundColor ?? null,
     filter: (node: Node) => keepInIssueReportPicture(node),
     onCloneNode: (clone: Node) => {
-      transformIssueReportClone(clone, { hide, origin: env.origin, scroller: env.scroller });
+      transformIssueReportClone(clone, {
+        hide,
+        origin: env.origin,
+        scroller: env.scroller,
+        // The mask's shade follows the page, so dark mode is not bright slabs.
+        colour: issueReportMaskColourFor(env.backgroundColor),
+        // Hide only the owner's data: the app's own words stay readable.
+        isAppText: isIssueReportAppText,
+        appTemplateParts: issueReportAppTemplateParts,
+      });
     },
     fetchFn: async (_url: string): Promise<string> => ISSUE_REPORT_EMPTY_PIXEL,
     fetch: { bypassingCache: false, placeholderImage: ISSUE_REPORT_EMPTY_PIXEL },
     font: false as const,
     workerUrl: null,
     workerNumber: 0,
-    // SA code review 1(c): the library waits this long for every unloaded
-    // image in the page. Well under our 2-second budget, so one stalled image
-    // cannot make every capture time out.
+    // SA code review 1(c): the library waits this long for an image to load,
+    // the final whole-page picture included (see the constant above).
     timeout: ISSUE_REPORT_LIBRARY_TIMEOUT_MS,
   };
 }
@@ -119,7 +233,7 @@ export async function captureIssueReportScreenshot(
     budgetMs?: number;
   } = {},
 ): Promise<IssueReportCaptureResult> {
-  const budget = deps.budgetMs ?? ISSUE_REPORT_CAPTURE_BUDGET_MS;
+  const budget = deps.budgetMs ?? issueReportTapBudgetMs();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<IssueReportCaptureResult>((resolve) => {
     timer = setTimeout(() => resolve({ ok: false, reason: 'timeout' }), budget);
@@ -134,7 +248,9 @@ export async function captureIssueReportScreenshot(
       // throws InvalidStateError in drawImage (seen on localhost 2026-12-11).
       if (!canvas || !canvas.width || !canvas.height) return { ok: false, reason: 'failed' };
       return { ok: true, canvas };
-    } catch {
+    } catch (err) {
+      // The library's own error, which "failed" alone used to swallow.
+      clientLogger.warn({ err }, 'Report an issue: the page picture threw');
       return { ok: false, reason: 'failed' };
     }
   })();

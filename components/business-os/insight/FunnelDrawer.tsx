@@ -64,6 +64,32 @@ export interface DrawerContent {
    * `actKey` separates the two, exactly as `DrawerTodo` already does.
    */
   pl?: { tx: string; act: string; actKey?: string };
+  /*
+   * ── THE JOURNEY CARD'S DETAIL (2026-12 redesign) ─────────────────────────
+   * All optional; a caller that sends none of them renders as before.
+   */
+  /** `issue` tints the panel orange; `calm` keeps it neutral. */
+  tone?: 'issue' | 'calm';
+  /**
+   * How long the people in the title have waited, in three segments that sum
+   * to the title's count. The producer builds them from the SAME list the
+   * title counts, which is what the old panel got wrong (title 6, buckets 7).
+   */
+  wait?: {
+    label: string;
+    aria: string;
+    segments: { n: number; label: string; tone: 'recent' | 'mid' | 'long' }[];
+  };
+  /** The people themselves, named. `more` says how many the list leaves out. */
+  who?: {
+    label: string;
+    list: { id: string; name: string; detail: string; long: boolean }[];
+    more?: string;
+    /** Prefix for `onAction` when a name is pressed, e.g. `open_contact:`. */
+    openKey?: string;
+  };
+  /** One line above the action, e.g. who already handles this automatically. */
+  note?: string;
   people?: DrawerPerson[];
   todos?: DrawerTodo[];
   checklist?: ChecklistItem[];  // Compact checklist for Day 1
@@ -83,6 +109,15 @@ interface FunnelDrawerProps {
    */
   onClose?: () => void;
 }
+
+/** The wait bar's three segments. Filled accents, readable in either theme. */
+const WAIT_FILL: Record<'recent' | 'mid' | 'long', string> = {
+  recent: 'var(--v2-text-muted)',
+  mid: '#F08A3C',
+  /* A literal, not var(--v2-error): the dashboard page does not load
+     globals-v2.css, so that token is undefined there and the segment drew empty. */
+  long: '#E0533D',
+};
 
 // ===========================
 // Component (matching mockup .lv-dr)
@@ -125,10 +160,12 @@ export function FunnelDrawer({ content, onAction, onClose }: FunnelDrawerProps) 
          */
         background: content.hero
           ? 'linear-gradient(180deg, rgba(220, 38, 38, 0.08), var(--v2-surface))'
-          : checklistComplete
+          : content.tone === 'issue'
+            ? 'linear-gradient(180deg, rgba(240, 138, 60, 0.08), var(--v2-surface))'
+            : checklistComplete
             ? 'linear-gradient(180deg, rgba(34, 197, 139, 0.10), var(--v2-surface))'
             : 'var(--v2-surface)',
-        border: `1px solid ${content.hero ? 'rgba(220, 38, 38, 0.30)' : checklistComplete ? 'rgba(34, 197, 139, 0.30)' : 'var(--v2-border)'}`,
+        border: `1px solid ${content.hero ? 'rgba(220, 38, 38, 0.30)' : content.tone === 'issue' ? 'rgba(240, 138, 60, 0.35)' : checklistComplete ? 'rgba(34, 197, 139, 0.30)' : 'var(--v2-border)'}`,
         borderRadius: '18px',
         padding: '20px',
         boxShadow: '0 6px 20px -10px rgba(16,22,42,0.25)',
@@ -271,6 +308,97 @@ export function FunnelDrawer({ content, onAction, onClose }: FunnelDrawerProps) 
       >
         {content.p}
       </div>
+
+      {/* Wait bar: three segments that sum to the title's count. */}
+      {content.wait && content.wait.segments.some(seg => seg.n > 0) && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '16px' }}>
+          <span style={{ fontSize: '13px', color: 'var(--v2-text-secondary)', fontFamily: isRTL ? '"Heebo", system-ui, sans-serif' : '"Inter", system-ui, sans-serif' }}>
+            {content.wait.label}
+          </span>
+          <div
+            role="img"
+            aria-label={content.wait.aria}
+            style={{ display: 'flex', height: '26px', borderRadius: '8px', overflow: 'hidden', gap: '3px' }}
+          >
+            {content.wait.segments
+              .filter(seg => seg.n > 0)
+              .map(seg => (
+                <div
+                  key={seg.tone}
+                  style={{
+                    flex: `${seg.n} 1 0`,
+                    minWidth: '28px',
+                    display: 'grid',
+                    placeItems: 'center',
+                    fontSize: '13px',
+                    fontWeight: 700,
+                    color: '#fff',
+                    background: WAIT_FILL[seg.tone],
+                  }}
+                >
+                  {seg.n}
+                </div>
+              ))}
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', fontSize: '12px', color: 'var(--v2-text-secondary)', fontFamily: isRTL ? '"Heebo", system-ui, sans-serif' : '"Inter", system-ui, sans-serif' }}>
+            {content.wait.segments.map(seg => (
+              <span key={seg.tone} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <span aria-hidden="true" style={{ width: '10px', height: '10px', borderRadius: '3px', background: WAIT_FILL[seg.tone] }} />
+                {seg.label}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Who they are: real names, each opening the contact. */}
+      {content.who && content.who.list.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '16px' }}>
+          <span style={{ fontSize: '13px', color: 'var(--v2-text-secondary)', fontFamily: isRTL ? '"Heebo", system-ui, sans-serif' : '"Inter", system-ui, sans-serif' }}>
+            {content.who.label}
+          </span>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+            {content.who.list.map(person => (
+              <button
+                key={person.id}
+                type="button"
+                /* 44px tall on phones, like every other control a thumb presses.
+                   Up to 700px, the breakpoint the journey layout stacks at. */
+                className="lv-who min-h-[44px] min-[701px]:min-h-0"
+                onClick={() => content.who?.openKey && onAction?.(`${content.who.openKey}${person.id}`)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  fontSize: '13px',
+                  fontWeight: 600,
+                  padding: '6px 10px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  cursor: content.who?.openKey ? 'pointer' : 'default',
+                  color: person.long ? 'var(--v2-error)' : '#F5A35C',
+                  background: person.long ? 'rgba(224, 83, 61, 0.14)' : 'rgba(240, 138, 60, 0.14)',
+                  fontFamily: isRTL ? '"Heebo", system-ui, sans-serif' : '"Inter", system-ui, sans-serif',
+                }}
+              >
+                <bdi>{person.name}</bdi>
+                <span style={{ fontWeight: 500, opacity: 0.85 }}>{person.detail}</span>
+              </button>
+            ))}
+          </div>
+          {content.who.more && (
+            <span style={{ fontSize: '12px', color: 'var(--v2-text-muted)', fontFamily: isRTL ? '"Heebo", system-ui, sans-serif' : '"Inter", system-ui, sans-serif' }}>
+              {content.who.more}
+            </span>
+          )}
+        </div>
+      )}
+
+      {content.note && (
+        <div style={{ fontSize: '12.5px', color: 'var(--v2-text-secondary)', marginBottom: '4px', fontFamily: isRTL ? '"Heebo", system-ui, sans-serif' : '"Inter", system-ui, sans-serif' }}>
+          {content.note}
+        </div>
+      )}
 
       {/* Stats grid: .lv-stats */}
       {content.stats && content.stats.length > 0 && (

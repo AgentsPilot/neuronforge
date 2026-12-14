@@ -19,6 +19,7 @@ import { ContactsExportButton } from '@/components/crm/ContactsExportButton';
 import { buildContactsCsvFile } from '@/lib/crm/contactsCsv';
 import type { CRMContact } from '@/lib/repositories/CRMContactRepository';
 import type { CRMPipelineStage } from '@/lib/repositories/CRMPipelineStagesRepository';
+import { localizeStageLabel } from '@/lib/business-os/stageLabels';
 import { PAGE_CONTAINER } from '@/lib/business-os/pageContainer';
 import { usePhoneLibSettled } from '@/components/crm/usePhoneLib';
 
@@ -85,6 +86,12 @@ export default function CRMPage() {
   const searchParams = useSearchParams();
   const { t, language } = useLanguage();
   const [viewMode, setViewMode] = useState<ViewMode>('pipeline');
+  /*
+   * One stage's people, from a link (`?stage=`). The dashboard's journey card
+   * opens "the people at this stage" here instead of the whole board. The
+   * contacts route already filters by `stage`; this only passes it through.
+   */
+  const [stageFilter, setStageFilter] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedContact, setSelectedContact] = useState<CRMContact | null>(null);
   const [isNewContactModalOpen, setIsNewContactModalOpen] = useState(false);
@@ -168,6 +175,16 @@ export default function CRMPage() {
     if (window.matchMedia('(max-width: 700px)').matches) {
       setViewMode('contacts');
     }
+  }, []);
+
+  /* A stage link opens the list, filtered. Read once, like the view above. */
+  useEffect(() => {
+    const stage = searchParams.get('stage');
+    if (stage && stage.length <= 50) {
+      setStageFilter(stage);
+      setViewMode('contacts');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   /*
@@ -470,7 +487,7 @@ export default function CRMPage() {
       fetchContacts();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchQuery, currentPage, viewMode, pipelineStages, stagesLoaded]);
+  }, [searchQuery, currentPage, viewMode, pipelineStages, stagesLoaded, stageFilter]);
 
   const fetchPipelineStages = async () => {
     try {
@@ -531,6 +548,7 @@ export default function CRMPage() {
        */
       const params = new URLSearchParams();
       if (searchQuery) params.set('search', searchQuery);
+      if (stageFilter) params.set('stage', stageFilter);
       params.set('limit', String(PAGE_SIZE));
       params.set('offset', String((currentPage - 1) * PAGE_SIZE));
 
@@ -893,6 +911,34 @@ export default function CRMPage() {
                   offers more when it has more.
                 */}
               </>
+            )}
+            {viewMode === 'contacts' && stageFilter && (
+              <div className="flex items-center gap-2 mb-3 text-sm text-[var(--v2-text-secondary)]">
+                <span>
+                  {t('crm.stage_filter.showing', {
+                    /* The same label the dashboard card showed: a default
+                       stage is translated, an owner's own label is kept. */
+                    stage: localizeStageLabel(
+                      stageFilter,
+                      pipelineStages.find(stage => stage.stage_key === stageFilter)?.stage_label ?? stageFilter,
+                      language
+                    ),
+                  })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStageFilter(null);
+                    setCurrentPage(1);
+                    /* Out of the address too, or a reload filters again. */
+                    router.replace('/business-os/crm', { scroll: false });
+                  }}
+                  /* 44px on phones (up to the 700px breakpoint), a text link above it. */
+                  className="inline-flex items-center min-h-[44px] min-[701px]:min-h-0 underline underline-offset-2 hover:text-[var(--v2-text-primary)]"
+                >
+                  {t('crm.stage_filter.clear')}
+                </button>
+              </div>
             )}
             {viewMode === 'contacts' && (
               <CRMContactList

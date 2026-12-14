@@ -90,7 +90,8 @@ describe('hiding on: fail-closed (D-1, RC-5, OQ-S18)', () => {
     for (const id of ['amount', 'name', 'client-button']) {
       const element = byId(root, id);
       expect(element.textContent?.replace(new RegExp(BLOCK, 'g'), '').trim()).toBe('');
-      expect(element.style.getPropertyValue('background-color')).not.toBe('');
+      // Invisible since 2026-12-14, not a solid box: no pixel of the text is drawn.
+      expect(element.style.getPropertyValue('color')).toBe('transparent');
       expect(element.classList.contains(ISSUE_REPORT_MASKED_CLASS)).toBe(true);
     }
     expect(root.textContent).not.toContain('Maya');
@@ -167,8 +168,8 @@ describe('RC-4: the copy of a page under an open drawer', () => {
     root.innerHTML = '<p id="p">Maya Rosen</p>';
     transformIssueReportClone(root, { hide: true, origin: ORIGIN });
     const p = root.querySelector('#p') as HTMLElement;
-    expect(p.style.getPropertyValue('background-color')).not.toBe('');
-    expect(p.style.getPropertyValue('color')).not.toBe('');
+    // The text paint, now invisible rather than a solid box (2026-12-14).
+    expect(p.style.getPropertyValue('color')).toBe('transparent');
   });
 
   it('the filter leaves out the overlay, any dialog and the whole drawer portal (SG-8)', () => {
