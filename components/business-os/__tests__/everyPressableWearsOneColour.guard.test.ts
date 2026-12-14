@@ -91,12 +91,13 @@ describe('no pressable keeps a hardcoded orange', () => {
     expect(DASHBOARD).not.toContain('rgba(249, 115, 22, 0.4)');
   });
 
-  it('the chat panel keeps the gradient on its chrome only', () => {
-    /* Two avatars (135deg) and the owner's own bubble (120deg). The send key
-       was the third 120deg and is now the token. */
+  it('the chat panel keeps no hardcoded orange gradient', () => {
+    /* Was "two avatars and the owner's bubble keep the gradient". The chat now
+       wears the brand colour throughout (2026-12-14), so none is left; the
+       full rule lives in theChatWearsTheBrandColour.guard.test.ts. */
     expect(CHAT).not.toContain("background: '#F97316'");
-    expect(count(CHAT, 'linear-gradient(135deg, #F97316')).toBe(2);
-    expect(count(CHAT, 'linear-gradient(120deg, #FFB454')).toBe(1);
+    expect(count(CHAT, 'linear-gradient(135deg, #F97316')).toBe(0);
+    expect(count(CHAT, 'linear-gradient(120deg, #FFB454')).toBe(0);
   });
 
   it('the onboarding button is a token, not the hex it was', () => {

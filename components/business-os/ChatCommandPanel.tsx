@@ -1796,7 +1796,7 @@ export const ChatCommandPanel = forwardRef<ChatCommandPanelRef, ChatCommandPanel
 
         {/* Input bar */}
         <div
-          className="flex gap-1.5 sm:gap-2 items-end bg-[var(--v2-surface)] border border-[var(--v2-border)] transition-all focus-within:border-[var(--v2-primary)] focus-within:shadow-[0_0_0_3px_var(--v2-primary-ring)]"
+          className="flex gap-1.5 sm:gap-2 items-end bg-[var(--v2-surface)] border border-[var(--v2-border)] transition-all focus-within:border-[var(--v2-primary)] focus-within:shadow-[0_0_0_3px_var(--ap-primary-ring)]"
           style={{ borderRadius: '12px', padding: '4px 4px 4px 10px', borderWidth: '1.5px' }}
         >
           <textarea

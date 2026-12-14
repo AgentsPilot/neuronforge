@@ -852,5 +852,5 @@ html.dark input,
 /* The focus ring the chat composer draws, as a token rather than a literal, so
    a Tailwind arbitrary shadow can name it without spelling a colour. */
 :root {
-  --v2-primary-ring: color-mix(in srgb, var(--v2-primary) 8%, transparent);
+  --ap-primary-ring: color-mix(in srgb, var(--v2-primary) 8%, transparent);
 }

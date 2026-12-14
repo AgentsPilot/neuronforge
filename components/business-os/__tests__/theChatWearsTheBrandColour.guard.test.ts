@@ -60,7 +60,7 @@ describe('the chat panel reads the brand colour rather than repeating it', () =>
     expect(src).toContain('var(--v2-primary)');
     /* The composer's focus ring, which cannot spell a colour inside a Tailwind
        arbitrary value without underscore gymnastics, so it has its own token. */
-    expect(src).toContain('var(--v2-primary-ring)');
+    expect(src).toContain('var(--ap-primary-ring)');
   });
 
   it('fills the owner\'s bubble with the same class treatment as a Needs-you button', () => {
@@ -82,6 +82,6 @@ describe('the shared fill carries the dark-mode deepening', () => {
   });
 
   it('defines the focus-ring token the chat names', () => {
-    expect(css).toMatch(/--v2-primary-ring:\s*color-mix\(in srgb, var\(--v2-primary\)/);
+    expect(css).toMatch(/--ap-primary-ring:\s*color-mix\(in srgb, var\(--v2-primary\)/);
   });
 });
