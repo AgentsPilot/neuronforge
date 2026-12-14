@@ -323,3 +323,221 @@ export function parseStageMoveFromEvent(row: {
       return null;
   }
 }
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * THE CUSTOMER JOURNEY CARD (pipeline diagram redesign, 2026-12)
+ *
+ * Everything below is additive. `computeStageFlow` above still answers the
+ * detector's cohort question unchanged; these answer the card's questions, and
+ * they exist because the card used to answer two of them from two different
+ * sets of people:
+ *
+ *   · the "6 dropped off" title came from the cohort (`stuck`), which also
+ *     counts people who have since moved to Lost or gone backwards, and so are
+ *     no longer standing in the stage at all;
+ *   · the wait buckets under it came from the stage census, which also counts
+ *     the person who arrived six days ago and is not stuck yet.
+ *
+ * So the title said 6 and the buckets summed to 7. Here every figure a card
+ * shows is computed over ONE list of contacts, and the tests hold the sums.
+ * ─────────────────────────────────────────────────────────────────────────── */
+
+/** Wait buckets, in days. 14 is `conv_pipeline_stuck`'s own threshold. */
+export const WAIT_STUCK_DAYS = 14;
+export const WAIT_LONG_DAYS = 30;
+
+/** Below this a person in the first stage is "just arrived", not "has not booked". */
+export const JOURNEY_SETTLE_DAYS = 7;
+
+/**
+ * The calendar date (`YYYY-MM-DD`) of an instant on the owner's clock.
+ *
+ * `null` or an unknown zone reads UTC: `user_preferences.timezone` is the only
+ * authority for the clock, and NULL means "not asked", which must not be
+ * dressed up as a local day.
+ */
+export function dayKeyInZone(ms: number, timeZone: string | null | undefined): string {
+  const format = (zone: string) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(ms));
+  try {
+    return format(timeZone || 'UTC');
+  } catch {
+    return format('UTC');
+  }
+}
+
+/**
+ * Whole CALENDAR days between entering a stage and today, on the owner's clock.
+ *
+ * Was `floor((now - entered) / 24h)`, elapsed hours in UTC. Someone who
+ * arrived at 23:00 yesterday read as 0 days at 10:00 today, one less than the
+ * owner counts on a calendar: the reported off-by-one on "the longest wait".
+ * Never negative; an unreadable date reads 0, as before.
+ */
+export function daysInStage(
+  enteredAtMs: number,
+  nowMs: number,
+  timeZone: string | null | undefined
+): number {
+  if (!Number.isFinite(enteredAtMs) || enteredAtMs > nowMs) return 0;
+  const from = dayKeyInZone(enteredAtMs, timeZone);
+  const to = dayKeyInZone(nowMs, timeZone);
+  const asUtc = (key: string) => {
+    const [y, m, d] = key.split('-').map(Number);
+    return Date.UTC(y, m - 1, d);
+  };
+  return Math.max(0, Math.round((asUtc(to) - asUtc(from)) / DAY));
+}
+
+/** How long a set of people has waited. Always sums to `total`. */
+export interface WaitBuckets {
+  total: number;
+  /** Under 14 days. */
+  recent: number;
+  /** 14 up to 30 days. */
+  over14: number;
+  /** 30 days or more. */
+  over30: number;
+}
+
+/** One function for every wait bar, so the three segments cannot miss anybody. */
+export function waitBuckets(days: number[]): WaitBuckets {
+  const buckets: WaitBuckets = { total: days.length, recent: 0, over14: 0, over30: 0 };
+  for (const d of days) {
+    if (d >= WAIT_LONG_DAYS) buckets.over30 += 1;
+    else if (d >= WAIT_STUCK_DAYS) buckets.over14 += 1;
+    else buckets.recent += 1;
+  }
+  return buckets;
+}
+
+/** A contact as it stands now: the census the stage cards count. */
+export interface CensusRow {
+  id: string;
+  stage: string;
+  /** Calendar days at the current stage (`daysInStage`). */
+  days: number;
+}
+
+/**
+ * What became of everyone who reached the FIRST stage in the window.
+ *
+ * A partition by where each person is NOW, so the parts always add up:
+ *
+ *   arrived = becameClients + onTheWay + stillWaiting + tooNew + left
+ *
+ * `stillWaiting` is the marker on the card: still in the first stage, there
+ * for at least `JOURNEY_SETTLE_DAYS`. They have NOT left, which is why the
+ * card no longer calls them "dropped off". `left` is only somebody the owner
+ * moved to a lost or archived stage.
+ */
+export interface EntryCohort {
+  entryStage: string;
+  arrived: number;
+  becameClients: number;
+  onTheWay: number;
+  stillWaiting: number;
+  tooNew: number;
+  left: number;
+  /** Of `becameClients`, those whose recorded moves skipped every stage in between. */
+  directToClient: number;
+  /**
+   * Whether any stage sits between the first stage and the first client stage.
+   * Without one, "went straight to client" is true of everybody and says nothing.
+   */
+  hasStagesBetween: boolean;
+  /** The `stillWaiting` people, longest wait first. */
+  stillWaitingIds: string[];
+}
+
+const CLIENT_TYPES = new Set(['client', 'past_client']);
+const LEFT_TYPES = new Set(['lost', 'archived']);
+
+/**
+ * The first stage a person can be waiting in: lowest position, not terminal.
+ * Null when the positions do not order anything, which is the same honest
+ * refusal `computeStageFlow` makes.
+ */
+export function entryStageOf(ranks: StageRank[]): StageRank | null {
+  if (new Set(ranks.map(r => r.position)).size <= 1) return null;
+  const sorted = [...ranks].sort((a, b) => a.position - b.position);
+  return sorted.find(r => !TERMINAL_STAGE_TYPES.has(String(r.type ?? ''))) ?? null;
+}
+
+export function computeEntryCohort(
+  moves: StageMove[],
+  census: CensusRow[],
+  ranks: StageRank[],
+  options: { now: number; windowDays?: number; settleDays?: number }
+): EntryCohort | null {
+  const entry = entryStageOf(ranks);
+  if (!entry) return null;
+
+  const windowStart = options.now - (options.windowDays ?? DEFAULT_WINDOW_DAYS) * DAY;
+  const settleDays = options.settleDays ?? JOURNEY_SETTLE_DAYS;
+  const rankOf = new Map(ranks.map(r => [r.stageKey, r]));
+  const currentById = new Map(census.map(row => [row.id, row]));
+
+  /* Everyone whose arrival at the first stage is recorded inside the window. */
+  const cohort = new Set<string>();
+  for (const m of moves) {
+    if (m.to === entry.stageKey && m.at >= windowStart) cohort.add(m.contactId);
+  }
+
+  /* The first client-type stage, and the stages strictly between it and the entry. */
+  const sorted = [...ranks].sort((a, b) => a.position - b.position);
+  const firstClient = sorted.find(r => r.position > entry.position && CLIENT_TYPES.has(String(r.type ?? '')));
+  const between = new Set(
+    sorted
+      .filter(r => r.position > entry.position && (!firstClient || r.position < firstClient.position))
+      .filter(r => !TERMINAL_STAGE_TYPES.has(String(r.type ?? '')))
+      .map(r => r.stageKey)
+  );
+  const touchedBetween = new Set(moves.filter(m => m.to && between.has(m.to)).map(m => m.contactId));
+
+  const result: EntryCohort = {
+    entryStage: entry.stageKey,
+    arrived: 0,
+    becameClients: 0,
+    onTheWay: 0,
+    stillWaiting: 0,
+    tooNew: 0,
+    left: 0,
+    directToClient: 0,
+    hasStagesBetween: between.size > 0,
+    stillWaitingIds: [],
+  };
+  const waiting: CensusRow[] = [];
+
+  for (const id of cohort) {
+    const row = currentById.get(id);
+    /* Deleted since: leaves the cohort, as `parseStageMoveFromEvent` already does. */
+    if (!row) continue;
+    result.arrived += 1;
+
+    const type = String(rankOf.get(row.stage)?.type ?? '');
+    if (row.stage === entry.stageKey) {
+      if (row.days >= settleDays) {
+        result.stillWaiting += 1;
+        waiting.push(row);
+      } else {
+        result.tooNew += 1;
+      }
+    } else if (CLIENT_TYPES.has(type)) {
+      result.becameClients += 1;
+      if (!touchedBetween.has(id)) result.directToClient += 1;
+    } else if (LEFT_TYPES.has(type)) {
+      result.left += 1;
+    } else {
+      result.onTheWay += 1;
+    }
+  }
+
+  result.stillWaitingIds = waiting.sort((a, b) => b.days - a.days).map(row => row.id);
+  return result;
+}

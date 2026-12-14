@@ -279,9 +279,9 @@ function EntityCardMessage({
     <div className="flex items-start gap-1.5 sm:gap-2">
       <div
         className="w-5 h-5 sm:w-6 sm:h-6 rounded-lg flex items-center justify-center flex-shrink-0 mt-0.5"
-        style={{ background: 'rgba(249, 115, 22, 0.12)' }}
+        style={{ background: 'color-mix(in srgb, var(--v2-primary) 12%, transparent)' }}
       >
-        <Bot className="w-3 h-3 sm:w-3.5 sm:h-3.5" style={{ color: '#F97316' }} strokeWidth={2} />
+        <Bot className="w-3 h-3 sm:w-3.5 sm:h-3.5" style={{ color: 'var(--v2-primary)' }} strokeWidth={2} />
       </div>
       <div
         className="bg-[var(--v2-surface)] border border-[var(--v2-border)] shadow-sm overflow-hidden w-full max-w-[280px] sm:max-w-[320px]"
@@ -290,12 +290,11 @@ function EntityCardMessage({
         {/* Entity Header */}
         <div
           className="px-3 sm:px-4 py-2 sm:py-3 border-b border-[var(--v2-border)]"
-          style={{ background: 'linear-gradient(135deg, rgba(249,115,22,0.05) 0%, rgba(255,180,84,0.05) 100%)' }}
+          style={{ background: 'color-mix(in srgb, var(--v2-primary) 5%, transparent)' }}
         >
           <div className="flex items-center gap-2 sm:gap-3">
             <div
-              className="w-8 h-8 sm:w-10 sm:h-10 rounded-full flex items-center justify-center text-white font-semibold text-xs sm:text-sm"
-              style={{ background: 'linear-gradient(135deg, #F97316 0%, #EA580C 100%)' }}
+              className="ap-primary-fill w-8 h-8 sm:w-10 sm:h-10 rounded-full flex items-center justify-center text-white font-semibold text-xs sm:text-sm"
             >
               {entityName.charAt(0).toUpperCase()}
             </div>
@@ -543,7 +542,7 @@ function EntityCardMessage({
                   className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-md transition-colors ${
                     isDestructive
                       ? 'text-red-600 hover:bg-red-500/10 dark:hover:bg-red-500/20'
-                      : 'text-[var(--v2-text-secondary)] hover:bg-[var(--v2-bg)] hover:text-[#F97316]'
+                      : 'text-[var(--v2-text-secondary)] hover:bg-[var(--v2-bg)] hover:text-[var(--v2-primary)]'
                   }`}
                 >
                   <ActionIcon className="w-3 h-3" />
@@ -590,9 +589,9 @@ function BookingListMessage({
     <div className="flex items-start gap-1.5 sm:gap-2">
       <div
         className="w-5 h-5 sm:w-6 sm:h-6 rounded-lg flex items-center justify-center flex-shrink-0 mt-0.5"
-        style={{ background: 'rgba(249, 115, 22, 0.12)' }}
+        style={{ background: 'color-mix(in srgb, var(--v2-primary) 12%, transparent)' }}
       >
-        <Bot className="w-3 h-3 sm:w-3.5 sm:h-3.5" style={{ color: '#F97316' }} strokeWidth={2} />
+        <Bot className="w-3 h-3 sm:w-3.5 sm:h-3.5" style={{ color: 'var(--v2-primary)' }} strokeWidth={2} />
       </div>
       <div className="flex-1 space-y-1.5 sm:space-y-2 max-w-[300px] sm:max-w-[340px]">
         {/* Header */}
@@ -609,21 +608,20 @@ function BookingListMessage({
             <div
               key={booking.id}
               onClick={() => onOpenBooking?.(booking.id)}
-              className="bg-[var(--v2-surface)] border border-[var(--v2-border)] overflow-hidden cursor-pointer hover:border-[#F97316] transition-colors group"
+              className="bg-[var(--v2-surface)] border border-[var(--v2-border)] overflow-hidden cursor-pointer hover:border-[var(--v2-primary)] transition-colors group"
               style={{ borderRadius: '8px' }}
             >
               <div className="px-2 sm:px-3 py-2 sm:py-2.5 flex items-center gap-2 sm:gap-3">
                 {/* Avatar/Number */}
                 <div
-                  className="w-7 h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-white font-semibold text-xs sm:text-sm flex-shrink-0"
-                  style={{ background: 'linear-gradient(135deg, #F97316 0%, #EA580C 100%)' }}
+                  className="ap-primary-fill w-7 h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-white font-semibold text-xs sm:text-sm flex-shrink-0"
                 >
                   {displayName.charAt(0).toUpperCase()}
                 </div>
 
                 {/* Details */}
                 <div className="flex-1 min-w-0">
-                  <div className="font-medium text-xs sm:text-sm text-[var(--v2-text-primary)] truncate group-hover:text-[#F97316] transition-colors">
+                  <div className="font-medium text-xs sm:text-sm text-[var(--v2-text-primary)] truncate group-hover:text-[var(--v2-primary)] transition-colors">
                     {displayName}
                   </div>
                   <div className="flex items-center gap-1.5 sm:gap-2 text-[10px] sm:text-xs text-[var(--v2-text-muted)]">
@@ -650,7 +648,7 @@ function BookingListMessage({
                       e.stopPropagation();
                       onOpenBooking?.(booking.id);
                     }}
-                    className="flex-1 inline-flex items-center justify-center gap-1 text-[10px] sm:text-xs font-medium px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-md transition-colors text-[var(--v2-text-secondary)] hover:bg-[var(--v2-bg)] hover:text-[#F97316] border border-[var(--v2-border)]"
+                    className="flex-1 inline-flex items-center justify-center gap-1 text-[10px] sm:text-xs font-medium px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-md transition-colors text-[var(--v2-text-secondary)] hover:bg-[var(--v2-bg)] hover:text-[var(--v2-primary)] border border-[var(--v2-border)]"
                   >
                     <RefreshCw className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
                     <span className="hidden xs:inline">{isHebrew ? 'שנה מועד' : 'Reschedule'}</span>
@@ -1565,10 +1563,10 @@ export const ChatCommandPanel = forwardRef<ChatCommandPanelRef, ChatCommandPanel
             className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center flex-none"
             style={{
               borderRadius: '11px',
-              background: 'rgba(249, 115, 22, 0.12)'
+              background: 'color-mix(in srgb, var(--v2-primary) 12%, transparent)'
             }}
           >
-            <Bot className="w-4 h-4 sm:w-5 sm:h-5" style={{ color: '#F97316' }} strokeWidth={2} />
+            <Bot className="w-4 h-4 sm:w-5 sm:h-5" style={{ color: 'var(--v2-primary)' }} strokeWidth={2} />
           </div>
           <div className="min-w-0 flex-1">
             <b
@@ -1613,12 +1611,12 @@ export const ChatCommandPanel = forwardRef<ChatCommandPanelRef, ChatCommandPanel
               <div className="flex items-start gap-1.5 sm:gap-2">
                 <div
                   className="w-5 h-5 sm:w-6 sm:h-6 rounded-lg flex items-center justify-center flex-shrink-0 mt-0.5"
-                  style={{ background: 'rgba(249, 115, 22, 0.12)' }}
+                  style={{ background: 'color-mix(in srgb, var(--v2-primary) 12%, transparent)' }}
                 >
-                  <Bot className="w-3 h-3 sm:w-3.5 sm:h-3.5" style={{ color: '#F97316' }} strokeWidth={2} />
+                  <Bot className="w-3 h-3 sm:w-3.5 sm:h-3.5" style={{ color: 'var(--v2-primary)' }} strokeWidth={2} />
                 </div>
                 <div
-                  className="bg-[var(--v2-bg)] border border-[var(--v2-border)] text-[var(--v2-text-primary)] [&_a]:text-[#F97316] [&_a]:underline [&_a]:hover:text-[#EA580C] [&_strong]:text-[var(--v2-text-primary)] whitespace-pre-wrap"
+                  className="bg-[var(--v2-bg)] border border-[var(--v2-border)] text-[var(--v2-text-primary)] [&_a]:text-[var(--v2-primary)] [&_a]:underline [&_a]:hover:text-[var(--v2-primary)] [&_strong]:text-[var(--v2-text-primary)] whitespace-pre-wrap"
                   style={{ borderRadius: '4px 12px 12px 12px', padding: '9px 11px' }}
                   dangerouslySetInnerHTML={{ __html: msg.content }}
                 />
@@ -1627,9 +1625,15 @@ export const ChatCommandPanel = forwardRef<ChatCommandPanelRef, ChatCommandPanel
             {msg.type === 'user' && (
               <div className="flex items-start gap-1.5 sm:gap-2 justify-end">
                 <div
-                  className="text-white font-medium"
+                  /*
+                   * The owner's own bubble, in the brand colour the rest of
+                   * the page uses — `ap-primary-fill`, the same fill as a
+                   * Needs-you button, dark-mode deepening included. It used to
+                   * be a hand-written three-stop orange gradient that only
+                   * matched by coincidence, and only on this account.
+                   */
+                  className="ap-primary-fill text-white font-medium"
                   style={{
-                    background: 'linear-gradient(120deg, #FFB454 0%, #F97316 55%, #EA580C 100%)',
                     borderRadius: '12px 12px 4px 12px',
                     padding: '8px 12px'
                   }}
@@ -1757,9 +1761,9 @@ export const ChatCommandPanel = forwardRef<ChatCommandPanelRef, ChatCommandPanel
             <div className="flex items-start gap-1.5 sm:gap-2">
               <div
                 className="w-5 h-5 sm:w-6 sm:h-6 rounded-lg flex items-center justify-center flex-shrink-0 mt-0.5"
-                style={{ background: 'rgba(249, 115, 22, 0.12)' }}
+                style={{ background: 'color-mix(in srgb, var(--v2-primary) 12%, transparent)' }}
               >
-                <Bot className="w-3 h-3 sm:w-3.5 sm:h-3.5" style={{ color: '#F97316' }} strokeWidth={2} />
+                <Bot className="w-3 h-3 sm:w-3.5 sm:h-3.5" style={{ color: 'var(--v2-primary)' }} strokeWidth={2} />
               </div>
               <div
                 className="bg-[var(--v2-bg)] border border-[var(--v2-border)] flex gap-1.5"
@@ -1782,7 +1786,7 @@ export const ChatCommandPanel = forwardRef<ChatCommandPanelRef, ChatCommandPanel
             <button
               key={index}
               onClick={() => handleExampleClick(example)}
-              className="text-xs font-medium text-[var(--v2-text-primary)] bg-[var(--v2-bg)] border border-[var(--v2-border)] transition-all hover:border-[#F97316] hover:text-[#F97316] whitespace-nowrap flex-shrink-0 sm:flex-shrink"
+              className="text-xs font-medium text-[var(--v2-text-primary)] bg-[var(--v2-bg)] border border-[var(--v2-border)] transition-all hover:border-[var(--v2-primary)] hover:text-[var(--v2-primary)] whitespace-nowrap flex-shrink-0 sm:flex-shrink"
               style={{ borderRadius: '12px', padding: '6px 10px' }}
             >
               {example}
@@ -1792,7 +1796,7 @@ export const ChatCommandPanel = forwardRef<ChatCommandPanelRef, ChatCommandPanel
 
         {/* Input bar */}
         <div
-          className="flex gap-1.5 sm:gap-2 items-end bg-[var(--v2-surface)] border border-[var(--v2-border)] transition-all focus-within:border-[#F97316] focus-within:shadow-[0_0_0_3px_rgba(249,115,22,0.08)]"
+          className="flex gap-1.5 sm:gap-2 items-end bg-[var(--v2-surface)] border border-[var(--v2-border)] transition-all focus-within:border-[var(--v2-primary)] focus-within:shadow-[0_0_0_3px_var(--v2-primary-ring)]"
           style={{ borderRadius: '12px', padding: '4px 4px 4px 10px', borderWidth: '1.5px' }}
         >
           <textarea
@@ -1896,8 +1900,8 @@ function UnderstoodMessage({
               */
               className={
                 chip.detail
-                  ? 'text-start text-[11px] sm:text-xs px-2.5 py-1.5 rounded-lg border border-[var(--v2-border)] text-[var(--v2-text-secondary)] hover:text-[#F97316] hover:border-[#F97316] transition-colors'
-                  : 'text-[11px] sm:text-xs px-2 py-1 rounded-full border border-[var(--v2-border)] text-[var(--v2-text-secondary)] hover:text-[#F97316] hover:border-[#F97316] transition-colors'
+                  ? 'text-start text-[11px] sm:text-xs px-2.5 py-1.5 rounded-lg border border-[var(--v2-border)] text-[var(--v2-text-secondary)] hover:text-[var(--v2-primary)] hover:border-[var(--v2-primary)] transition-colors'
+                  : 'text-[11px] sm:text-xs px-2 py-1 rounded-full border border-[var(--v2-border)] text-[var(--v2-text-secondary)] hover:text-[var(--v2-primary)] hover:border-[var(--v2-primary)] transition-colors'
               }
             >
               {chip.label}
@@ -1963,7 +1967,7 @@ function ResultListMessage({ rows }: { rows: V4Row[] }) {
           type="button"
           onClick={() => setExpanded(true)}
           className="self-start text-[11px] font-medium hover:underline"
-          style={{ color: '#F97316' }}
+          style={{ color: 'var(--v2-primary)' }}
         >
           + {hidden} more
         </button>
@@ -2013,14 +2017,14 @@ function PendingWriteMessage({
       style={{
         borderRadius: '12px',
         padding: '12px 14px',
-        borderColor: 'rgba(249, 115, 22, 0.35)',
-        background: 'rgba(249, 115, 22, 0.06)',
+        borderColor: 'color-mix(in srgb, var(--v2-primary) 35%, transparent)',
+        background: 'color-mix(in srgb, var(--v2-primary) 6%, transparent)',
       }}
     >
       <div className="flex items-start gap-2 mb-2">
         <AlertCircle
           className="w-4 h-4 flex-shrink-0 mt-0.5"
-          style={{ color: '#F97316' }}
+          style={{ color: 'var(--v2-primary)' }}
           strokeWidth={2}
         />
         <div className="text-xs sm:text-sm font-semibold text-[var(--v2-text-primary)]">

@@ -259,9 +259,9 @@ const COPY: Record<string, Record<string, string>> = {
   },
   // The plugin itself stays connected on purpose — an agent may be using it.
   removeNote: {
-    en: 'The app stays connected — this only stops and clears insights.',
-    es: 'La app sigue conectada — esto solo detiene y borra las estadísticas.',
-    he: 'האפליקציה נשארת מחוברת — הפעולה עוצרת ומוחקת רק את הנתונים.',
+    en: 'The app stays connected. This only stops and clears insights.',
+    es: 'La app sigue conectada. Esto solo detiene y borra las estadísticas.',
+    he: 'האפליקציה נשארת מחוברת. הפעולה עוצרת ומוחקת רק את הנתונים.',
   },
   choose: {
     en: 'Which one should we monitor?',
@@ -300,9 +300,9 @@ const COPY: Record<string, Record<string, string>> = {
     he: 'הנתונים מעודכנים.',
   },
   syncEmpty: {
-    en: 'Nothing came back — the platform has no data for this account yet.',
-    es: 'No llegó nada — la plataforma aún no tiene datos de esta cuenta.',
-    he: 'לא חזרו נתונים — לפלטפורמה עדיין אין מידע על החשבון הזה.',
+    en: 'Nothing came back: the platform has no data for this account yet.',
+    es: 'No llegó nada: la plataforma aún no tiene datos de esta cuenta.',
+    he: 'לא חזרו נתונים: לפלטפורמה עדיין אין מידע על החשבון הזה.',
   },
   syncFailed: {
     en: 'Refresh failed. The details are below.',
@@ -315,9 +315,9 @@ const COPY: Record<string, Record<string, string>> = {
   // not in the API route. Each one says what the person can do; the single
   // case they cannot fix says so plainly instead of implying they broke it.
   'connectError.api_not_enabled': {
-    en: "This connection isn't available yet — it needs switching on at our end. Nothing is wrong with your account.",
-    es: 'Esta conexión aún no está disponible — falta activarla de nuestro lado. No hay ningún problema con tu cuenta.',
-    he: 'החיבור הזה עדיין לא זמין — צריך להפעיל אותו אצלנו. אין שום בעיה בחשבון שלך.',
+    en: "This connection isn't available yet: it needs switching on at our end. Nothing is wrong with your account.",
+    es: 'Esta conexión aún no está disponible: falta activarla de nuestro lado. No hay ningún problema con tu cuenta.',
+    he: 'החיבור הזה עדיין לא זמין: צריך להפעיל אותו אצלנו. אין שום בעיה בחשבון שלך.',
   },
   'connectError.reauth_required': {
     en: 'Your permission expired. Connect again to continue.',
@@ -335,9 +335,9 @@ const COPY: Record<string, Record<string, string>> = {
     he: 'לא מצאנו עמוד פייסבוק בחשבון שלך. הנתונים עובדים עם עמוד עסקי, לא עם פרופיל אישי.',
   },
   'connectError.no_accounts.google_analytics': {
-    en: "We couldn't find a Google Analytics property on this account. Only GA4 properties can be read — the old Universal Analytics has been shut down.",
-    es: 'No encontramos una propiedad de Google Analytics en esta cuenta. Solo se pueden leer propiedades GA4 — el antiguo Universal Analytics ya cerró.',
-    he: 'לא מצאנו נכס של Google Analytics בחשבון הזה. אפשר לקרוא רק נכסי GA4 — ה‑Universal Analytics הישן נסגר.',
+    en: "We couldn't find a Google Analytics property on this account. Only GA4 properties can be read. The old Universal Analytics has been shut down.",
+    es: 'No encontramos una propiedad de Google Analytics en esta cuenta. Solo se pueden leer propiedades GA4. El antiguo Universal Analytics ya cerró.',
+    he: 'לא מצאנו נכס של Google Analytics בחשבון הזה. אפשר לקרוא רק נכסי GA4. ה‑Universal Analytics הישן נסגר.',
   },
   'connectError.no_accounts.google_business_profile': {
     en: "We couldn't find a business listing on this Google account. The listing also has to be verified before Google will report on it.",
@@ -944,16 +944,25 @@ export function ChannelsCard({
             }),
       }}
     >
+      {/* ONE label line, "Your channels · 2 active", in place of a heading
+          and a count line under it. The card sits under the source tags now,
+          as a footnote to them, so it speaks at the size of a label. */}
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '8px' }}>
         <span
           style={{
             fontFamily: isRTL ? '"Heebo", system-ui, sans-serif' : '"Space Grotesk", system-ui, sans-serif',
-            fontSize: '13.5px',
+            fontSize: '12px',
             fontWeight: 600,
-            color: 'var(--v2-text-primary)',
+            color: 'var(--v2-text-muted)',
           }}
         >
           {t('title')}
+          {liveRows.length > 0 && (
+            <>
+              {' · '}
+              <b style={{ color: 'var(--v2-text-primary)', fontWeight: 600 }}>{liveRows.length}</b> {t('activeCount')}
+            </>
+          )}
         </span>
         {connections.length > 0 && (
           <button
@@ -978,22 +987,13 @@ export function ChannelsCard({
         )}
       </div>
 
-      {/* A count where the instruction used to be. "Connect an account to see
-          how many people it reaches" was the right sentence when the card had
-          nothing else to say; with live rows beneath it, it was telling a
-          business to do something it had already done. */}
-      {liveRows.length > 0 ? (
-        <p style={{ fontSize: '11px', color: 'var(--v2-text-muted)', margin: '3px 0 10px', lineHeight: 1.4 }}>
-          <b style={{ color: 'var(--v2-text-primary)', fontWeight: 600 }}>{liveRows.length}</b> {t('activeCount')}
-          {addable.length > 0 && (
-            <>
-              {' · '}
-              <b style={{ color: 'var(--v2-text-primary)', fontWeight: 600 }}>{addable.length}</b> {t('addableCount')}
-            </>
-          )}
-        </p>
-      ) : (
-        <p style={{ fontSize: '11px', color: 'var(--v2-text-muted)', margin: '3px 0 10px', lineHeight: 1.4 }}>
+      {/* A count where the instruction used to be: with live rows beneath it,
+          the instruction told a business to do what it had already done.
+          The count moved into the label above; the "can be added" half is the
+          "+" row itself. The instruction stays for a business with nothing
+          live, where it is the only sentence this panel has. */}
+      {liveRows.length === 0 && (
+        <p style={{ fontSize: '11px', color: 'var(--v2-text-muted)', margin: '3px 0 6px', lineHeight: 1.4 }}>
           {t('subtitle')}
         </p>
       )}
@@ -1011,7 +1011,8 @@ export function ChannelsCard({
                 display: 'flex',
                 alignItems: 'center',
                 gap: '9px',
-                padding: '7px 8px',
+                padding: '4px 6px',
+                marginTop: '2px',
                 borderRadius: '10px',
                 background: row.state === 'alert' ? '#FEF9F1' : 'transparent',
               }}
@@ -1028,15 +1029,24 @@ export function ChannelsCard({
                 )}
               </span>
 
-              <span style={{ flex: 1, minWidth: 0 }}>
+              {/* Name and detail on ONE line: the panel is a list of short
+                  lines now, not of two-line entries. The detail keeps its
+                  ellipsis, so an account name or a watched address is cut
+                  exactly where it was cut before, never printed in full. */}
+              <span style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'baseline', gap: '8px' }}>
                 <span
                   style={{
                     display: 'flex',
                     alignItems: 'center',
                     gap: '5px',
-                    fontSize: '12px',
-                    fontWeight: 500,
+                    flexShrink: 0,
+                    maxWidth: '60%',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
                     lineHeight: 1.25,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
                     color: row.state === 'paused' ? 'var(--v2-text-muted)' : 'var(--v2-text-primary)',
                   }}
                 >
@@ -1046,14 +1056,19 @@ export function ChannelsCard({
                       style={{ width: 6, height: 6, borderRadius: '99px', background: '#12A66F', flexShrink: 0 }}
                     />
                   )}
-                  {row.name}
+                  {/* Its own span: a flex container clips a bare text child
+                      but never draws the "…", so a long name was cut mid-word. */}
+                  <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {row.name}
+                  </span>
                 </span>
                 <span
                   style={{
                     display: 'block',
-                    fontSize: '10.5px',
+                    flex: 1,
+                    minWidth: 0,
+                    fontSize: '11.5px',
                     lineHeight: 1.35,
-                    marginTop: '1px',
                     color: row.state === 'alert' ? '#A9700F' : 'var(--v2-text-muted)',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
@@ -1227,30 +1242,33 @@ export function ChannelsCard({
       {addable.length > 0 && (
         <div
           style={{
-            marginTop: liveRows.length > 0 ? '10px' : 0,
-            paddingTop: liveRows.length > 0 ? '9px' : 0,
-            borderTop: liveRows.length > 0 ? '1px solid var(--v2-bg)' : 'none',
+            marginTop: liveRows.length > 0 ? '6px' : 0,
+            /* ONE row: the label and the "+" buttons wrap together, rather
+               than a heading line and a chip strip under it. */
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: '6px',
           }}
         >
-          <p
-            style={{
-              fontSize: '10px',
-              fontWeight: 600,
-              letterSpacing: '0.07em',
-              textTransform: 'uppercase',
-              color: 'var(--v2-text-muted)',
-              marginBottom: '6px',
-            }}
-          >
-            {t('addTitle')}
-          </p>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+          <span style={{ fontSize: '12px', color: 'var(--v2-text-muted)' }}>
+            {t('addTitle')}:
+          </span>
             {addable.map(item => {
               const isConnecting = connect.isBusy && connect.provider === item.key;
+              /*
+               * A written site waiting to be published is the one chip that
+               * reports something left undone, so it is the one in orange,
+               * matching the website tag above it. The rest are offers.
+               */
+              const pending = item.key === 'website' && !!owned && owned.websiteDrafts > 0;
+              const restBorder = pending ? '1px solid rgba(217, 119, 6, 0.55)' : '1px dashed var(--v2-border)';
+              const restColor = pending ? '#B45309' : 'var(--v2-text-secondary)';
 
               return (
                 <button
                   key={item.key}
+                  type="button"
                   onClick={item.run}
                   disabled={isConnecting}
                   title={item.title}
@@ -1258,12 +1276,14 @@ export function ChannelsCard({
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: '6px',
-                    border: '1px solid #DDE3ED',
+                    minHeight: '30px',
+                    border: restBorder,
                     borderRadius: '99px',
-                    padding: '4px 10px',
-                    fontSize: '11px',
-                    color: 'var(--v2-text-secondary)',
-                    background: 'var(--v2-surface)',
+                    padding: '0 10px',
+                    fontSize: '12px',
+                    fontWeight: pending ? 600 : 500,
+                    color: restColor,
+                    background: pending ? 'rgba(217, 119, 6, 0.08)' : 'transparent',
                     cursor: isConnecting ? 'default' : 'pointer',
                     transition: 'border-color 0.15s, color 0.15s',
                   }}
@@ -1273,10 +1293,12 @@ export function ChannelsCard({
                     e.currentTarget.style.color = '#2563EB';
                   }}
                   onMouseLeave={e => {
-                    e.currentTarget.style.borderColor = '#DDE3ED';
-                    e.currentTarget.style.color = 'var(--v2-text-secondary)';
+                    e.currentTarget.style.border = restBorder;
+                    e.currentTarget.style.color = restColor;
                   }}
                 >
+                  {/* The "+" leads: it is what the button does, read first. */}
+                  <span style={{ fontWeight: 700 }} aria-hidden>+</span>
                   {isConnecting ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : item.icon ? (
@@ -1289,11 +1311,9 @@ export function ChannelsCard({
                     </span>
                   )}
                   {item.label}
-                  <span style={{ color: '#9AA1B0', fontWeight: 700 }} aria-hidden>+</span>
                 </button>
               );
             })}
-          </div>
         </div>
       )}
 

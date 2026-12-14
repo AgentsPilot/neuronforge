@@ -74,8 +74,15 @@ describe('it is never added to visits or leads', () => {
 
   it('the channel tile keeps it out of the lead figure', () => {
     /* The big number on a tile is always leads — one unit per column, or the
-       tiles stop being comparable with each other. */
-    expect(sources).toMatch(/\{quiet \? '—' : formatCount\(tile\.leads\)\}/);
+       tiles stop being comparable with each other.
+
+       Was `{quiet ? '—' : …}`: every channel at zero showed a dash. Changed
+       2026-12-13 (compact sources layout) because that dash read as "not
+       connected" on channels that ARE connected and simply brought nobody,
+       and the owner asked for 0 there. The dash now marks only a source that
+       cannot have a number (an unpublished website). What this test protects
+       is unchanged: the figure is leads, never the off-site calls. */
+    expect(sources).toMatch(/\{tile\.absent \? '—' : formatCount\(tile\.leads\)\}/);
   });
 });
 

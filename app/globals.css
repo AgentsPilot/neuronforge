@@ -819,3 +819,38 @@ html.dark input,
    */
   background: color-mix(in srgb, var(--v2-primary) 78%, #000) !important;
 }
+
+/*
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE SAME FILL WITHOUT THE LIFT, FOR THINGS THAT ARE NOT BUTTONS.
+ *
+ * The chat's own message bubble was painted with a hand-written orange
+ * gradient — #FFB454 → #F97316 → #EA580C — while every button beside it on the
+ * page took `var(--v2-primary)`. On this account the middle stop happens to BE
+ * the brand colour, so the two only looked slightly off; on an account with
+ * any other brand the chat would have stayed orange on its own.
+ *
+ * It cannot simply borrow `ap-primary-lift`: that class is a BUTTON treatment
+ * and carries a drop shadow, which a chat bubble has no business wearing. What
+ * it needs is the other half — the flat brand fill, and the same dark-mode
+ * deepening, for the same reason: white text on this account's orange measures
+ * about 2.8:1 and dissolves into a shape.
+ *
+ * So the fill rule lives here once and both classes state it, rather than the
+ * bubble copying a number that would then drift.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+.ap-primary-fill {
+  background: var(--v2-primary);
+}
+
+.dark .ap-primary-fill,
+:root.dark .ap-primary-fill {
+  background: color-mix(in srgb, var(--v2-primary) 78%, #000);
+}
+
+/* The focus ring the chat composer draws, as a token rather than a literal, so
+   a Tailwind arbitrary shadow can name it without spelling a colour. */
+:root {
+  --v2-primary-ring: color-mix(in srgb, var(--v2-primary) 8%, transparent);
+}

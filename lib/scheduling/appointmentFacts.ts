@@ -386,9 +386,11 @@ export async function appointmentsInRange(
 export async function upcomingAppointments(
   client: SupabaseClient,
   userId: string,
-  nowIso: string
+  nowIso: string,
+  /** Optional end of the look-ahead, exclusive. Omitted: everything still to come. */
+  untilIso?: string
 ): Promise<number> {
-  const ahead = await appointmentsBetween(client, userId, nowIso);
+  const ahead = await appointmentsBetween(client, userId, nowIso, untilIso);
   return ahead.filter(a => a.status === null).length;
 }
 

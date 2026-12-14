@@ -1156,7 +1156,9 @@ function BusinessOSContent() {
             paid: (s.payments?.successful_transactions_30d || 0) + (s.payments?.invoices_paid_30d || 0),
             // Was revenue_this_week, which put a 7-day figure beside a 30-day
             // visitor count in the same row of the same card.
-            paidAmount: s.payments?.revenue_30d || 0
+            paidAmount: s.payments?.revenue_30d || 0,
+            // Open meetings in the next 7 days: the journey card's clients stage.
+            meetingsNext7d: s.scheduling?.appointments_next_7d ?? undefined
           });
 
           /*
@@ -2016,6 +2018,19 @@ function BusinessOSContent() {
               } else if (action === 'view_funnel') {
                 // Navigate to CRM page to view the funnel/pipeline
                 router.push('/business-os/crm');
+              } else if (action.startsWith('view_stage:')) {
+                /* The journey card's "the people at this stage": the contacts
+                   list, filtered to that one stage (`?stage=`). */
+                const stageKey = action.slice('view_stage:'.length);
+                router.push(`/business-os/crm?stage=${encodeURIComponent(stageKey)}`);
+              } else if (action.startsWith('open_contact:')) {
+                /* A name on the journey card: that contact's record. */
+                const contactId = action.slice('open_contact:'.length);
+                router.push(`/business-os/crm?contact=${encodeURIComponent(contactId)}`);
+              } else if (action === 'refresh_dashboard') {
+                /* The journey card sent something: re-read, so the people it
+                   just wrote to stop being raised (they now carry `sent`). */
+                void fetchDashboardData();
               }
             }}
           />

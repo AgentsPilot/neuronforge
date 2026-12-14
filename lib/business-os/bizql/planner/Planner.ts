@@ -162,6 +162,26 @@ export interface PlanOutcome {
    */
   ask?: PlanAsk;
   error?: string;
+  /**
+   * The provider itself refused the call — the planner never ran.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * REPORTED 2026-12-13, AND IT IS THE CALLER'S SENTENCE THAT WAS WRONG.
+   *
+   * The OpenAI account ran out of credit at 06:13 UTC. Every chat turn after
+   * that got a 429 before a single token was spent, and the owner was told
+   * "I didn't quite follow that. Could you say it another way?" — so two
+   * perfectly ordinary Hebrew questions about this month's income looked like
+   * the chat could not understand Hebrew. It had not read them at all.
+   *
+   * Everything on the failure path is a string by the time the route sees it,
+   * and the route cannot tell a 429 from a planner that genuinely could not
+   * plan. Classifying on the message text is what `isModelUnavailableError`
+   * exists to avoid, so the fact is carried as a flag from the one place that
+   * knows it: the catch around the provider call.
+   * ───────────────────────────────────────────────────────────────────────────
+   */
+  providerFailed?: boolean;
   diagnostics: {
     model: string;
     catalogVersion: string;
@@ -904,6 +924,12 @@ export class BizQLPlanner {
           started,
           promptTokens,
           completionTokens,
+          /*
+           * The provider threw, so nothing here is a judgement about the
+           * question. The caller needs that distinction to pick its sentence —
+           * see `providerFailed` on PlanOutcome.
+           */
+          providerFailed: true,
         });
       }
 
@@ -1415,9 +1441,16 @@ export class BizQLPlanner {
       started: number;
       promptTokens?: number;
       completionTokens?: number;
+      /** Set only where the provider call threw — see PlanOutcome. */
+      providerFailed?: boolean;
     }
   ): PlanOutcome {
-    return { ok: false, error, diagnostics: this.diagnostics(args) };
+    return {
+      ok: false,
+      error,
+      ...(args.providerFailed ? { providerFailed: true } : {}),
+      diagnostics: this.diagnostics(args),
+    };
   }
 }
 

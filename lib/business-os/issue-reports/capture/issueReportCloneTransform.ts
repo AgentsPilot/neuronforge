@@ -47,6 +47,29 @@ const BLOCK = String.fromCharCode(0x2588);
 /** The solid fill of a hidden area. A mid grey reads as "hidden" on light and dark pages. */
 export const ISSUE_REPORT_MASK_COLOUR = '#9ca3af';
 
+/*
+ * The fill picked from the page's own background (2026-12-14): the mid grey
+ * above, on a dark page, made every word a bright slab and the picture looked
+ * broken. Still one solid, opaque colour (OQ-S18): only its shade follows the
+ * page, a step lighter than a dark background or darker than a light one.
+ */
+export const ISSUE_REPORT_MASK_COLOUR_ON_DARK = '#3A4558';
+export const ISSUE_REPORT_MASK_COLOUR_ON_LIGHT = '#D1D5DB';
+
+/** The mask shade for a page background such as "rgb(17, 24, 39)". Unknown → the mid grey. */
+export function issueReportMaskColourFor(background: string | null | undefined): string {
+  // Parsed by splitting, not a regex: this file must hold no backslash (header).
+  if (!background || !background.startsWith('rgb')) return ISSUE_REPORT_MASK_COLOUR;
+  const inside = background.slice(background.indexOf('(') + 1, background.lastIndexOf(')'));
+  const parts = inside.split(/[ ,/]+/).filter(Boolean).map(Number);
+  if (parts.length < 3 || parts.slice(0, 3).some(n => Number.isNaN(n))) return ISSUE_REPORT_MASK_COLOUR;
+  // A transparent body says nothing about what is drawn behind it.
+  if (parts.length > 3 && parts[3] === 0) return ISSUE_REPORT_MASK_COLOUR;
+  const [r, g, b] = parts;
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return luminance < 128 ? ISSUE_REPORT_MASK_COLOUR_ON_DARK : ISSUE_REPORT_MASK_COLOUR_ON_LIGHT;
+}
+
 /** A one-pixel transparent GIF: what an image becomes (no request, same box). */
 export const ISSUE_REPORT_EMPTY_PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
@@ -157,6 +180,7 @@ function maskBox(element: Element, colour: string): void {
   setStyle(element, 'background-image', 'none');
   setStyle(element, 'background-color', colour);
   setStyle(element, 'color', colour);
+  setStyle(element, '-webkit-text-fill-color', colour);
   setStyle(element, 'border-color', colour);
   setStyle(element, 'box-shadow', 'none');
   element.classList.add(ISSUE_REPORT_MASKED_CLASS);
@@ -176,10 +200,20 @@ function maskText(text: Text, colour: string, boxed: Set<Element>): void {
   const parent = text.parentElement;
   if (parent && !boxed.has(parent)) {
     boxed.add(parent);
-    setStyle(parent, 'color', colour);
-    setStyle(parent, 'background-color', colour);
+    /*
+     * Invisible, not boxed (owner's call, 2026-12-14): the grey slabs made the
+     * picture look broken. The characters are already gone (blocks above), and
+     * transparent paint draws no pixel of them, so nothing is readable.
+     * `colour` is kept for images and pictures, which still get a solid box.
+     */
+    void colour;
+    setStyle(parent, 'color', 'transparent');
+    // A style that paints text through this property (gradient or clipped
+    // text) ignores `color`; without it those words would still be drawn.
+    setStyle(parent, '-webkit-text-fill-color', 'transparent');
+    // The background is left alone, so a chip or badge keeps its own colour.
     setStyle(parent, 'text-shadow', 'none');
-    setStyle(parent, 'border-radius', '3px');
+    setStyle(parent, 'text-decoration-color', 'transparent');
     parent.classList.add(ISSUE_REPORT_MASKED_CLASS);
   }
 }
@@ -192,6 +226,42 @@ export interface IssueReportCloneOptions {
   /** The main scroller's id and its live scroll position (RC-4). */
   scroller?: { id: string; top: number; left: number };
   colour?: string;
+  /**
+   * "Hide only the owner's data" (owner's call, 2026-12-14: hiding every word
+   * made the picture useless). Given, a text run this says is the app's OWN
+   * wording stays readable; everything else is still boxed. Still fail-closed:
+   * the test is an exact match against the app's fixed strings, so a name, an
+   * email, an amount, a count or a sentence with a figure in it never matches.
+   * Omitted, every word is boxed as before.
+   */
+  isAppText?: (text: string) => boolean;
+  /**
+   * A text run that fills one of the app's sentence templates, split into the
+   * app's fixed words (shown) and what filled the gaps (hidden), or null.
+   */
+  appTemplateParts?: (text: string) => { show: boolean; text: string }[] | null;
+}
+
+/** Only symbols and punctuation (·, ×, →, •): no letter or digit, nothing to hide. */
+function isOnlySymbols(value: string): boolean {
+  for (const char of value) {
+    if (char.toLowerCase() !== char.toUpperCase()) return false; // a cased letter
+    if (char >= '0' && char <= '9') return false;
+    const code = char.charCodeAt(0);
+    if (code >= 0x0590 && code <= 0x05ff) return false; // Hebrew
+    if (code >= 0x0600 && code <= 0x06ff) return false; // Arabic
+    if (code >= 0x0660 && code <= 0x0669) return false;
+  }
+  return true;
+}
+
+/** An app icon (lucide, or a small drawn glyph), not a picture of anything the owner made. */
+function isAppIcon(element: Element): boolean {
+  const cls = element.getAttribute('class') ?? '';
+  if (cls.includes('lucide')) return true;
+  const width = Number(element.getAttribute('width'));
+  const height = Number(element.getAttribute('height'));
+  return width > 0 && height > 0 && width <= 32 && height <= 32;
 }
 
 /**
@@ -252,6 +322,9 @@ export function transformIssueReportClone(root: Node, options: IssueReportCloneO
       element.removeAttribute('srcset');
       maskBox(element, colour);
     } else if (tag === 'SVG') {
+      // In "only the owner's data" mode an app icon stays: it is the app's own
+      // drawing, and boxing every icon is most of what made the picture ugly.
+      if (options.isAppText && isAppIcon(element)) continue;
       while (element.firstChild) element.removeChild(element.firstChild);
       maskBox(element, colour);
     } else if (tag === 'PICTURE' || tag === 'CANVAS' || EMPTIED_TAGS.has(tag)) {
@@ -278,6 +351,36 @@ export function transformIssueReportClone(root: Node, options: IssueReportCloneO
     if (!parent || SKIP_TEXT_PARENTS.has(parent.tagName.toUpperCase())) continue;
     if (parent.closest('svg')) continue;
     if (isSafe(parent)) continue;
+    if (options.isAppText) {
+      const value = text.data.trim();
+      if (isOnlySymbols(value) || options.isAppText(value)) continue;
+      const parts = options.appTemplateParts?.(value);
+      if (parts) {
+        // Keep the app's words; only the filled-in gaps become invisible blocks.
+        const fragment = doc.createDocumentFragment();
+        const raw = text.data;
+        const lead = raw.slice(0, raw.length - raw.trimStart().length);
+        const trail = raw.slice(raw.trimEnd().length);
+        if (lead) fragment.appendChild(doc.createTextNode(lead));
+        if (trail) parts.push({ show: true, text: trail });
+        for (const part of parts) {
+          if (part.show) {
+            fragment.appendChild(doc.createTextNode(part.text));
+          } else {
+            const span = doc.createElement('span');
+            let blocks = '';
+            for (const char of part.text) blocks += char.trim() === '' ? char : BLOCK;
+            span.textContent = blocks;
+            setStyle(span, 'color', 'transparent');
+            setStyle(span, '-webkit-text-fill-color', 'transparent');
+            setStyle(span, 'text-shadow', 'none');
+            fragment.appendChild(span);
+          }
+        }
+        parent.replaceChild(fragment, text);
+        continue;
+      }
+    }
     maskText(text, colour, boxedParents);
   }
 

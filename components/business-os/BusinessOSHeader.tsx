@@ -103,8 +103,18 @@ export function BusinessOSHeader({
     setIsCapturing(true);
     try {
       // Loaded here, on the tap, never with the page (RC-6); the download and
-      // the capture share one 2-second budget from the tap (SA code review 5).
-      setInitialShot(await captureWithinTapBudget(true));
+      // the capture share one budget from the tap (4 s, 5 s on a phone) (SA code review 5).
+      const startedAt = Date.now();
+      const shot = await captureWithinTapBudget(true);
+      if (!shot.ok) {
+        // Was silent: a time-out or a library error only showed "could not
+        // take the picture", with nothing in any log to say which.
+        clientLogger.warn(
+          { reason: shot.reason, elapsedMs: Date.now() - startedAt, touch: navigator.maxTouchPoints > 0 },
+          'Report an issue: no picture'
+        );
+      }
+      setInitialShot(shot);
     } catch (err) {
       clientLogger.warn({ err }, 'Report an issue: the picture could not be taken; the drawer opens without it');
       setInitialShot({ ok: false, reason: 'failed' });

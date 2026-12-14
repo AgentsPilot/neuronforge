@@ -12,9 +12,17 @@ import { z } from 'zod';
 import { getUser } from '@/lib/auth';
 import {
   computeStageFlow,
+  computeEntryCohort,
+  daysInStage,
   parseStageMoveFromEvent,
+  TERMINAL_STAGE_TYPES as JOURNEY_TERMINAL_TYPES,
+  waitBuckets,
+  type CensusRow,
   type StageRank,
 } from '@/lib/business-os/insight/stageFlow';
+import { crmActivityRepository } from '@/lib/repositories/CRMActivityRepository';
+import { userPreferencesRepository } from '@/lib/repositories/UserPreferencesRepository';
+import { BOOKING_LINK_ACTIVITY } from '@/lib/services/LeadBookingLinkService';
 import { createLogger } from '@/lib/logger';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { DISPATCHED_EMAIL_STATUSES } from '@/lib/business-os/emailSendStatus';
@@ -139,7 +147,55 @@ interface PipelineStageCount {
     recent: number;
     oldest?: { id: string; name: string; days: number };
   };
+  /**
+   * The people at this stage, longest wait first, for the journey card's list.
+   *
+   * Only on stages someone can be WAITING in (not client, past client, lost or
+   * archived), capped at `JOURNEY_PEOPLE_CAP`. `waiting.total` stays the real
+   * count, so a card can say "and N more" rather than imply the list is all.
+   *
+   * `sent` is a booking link (or its one reminder) already sent to them since
+   * they entered this stage, by the owner or by the automatic chaser. It is
+   * what lets the card stop raising someone the owner has already handled.
+   */
+  people?: Array<JourneyPersonRow>;
+  /**
+   * Only on the FIRST stage: what became of everyone who reached it in the
+   * last 60 days, partitioned by where they are now (`computeEntryCohort`).
+   * The parts sum to `arrived`. `still_waiting_people` is the card's marker
+   * (capped like `people`); `still_waiting_wait` buckets ALL of them, so the
+   * marker's wait bar sums to `still_waiting` even past the cap.
+   */
+  cohort?: {
+    arrived: number;
+    became_clients: number;
+    on_the_way: number;
+    still_waiting: number;
+    too_new: number;
+    left: number;
+    direct_to_client: number;
+    has_stages_between: boolean;
+    still_waiting_people: Array<JourneyPersonRow>;
+    still_waiting_wait: { recent: number; over14: number; over30: number };
+  };
 }
+
+/**
+ * One person on the journey card. `sent` is since entering the current stage
+ * (the handled label); `invited_ever` / `reminded_ever` are the service's
+ * per-contact claims, whatever the stage (what the button may still send).
+ */
+interface JourneyPersonRow {
+  id: string;
+  name: string;
+  days: number;
+  sent?: 'invite' | 'reminder';
+  invited_ever?: boolean;
+  reminded_ever?: boolean;
+}
+
+/** Most names one stage sends to the journey card. */
+const JOURNEY_PEOPLE_CAP = 50;
 
 /*
  * The aging thresholds, in days.
@@ -258,6 +314,8 @@ interface CapabilityStats {
     status: 'active' | 'inactive';
     bookings_30d: number;
     upcoming_count: number;
+    /** Open meetings starting in the next 7 days. */
+    appointments_next_7d: number;
     services_count: number;
     active_services_count: number;
     /** Services a client picks a time for — decides whether hours are needed. */
@@ -1932,6 +1990,29 @@ export async function GET(request: NextRequest) {
      */
     const abandonedContacts = await abandonedContactCount(supabaseServer, user.id);
 
+    /*
+     * Two independent reads for the journey card, together:
+     *
+     *   · open meetings in the next 7 days, for the clients stage. Same rule as
+     *     `upcoming_count` (open only), bounded to a week.
+     *   · the owner's clock, for the day counts below. Read through the
+     *     repository; NULL (never asked) reads UTC inside `daysInStage`, and a
+     *     failed read degrades the same way rather than failing the dashboard.
+     *
+     * Their own `Promise.all` for the same reason as the line above: the big
+     * positional one is not reshaped.
+     */
+    const [appointmentsNext7d, timezoneRead] = await Promise.all([
+      upcomingAppointments(
+        supabaseServer,
+        user.id,
+        now.toISOString(),
+        new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString()
+      ),
+      userPreferencesRepository.findTimezone(user.id),
+    ]);
+    const ownerTimezone = timezoneRead.data ?? null;
+
     // Count contacts per pipeline stage
     const stageCountMap: Record<string, number> = {};
     /*
@@ -1940,6 +2021,7 @@ export async function GET(request: NextRequest) {
      * the same rows read two ways, which is what stops them disagreeing.
      */
     const waitingByStage: Record<string, Array<{ id: string; name: string; days: number }>> = {};
+    const enteredAtById = new Map<string, number>();
     (contactsByStage || []).forEach((contact: {
       id?: string | null;
       first_name?: string | null;
@@ -1955,9 +2037,10 @@ export async function GET(request: NextRequest) {
        * nameable, and that is handled when one is chosen.
        */
       const since = contact.stage_entered_at ? Date.parse(contact.stage_entered_at) : NaN;
-      const days = Number.isFinite(since)
-        ? Math.max(0, Math.floor((now.getTime() - since) / (24 * 60 * 60 * 1000)))
-        : 0;
+      /* Calendar days on the owner's clock, not elapsed 24-hour blocks in UTC:
+         the floor read one day short of the owner's calendar (see `daysInStage`). */
+      const days = Number.isFinite(since) ? daysInStage(since, now.getTime(), ownerTimezone) : 0;
+      if (contact.id && Number.isFinite(since)) enteredAtById.set(contact.id, since);
 
       const name = `${contact.first_name ?? ''} ${contact.last_name ?? ''}`.trim();
       (waitingByStage[contact.stage] ??= []).push({ id: contact.id ?? '', name, days });
@@ -2085,6 +2168,98 @@ export async function GET(request: NextRequest) {
       ])
     );
 
+    /*
+     * ── THE JOURNEY CARD'S PEOPLE, FROM THE ROWS ALREADY READ ─────────────────
+     *
+     * No new query for the people or the cohort: both are the census above and
+     * the stage history above, read a second way. The one extra read is which
+     * of the waiting people already got a booking link, so a card the owner
+     * has handled stops asking (crm_activities, through the repository).
+     */
+    const waitingStageKeys = new Set(
+      (pipelineStages || [])
+        .filter((stage: any) => !JOURNEY_TERMINAL_TYPES.has(String(stage.stage_type ?? '')))
+        .map((stage: any) => String(stage.stage_key))
+    );
+    const peopleByStage: Record<string, NonNullable<PipelineStageCount['people']>> = {};
+    for (const [stageKey, rows] of Object.entries(waitingByStage)) {
+      if (!waitingStageKeys.has(stageKey)) continue;
+      /* `rows` is already sorted longest first, above. */
+      peopleByStage[stageKey] = rows.slice(0, JOURNEY_PEOPLE_CAP).map(row => ({
+        id: row.id,
+        name: row.name,
+        days: row.days,
+      }));
+    }
+
+    const census: CensusRow[] = Object.entries(waitingByStage).flatMap(([stageKey, rows]) =>
+      rows.filter(row => row.id).map(row => ({ id: row.id, stage: stageKey, days: row.days }))
+    );
+    const entryCohort = computeEntryCohort(stageMoves, census, stageRanks, { now: now.getTime() });
+    const censusById = new Map(
+      Object.values(waitingByStage).flatMap(rows => rows.filter(row => row.id).map(row => [row.id, row] as const))
+    );
+    const stillWaitingPeople: NonNullable<PipelineStageCount['cohort']>['still_waiting_people'] = (
+      entryCohort?.stillWaitingIds ?? []
+    )
+      .slice(0, JOURNEY_PEOPLE_CAP)
+      .map(id => censusById.get(id))
+      .filter((row): row is { id: string; name: string; days: number } => Boolean(row))
+      .map(row => ({ id: row.id, name: row.name, days: row.days }));
+
+    const listedIds = Array.from(
+      new Set([
+        ...Object.values(peopleByStage).flatMap(list => list.map(p => p.id)),
+        ...stillWaitingPeople.map(p => p.id),
+      ])
+    ).filter(Boolean);
+    if (listedIds.length > 0) {
+      /* `booking_link_chase` is the service's reminder claim, written beside
+         `BOOKING_LINK_ACTIVITY` in `LeadBookingLinkService`. */
+      const sentRead = await crmActivityRepository.answerActivitiesFor(user.id, listedIds, [
+        BOOKING_LINK_ACTIVITY,
+        'booking_link_chase',
+      ]);
+      if (sentRead.error) {
+        requestLogger.warn({ err: sentRead.error }, 'Could not read booking-link sends; the journey card shows everyone as not yet written to');
+      }
+      const sentById = new Map<string, 'invite' | 'reminder'>();
+      /*
+       * EVER, separately. The service's claims are per contact for good: one
+       * invitation and one reminder, whatever stage they were in
+       * (`LeadBookingLinkService`, the claim read). The button has to follow
+       * that, or it offers an invitation the service will answer "already
+       * sent" and nothing goes out. `sent` above stays "since this stage",
+       * which is only the card's handled label.
+       */
+      const invitedEver = new Set<string>();
+      const remindedEver = new Set<string>();
+      for (const row of sentRead.data ?? []) {
+        if (!row.contact_id) continue;
+        const kind = row.activity_type === 'booking_link_chase' ? 'reminder' : 'invite';
+        (kind === 'reminder' ? remindedEver : invitedEver).add(row.contact_id);
+        if (!row.activity_date) continue;
+        /* Only a send since they entered this stage counts as handling THIS wait. */
+        const enteredAt = enteredAtById.get(row.contact_id);
+        const at = Date.parse(row.activity_date);
+        if (enteredAt !== undefined && Number.isFinite(at) && at < enteredAt) continue;
+        if (sentById.get(row.contact_id) !== 'reminder') sentById.set(row.contact_id, kind);
+      }
+      for (const list of [...Object.values(peopleByStage), stillWaitingPeople]) {
+        for (const person of list) {
+          const sent = sentById.get(person.id);
+          if (sent) person.sent = sent;
+          if (invitedEver.has(person.id)) person.invited_ever = true;
+          if (remindedEver.has(person.id)) person.reminded_ever = true;
+        }
+      }
+    }
+
+    /* Every still-waiting person, not only the listed ones: the bar sums to the title. */
+    const stillWaitingWait = waitBuckets(
+      (entryCohort?.stillWaitingIds ?? []).map(id => censusById.get(id)?.days ?? 0)
+    );
+
     // Build pipeline_stages array with counts
     const pipelineStagesWithCounts: PipelineStageCount[] = (pipelineStages || []).map((stage: any) => {
       const flow = flowByStage.get(stage.stage_key);
@@ -2097,6 +2272,27 @@ export async function GET(request: NextRequest) {
         ...(flow ? { arrived: flow.arrived, moved_on: flow.movedOn, stuck: flow.stuck } : {}),
         ...(waitingSummary[stage.stage_key]?.total
           ? { waiting: waitingSummary[stage.stage_key] }
+          : {}),
+        ...(peopleByStage[stage.stage_key]?.length ? { people: peopleByStage[stage.stage_key] } : {}),
+        ...(entryCohort && entryCohort.entryStage === stage.stage_key
+          ? {
+              cohort: {
+                arrived: entryCohort.arrived,
+                became_clients: entryCohort.becameClients,
+                on_the_way: entryCohort.onTheWay,
+                still_waiting: entryCohort.stillWaiting,
+                too_new: entryCohort.tooNew,
+                left: entryCohort.left,
+                direct_to_client: entryCohort.directToClient,
+                has_stages_between: entryCohort.hasStagesBetween,
+                still_waiting_people: stillWaitingPeople,
+                still_waiting_wait: {
+                  recent: stillWaitingWait.recent,
+                  over14: stillWaitingWait.over14,
+                  over30: stillWaitingWait.over30,
+                },
+              },
+            }
           : {}),
       };
     });
@@ -2995,6 +3191,7 @@ export async function GET(request: NextRequest) {
         status: activeCapabilityKeys.has('scheduling') ? 'active' : 'inactive',
         bookings_30d: bookings30d || 0,
         upcoming_count: upcomingBookings || 0,
+        appointments_next_7d: appointmentsNext7d || 0,
         services_count: servicesCount || 0,
         active_services_count: activeServicesCount || 0,
         scheduled_services_count: scheduledServicesCount,

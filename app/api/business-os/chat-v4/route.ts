@@ -1597,12 +1597,39 @@ async function handleChatTurn(
         const capabilityGap =
           /has no action|not implemented yet|unknown entity|unknown field/i.test(detail);
 
+        /*
+         * The provider refused the call, so the question was never read.
+         *
+         * ─────────────────────────────────────────────────────────────────────
+         * REPORTED 2026-12-13. The OpenAI account ran out of credit at 06:13
+         * UTC and every turn from then on came back 429 with zero tokens spent.
+         * The owner asked, twice, how much money came in this month, and twice
+         * read "I didn't quite follow that" — which says the chat understood
+         * nothing of two ordinary Hebrew sentences. It had not seen them.
+         *
+         * Saying "not understood" about a request we never looked at is the
+         * worst available answer: it is untrue, it sends the owner off to
+         * rephrase something that was already fine, and it hides an outage
+         * behind what reads as a product that cannot follow its own language.
+         * `unexpected` is the honest one — a delay, try again shortly — and it
+         * is what every other provider failure on this route already says.
+         *
+         * Not read from the message text: `providerFailed` is set by the one
+         * place that holds the exception.
+         * ─────────────────────────────────────────────────────────────────────
+         */
+        const errorKey: ChatErrorKey = outcome.providerFailed
+          ? 'unexpected'
+          : capabilityGap
+            ? 'cannotYet'
+            : 'notUnderstood';
+
         return NextResponse.json(
           {
             success: false,
             // The detail names entities and actions, which is engineering
             // vocabulary. It stays in the log line above and in `debug`.
-            error: chatError(capabilityGap ? 'cannotYet' : 'notUnderstood', language),
+            error: chatError(errorKey, language),
             debug: process.env.NODE_ENV === 'development'
               ? {
                   catalogVersion: CATALOG_VERSION,

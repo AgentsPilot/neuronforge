@@ -28,6 +28,13 @@ const logger = createLogger({ module: 'SendBookingLinkAPI' });
  */
 const SendSchema = z.object({
   service_id: z.string().uuid().nullish(),
+  /*
+   * The one reminder, for somebody who already has the invitation. The
+   * service's own claim allows exactly one (`booking_link_chase`), so a second
+   * press cannot send a second reminder. Pressed from the journey card, after
+   * the owner has seen the reminder's wording.
+   */
+  reminder: z.boolean().optional(),
   /* Learning Loop Phase A slice 6: the Needs-you row this press answers, if any (SR-9). */
   ...needsYouFieldSchema,
 });
@@ -52,6 +59,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     const outcome = await sendBookingLink(contactId, user.id, {
       serviceId: validated.service_id ?? null,
+      reminder: validated.reminder === true,
       // A person clicked Send, in reply to an enquiry. Transactional.
       trigger: 'owner',
       /* S-17 (Learning Loop Phase A 5b): the owner acting, recorded through
